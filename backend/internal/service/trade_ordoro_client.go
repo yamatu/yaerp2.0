@@ -1,0 +1,209 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	ordoroDefaultBaseURL = "https://api.ordoro.com"
+	ordoroPageSize       = 100
+	ordoroMaxOrders      = 5000
+)
+
+type ordoroClient struct {
+	baseURL  string
+	key      string
+	secret   string
+	pageSize int
+	http     *http.Client
+}
+
+func newOrdoroClient(baseURL, key, secret string) *ordoroClient {
+	return &ordoroClient{
+		baseURL: strings.TrimRight(firstNonEmptyTrade(strings.TrimSpace(baseURL), ordoroDefaultBaseURL), "/"),
+		key:     strings.TrimSpace(key), secret: strings.TrimSpace(secret), pageSize: ordoroPageSize,
+		http: &http.Client{Timeout: 45 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}},
+	}
+}
+
+type ordoroAddress struct {
+	Name    string `json:"name"`
+	Company string `json:"company"`
+	Street1 string `json:"street1"`
+	Street2 string `json:"street2"`
+	City    string `json:"city"`
+	State   string `json:"state"`
+	Zip     string `json:"zip"`
+	Country string `json:"country"`
+	Phone   string `json:"phone"`
+}
+
+type ordoroLine struct {
+	SKU         string  `json:"sku"`
+	ProductName string  `json:"product_name"`
+	Quantity    float64 `json:"quantity"`
+	TotalPrice  float64 `json:"total_price"`
+	CartOrderID string  `json:"cart_order_id"`
+}
+
+type ordoroOrder struct {
+	OrderNumber       string        `json:"order_number"`
+	OrderPlacedDate   string        `json:"order_placed_date"`
+	Status            string        `json:"status"`
+	ShippingAddress   ordoroAddress `json:"shipping_address"`
+	Lines             []ordoroLine  `json:"lines"`
+	NotesFromCustomer string        `json:"notes_from_customer"`
+	InternalNotes     string        `json:"internal_notes"`
+	SalesChannel      *struct {
+		ID int64 `json:"id"`
+	} `json:"sales_channel"`
+	ShippingInfo struct {
+		TrackingNumber string `json:"tracking_number"`
+		CarrierName    string `json:"carrier_name"`
+		ShipDate       string `json:"ship_date"`
+	} `json:"shipping_info"`
+}
+
+type ordoroError struct {
+	status  int
+	message string
+}
+
+func (e *ordoroError) Error() string {
+	switch {
+	case e.status == http.StatusUnauthorized || e.status == http.StatusForbidden:
+		return "Ordoro API 密钥无效或已停用，请检查 API Key 和密钥"
+	case e.status == http.StatusTooManyRequests:
+		return "Ordoro 请求过于频繁，请稍后再试"
+	default:
+		return fmt.Sprintf("Ordoro 返回错误 %d：%s", e.status, firstNonEmptyTrade(e.message, http.StatusText(e.status)))
+	}
+}
+
+func (c *ordoroClient) do(ctx context.Context, path string, query url.Values) ([]byte, string, error) {
+	target := c.baseURL + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	request.SetBasicAuth(c.key, c.secret)
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, "", fmt.Errorf("连接 Ordoro 失败：%v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取 Ordoro 返回失败：%v", err)
+	}
+	if response.StatusCode >= 300 {
+		var problem struct {
+			ErrorMessage string `json:"error_message"`
+		}
+		_ = json.Unmarshal(body, &problem)
+		return nil, "", &ordoroError{status: response.StatusCode, message: problem.ErrorMessage}
+	}
+	return body, response.Header.Get("Content-Type"), nil
+}
+
+func (c *ordoroClient) get(ctx context.Context, path string, query url.Values, out any) error {
+	body, _, err := c.do(ctx, path, query)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("Ordoro 返回的数据无法解析：%v", err)
+	}
+	return nil
+}
+
+// ordersSince pages through the orders newest first and stops at the first
+// one placed before since; a zero since reads them all.
+func (c *ordoroClient) ordersSince(ctx context.Context, since time.Time) ([]ordoroOrder, int, error) {
+	orders := make([]ordoroOrder, 0)
+	total := 0
+	for offset := 0; offset < ordoroMaxOrders; offset += c.pageSize {
+		var page struct {
+			Count int           `json:"count"`
+			Order []ordoroOrder `json:"order"`
+		}
+		query := url.Values{
+			"limit": {strconv.Itoa(c.pageSize)}, "offset": {strconv.Itoa(offset)},
+			"sort": {"-order_placed_date"},
+		}
+		if err := c.get(ctx, "/v3/order", query, &page); err != nil {
+			return nil, 0, err
+		}
+		total = page.Count
+		for _, order := range page.Order {
+			if !since.IsZero() {
+				if placed, ok := parseOrdoroTime(order.OrderPlacedDate); ok && placed.Before(since) {
+					return orders, total, nil
+				}
+			}
+			orders = append(orders, order)
+		}
+		if len(page.Order) < c.pageSize || offset+len(page.Order) >= page.Count {
+			break
+		}
+	}
+	return orders, total, nil
+}
+
+func (c *ordoroClient) channelNames(ctx context.Context) (map[int64]string, error) {
+	var list struct {
+		Cart []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"cart"`
+	}
+	if err := c.get(ctx, "/cart/", nil, &list); err != nil {
+		return nil, err
+	}
+	names := make(map[int64]string, len(list.Cart))
+	for _, cart := range list.Cart {
+		names[cart.ID] = strings.TrimSpace(cart.Name)
+	}
+	return names, nil
+}
+
+// companyName also proves the key pair works.
+func (c *ordoroClient) companyName(ctx context.Context) (string, error) {
+	var company struct {
+		Name string `json:"name"`
+	}
+	if err := c.get(ctx, "/company/", nil, &company); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(company.Name), nil
+}
+
+// label downloads the shipping label PDF Ordoro holds for an order;
+// pdfType is single_page (one label per page) or multi_page.
+func (c *ordoroClient) label(ctx context.Context, orderNumber, pdfType string) ([]byte, error) {
+	body, contentType, err := c.do(ctx, "/v3/label", url.Values{"o": {orderNumber}, "pdf_type": {pdfType}})
+	if err != nil {
+		var apiErr *ordoroError
+		if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.message), "no label data") {
+			return nil, fmt.Errorf("Ordoro 中这单还没有生成面单，请先在 Ordoro 里创建面单后再打印")
+		}
+		return nil, err
+	}
+	if !bytes.HasPrefix(body, []byte("%PDF")) && !strings.Contains(contentType, "pdf") {
+		return nil, fmt.Errorf("Ordoro 返回的面单不是 PDF（%s）", firstNonEmptyTrade(contentType, "未知格式"))
+	}
+	return body, nil
+}

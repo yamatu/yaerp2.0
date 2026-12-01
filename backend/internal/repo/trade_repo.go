@@ -2190,6 +2190,32 @@ func (r *TradeRepo) ImportedOrderNumbers(keys []string) (map[string]string, erro
 	return found, rows.Err()
 }
 
+// SheetImportedImageNames returns the photo file names of orders imported
+// from a monthly workbook, by order number; the names carry the sales
+// channel's order reference (20261008-002 1-31822.jpg).
+func (r *TradeRepo) SheetImportedImageNames() (map[string][]string, error) {
+	rows, err := r.db.Query(
+		`SELECT o.order_no, a.filename
+		 FROM trade_item_images image
+		 JOIN trade_orders o ON o.id = image.order_id
+		 JOIN attachments a ON a.id = image.attachment_id
+		 WHERE o.deleted_at IS NULL AND o.import_key LIKE 'sheet:%' AND a.filename ~ '[0-9]-[0-9]{5}'`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := make(map[string][]string)
+	for rows.Next() {
+		var orderNo, name string
+		if err := rows.Scan(&orderNo, &name); err != nil {
+			return nil, err
+		}
+		found[orderNo] = append(found[orderNo], name)
+	}
+	return found, rows.Err()
+}
+
 // SettlementMonths lists the months that hold orders, newest first.
 func (r *TradeRepo) SettlementMonths(userID int64, canViewAll bool, stages []string) ([]model.TradeSettlementMonth, error) {
 	rows, err := r.db.Query(

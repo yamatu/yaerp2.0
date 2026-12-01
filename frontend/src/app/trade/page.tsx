@@ -21,6 +21,7 @@ import {
   CircleDollarSign,
   ClipboardCheck,
   Clock3,
+  CloudDownload,
   Copy,
   Download,
   Eye,
@@ -86,6 +87,8 @@ import {
   MonthExchangeRateModal,
   OrderSheetImportModal,
 } from "@/components/trade/OrderSheetImportModal";
+import { OrdoroImportModal } from "@/components/trade/OrdoroImportModal";
+import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
 import { OrderDealInfo, formatDealDay } from "@/components/trade/OrderDealInfo";
 import {
   currentSettlementMonth,
@@ -134,6 +137,7 @@ import type {
   TradeInspectionPhoto,
   GalleryImage,
   TradeModules,
+  TradeOrdoroStatus,
   TradeOrder,
   TradeOwnerVisibility,
   TradeOrderItem,
@@ -244,7 +248,8 @@ type SettingsTab =
   | "positions"
   | "payment_permissions"
   | "payments"
-  | "pi";
+  | "pi"
+  | "ordoro";
 
 const MODULE_OPTIONS: Array<{
   key: Exclude<keyof TradeModules, "show_legacy_stages" | "settlement_start_day">;
@@ -939,6 +944,8 @@ export default function TradeWorkspacePage() {
   const orderMonthRef = useRef(orderMonth);
   const [settlementMonths, setSettlementMonths] = useState<TradeSettlementMonth[]>([]);
   const [sheetImportOpen, setSheetImportOpen] = useState(false);
+  const [ordoroConfigured, setOrdoroConfigured] = useState(false);
+  const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
   const [monthRateOpen, setMonthRateOpen] = useState(false);
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
   const [pricingOrder, setPricingOrder] = useState<{
@@ -1114,6 +1121,11 @@ export default function TradeWorkspacePage() {
   const [piAction, setPIAction] = useState<
     "preview" | "download" | "send" | null
   >(null);
+  const [printingOrdoroLabel, setPrintingOrdoroLabel] = useState(false);
+  const [ordoroLabelError, setOrdoroLabelError] = useState<{
+    orderId: number;
+    message: string;
+  } | null>(null);
 
   const loadData = useCallback(
     async (quiet = false) => {
@@ -1543,6 +1555,21 @@ export default function TradeWorkspacePage() {
     (month: string) => setMonthChoice(month === currentMonth ? null : month),
     [currentMonth],
   );
+
+  // Re-checked when the settings close, where admins open Ordoro for staff.
+  useEffect(() => {
+    if (!tradeAccess?.can_create_orders || settingsOpen) return;
+    let cancelled = false;
+    void api
+      .get<TradeOrdoroStatus>("/trade/ordoro/status")
+      .then((response) => {
+        if (!cancelled) setOrdoroConfigured(Boolean(response.data?.configured));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tradeAccess?.can_create_orders, settingsOpen]);
 
   const orderOwners = useMemo(() => {
     const byID = new Map<number, string>();
@@ -2587,6 +2614,45 @@ export default function TradeWorkspacePage() {
       );
     } finally {
       setPIAction(null);
+    }
+  };
+
+  const printOrdoroLabel = async (type: "single_page" | "multi_page") => {
+    if (!detailOrder) return;
+    // Opened before the request so the browser does not block the tab.
+    const target = window.open("", "_blank");
+    setPrintingOrdoroLabel(true);
+    setOrdoroLabelError(null);
+    try {
+      const response = await api.download(
+        `/trade/orders/${detailOrder.id}/ordoro-label?type=${type}`,
+      );
+      if (!response.ok) {
+        let message = "读取 Ordoro 面单失败。";
+        try {
+          const body = (await response.json()) as { message?: string };
+          if (body.message) message = body.message;
+        } catch {
+          // Binary endpoints may not return JSON for transport errors.
+        }
+        throw new Error(message);
+      }
+      const pdf = new Blob([await response.blob()], { type: "application/pdf" });
+      if (target) {
+        const url = window.URL.createObjectURL(pdf);
+        target.location.href = url;
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+      } else {
+        triggerTradeDownload(pdf, `ordoro-label-${detailOrder.order_no}.pdf`);
+      }
+    } catch (labelError) {
+      target?.close();
+      setOrdoroLabelError({
+        orderId: detailOrder.id,
+        message: labelError instanceof Error ? labelError.message : "读取 Ordoro 面单失败。",
+      });
+    } finally {
+      setPrintingOrdoroLabel(false);
     }
   };
 
@@ -3736,6 +3802,18 @@ export default function TradeWorkspacePage() {
                 >
                   <FileSpreadsheet className="h-4 w-4" />
                   <span className="hidden sm:inline">导入订单表</span>
+                </button>
+              )}
+              {tradeAccess?.can_create_orders && ordoroConfigured && (
+                <button
+                  type="button"
+                  onClick={() => setOrdoroImportOpen(true)}
+                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 text-sm font-semibold text-violet-700 hover:bg-violet-100"
+                  title="从 Ordoro 读取订单并导入"
+                  aria-label="从 Ordoro 导入"
+                >
+                  <CloudDownload className="h-4 w-4" />
+                  <span className="hidden sm:inline">Ordoro 导入</span>
                 </button>
               )}
               {tradeAccess?.can_create_orders && modules.quotation && (
@@ -6251,6 +6329,20 @@ export default function TradeWorkspacePage() {
           />
         )}
 
+        {ordoroImportOpen && (
+          <OrdoroImportModal
+            users={users}
+            canAssignOwner={Boolean(tradeAccess?.can_view_all_orders)}
+            currentUserId={profile?.id}
+            onClose={() => setOrdoroImportOpen(false)}
+            onImported={async () => {
+              chooseMonth("all");
+              setStageFilter("all");
+              await loadData(true);
+            }}
+          />
+        )}
+
         {monthRateOpen && orderMonth !== "all" && (
           <MonthExchangeRateModal
             month={orderMonth}
@@ -6331,6 +6423,13 @@ export default function TradeWorkspacePage() {
                   className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "pi" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
                 >
                   PI 抬头与收款
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab("ordoro")}
+                  className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "ordoro" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
+                >
+                  Ordoro 账号
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -6637,6 +6736,8 @@ export default function TradeWorkspacePage() {
                       )}
                     </div>
                   </div>
+                ) : settingsTab === "ordoro" ? (
+                  <OrdoroAccountsPanel users={users} />
                 ) : settingsTab === "payments" ? (
                   <div>
                     <label className="block text-sm font-medium">
@@ -6850,7 +6951,7 @@ export default function TradeWorkspacePage() {
                 >
                   关闭
                 </button>
-                {settingsTab !== "modules" && <button
+                {settingsTab !== "modules" && settingsTab !== "ordoro" && <button
                   type="button"
                   onClick={() =>
                     void (settingsTab === "positions"
@@ -6994,6 +7095,48 @@ export default function TradeWorkspacePage() {
                       <div className="border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
                         <strong>采购异常待重购：</strong>
                         {detailOrder.rework_reason || "请重新核对采购资料后继续。"}
+                      </div>
+                    )}
+                    {detailOrder.source === "ordoro" && (
+                      <div className="flex flex-col gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs text-violet-900 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          Ordoro 订单{" "}
+                          <strong className="font-mono">
+                            {(detailOrder.import_key || "").replace(/^ordoro:/, "")}
+                          </strong>
+                          {!detailOrder.deal_date &&
+                            detailOrder.stage !== "cancelled" &&
+                            " · 未成交记录，Ordoro 发货后再次导入即可转为成交订单"}
+                          {ordoroLabelError?.orderId === detailOrder.id && (
+                            <div className="mt-1 font-medium text-rose-700">
+                              {ordoroLabelError.message}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void printOrdoroLabel("single_page")}
+                            disabled={printingOrdoroLabel}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-violet-300 bg-white px-3 font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+                          >
+                            {printingOrdoroLabel ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Printer className="h-3.5 w-3.5" />
+                            )}
+                            打印 Ordoro 面单
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void printOrdoroLabel("multi_page")}
+                            disabled={printingOrdoroLabel}
+                            className="inline-flex h-8 items-center rounded-md border border-violet-200 bg-white px-2.5 text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                            title="多张面单排在同一页（A4）"
+                          >
+                            A4 多联
+                          </button>
+                        </div>
                       </div>
                     )}
                     {detailOrder.source === "ai_import" &&
