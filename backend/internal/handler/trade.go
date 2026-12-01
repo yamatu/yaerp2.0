@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -308,6 +309,102 @@ func (h *TradeHandler) ApplyOrderSheetImport(c *gin.Context) {
 		return
 	}
 	result, err := h.service.ApplyOrderSheet(c.GetInt64("user_id"), name, data, &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
+func (h *TradeHandler) OrdoroStatus(c *gin.Context) {
+	status, err := h.service.OrdoroStatus(c.GetInt64("user_id"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, status)
+}
+
+func (h *TradeHandler) ListOrdoroAccounts(c *gin.Context) {
+	accounts, err := h.service.ListOrdoroAccounts(c.GetInt64("user_id"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, accounts)
+}
+
+func ordoroAccountUserID(c *gin.Context) (int64, bool) {
+	userID, err := strconv.ParseInt(c.Param("userId"), 10, 64)
+	if err != nil || userID <= 0 {
+		response.BadRequest(c, "无效的员工编号")
+		return 0, false
+	}
+	return userID, true
+}
+
+func (h *TradeHandler) SaveOrdoroAccount(c *gin.Context) {
+	targetID, ok := ordoroAccountUserID(c)
+	if !ok {
+		return
+	}
+	var request model.SaveTradeOrdoroAccountRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "Ordoro 账号信息格式无效")
+		return
+	}
+	account, err := h.service.SaveOrdoroAccount(c.GetInt64("user_id"), targetID, &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, account)
+}
+
+func (h *TradeHandler) DeleteOrdoroAccount(c *gin.Context) {
+	targetID, ok := ordoroAccountUserID(c)
+	if !ok {
+		return
+	}
+	if err := h.service.DeleteOrdoroAccount(c.GetInt64("user_id"), targetID); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"deleted": true})
+}
+
+func (h *TradeHandler) OrdoroLabel(c *gin.Context) {
+	orderID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	data, filename, err := h.service.OrdoroLabel(c.GetInt64("user_id"), orderID, c.Query("type"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/pdf", data)
+}
+
+func (h *TradeHandler) PreviewOrdoroImport(c *gin.Context) {
+	preview, err := h.service.PreviewOrdoroOrders(c.GetInt64("user_id"), c.Query("since"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, preview)
+}
+
+func (h *TradeHandler) ApplyOrdoroImport(c *gin.Context) {
+	var request model.TradeOrdoroApplyRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "导入参数格式无效")
+		return
+	}
+	result, err := h.service.ApplyOrdoroOrders(c.GetInt64("user_id"), &request)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

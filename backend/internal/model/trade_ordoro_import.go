@@ -1,0 +1,145 @@
+package model
+
+import "time"
+
+// TradeOrdoroStatus tells the current user whether they can use Ordoro.
+type TradeOrdoroStatus struct {
+	Configured  bool   `json:"configured"`
+	CompanyName string `json:"company_name"`
+	CanManage   bool   `json:"can_manage"`
+}
+
+// TradeOrdoroAccount is an employee's Ordoro API key pair; the secret never
+// leaves the server.
+type TradeOrdoroAccount struct {
+	UserID       int64      `json:"user_id"`
+	APIKey       string     `json:"-"`
+	APIKeyMasked string     `json:"api_key_masked"`
+	CompanyName  string     `json:"company_name"`
+	Enabled      bool       `json:"enabled"`
+	LastImportAt *time.Time `json:"last_import_at,omitempty"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	// Encrypted secret, loaded only for building the API client.
+	SecretEncrypted string `json:"-"`
+}
+
+// SaveTradeOrdoroAccountRequest sets an employee's key pair. An empty secret
+// keeps the stored one, so the account can be switched on and off.
+type SaveTradeOrdoroAccountRequest struct {
+	APIKey    string `json:"api_key"`
+	APISecret string `json:"api_secret"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// TradeOrdoroPreview lists Ordoro orders and what importing each would do,
+// before anything is saved.
+type TradeOrdoroPreview struct {
+	Since       string           `json:"since"`
+	Total       int              `json:"total"`
+	CompanyName string           `json:"company_name"`
+	Currency    string           `json:"currency"`
+	Rows        []TradeOrdoroRow `json:"rows"`
+	Warnings    []string         `json:"warnings"`
+}
+
+type TradeOrdoroLine struct {
+	SKU         string  `json:"sku"`
+	ProductName string  `json:"product_name"`
+	Quantity    float64 `json:"quantity"`
+}
+
+const (
+	// A shipped Ordoro order becomes a deal order with its amount.
+	TradeOrdoroActionDeal = "deal"
+	// An order not shipped yet (or cancelled) is kept as a record without
+	// prices or payments and is not counted as a deal.
+	TradeOrdoroActionRecord = "record"
+	// A record imported earlier whose Ordoro order has shipped since.
+	TradeOrdoroActionUpgrade = "upgrade"
+	// A record imported earlier whose Ordoro order was cancelled since.
+	TradeOrdoroActionCancel = "cancel"
+)
+
+type TradeOrdoroRow struct {
+	OrderNumber string `json:"order_number"`
+	// Number the sales channel knows the order by, e.g. 1-31822.
+	CartOrderID     string            `json:"cart_order_id"`
+	Status          string            `json:"status"`
+	PlacedDate      string            `json:"placed_date"`
+	SalesChannel    string            `json:"sales_channel"`
+	ShipToName      string            `json:"ship_to_name"`
+	ShipToCompany   string            `json:"ship_to_company"`
+	Country         string            `json:"country"`
+	ShippingAddress string            `json:"shipping_address"`
+	Lines           []TradeOrdoroLine `json:"lines"`
+	GoodsAmount     float64           `json:"goods_amount"`
+	// "notes" when read from the internal note ($1,262.10), "lines" when
+	// summed from line prices, empty when Ordoro has no amount.
+	AmountSource   string `json:"amount_source"`
+	Carrier        string `json:"carrier"`
+	TrackingNumber string `json:"tracking_number"`
+	ShipDate       string `json:"ship_date"`
+	CustomerNotes  string `json:"customer_notes"`
+	// Existing customer for the ship-to party and for the sales channel.
+	MatchedCustomerID   int64  `json:"matched_customer_id,omitempty"`
+	MatchedCustomerName string `json:"matched_customer_name,omitempty"`
+	ChannelCustomerID   int64  `json:"channel_customer_id,omitempty"`
+	ChannelCustomerName string `json:"channel_customer_name,omitempty"`
+	ImportKey           string `json:"import_key"`
+	ExistingOrderID     int64  `json:"existing_order_id,omitempty"`
+	ExistingOrderNo     string `json:"existing_order_no,omitempty"`
+	// What importing does; empty when there is nothing to do.
+	Action     string   `json:"action"`
+	Skip       bool     `json:"skip"`
+	SkipReason string   `json:"skip_reason,omitempty"`
+	Problems   []string `json:"problems"`
+}
+
+const (
+	// One customer named after the Ordoro sales channel (the reseller that
+	// pays for the orders); the ship-to party stays in the order title.
+	TradeOrdoroCustomerChannel = "channel"
+	// One customer per ship-to company or person.
+	TradeOrdoroCustomerShipTo = "ship_to"
+)
+
+type TradeOrdoroApplyRequest struct {
+	Since        string  `json:"since"`
+	CustomerMode string  `json:"customer_mode"`
+	ExchangeRate float64 `json:"exchange_rate"`
+	// Salesperson owning customers created by the import; 0 is the importer.
+	OwnerID int64                   `json:"owner_id"`
+	Orders  []TradeOrdoroApplyOrder `json:"orders"`
+}
+
+type TradeOrdoroApplyOrder struct {
+	OrderNumber string  `json:"order_number"`
+	DealDate    string  `json:"deal_date"`
+	GoodsAmount float64 `json:"goods_amount"`
+}
+
+type TradeOrdoroImportResult struct {
+	Created  int                          `json:"created"`
+	Updated  int                          `json:"updated"`
+	Skipped  int                          `json:"skipped"`
+	Failed   int                          `json:"failed"`
+	Months   []string                     `json:"months"`
+	Rows     []TradeOrdoroImportRowResult `json:"rows"`
+}
+
+type TradeOrdoroImportRowResult struct {
+	OrderNumber string `json:"order_number"`
+	// created, updated, skipped or failed.
+	Status  string `json:"status"`
+	OrderID int64  `json:"order_id,omitempty"`
+	OrderNo string `json:"order_no,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// TradeImportedOrder is an order already holding an import key.
+type TradeImportedOrder struct {
+	ID      int64
+	OrderNo string
+	Stage   string
+	Dealt   bool
+}

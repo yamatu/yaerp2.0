@@ -1903,7 +1903,8 @@ export interface TradeOrder {
   payment_fee_amount?: number;
   channel_id?: number;
   notes: string;
-  source: "manual" | "ai_import";
+  source: "manual" | "ai_import" | "excel_import" | "ordoro";
+  import_key?: string;
   data_status: "ready" | "incomplete" | "importing";
   ai_import_id?: string;
   ai_source_text?: string;
@@ -2093,6 +2094,78 @@ export interface TradeOrderSheetImportResult {
   rows: {
     row_number: number;
     status: "created" | "skipped" | "failed";
+    order_id?: number;
+    order_no?: string;
+    message?: string;
+  }[];
+}
+
+export interface TradeOrdoroRow {
+  order_number: string;
+  cart_order_id: string;
+  status: string;
+  placed_date: string;
+  sales_channel: string;
+  ship_to_name: string;
+  ship_to_company: string;
+  country: string;
+  shipping_address: string;
+  lines: { sku: string; product_name: string; quantity: number }[];
+  goods_amount: number;
+  amount_source: "notes" | "lines" | "";
+  carrier: string;
+  tracking_number: string;
+  ship_date: string;
+  customer_notes: string;
+  matched_customer_id?: number;
+  matched_customer_name?: string;
+  channel_customer_id?: number;
+  channel_customer_name?: string;
+  import_key: string;
+  existing_order_id?: number;
+  existing_order_no?: string;
+  // deal: shipped, imported with its amount; record: not shipped or
+  // cancelled, imported without prices; upgrade/cancel: follow Ordoro for a
+  // record imported earlier; "": nothing to do.
+  action: "deal" | "record" | "upgrade" | "cancel" | "";
+  skip: boolean;
+  skip_reason?: string;
+  problems: string[];
+}
+
+export interface TradeOrdoroPreview {
+  since: string;
+  total: number;
+  company_name: string;
+  currency: string;
+  rows: TradeOrdoroRow[];
+  warnings: string[];
+}
+
+export interface TradeOrdoroStatus {
+  configured: boolean;
+  company_name: string;
+  can_manage: boolean;
+}
+
+export interface TradeOrdoroAccount {
+  user_id: number;
+  api_key_masked: string;
+  company_name: string;
+  enabled: boolean;
+  last_import_at?: string;
+  updated_at: string;
+}
+
+export interface TradeOrdoroImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  months: string[];
+  rows: {
+    order_number: string;
+    status: "created" | "updated" | "skipped" | "failed";
     order_id?: number;
     order_no?: string;
     message?: string;

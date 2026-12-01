@@ -58,6 +58,8 @@ type TradeService struct {
 	notificationHook func([]int64)
 	orderUpdatedHook func(orderID int64)
 	modulesCache     tradeModulesCache
+	ordoroSecretKey  [32]byte
+	ordoroBaseURL    string
 }
 
 func NewTradeService(
@@ -756,6 +758,9 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	}
 	if key := strings.TrimSpace(request.ImportKey); key != "" {
 		order.Source = "excel_import"
+		if strings.HasPrefix(key, ordoroImportPrefix) {
+			order.Source = "ordoro"
+		}
 		order.ImportKey = key
 	}
 	if isAIImport {
@@ -775,13 +780,15 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	if request.Confirmed && !isAIImport {
 		return s.finishConfirmedOrder(userID, order, request, access.profile.CanViewAllOrders)
 	}
-	if order.ChannelID != nil && !isAIImport {
+	// Imported records notify nobody, like imported deal orders.
+	quiet := isAIImport || order.ImportKey != ""
+	if order.ChannelID != nil && !quiet {
 		_, _ = s.channelSvc.CreateMessage(userID, *order.ChannelID, ChannelMessageInput{
 			Content:      fmt.Sprintf("已创建外贸业务单 %s：%s。当前阶段：询价。", order.OrderNo, order.Title),
 			InternalOnly: true,
 		})
 	}
-	if !isAIImport {
+	if !quiet {
 		s.notifyStageAssignees(order, model.TradeStageInquiry, "新的客户询价待处理")
 	}
 	s.notifyOrderUpdated(order.ID)

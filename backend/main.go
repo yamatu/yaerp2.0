@@ -137,6 +137,7 @@ func main() {
 		tradeRepo, channelService, whatsAppService, uploadService,
 		permService, userRepo, automationRepo,
 	)
+	tradeService.SetOrdoroSecretKey(cfg.JWT.Secret)
 	sheetService.SetCellChangeHook(func(userID int64, changes []model.CellUpdate, source string) {
 		automationService.HandleCellChanges(userID, changes, source)
 	})
@@ -393,6 +394,13 @@ func main() {
 		api.PUT("/trade/settlement-months/:month/exchange-rate", tradeHandler.SetMonthExchangeRate)
 		api.POST("/trade/order-sheet-import/preview", tradeHandler.PreviewOrderSheetImport)
 		api.POST("/trade/order-sheet-import/apply", tradeHandler.ApplyOrderSheetImport)
+		api.GET("/trade/ordoro/status", tradeHandler.OrdoroStatus)
+		api.GET("/trade/ordoro/accounts", tradeHandler.ListOrdoroAccounts)
+		api.PUT("/trade/ordoro/accounts/:userId", tradeHandler.SaveOrdoroAccount)
+		api.DELETE("/trade/ordoro/accounts/:userId", tradeHandler.DeleteOrdoroAccount)
+		api.GET("/trade/ordoro/import/preview", tradeHandler.PreviewOrdoroImport)
+		api.POST("/trade/ordoro/import/apply", tradeHandler.ApplyOrdoroImport)
+		api.GET("/trade/orders/:id/ordoro-label", tradeHandler.OrdoroLabel)
 		api.POST("/trade/orders/:id/ai-import/complete", tradeHandler.CompleteAIImport)
 		api.PUT("/trade/orders/:id/profit-settings", tradeHandler.UpdateProfitSettings)
 		api.PUT("/trade/orders/:id/pricing", tradeHandler.UpdateOrderPricing)

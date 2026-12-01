@@ -91,6 +91,9 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 	keys := make([]string, 0, len(rows))
 	for _, row := range rows {
 		keys = append(keys, row.ImportKey)
+		for _, ref := range tradeSheetRowRefs(row) {
+			keys = append(keys, tradeSheetOrdoroKey(ref))
+		}
 	}
 	existing, err := s.repo.ImportedOrderNumbers(keys)
 	if err != nil {
@@ -107,9 +110,35 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 			if !row.Skip {
 				row.Skip, row.SkipReason = true, "已导入为 "+orderNo
 			}
+			continue
+		}
+		for _, ref := range tradeSheetRowRefs(*row) {
+			if orderNo := existing[tradeSheetOrdoroKey(ref)]; orderNo != "" && !row.Skip {
+				row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s），默认不再导入", orderNo, ref)
+			}
 		}
 	}
 	return nil
+}
+
+// tradeSheetRowRefs reads the sales channel order references (1-31822) from
+// the photo names of a row.
+func tradeSheetRowRefs(row model.TradeOrderSheetRow) []string {
+	refs := make([]string, 0)
+	for _, image := range row.Images {
+		for _, ref := range tradeSheetRefPattern.FindAllString(image.Name, -1) {
+			if !containsTradeString(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
+}
+
+// Ordoro numbers its orders <channel>-<channel order>, e.g. 1-1-31822 for the
+// channel's 1-31822.
+func tradeSheetOrdoroKey(ref string) string {
+	return ordoroImportPrefix + "1-" + ref
 }
 
 // ApplyOrderSheet creates a completed deal order for every chosen row of the

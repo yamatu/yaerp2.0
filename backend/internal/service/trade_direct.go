@@ -92,6 +92,9 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 	if imported {
 		start = firstNonEmptyTrade(request.ImportStage, start)
 		note = "从月度订单表导入"
+		if strings.HasPrefix(request.ImportKey, ordoroImportPrefix) {
+			note = "从 Ordoro 导入"
+		}
 	}
 	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, start, note); err != nil {
 		return nil, err

@@ -1,0 +1,695 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"yaerp/internal/model"
+	"yaerp/internal/repo"
+)
+
+// Ordoro (ordoro.com) holds the orders a reseller forwards for drop-shipping.
+// Line prices are empty there; the amount the order is worth is written in
+// the internal note ($1,262.10). Only shipped orders count as deals: other
+// orders are kept as records without prices or payments.
+
+const ordoroImportPrefix = "ordoro:"
+
+var (
+	ordoroAmountPattern = regexp.MustCompile(`\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)`)
+	ordoroSplitPattern  = regexp.MustCompile(`^(.+?\d-\d+)-\d+$`)
+)
+
+var ordoroCountryNames = map[string]string{
+	"US": "美国", "CA": "加拿大", "MX": "墨西哥", "GB": "英国", "DE": "德国", "FR": "法国",
+	"IT": "意大利", "ES": "西班牙", "NL": "荷兰", "DK": "丹麦", "AU": "澳大利亚", "EC": "厄瓜多尔",
+}
+
+func ordoroIsDeal(status string) bool {
+	return status == "shipped"
+}
+
+func (s *TradeService) fetchOrdoroRows(ctx context.Context, client *ordoroClient, since time.Time) ([]model.TradeOrdoroRow, int, []string, error) {
+	orders, total, err := client.ordersSince(ctx, since)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	warnings := []string{}
+	channels, err := client.channelNames(ctx)
+	if err != nil {
+		warnings = append(warnings, "读取 Ordoro 销售渠道名称失败："+err.Error())
+	}
+	rows := make([]model.TradeOrdoroRow, 0, len(orders))
+	for _, order := range orders {
+		rows = append(rows, buildOrdoroRow(order, channels))
+	}
+	flagOrdoroSplitAmounts(rows)
+	return rows, total, warnings, nil
+}
+
+func parseOrdoroSince(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	since, err := time.ParseInLocation("2006-01-02", value, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("起始日期格式无效")
+	}
+	return since, nil
+}
+
+func (s *TradeService) ordoroImportAccess(userID int64) (*tradeUserAccess, *ordoroClient, *model.TradeOrdoroAccount, error) {
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !access.profile.CanCreateOrders {
+		return nil, nil, nil, fmt.Errorf("当前岗位没有录入订单的权限")
+	}
+	client, account, err := s.ordoroClientFor(userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return access, client, account, nil
+}
+
+// PreviewOrdoroOrders reads the orders of the user's Ordoro account placed
+// since the given day (YYYY-MM-DD, empty for all) without saving anything.
+func (s *TradeService) PreviewOrdoroOrders(userID int64, sinceText string) (*model.TradeOrdoroPreview, error) {
+	access, client, account, err := s.ordoroImportAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	since, err := parseOrdoroSince(sinceText)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	rows, total, warnings, err := s.fetchOrdoroRows(ctx, client, since)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.matchOrdoroRows(userID, access, rows); err != nil {
+		return nil, err
+	}
+	return &model.TradeOrdoroPreview{
+		Since: strings.TrimSpace(sinceText), Total: total, CompanyName: account.CompanyName,
+		Currency: "USD", Rows: rows, Warnings: warnings,
+	}, nil
+}
+
+func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, rows []model.TradeOrdoroRow) error {
+	customers, err := s.repo.ListCustomers(userID, access.profile.CanViewAllOrders, "")
+	if err != nil {
+		return err
+	}
+	index := tradeSheetCustomerIndex(customers)
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.ImportKey)
+	}
+	existing, err := s.repo.ImportedOrders(keys)
+	if err != nil {
+		return err
+	}
+	sheetRefs, err := s.sheetImportedRefs()
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		row := &rows[i]
+		if customer := index.match(row.ShipToCompany, row.ShipToName); customer != nil {
+			row.MatchedCustomerID = customer.ID
+			row.MatchedCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
+		}
+		if customer := index.match(row.SalesChannel, ""); customer != nil {
+			row.ChannelCustomerID = customer.ID
+			row.ChannelCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
+		}
+		if order, ok := existing[row.ImportKey]; ok {
+			applyOrdoroExisting(row, order)
+			continue
+		}
+		if orderNo := sheetRefs[tradeSheetRefPattern.FindString(row.CartOrderID)]; orderNo != "" && !row.Skip {
+			row.Skip, row.SkipReason = true, fmt.Sprintf("月度订单表已导入为 %s（照片含 %s），默认不再导入", orderNo, row.CartOrderID)
+		}
+	}
+	return nil
+}
+
+// applyOrdoroExisting decides what to do with an order imported before: a
+// record still waiting in the system follows Ordoro when the order ships or
+// is cancelled; anything else is left alone.
+func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrder) {
+	row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+	row.Action, row.Skip = "", false
+	waiting := order.Stage == model.TradeStageInquiry && !order.Dealt
+	switch {
+	case waiting && ordoroIsDeal(row.Status):
+		row.Action = model.TradeOrdoroActionUpgrade
+	case waiting && row.Status == "cancelled":
+		row.Action = model.TradeOrdoroActionCancel
+		row.Problems = []string{}
+	case waiting:
+		row.SkipReason = "已导入为未成交记录 " + order.OrderNo + "，Ordoro 发货后再导入即可转为成交"
+		row.Problems = []string{}
+	default:
+		row.SkipReason = "已导入为 " + order.OrderNo
+		row.Problems = []string{}
+	}
+}
+
+// sheetImportedRefs maps the channel order references found in the photo
+// names of workbook-imported orders (1-31822) to those orders.
+func (s *TradeService) sheetImportedRefs() (map[string]string, error) {
+	names, err := s.repo.SheetImportedImageNames()
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for orderNo, files := range names {
+		for _, name := range files {
+			for _, ref := range tradeSheetRefPattern.FindAllString(name, -1) {
+				refs[ref] = orderNo
+			}
+		}
+	}
+	return refs, nil
+}
+
+// ApplyOrdoroOrders imports the chosen Ordoro orders: shipped orders become
+// deal orders, others records without prices; records imported before follow
+// Ordoro when their order has shipped or been cancelled since.
+func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdoroApplyRequest) (*model.TradeOrdoroImportResult, error) {
+	if request == nil || len(request.Orders) == 0 {
+		return nil, fmt.Errorf("没有勾选要导入的订单")
+	}
+	access, client, _, err := s.ordoroImportAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	mode := firstNonEmptyTrade(strings.TrimSpace(request.CustomerMode), model.TradeOrdoroCustomerChannel)
+	if mode != model.TradeOrdoroCustomerChannel && mode != model.TradeOrdoroCustomerShipTo {
+		return nil, fmt.Errorf("无效的客户归属方式")
+	}
+	ownerID := userID
+	if request.OwnerID > 0 && request.OwnerID != userID {
+		if !access.profile.CanViewAllOrders {
+			return nil, fmt.Errorf("只有管理员或业务负责人可以把客户分配给其他业务员")
+		}
+		if _, err := s.userRepo.GetByID(request.OwnerID); err != nil {
+			return nil, fmt.Errorf("所选业务员不存在")
+		}
+		ownerID = request.OwnerID
+	}
+	if request.ExchangeRate < 0 {
+		return nil, fmt.Errorf("汇率不能小于零")
+	}
+	since, err := parseOrdoroSince(request.Since)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	rows, _, _, err := s.fetchOrdoroRows(ctx, client, since)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.matchOrdoroRows(userID, access, rows); err != nil {
+		return nil, err
+	}
+	byNumber := make(map[string]model.TradeOrdoroRow, len(rows))
+	for _, row := range rows {
+		byNumber[row.OrderNumber] = row
+	}
+
+	result := &model.TradeOrdoroImportResult{Months: []string{}, Rows: []model.TradeOrdoroImportRowResult{}}
+	months := map[string]bool{}
+	createdCustomers := map[string]int64{}
+	for _, input := range request.Orders {
+		number := strings.TrimSpace(input.OrderNumber)
+		row, ok := byNumber[number]
+		outcome := model.TradeOrdoroImportRowResult{OrderNumber: number}
+		var order *model.TradeOrder
+		var err error
+		switch {
+		case !ok:
+			err = fmt.Errorf("Ordoro 中找不到这个订单，请重新预览")
+		case row.Action == model.TradeOrdoroActionDeal || row.Action == model.TradeOrdoroActionRecord:
+			order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, row, input, createdCustomers)
+			outcome.Status = "created"
+		case row.Action == model.TradeOrdoroActionUpgrade:
+			order, err = s.upgradeOrdoroOrder(userID, access, request.ExchangeRate, row, input)
+			outcome.Status = "updated"
+		case row.Action == model.TradeOrdoroActionCancel:
+			order, err = s.cancelOrdoroRecord(userID, access, row)
+			outcome.Status = "updated"
+		default:
+			outcome.Status, outcome.OrderID, outcome.OrderNo = "skipped", row.ExistingOrderID, row.ExistingOrderNo
+			outcome.Message = firstNonEmptyTrade(row.SkipReason, "无需导入")
+		}
+		switch {
+		case errors.Is(err, repo.ErrTradeOrderAlreadyImported):
+			outcome.Status, outcome.Message = "skipped", "之前已导入"
+		case err != nil:
+			outcome.Status, outcome.Message = "failed", err.Error()
+		}
+		if order != nil {
+			outcome.OrderID, outcome.OrderNo = order.ID, order.OrderNo
+			if outcome.Status != "failed" && order.SettlementMonth != "" {
+				months[order.SettlementMonth] = true
+			}
+		}
+		switch outcome.Status {
+		case "created":
+			result.Created++
+		case "updated":
+			result.Updated++
+		case "skipped":
+			result.Skipped++
+		default:
+			result.Failed++
+		}
+		result.Rows = append(result.Rows, outcome)
+	}
+	for month := range months {
+		result.Months = append(result.Months, month)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(result.Months)))
+	if result.Created+result.Updated > 0 {
+		_ = s.repo.TouchOrdoroImport(userID)
+	}
+	return result, nil
+}
+
+func ordoroUnitPrice(amount, quantity float64) float64 {
+	return math.Round(amount/quantity*10000) / 10000
+}
+
+func ordoroDealInput(row model.TradeOrdoroRow, input model.TradeOrdoroApplyOrder) (time.Time, float64, error) {
+	dealDate, err := parseTradeDate(firstNonEmptyTrade(strings.TrimSpace(input.DealDate), row.PlacedDate))
+	if err != nil || dealDate == nil {
+		return time.Time{}, 0, fmt.Errorf("缺少成交日期")
+	}
+	amount := nonNegativeTradeValue(input.GoodsAmount)
+	if amount <= 0 {
+		return time.Time{}, 0, fmt.Errorf("已发货订单的货款必须大于零")
+	}
+	return *dealDate, amount, nil
+}
+
+func (s *TradeService) importOrdoroOrder(
+	userID, ownerID int64,
+	mode string,
+	rate float64,
+	row model.TradeOrdoroRow,
+	input model.TradeOrdoroApplyOrder,
+	createdCustomers map[string]int64,
+) (*model.TradeOrder, error) {
+	deal := row.Action == model.TradeOrdoroActionDeal
+	if len(row.Lines) == 0 {
+		return nil, fmt.Errorf("Ordoro 订单没有产品")
+	}
+	var dealDate time.Time
+	var amount float64
+	if deal {
+		var err error
+		if dealDate, amount, err = ordoroDealInput(row, input); err != nil {
+			return nil, err
+		}
+	}
+	shipTo := firstNonEmptyTrade(row.ShipToCompany, row.ShipToName, row.OrderNumber)
+	customerID, err := s.ordoroCustomer(ownerID, mode, row, shipTo, createdCustomers)
+	if err != nil {
+		return nil, err
+	}
+
+	totalQuantity := 0.0
+	for _, line := range row.Lines {
+		totalQuantity += line.Quantity
+	}
+	if totalQuantity <= 0 {
+		return nil, fmt.Errorf("Ordoro 订单的产品数量为零")
+	}
+	items := make([]model.CreateTradeOrderItemRequest, 0, len(row.Lines))
+	for _, line := range row.Lines {
+		item := model.CreateTradeOrderItemRequest{SKU: line.SKU, ProductName: line.ProductName, Quantity: line.Quantity}
+		if deal {
+			item.SalesPrice = ordoroUnitPrice(amount, totalQuantity)
+		}
+		items = append(items, item)
+	}
+
+	title := row.OrderNumber
+	if mode == model.TradeOrdoroCustomerChannel {
+		title = shipTo + " · " + row.OrderNumber
+	}
+	notes := []string{fmt.Sprintf("Ordoro 订单 %s（渠道单号 %s）", row.OrderNumber, firstNonEmptyTrade(row.CartOrderID, "-"))}
+	if !deal {
+		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"，未成交，不含金额和付款")
+	}
+	if row.CustomerNotes != "" {
+		notes = append(notes, "客户备注："+row.CustomerNotes)
+	}
+	request := &model.CreateTradeOrderRequest{
+		CustomerID: customerID, Title: title, Currency: "USD", DestinationCountry: row.Country,
+		ShippingAddress: row.ShippingAddress, Notes: strings.Join(notes, "\n"),
+		ImportKey: row.ImportKey, Items: items,
+	}
+	if deal {
+		request.Confirmed, request.ExchangeRateCNY = true, rate
+		request.DealDate = dealDate.Format("2006-01-02")
+		request.ImportStage = model.TradeStageCompleted
+	} else if placed, err := parseTradeDate(row.PlacedDate); err == nil && placed != nil {
+		// Listed under the month it was placed in, without a deal date.
+		request.SettlementMonth = s.Modules().SettlementMonthFor(*placed)
+	}
+	order, err := s.CreateOrder(userID, request)
+	if err != nil {
+		return nil, err
+	}
+	if !deal && row.Status == "cancelled" {
+		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
+			return order, fmt.Errorf("记录已创建，但标记取消失败：%v", err)
+		}
+		s.notifyOrderUpdated(order.ID)
+	}
+	if deal {
+		if err := s.saveOrdoroParcel(order.ID, row); err != nil {
+			return order, err
+		}
+	}
+	return order, nil
+}
+
+func (s *TradeService) ordoroCustomer(ownerID int64, mode string, row model.TradeOrdoroRow, shipTo string, createdCustomers map[string]int64) (int64, error) {
+	var customerID int64
+	var customer *model.TradeCustomer
+	if mode == model.TradeOrdoroCustomerChannel {
+		customerID = row.ChannelCustomerID
+		name := firstNonEmptyTrade(row.SalesChannel, "Ordoro")
+		customer = &model.TradeCustomer{
+			OwnerID: ownerID, Name: name, CompanyName: name,
+			Source: "manual", CustomerLevel: "B", Tags: []string{}, Notes: "由 Ordoro 导入（销售渠道）",
+		}
+	} else {
+		customerID = row.MatchedCustomerID
+		customer = &model.TradeCustomer{
+			OwnerID: ownerID, Name: shipTo, CompanyName: row.ShipToCompany, ContactName: row.ShipToName,
+			Country: row.Country, Source: "manual", CustomerLevel: "B", Tags: []string{}, Notes: "由 Ordoro 导入（收货方）",
+		}
+	}
+	if customerID > 0 {
+		return customerID, nil
+	}
+	key := tradeSheetNameKey(customer.Country + customer.Name)
+	if id := createdCustomers[key]; id > 0 {
+		return id, nil
+	}
+	if err := validateTradeCustomerLengths(customer); err != nil {
+		return 0, err
+	}
+	if err := s.repo.CreateCustomer(customer); err != nil {
+		return 0, err
+	}
+	createdCustomers[key] = customer.ID
+	return customer.ID, nil
+}
+
+func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow) error {
+	if row.TrackingNumber == "" {
+		return nil
+	}
+	parcel := model.TradeParcel{
+		ParcelNo: 1, Carrier: row.Carrier, TrackingNo: row.TrackingNumber, ShippingStatus: tradeParcelShipped,
+		ActualFreightCurrency: "CNY", ActualFreightToCNYRate: 1, Boxes: []model.TradeParcelBox{},
+	}
+	if shipDate, err := parseTradeDate(row.ShipDate); err == nil {
+		parcel.ShipDate = shipDate
+	}
+	parcels := []model.TradeParcel{parcel}
+	if err := s.repo.ReplaceParcels(orderID, parcels, tradeParcelSummary(parcels)); err != nil {
+		return fmt.Errorf("订单已保存，但物流信息保存失败：%v", err)
+	}
+	s.notifyOrderUpdated(orderID)
+	return nil
+}
+
+func (s *TradeService) loadOrdoroRecord(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, error) {
+	order, err := s.repo.GetOrder(row.ExistingOrderID, userID, true)
+	if err != nil || !s.canViewTradeOrder(userID, order, access) {
+		return nil, fmt.Errorf("记录 %s 不存在或无权修改", row.ExistingOrderNo)
+	}
+	if order.Stage != model.TradeStageInquiry || order.DealDate != nil {
+		return nil, fmt.Errorf("记录 %s 已在系统中推进，请手动处理", order.OrderNo)
+	}
+	return order, nil
+}
+
+// upgradeOrdoroOrder turns a record imported before into a deal order once
+// its Ordoro order has shipped: prices, deal date, completion and tracking.
+func (s *TradeService) upgradeOrdoroOrder(userID int64, access *tradeUserAccess, rate float64, row model.TradeOrdoroRow, input model.TradeOrdoroApplyOrder) (*model.TradeOrder, error) {
+	dealDate, amount, err := ordoroDealInput(row, input)
+	if err != nil {
+		return nil, err
+	}
+	order, err := s.loadOrdoroRecord(userID, access, row)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.repo.ListOrderItems(order.ID)
+	if err != nil {
+		return nil, err
+	}
+	totalQuantity := 0.0
+	for _, item := range items {
+		totalQuantity += item.Quantity
+	}
+	if totalQuantity <= 0 {
+		return nil, fmt.Errorf("记录 %s 没有产品数量", order.OrderNo)
+	}
+	unitPrice := ordoroUnitPrice(amount, totalQuantity)
+	for index := range items {
+		item := &items[index]
+		item.Status = "客户确认"
+		applyTradeItemPricing(item, model.TradeOrderPricingItem{SalesPrice: unitPrice}, false, order.Stage)
+		if err := s.repo.SaveOrderItem(item); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), 0, nil); err != nil {
+		return nil, err
+	}
+	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
+		return nil, err
+	}
+	month := s.Modules().SettlementMonthFor(dealDate)
+	if err := s.repo.UpdateOrderDeal(order.ID, &dealDate, month, nil); err != nil {
+		return nil, err
+	}
+	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCompleted, "Ordoro 已发货，转为成交订单"); err != nil {
+		return nil, err
+	}
+	order.SettlementMonth = month
+	if err := s.saveOrdoroParcel(order.ID, row); err != nil {
+		return order, err
+	}
+	s.notifyOrderUpdated(order.ID)
+	return order, nil
+}
+
+func (s *TradeService) cancelOrdoroRecord(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, error) {
+	order, err := s.loadOrdoroRecord(userID, access, row)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
+		return nil, err
+	}
+	s.notifyOrderUpdated(order.ID)
+	return order, nil
+}
+
+func ordoroStatusLabel(status string) string {
+	switch status {
+	case "shipped":
+		return "已发货"
+	case "awaiting_fulfillment":
+		return "待发货"
+	case "cancelled":
+		return "已取消"
+	default:
+		return status
+	}
+}
+
+func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrdoroRow {
+	address := order.ShippingAddress
+	row := model.TradeOrdoroRow{
+		OrderNumber: strings.TrimSpace(order.OrderNumber), Status: order.Status,
+		ShipToName: strings.TrimSpace(address.Name), ShipToCompany: strings.TrimSpace(address.Company),
+		Country:         ordoroCountryName(address.Country),
+		ShippingAddress: ordoroAddressText(address),
+		CustomerNotes:   strings.TrimSpace(order.NotesFromCustomer),
+		Lines:           []model.TradeOrdoroLine{}, Problems: []string{},
+	}
+	row.ImportKey = ordoroImportPrefix + row.OrderNumber
+	if placed, ok := parseOrdoroTime(order.OrderPlacedDate); ok {
+		row.PlacedDate = placed.In(time.Local).Format("2006-01-02")
+	}
+	if order.SalesChannel != nil {
+		row.SalesChannel = channels[order.SalesChannel.ID]
+	}
+	lineTotal := 0.0
+	for _, line := range order.Lines {
+		if row.CartOrderID == "" {
+			row.CartOrderID = strings.TrimSpace(line.CartOrderID)
+		}
+		row.Lines = append(row.Lines, model.TradeOrdoroLine{
+			SKU: strings.TrimSpace(line.SKU), ProductName: strings.TrimSpace(line.ProductName), Quantity: line.Quantity,
+		})
+		lineTotal += line.TotalPrice
+	}
+	if row.CartOrderID == "" {
+		if _, rest, ok := strings.Cut(row.OrderNumber, "-"); ok {
+			row.CartOrderID = rest
+		}
+	}
+	if amount, ok := ordoroNoteAmount(order.InternalNotes); ok {
+		row.GoodsAmount, row.AmountSource = amount, "notes"
+	} else if lineTotal > 0 {
+		row.GoodsAmount, row.AmountSource = math.Round(lineTotal*100)/100, "lines"
+	}
+	if tracking := strings.TrimSpace(order.ShippingInfo.TrackingNumber); tracking != "" {
+		row.TrackingNumber = tracking
+		row.Carrier = ordoroCarrierName(order.ShippingInfo.CarrierName, tracking)
+		if shipped, ok := parseOrdoroTime(order.ShippingInfo.ShipDate); ok {
+			row.ShipDate = shipped.In(time.Local).Format("2006-01-02")
+		}
+	}
+
+	switch {
+	case len(row.Lines) == 0:
+		row.Skip, row.SkipReason = true, "订单没有产品"
+		return row
+	case row.PlacedDate == "":
+		row.Skip, row.SkipReason = true, "缺少下单日期"
+		return row
+	}
+	if !ordoroIsDeal(row.Status) {
+		row.Action = model.TradeOrdoroActionRecord
+		return row
+	}
+	row.Action = model.TradeOrdoroActionDeal
+	if row.GoodsAmount <= 0 {
+		row.Problems = append(row.Problems, "Ordoro 里没有金额，请填写货款")
+	}
+	if len(row.Lines) > 1 {
+		row.Problems = append(row.Problems, "多个产品，货款按数量平均分摊，导入后可在订单里调整")
+	}
+	return row
+}
+
+// flagOrdoroSplitAmounts warns when shipped parts of a split order
+// (1-1-32332 and 1-1-32332-1) carry the same note amount, which usually means
+// the amount of the whole order was copied to every part.
+func flagOrdoroSplitAmounts(rows []model.TradeOrdoroRow) {
+	groups := map[string][]int{}
+	for index, row := range rows {
+		if row.Skip || row.GoodsAmount <= 0 {
+			continue
+		}
+		base := row.OrderNumber
+		if match := ordoroSplitPattern.FindStringSubmatch(base); match != nil {
+			base = match[1]
+		}
+		key := fmt.Sprintf("%s|%.2f", base, row.GoodsAmount)
+		groups[key] = append(groups[key], index)
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		numbers := make([]string, 0, len(indexes))
+		for _, index := range indexes {
+			numbers = append(numbers, rows[index].OrderNumber)
+		}
+		for _, index := range indexes {
+			if rows[index].Action != model.TradeOrdoroActionDeal {
+				continue
+			}
+			rows[index].Problems = append(rows[index].Problems,
+				fmt.Sprintf("拆分订单 %s 的金额相同，可能是整单金额被重复记录，请核对货款", strings.Join(numbers, "、")))
+		}
+	}
+}
+
+func ordoroNoteAmount(note string) (float64, bool) {
+	match := ordoroAmountPattern.FindStringSubmatch(note)
+	if match == nil {
+		return 0, false
+	}
+	amount, ok := parseTradeSheetAmount(match[1])
+	return amount, ok && amount > 0
+}
+
+func parseOrdoroTime(value string) (time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	return parsed, err == nil
+}
+
+func ordoroCountryName(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if name := ordoroCountryNames[code]; name != "" {
+		return name
+	}
+	return code
+}
+
+func ordoroCarrierName(name, tracking string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "ups":
+		return "UPS"
+	case "fedex":
+		return "FedEx"
+	case "dhl", "dhl_ecommerce":
+		return "DHL"
+	case "usps":
+		return "USPS"
+	case "":
+		return tradeSheetCarrier(tracking)
+	default:
+		return strings.ToUpper(strings.TrimSpace(name))
+	}
+}
+
+func ordoroAddressText(address ordoroAddress) string {
+	cityLine := strings.TrimSpace(strings.Join(nonEmptyOrdoroParts(address.City, strings.TrimSpace(address.State+" "+address.Zip)), ", "))
+	lines := nonEmptyOrdoroParts(
+		address.Name, address.Company, address.Street1, address.Street2, cityLine,
+		strings.ToUpper(strings.TrimSpace(address.Country)), address.Phone,
+	)
+	return strings.Join(lines, "\n")
+}
+
+func nonEmptyOrdoroParts(values ...string) []string {
+	parts := make([]string, 0, len(values))
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			parts = append(parts, value)
+		}
+	}
+	return parts
+}

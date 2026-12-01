@@ -1,0 +1,257 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CheckCircle2, KeyRound, Loader2, Search, Trash2 } from "lucide-react";
+import api from "@/lib/api";
+import type { TradeOrdoroAccount, User } from "@/types";
+
+const inputClass =
+  "h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100";
+
+function formatTime(value?: string) {
+  if (!value) return "";
+  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+}
+
+// OrdoroKeyForm saves one employee's Ordoro API key pair. Blank fields keep
+// the stored values, so an admin can switch an account on or off without
+// knowing the key.
+export function OrdoroKeyForm({
+  userId,
+  configured,
+  adminMode,
+  enabled: initialEnabled = true,
+  onSaved,
+}: {
+  userId: number;
+  configured: boolean;
+  adminMode: boolean;
+  enabled?: boolean;
+  onSaved: (account: TradeOrdoroAccount) => void | Promise<void>;
+}) {
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [enabled, setEnabled] = useState(initialEnabled);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const save = async () => {
+    if (!configured && (!apiKey.trim() || !apiSecret.trim())) {
+      setError("请填写 API Key 和密钥");
+      return;
+    }
+    if (apiKey.trim() && !apiSecret.trim()) {
+      setError("更换 API Key 时请同时填写密钥");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const response = await api.put<TradeOrdoroAccount>(`/trade/ordoro/accounts/${userId}`, {
+        api_key: apiKey.trim(),
+        api_secret: apiSecret.trim(),
+        enabled: adminMode ? enabled : true,
+      });
+      if (response.code !== 0 || !response.data) throw new Error(response.message || "保存失败");
+      setApiKey("");
+      setApiSecret("");
+      await onSaved(response.data);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="block text-xs font-medium text-slate-500">
+          API Key（客户端 ID）
+          <input
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            placeholder={configured ? "留空保持不变" : "Ordoro → Settings → API Keys"}
+            autoComplete="off"
+            className={`mt-1 ${inputClass}`}
+          />
+        </label>
+        <label className="block text-xs font-medium text-slate-500">
+          密钥（客户端密钥）
+          <input
+            value={apiSecret}
+            onChange={(event) => setApiSecret(event.target.value)}
+            placeholder={configured ? "留空保持不变" : ""}
+            type="password"
+            autoComplete="new-password"
+            className={`mt-1 ${inputClass}`}
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {adminMode ? (
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+            允许该员工使用 Ordoro 导入和打印面单
+          </label>
+        ) : (
+          <span className="text-xs text-slate-400">保存前会用密钥连接 Ordoro 验证</span>
+        )}
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving}
+          className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
+        >
+          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+          验证并保存
+        </button>
+      </div>
+      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
+    </div>
+  );
+}
+
+// OrdoroAccountsPanel lets an admin open Ordoro for chosen employees, each
+// with their own Ordoro API key pair.
+export function OrdoroAccountsPanel({ users }: { users: User[] }) {
+  const [accounts, setAccounts] = useState<TradeOrdoroAccount[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<number | null>(null);
+  const [removing, setRemoving] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await api.get<TradeOrdoroAccount[]>("/trade/ordoro/accounts");
+      if (response.code !== 0) throw new Error(response.message || "读取 Ordoro 账号失败");
+      setAccounts(response.data || []);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "读取 Ordoro 账号失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const byUser = useMemo(() => new Map(accounts.map((account) => [account.user_id, account])), [accounts]);
+  const filteredUsers = useMemo(() => {
+    const keyword = search.trim().toLowerCase();
+    return users
+      .filter((user) => !keyword || `${user.username} ${user.email || ""}`.toLowerCase().includes(keyword))
+      .sort((left, right) => Number(byUser.has(right.id)) - Number(byUser.has(left.id)));
+  }, [byUser, search, users]);
+
+  const remove = async (userId: number) => {
+    setRemoving(userId);
+    setError("");
+    try {
+      const response = await api.delete(`/trade/ordoro/accounts/${userId}`);
+      if (response.code !== 0) throw new Error(response.message || "移除失败");
+      await load();
+    } catch (removeError) {
+      setError(removeError instanceof Error ? removeError.message : "移除失败");
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs leading-5 text-sky-800">
+        只有在这里开通了 Ordoro 的员工才能看到「Ordoro 导入」，每人使用自己的 Ordoro API 密钥，只导入自己 Ordoro 账号里的订单。
+        已发货的订单导入为成交订单，其余导入为未成交记录（不带金额和付款）。订单里的「打印 Ordoro 面单」也用这里的密钥；没有开通的员工（例如仓库）会使用订单负责人的密钥。
+      </div>
+      <label className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-500">
+        <Search className="h-4 w-4" />
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="搜索员工姓名或邮箱"
+          className="min-w-0 flex-1 outline-none"
+        />
+      </label>
+      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
+      <div className="overflow-hidden rounded-lg border border-slate-200">
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            正在读取...
+          </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="px-4 py-10 text-center text-sm text-slate-400">没有匹配的员工</div>
+        ) : (
+          filteredUsers.map((user) => {
+            const account = byUser.get(user.id);
+            const open = editing === user.id;
+            return (
+              <div key={user.id} className="border-t border-slate-100 px-3 py-3 first:border-t-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-800">{user.username}</div>
+                    <div className="mt-0.5 truncate text-xs text-slate-400">
+                      {account ? (
+                        <>
+                          <span className={account.enabled ? "text-emerald-700" : "text-slate-500"}>
+                            {account.enabled ? "已开通" : "已停用"}
+                          </span>
+                          {account.company_name && ` · ${account.company_name}`}
+                          {` · Key ${account.api_key_masked}`}
+                          {account.last_import_at && ` · 最近导入 ${formatTime(account.last_import_at)}`}
+                        </>
+                      ) : (
+                        user.email || "未开通"
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditing(open ? null : user.id)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {account ? <KeyRound className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                      {open ? "收起" : account ? "修改" : "开通"}
+                    </button>
+                    {account && (
+                      <button
+                        type="button"
+                        onClick={() => void remove(user.id)}
+                        disabled={removing === user.id}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                        title="移除 Ordoro 账号"
+                        aria-label={`移除 ${user.username} 的 Ordoro 账号`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {open && (
+                  <div className="mt-3 rounded-lg bg-slate-50 p-3">
+                    <OrdoroKeyForm
+                      userId={user.id}
+                      configured={Boolean(account)}
+                      adminMode
+                      enabled={account?.enabled ?? true}
+                      onSaved={async () => {
+                        setEditing(null);
+                        await load();
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
