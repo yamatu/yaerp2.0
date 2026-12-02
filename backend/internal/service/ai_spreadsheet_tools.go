@@ -3,10 +3,12 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/xuri/excelize/v2"
 	"yaerp/internal/model"
 )
 
@@ -104,6 +106,23 @@ func (s *AIService) toolBatchUpdateCells(userID int64, args map[string]any) (*to
 	if err != nil {
 		return nil, err
 	}
+
+	var recalcReport *FormulaRecalcReport
+	if !disableFormula && len(writeResult.AppliedChanges) > 0 {
+		appliedFormulaCells := make(map[string]bool)
+		for _, change := range writeResult.AppliedChanges {
+			var text string
+			if json.Unmarshal(change.Value, &text) == nil && strings.HasPrefix(strings.TrimSpace(text), "=") {
+				appliedFormulaCells[fmt.Sprintf("%d:%s", change.Row, change.Col)] = true
+			}
+		}
+		if len(appliedFormulaCells) > 0 {
+			if report, recalcErr := s.sheetService.RecalculateSheetFormulas(userID, sheetID, nil); recalcErr == nil {
+				recalcReport = report
+			}
+		}
+	}
+
 	// Post-write receipt: the agent must be able to see whether the write changed
 	// the row domain or touched an unexpected column, instead of trusting a bare
 	// "updated_cells" count.
@@ -124,25 +143,39 @@ func (s *AIService) toolBatchUpdateCells(userID int64, args map[string]any) (*to
 
 	pending := len(writeResult.PendingStates) > 0
 	summary := fmt.Sprintf("已写入 %d 个单元格，%d 个等待审批（涉及 %d 行，总行数 %d→%d）", len(writeResult.AppliedChanges), len(applied)-len(writeResult.AppliedChanges), distinctRowCount(applied), totalRowsBefore, totalRowsAfter)
+	if recalcReport != nil && len(recalcReport.Errors) > 0 {
+		summary += fmt.Sprintf("；注意：公式计算发现 %d 个错误（如 %s: %s）", len(recalcReport.Errors), recalcReport.Errors[0].Ref, recalcReport.Errors[0].Error)
+	}
 	if !invariantsOK {
 		summary += "；警告：写入后总行数减少，请立即检查"
 	}
 
+	data := map[string]any{
+		"ok":                    true,
+		"sheet_id":              sheetID,
+		"updated_cells":         len(writeResult.AppliedChanges),
+		"requested_cells":       len(applied),
+		"updated_rows":          distinctRowCount(applied),
+		"affected_columns":      affectedColumns,
+		"total_rows_before":     totalRowsBefore,
+		"total_rows_after":      totalRowsAfter,
+		"invariants_ok":         invariantsOK,
+		"post_write_invariants": postWriteInvariants,
+		"pending_approval":      pending,
+		"approval_states":       writeResult.PendingStates,
+	}
+	if recalcReport != nil {
+		data["recalculated_cells"] = recalcReport.EvaluatedCount
+		if len(recalcReport.Errors) > 0 {
+			data["formula_errors"] = recalcReport.Errors
+		}
+		if len(recalcReport.SampleResults) > 0 {
+			data["sample_results"] = recalcReport.SampleResults
+		}
+	}
+
 	return &toolExecutionResult{
-		Data: map[string]any{
-			"ok":                    true,
-			"sheet_id":              sheetID,
-			"updated_cells":         len(writeResult.AppliedChanges),
-			"requested_cells":       len(applied),
-			"updated_rows":          distinctRowCount(applied),
-			"affected_columns":      affectedColumns,
-			"total_rows_before":     totalRowsBefore,
-			"total_rows_after":      totalRowsAfter,
-			"invariants_ok":         invariantsOK,
-			"post_write_invariants": postWriteInvariants,
-			"pending_approval":      pending,
-			"approval_states":       writeResult.PendingStates,
-		},
+		Data:             data,
 		TouchedSheetIDs:  []int64{sheetID},
 		ChangedSheetIDs:  changedSheetIDsWhen(len(writeResult.AppliedChanges) > 0, sheetID),
 		ResourcesChanged: pending,
@@ -310,19 +343,118 @@ func (s *AIService) toolRunSheetFormulas(userID int64, args map[string]any) (*to
 	if err != nil {
 		return nil, err
 	}
+
+	var recalcReport *FormulaRecalcReport
+	if len(writeResult.AppliedChanges) > 0 {
+		appliedRows := make(map[int]bool, len(writeResult.AppliedChanges))
+		for _, change := range writeResult.AppliedChanges {
+			appliedRows[change.Row] = true
+		}
+		if report, recalcErr := s.sheetService.RecalculateSheetFormulas(userID, sheetID, func(dataRow int, colKey string) bool {
+			return colKey == key && appliedRows[dataRow]
+		}); recalcErr == nil {
+			recalcReport = report
+		}
+	}
+
 	pending := len(writeResult.PendingStates) > 0
 	summary := fmt.Sprintf("公式已写入 %d 行，%d 行等待审批", len(writeResult.AppliedChanges), len(updates)-len(writeResult.AppliedChanges))
+	if recalcReport != nil {
+		if len(recalcReport.Errors) > 0 {
+			summary += fmt.Sprintf("；已重算 %d 格，发现 %d 个公式错误（%s: %s）", recalcReport.EvaluatedCount, len(recalcReport.Errors), recalcReport.Errors[0].Ref, recalcReport.Errors[0].Error)
+		} else if recalcReport.EvaluatedCount > 0 {
+			summary += fmt.Sprintf("；已重算 %d 格缓存结果", recalcReport.EvaluatedCount)
+		}
+	}
+	data := map[string]any{
+		"ok": true, "sheet_id": sheetID, "column_key": key, "formula": template,
+		"start_row": startRow, "end_row": endRow, "row_count": len(updates),
+		"applied_cells": len(writeResult.AppliedChanges), "pending_approval": pending,
+		"approval_states": writeResult.PendingStates,
+	}
+	if recalcReport != nil {
+		data["recalculated_cells"] = recalcReport.EvaluatedCount
+		if len(recalcReport.Errors) > 0 {
+			data["formula_errors"] = recalcReport.Errors
+		}
+		if len(recalcReport.SampleResults) > 0 {
+			data["sample_results"] = recalcReport.SampleResults
+		}
+	}
 	return &toolExecutionResult{
-		Data: map[string]any{
-			"ok": true, "sheet_id": sheetID, "column_key": key, "formula": template,
-			"start_row": startRow, "end_row": endRow, "row_count": len(updates),
-			"applied_cells": len(writeResult.AppliedChanges), "pending_approval": pending,
-			"approval_states": writeResult.PendingStates,
-		},
+		Data:             data,
 		TouchedSheetIDs:  []int64{sheetID},
 		ChangedSheetIDs:  changedSheetIDsWhen(len(writeResult.AppliedChanges) > 0, sheetID),
 		ResourcesChanged: pending,
 		Summary:          summary,
+	}, nil
+}
+
+// toolRecalculateSheetFormulas evaluates sheet formulas server-side with Excelize,
+// updates cached snapshot values `v`, and reports formula errors such as #DIV/0! or #REF!.
+func (s *AIService) toolRecalculateSheetFormulas(userID int64, args map[string]any) (*toolExecutionResult, error) {
+	sheetID, err := int64Arg(args, "sheet_id")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
+	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	if err != nil {
+		return nil, err
+	}
+	columns, err := parseSheetColumns(sheet.Columns)
+	if err != nil {
+		return nil, err
+	}
+	targetCol := ""
+	if rawCol, err := stringArg(args, "column_key"); err == nil && strings.TrimSpace(rawCol) != "" {
+		resolved, _ := resolveColumnReference(rawCol, columns)
+		if resolved == "" {
+			return nil, fmt.Errorf("列 %q 不存在", rawCol)
+		}
+		targetCol = resolved
+	}
+	startRowPtr, _ := intPtrArg(args, "start_row")
+	endRowPtr, _ := intPtrArg(args, "end_row")
+
+	var filter func(dataRow int, colKey string) bool
+	if targetCol != "" || startRowPtr != nil || endRowPtr != nil {
+		filter = func(dataRow int, colKey string) bool {
+			if targetCol != "" && colKey != targetCol {
+				return false
+			}
+			if startRowPtr != nil && dataRow < *startRowPtr {
+				return false
+			}
+			if endRowPtr != nil && dataRow > *endRowPtr {
+				return false
+			}
+			return true
+		}
+	}
+
+	report, err := s.sheetService.RecalculateSheetFormulas(userID, sheetID, filter)
+	if err != nil {
+		return nil, err
+	}
+	summary := fmt.Sprintf("已重算 %d 个公式单元格（更新 %d 个缓存值）", report.EvaluatedCount, report.UpdatedCount)
+	if len(report.Errors) > 0 {
+		summary += fmt.Sprintf("，发现 %d 个公式错误（例如 %s: %s）", len(report.Errors), report.Errors[0].Ref, report.Errors[0].Error)
+	}
+	return &toolExecutionResult{
+		Data: map[string]any{
+			"ok":                 len(report.Errors) == 0,
+			"sheet_id":           sheetID,
+			"recalculated_cells": report.EvaluatedCount,
+			"updated_cells":      report.UpdatedCount,
+			"formula_errors":     report.Errors,
+			"sample_results":     report.SampleResults,
+		},
+		TouchedSheetIDs: []int64{sheetID},
+		ChangedSheetIDs: changedSheetIDsWhen(report.UpdatedCount > 0, sheetID),
+		Summary:         summary,
 	}, nil
 }
 
@@ -410,9 +542,9 @@ func (s *AIService) toolSortSheetRange(userID int64, args map[string]any) (*tool
 	if err != nil {
 		return nil, err
 	}
-	// Compare unfiltered values with the permission-filtered preview. Moving
-	// only visible cells while retaining a hidden column would split a record.
-	cellUpdates, err := planSheetSort(sheetID, buildAIPreviewRows(sheet, columns, rows), values, columns, startRow, endRow, key, descending)
+	// Compare unfiltered values with the permission-filtered preview while
+	// translating row-local and $-locked formulas safely across moved rows.
+	cellUpdates, movedFormulas, err := planSheetSortWithFormulas(sheet, buildAIPreviewRows(sheet, columns, rows), values, columns, startRow, endRow, key, descending)
 	if err != nil {
 		return nil, err
 	}
@@ -421,12 +553,6 @@ func (s *AIService) toolSortSheetRange(userID int64, args map[string]any) (*tool
 			Data:            map[string]any{"ok": true, "sheet_id": sheetID, "sorted": false},
 			TouchedSheetIDs: []int64{sheetID}, Summary: "数据已经按该列排序，无需调整",
 		}, nil
-	}
-	// A cached spreadsheet formula may appear to be an ordinary value in the
-	// row preview. Until relative references can be translated correctly,
-	// refuse to permute any sheet containing snapshot formulas.
-	if hasSheetSnapshotFormulas(sheet.Config) {
-		return nil, fmt.Errorf("工作表包含公式，直接排序会破坏公式引用；请先处理公式后再排序")
 	}
 	if len(cellUpdates) > maxBatchCellUpdates {
 		return nil, fmt.Errorf("排序需要修改 %d 个单元格，超过单次上限 %d；请缩小范围", len(cellUpdates), maxBatchCellUpdates)
@@ -469,12 +595,18 @@ func (s *AIService) toolSortSheetRange(userID int64, args map[string]any) (*tool
 	if err != nil {
 		return nil, err
 	}
+	if len(writeResult.AppliedChanges) > 0 && hasSheetSnapshotFormulas(sheet.Config) {
+		_, _ = s.sheetService.RecalculateSheetFormulas(userID, sheetID, nil)
+	}
 	direction := "升序"
 	if descending {
 		direction = "降序"
 	}
 	pending := len(writeResult.PendingStates) > 0
 	summary := fmt.Sprintf("已按 %s 列%s重排 %d 行", key, direction, endRow-startRow+1)
+	if movedFormulas > 0 && !pending {
+		summary += fmt.Sprintf("（同步迁移并重算 %d 个行内公式）", movedFormulas)
+	}
 	if pending {
 		summary = fmt.Sprintf("排序未全部生效：已写入 %d 格，%d 格等待审批；请完成审批后核对数据", len(writeResult.AppliedChanges), len(cellUpdates)-len(writeResult.AppliedChanges))
 	}
@@ -482,8 +614,8 @@ func (s *AIService) toolSortSheetRange(userID int64, args map[string]any) (*tool
 		Data: map[string]any{
 			"ok": !pending, "sheet_id": sheetID, "column_key": key,
 			"sorted": !pending, "start_row": startRow, "end_row": endRow,
-			"row_count": endRow - startRow + 1, "pending_approval": pending,
-			"approval_states": writeResult.PendingStates,
+			"row_count": endRow - startRow + 1, "translated_formulas": movedFormulas,
+			"pending_approval": pending, "approval_states": writeResult.PendingStates,
 		},
 		TouchedSheetIDs:  []int64{sheetID},
 		ChangedSheetIDs:  changedSheetIDsWhen(len(writeResult.AppliedChanges) > 0, sheetID),
@@ -1196,6 +1328,9 @@ func (s *AIService) toolRunSpreadsheetScript(userID int64, args map[string]any) 
 			if key != "" {
 				readKeys = append(readKeys, key)
 			}
+			for _, refKey := range extractScriptFormulaColumnRefs(step.Formula, columns) {
+				readKeys = append(readKeys, refKey)
+			}
 		}
 	}
 	if err := ensureReadColumnsVisible(buildAIPreviewRows(sheet, columns, rows), visible, readKeys); err != nil {
@@ -1236,6 +1371,9 @@ func (s *AIService) toolRunSpreadsheetScript(userID int64, args map[string]any) 
 			reports = append(reports, map[string]any{"line": index + 1, "op": step.Op, "column": step.Column, "descending": step.Descending, "persisted": false})
 		case "compute":
 			value, err := computeSelectionAggregate(values, selection, step.Column, step.Formula)
+			if err != nil && shouldTryScriptExcelExpression(step.Formula) {
+				value, err = evaluateScriptFormulaExpression(values, selection, columns, step.Formula)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("第 %d 行: %w", index+1, err)
 			}
@@ -1406,6 +1544,125 @@ func parseAggregateFormula(formula string) (string, string, error) {
 	default:
 		return "", "", fmt.Errorf("不支持的聚合函数 %q；可用：SUM、AVG、COUNT、COUNT_NON_EMPTY、MIN、MAX", formula)
 	}
+}
+
+var (
+	scriptColumnPlaceholderPattern = regexp.MustCompile(`\{\{([^}]+)\}\}`)
+	scriptAVGAliasPattern          = regexp.MustCompile(`(?i)\bAVG\s*\(`)
+	scriptCountANonEmptyPattern    = regexp.MustCompile(`(?i)\bCOUNT_NON_EMPTY\s*\(`)
+)
+
+func extractScriptFormulaColumnRefs(formula string, columns []sheetColumnPayload) []string {
+	matches := scriptColumnPlaceholderPattern.FindAllStringSubmatch(formula, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	keys := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		resolved, _ := resolveColumnReference(strings.TrimSpace(match[1]), columns)
+		if resolved != "" && !seen[resolved] {
+			seen[resolved] = true
+			keys = append(keys, resolved)
+		}
+	}
+	return keys
+}
+
+func shouldTryScriptExcelExpression(formula string) bool {
+	trimmed := strings.TrimSpace(formula)
+	return strings.HasPrefix(trimmed, "=") ||
+		strings.Contains(trimmed, "{{") ||
+		strings.ContainsAny(trimmed, "+-*/")
+}
+
+func evaluateScriptFormulaExpression(visible []map[string]any, selection []int, columns []sheetColumnPayload, formula string) (any, error) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(formula), "="))
+	if trimmed == "" {
+		return nil, fmt.Errorf("计算公式为空")
+	}
+
+	usedKeys := make([]string, 0)
+	colLetterByKey := make(map[string]string)
+	var resolveErr error
+	maxRow := len(selection)
+	if maxRow < 1 {
+		maxRow = 1
+	}
+
+	normalized := scriptColumnPlaceholderPattern.ReplaceAllStringFunc(trimmed, func(token string) string {
+		if resolveErr != nil {
+			return token
+		}
+		inner := strings.TrimSpace(token[2 : len(token)-2])
+		resolved, _ := resolveColumnReference(inner, columns)
+		if resolved == "" {
+			resolveErr = fmt.Errorf("计算公式引用的列 %q 不存在", inner)
+			return token
+		}
+		letter, ok := colLetterByKey[resolved]
+		if !ok {
+			var err error
+			letter, err = excelize.ColumnNumberToName(len(usedKeys) + 1)
+			if err != nil {
+				resolveErr = err
+				return token
+			}
+			colLetterByKey[resolved] = letter
+			usedKeys = append(usedKeys, resolved)
+		}
+		return fmt.Sprintf("%s1:%s%d", letter, letter, maxRow)
+	})
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	normalized = scriptAVGAliasPattern.ReplaceAllString(normalized, "AVERAGE(")
+	normalized = scriptCountANonEmptyPattern.ReplaceAllString(normalized, "COUNTA(")
+
+	file := excelize.NewFile()
+	defer func() { _ = file.Close() }()
+
+	for rowIdx, selRow := range selection {
+		for _, key := range usedKeys {
+			letter := colLetterByKey[key]
+			cellRef := fmt.Sprintf("%s%d", letter, rowIdx+1)
+			val := normalizeComparableValue(visible[selRow][key])
+			if val == nil || val == "" {
+				continue
+			}
+			if number, ok := toFloat(val); ok {
+				_ = file.SetCellValue("Sheet1", cellRef, number)
+			} else {
+				_ = file.SetCellValue("Sheet1", cellRef, fmt.Sprint(val))
+			}
+		}
+	}
+
+	targetCol, err := excelize.ColumnNumberToName(len(usedKeys) + 2)
+	if err != nil {
+		return nil, err
+	}
+	targetRef := fmt.Sprintf("%s1", targetCol)
+	if err := file.SetCellFormula("Sheet1", targetRef, normalized); err != nil {
+		return nil, fmt.Errorf("无效的计算表达式 %q: %w", formula, err)
+	}
+	resultStr, err := file.CalcCellValue("Sheet1", targetRef, excelize.Options{RawCellValue: true})
+	if err != nil {
+		return nil, fmt.Errorf("公式 %q 计算失败: %w", formula, err)
+	}
+	if isExcelFormulaErrorText(resultStr) {
+		return nil, fmt.Errorf("公式 %q 返回错误 %s", formula, strings.TrimSpace(resultStr))
+	}
+	if number, err := strconv.ParseFloat(resultStr, 64); err == nil && resultStr != "" {
+		return number, nil
+	}
+	if upper := strings.ToUpper(strings.TrimSpace(resultStr)); upper == "TRUE" || upper == "FALSE" {
+		return upper == "TRUE", nil
+	}
+	return resultStr, nil
 }
 
 // ---------------------------------------------------------------------------

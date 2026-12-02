@@ -52,7 +52,7 @@ export function registerUniverInputRecovery(
   const pendingCompositions = new Map<EventTarget, string>()
   let finishing = false
   const inSheet = (target: EventTarget | null) =>
-    target instanceof Node && (root.contains(target) || (target instanceof Element && Boolean(target.closest('[data-u-comp="editor"]'))))
+    target instanceof Node && (root.contains(target) || (target instanceof Element && Boolean(target.closest('[data-u-comp="editor"], [data-u-comp="formula-bar"], [data-u-comp*="editor"]'))))
 
   const onCompositionStart = (event: CompositionEvent) => {
     if (!finishing && event.target && inSheet(event.target)) pendingCompositions.set(event.target, event.data || '')
@@ -63,11 +63,11 @@ export function registerUniverInputRecovery(
   const onCompositionEnd = (event: CompositionEvent) => {
     if (event.target) pendingCompositions.delete(event.target)
   }
-  const finishStaleCompositions = (event: KeyboardEvent | InputEvent) => {
+  const flushStaleCompositions = (excludeTarget?: EventTarget | null) => {
     if (pendingCompositions.size === 0) return
-    if (event instanceof KeyboardEvent ? isComposingKey(event) : event.isComposing || event.inputType.includes('Composition')) return
-    const stale = [...pendingCompositions]
-    pendingCompositions.clear()
+    const stale = [...pendingCompositions].filter(([target]) => !excludeTarget || target !== excludeTarget)
+    if (stale.length === 0) return
+    for (const [target] of stale) pendingCompositions.delete(target)
     finishing = true
     try {
       for (const [target, data] of stale) {
@@ -78,21 +78,40 @@ export function registerUniverInputRecovery(
     }
     onRecovered?.('composition')
   }
+  const finishStaleCompositions = (event: KeyboardEvent | InputEvent) => {
+    if (pendingCompositions.size === 0) return
+    if (event instanceof KeyboardEvent ? isComposingKey(event) : event.isComposing || event.inputType.includes('Composition')) return
+    flushStaleCompositions()
+  }
   const onKeyDown = (event: KeyboardEvent) => finishStaleCompositions(event)
   const onBeforeInput = (event: Event) => {
     if (event instanceof InputEvent) finishStaleCompositions(event)
+  }
+  // Clicking another cell or outside the editor mid-composition must settle the
+  // active composition before Univer moves focus or loses the hidden input.
+  const onPointerDown = (event: PointerEvent) => {
+    if (pendingCompositions.size === 0) return
+    flushStaleCompositions(event.target)
+  }
+  const onTargetBlur = (event: FocusEvent) => {
+    if (!event.target || !pendingCompositions.has(event.target)) return
+    flushStaleCompositions()
   }
   document.addEventListener('compositionstart', onCompositionStart, true)
   document.addEventListener('compositionupdate', onCompositionUpdate, true)
   document.addEventListener('compositionend', onCompositionEnd, true)
   document.addEventListener('keydown', onKeyDown, true)
   document.addEventListener('beforeinput', onBeforeInput, true)
+  document.addEventListener('pointerdown', onPointerDown, true)
+  document.addEventListener('blur', onTargetBlur, true)
   disposers.push(() => {
     document.removeEventListener('compositionstart', onCompositionStart, true)
     document.removeEventListener('compositionupdate', onCompositionUpdate, true)
     document.removeEventListener('compositionend', onCompositionEnd, true)
     document.removeEventListener('keydown', onKeyDown, true)
     document.removeEventListener('beforeinput', onBeforeInput, true)
+    document.removeEventListener('pointerdown', onPointerDown, true)
+    document.removeEventListener('blur', onTargetBlur, true)
   })
 
   // ---- 2. shortcut lock of a selection drag ------------------------------

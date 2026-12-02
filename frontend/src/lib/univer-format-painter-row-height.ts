@@ -11,6 +11,7 @@ import { ICommandService, IUniverInstanceService } from '@univerjs/core'
  */
 
 const APPLY_FORMAT_PAINTER_ID = 'sheet.command.apply-format-painter'
+const SET_FORMAT_PAINTER_OPERATION_ID = 'sheet.operation.set-format-painter'
 const SET_ROW_AUTO_HEIGHT_ID = 'sheet.mutation.set-worksheet-row-auto-height'
 const SET_ROW_HEIGHT_ID = 'sheet.mutation.set-worksheet-row-height'
 const SET_ROW_IS_AUTO_HEIGHT_ID = 'sheet.mutation.set-worksheet-row-is-auto-height'
@@ -117,6 +118,7 @@ export function registerFormatPainterRowHeightGuard(
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let attempts = 0
   let pending: PendingPaint | null = null
+  let painterStatus = 0
   const restoreTimers = new Set<ReturnType<typeof setTimeout>>()
   const subscriptions: Array<Disposable | null | undefined> = []
 
@@ -124,6 +126,22 @@ export function registerFormatPainterRowHeightGuard(
     const injector = (univer as { __getInjector?: () => Injector } | null)?.__getInjector?.()
     const commandService = injector?.get<CommandServiceLike | undefined>(ICommandService)
     if (!injector || !commandService?.beforeCommandExecuted || !commandService.onCommandExecuted) return false
+
+    if (typeof document !== 'undefined') {
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.isComposing || painterStatus === 0) return
+        painterStatus = 0
+        try {
+          commandService.syncExecuteCommand?.(SET_FORMAT_PAINTER_OPERATION_ID, { status: 0 })
+        } catch {
+          // Ignore if command service is disposing.
+        }
+      }
+      document.addEventListener('keydown', onKeyDown, true)
+      subscriptions.push({
+        dispose: () => document.removeEventListener('keydown', onKeyDown, true),
+      })
+    }
 
     subscriptions.push(
       commandService.beforeCommandExecuted((info) => {
@@ -140,6 +158,11 @@ export function registerFormatPainterRowHeightGuard(
     )
     subscriptions.push(
       commandService.onCommandExecuted((info) => {
+        if (info?.id === SET_FORMAT_PAINTER_OPERATION_ID) {
+          const status = (info.params as { status?: unknown } | undefined)?.status
+          if (typeof status === 'number') painterStatus = status
+          return
+        }
         if (info?.id !== APPLY_FORMAT_PAINTER_ID || !pending) return
         const paint = pending
         pending = null

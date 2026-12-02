@@ -318,6 +318,37 @@ video {
 }
 
 /*
+ * Mobile spreadsheet ergonomics: keep Univer's desktop ribbon compact and
+ * horizontally scrollable on narrow viewports so the grid keeps maximum vertical
+ * room, and ensure floating buttons never collide with mobile control bars.
+ */
+@media (max-width: 767px) {
+  [data-u-comp="headerbar"] {
+    min-height: 36px !important;
+  }
+
+  [data-u-comp="ribbon-toolbar"] {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  [data-u-comp="ribbon-toolbar"]::-webkit-scrollbar {
+    display: none;
+  }
+
+  [data-u-comp="formula-bar"] {
+    min-height: 30px !important;
+  }
+
+  .sheet-floating-stack {
+    right: 0.5rem !important;
+    bottom: calc(max(var(--mobile-tabbar-offset), env(safe-area-inset-bottom)) + var(--sheet-tabbar-offset) + 3.75rem) !important;
+  }
+}
+
+/*
  * The AI assistant panel docks to the bottom-right corner. While it is open it
  * would sit underneath the spreadsheet's floating tool stack, so hide the stack
  * to keep the corner uncluttered (the AI launcher stays reachable).

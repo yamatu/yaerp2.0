@@ -77,6 +77,10 @@ type workbookImportSheetSnapshot struct {
 }
 
 func (s *SheetImportService) ImportWorkbookXLSX(userID int64, file multipart.File, filename, requestedWorkbookName string, folderID *int64, source *SpreadsheetImportSource) (*WorkbookImportResult, error) {
+	return s.ImportWorkbookXLSXWithPassword(userID, file, filename, requestedWorkbookName, folderID, source, "")
+}
+
+func (s *SheetImportService) ImportWorkbookXLSXWithPassword(userID int64, file multipart.File, filename, requestedWorkbookName string, folderID *int64, source *SpreadsheetImportSource, password string) (*WorkbookImportResult, error) {
 	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("读取导入文件失败: %w", err)
@@ -90,7 +94,7 @@ func (s *SheetImportService) ImportWorkbookXLSX(userID int64, file multipart.Fil
 		sourceFilename = source.Filename
 		sourceData = source.Data
 	}
-	return s.importWorkbookXLSXData(userID, data, filename, sourceFilename, sourceData, requestedWorkbookName, folderID)
+	return s.importWorkbookXLSXData(userID, data, filename, sourceFilename, sourceData, requestedWorkbookName, folderID, password)
 }
 
 func (s *SheetImportService) ImportStoredWorkbookXLSX(userID, attachmentID int64, requestedWorkbookName string, folderID *int64) (*WorkbookImportResult, error) {
@@ -99,8 +103,8 @@ func (s *SheetImportService) ImportStoredWorkbookXLSX(userID, attachmentID int64
 		return nil, err
 	}
 	defer reader.Close()
-	if !IsNativeExcelImportFilename(attachment.Filename) {
-		return nil, fmt.Errorf("只有 XLSX、XLSM、XLTX 或 XLTM 附件可以保存为工作簿")
+	if !IsSupportedExcelImportFilename(attachment.Filename) {
+		return nil, fmt.Errorf("只有 XLS、XLSX、XLSM、XLTX 或 XLTM 附件可以保存为工作簿")
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, (20<<20)+1))
 	if err != nil {
@@ -109,15 +113,15 @@ func (s *SheetImportService) ImportStoredWorkbookXLSX(userID, attachmentID int64
 	if len(data) > 20<<20 {
 		return nil, fmt.Errorf("Excel 附件不能超过 20MB")
 	}
-	return s.importWorkbookXLSXData(userID, data, attachment.Filename, attachment.Filename, data, requestedWorkbookName, folderID)
+	return s.importWorkbookXLSXData(userID, data, attachment.Filename, attachment.Filename, data, requestedWorkbookName, folderID, "")
 }
 
-func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, importFilename, sourceFilename string, sourceData []byte, requestedWorkbookName string, folderID *int64) (*WorkbookImportResult, error) {
+func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, importFilename, sourceFilename string, sourceData []byte, requestedWorkbookName string, folderID *int64, password string) (*WorkbookImportResult, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("导入文件为空")
 	}
 
-	xlsx, err := openNativeExcelImportFile(data, importFilename)
+	xlsx, err := openExcelImportFileWithPassword(data, importFilename, password)
 	if err != nil {
 		return nil, err
 	}

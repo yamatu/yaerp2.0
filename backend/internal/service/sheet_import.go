@@ -51,6 +51,10 @@ func NewSheetImportService(sheetRepo *repo.SheetRepo, sheetService *SheetService
 }
 
 func (s *SheetImportService) ImportXLSX(userID, workbookID int64, file multipart.File, filename, requestedSheetName string, source *SpreadsheetImportSource) (*SheetImportResult, error) {
+	return s.ImportXLSXWithPassword(userID, workbookID, file, filename, requestedSheetName, source, "")
+}
+
+func (s *SheetImportService) ImportXLSXWithPassword(userID, workbookID int64, file multipart.File, filename, requestedSheetName string, source *SpreadsheetImportSource, password string) (*SheetImportResult, error) {
 	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("读取导入文件失败: %w", err)
@@ -59,7 +63,7 @@ func (s *SheetImportService) ImportXLSX(userID, workbookID int64, file multipart
 		return nil, fmt.Errorf("导入文件为空")
 	}
 
-	xlsx, err := openNativeExcelImportFile(data, filename)
+	xlsx, err := openExcelImportFileWithPassword(data, filename, password)
 	if err != nil {
 		return nil, err
 	}

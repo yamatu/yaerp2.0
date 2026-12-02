@@ -41,8 +41,8 @@ func (h *ImportHandler) ImportWorkbookXLSX(c *gin.Context) {
 		response.BadRequest(c, "file size must be <= 20MB")
 		return
 	}
-	if !service.IsNativeExcelImportFilename(header.Filename) {
-		response.BadRequest(c, "only .xlsx, .xlsm, .xltx and .xltm files are supported")
+	if !service.IsSupportedExcelImportFilename(header.Filename) {
+		response.BadRequest(c, "only .xls, .xlsx, .xlsm, .xltx and .xltm files are supported")
 		return
 	}
 	source, err := readLegacyExcelImportSource(c)
@@ -61,20 +61,9 @@ func (h *ImportHandler) ImportWorkbookXLSX(c *gin.Context) {
 		folderID = &parsedFolderID
 	}
 
-	result, err := h.importService.ImportWorkbookXLSX(userID, file, header.Filename, c.PostForm("workbook_name"), folderID, source)
+	result, err := h.importService.ImportWorkbookXLSXWithPassword(userID, file, header.Filename, c.PostForm("workbook_name"), folderID, source, c.PostForm("password"))
 	if err != nil {
-		var importErr *service.SheetImportError
-		if errors.As(err, &importErr) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    -1,
-				"message": importErr.Error(),
-				"data": gin.H{
-					"row": importErr.Row,
-				},
-			})
-			return
-		}
-		response.Error(c, http.StatusBadRequest, err.Error())
+		writeExcelImportError(c, err)
 		return
 	}
 
@@ -133,8 +122,8 @@ func (h *ImportHandler) ImportXLSX(c *gin.Context) {
 		response.BadRequest(c, "file size must be <= 20MB")
 		return
 	}
-	if !service.IsNativeExcelImportFilename(header.Filename) {
-		response.BadRequest(c, "only .xlsx, .xlsm, .xltx and .xltm files are supported")
+	if !service.IsSupportedExcelImportFilename(header.Filename) {
+		response.BadRequest(c, "only .xls, .xlsx, .xlsm, .xltx and .xltm files are supported")
 		return
 	}
 	source, err := readLegacyExcelImportSource(c)
@@ -143,20 +132,9 @@ func (h *ImportHandler) ImportXLSX(c *gin.Context) {
 		return
 	}
 
-	result, err := h.importService.ImportXLSX(userID, workbookID, file, header.Filename, c.PostForm("sheet_name"), source)
+	result, err := h.importService.ImportXLSXWithPassword(userID, workbookID, file, header.Filename, c.PostForm("sheet_name"), source, c.PostForm("password"))
 	if err != nil {
-		var importErr *service.SheetImportError
-		if errors.As(err, &importErr) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code":    -1,
-				"message": importErr.Error(),
-				"data": gin.H{
-					"row": importErr.Row,
-				},
-			})
-			return
-		}
-		response.Error(c, http.StatusBadRequest, err.Error())
+		writeExcelImportError(c, err)
 		return
 	}
 
@@ -167,6 +145,29 @@ func (h *ImportHandler) ImportXLSX(c *gin.Context) {
 		"attachment_id":  result.AttachmentID,
 		"attachment_url": result.AttachmentURL,
 	})
+}
+
+func writeExcelImportError(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrExcelPasswordRequired) {
+		response.ErrorCode(c, http.StatusBadRequest, "excel_password_required", err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrExcelPasswordIncorrect) {
+		response.ErrorCode(c, http.StatusBadRequest, "excel_password_incorrect", err.Error())
+		return
+	}
+	var importErr *service.SheetImportError
+	if errors.As(err, &importErr) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    -1,
+			"message": importErr.Error(),
+			"data": gin.H{
+				"row": importErr.Row,
+			},
+		})
+		return
+	}
+	response.Error(c, http.StatusBadRequest, err.Error())
 }
 
 func readLegacyExcelImportSource(c *gin.Context) (*service.SpreadsheetImportSource, error) {

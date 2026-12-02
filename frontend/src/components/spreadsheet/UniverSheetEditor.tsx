@@ -20,7 +20,7 @@ import { UniverSheetsConditionalFormattingPreset } from '@univerjs/preset-sheets
 import UniverPresetSheetsConditionalFormattingZhCN from '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN'
 import UniverSheetsDrawingZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN'
 import { ScrollCommand, SetScrollRelativeCommand, SetZoomRatioCommand, SheetPasteCommand, SheetPasteShortKeyCommand } from '@univerjs/sheets-ui'
-import { BEFORE_CELL_EDIT, ClearSelectionContentCommand, SheetInterceptorService } from '@univerjs/sheets'
+import { BEFORE_CELL_EDIT, CancelFrozenCommand, ClearSelectionContentCommand, SetFrozenCommand, SheetInterceptorService } from '@univerjs/sheets'
 import api from '@/lib/api'
 import { usePermission, resolveCellPermission } from '@/hooks/usePermission'
 import { useFloatingDrag } from '@/hooks/useFloatingDrag'
@@ -58,6 +58,8 @@ import {
   type SharedFormulaResolver,
 } from '@/lib/univer-shared-formula'
 import { registerInsertFunctionRefPicking } from '@/lib/univer-insert-function-ref'
+import { registerSpreadsheetContextMenuShortcuts } from '@/lib/univer-context-menu'
+import { deepEqualSnapshotValue, diffRealtimeCellChanges, hasSharedFormulaMembers } from '@/lib/univer-snapshot-perf'
 import { wsClient } from '@/lib/ws'
 import { createMarkLayer, watchMarkShapeWipes, type MarkLayer, type MarkShape } from '@/lib/univer-mark-layer'
 import {
@@ -76,7 +78,7 @@ import { getRealtimeClientId } from '@/lib/realtimeClient'
 import { subscribeDataChanged, subscribePrepareDataMutation } from '@/lib/dataEvents'
 import { columnIndexToLetter, parseSheetConfig } from '@/lib/spreadsheet'
 import SheetMobileControls, { mobileCellValue, type SheetSearchCell } from '@/components/spreadsheet/SheetMobileControls'
-import ImportXlsxButton, { ensureExcelDownloadFilename, EXCEL_IMPORT_FORMATS_LABEL, isSupportedExcelImportFile, uploadWorkbookXlsx } from '@/components/spreadsheet/ImportXlsxButton'
+import ImportXlsxButton, { ExcelPasswordDialog, ensureExcelDownloadFilename, EXCEL_IMPORT_FORMATS_LABEL, isExcelPasswordError, isSupportedExcelImportFile, uploadWorkbookXlsx } from '@/components/spreadsheet/ImportXlsxButton'
 import type { AuthUser, AutomationApprovalStep, AutomationRule, CellApprovalState, CellUpdate, CellUpdateResult, ColumnDef, Department, ProtectionInfo, ProtectionSnapshot, Row, Sheet, SheetPresenceEntry, User } from '@/types'
 
 interface Props {
@@ -1092,9 +1094,10 @@ function wrapWorksheetData(
   sheet: Sheet,
   worksheetData: Partial<IWorksheetData>,
   locale: IWorkbookData['locale'],
-  savedStyles?: Record<string, unknown>
+  savedStyles?: Record<string, unknown>,
+  cloneWorksheet = true
 ): IWorkbookData {
-  const worksheetSnapshot = cloneJsonSnapshot(worksheetData)
+  const worksheetSnapshot = cloneWorksheet ? cloneJsonSnapshot(worksheetData) : worksheetData
   const snapshotCells = worksheetSnapshot.cellData as Record<string, Record<string, { f?: unknown; s?: unknown } | undefined> | undefined> | undefined
   Object.values(snapshotCells || {}).forEach((row) => {
     Object.values(row || {}).forEach((cell) => {
@@ -1459,7 +1462,7 @@ function jsonSnapshot(value: unknown) {
 }
 
 function areJsonSnapshotsEqual(left: unknown, right: unknown) {
-  return jsonSnapshot(left) === jsonSnapshot(right)
+  return deepEqualSnapshotValue(left, right)
 }
 
 function getUniverPatchCellValue(cell: unknown): unknown {
@@ -1515,32 +1518,7 @@ function buildRealtimeCellChanges(
   nextSheet: Partial<IWorksheetData>,
   columns: ColumnDef[]
 ): CellUpdate[] {
-  const positions = collectWorksheetCellPositions(previousSheet)
-  collectWorksheetCellPositions(nextSheet).forEach((position) => positions.add(position))
-
-  const changes: CellUpdate[] = []
-  positions.forEach((position) => {
-    const [rowPart, columnPart] = position.split(':')
-    const worksheetRow = Number(rowPart)
-    const columnIndex = Number(columnPart)
-    const column = columns[columnIndex]
-    if (!Number.isInteger(worksheetRow) || !Number.isInteger(columnIndex) || !column?.key) return
-
-    const previousCell = getWorksheetCell(previousSheet, worksheetRow, columnIndex)
-    const nextCell = getWorksheetCell(nextSheet, worksheetRow, columnIndex)
-    if (getUniverPatchCellSignature(previousCell) === getUniverPatchCellSignature(nextCell)) return
-
-    const nextValue = getUniverPatchCellValue(nextCell)
-
-    changes.push({
-      sheet_id: sheetId,
-      row: worksheetRow - 1,
-      col: column.key,
-      value: nextValue ?? '',
-    })
-  })
-
-  return changes
+  return diffRealtimeCellChanges(sheetId, previousSheet, nextSheet, columns)
 }
 
 function getRealtimeCellData(value: unknown) {
@@ -1795,11 +1773,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const plainTextMarkersRef = useRef<NonPlainTextMarker[]>([])
   const plainTextBadgeHandlesRef = useRef<Map<string, { id: string; dispose: () => void; signature: string }>>(new Map())
   const plainTextRefreshFrameRef = useRef<number | null>(null)
+  const plainTextScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const plainTextRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const plainTextRetryCountRef = useRef(0)
   const plainTextTooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const refreshPlainTextBadgesRef = useRef<(options?: { scan?: boolean; notify?: boolean }) => void>(() => {})
+  const selectionSyncFrameRef = useRef<number | null>(null)
+  const refreshPlainTextBadgesRef = useRef<(options?: { scan?: boolean; notify?: boolean; immediate?: boolean }) => void>(() => {})
   const convertPlainTextSelectionRef = useRef<() => void>(() => {})
+  const openNumberFormatPanelRef = useRef<() => void>(() => {})
+  const toggleFilterRef = useRef<() => Promise<void>>(async () => undefined)
   const pendingPlainTextScanRef = useRef(false)
   const pendingPlainTextNotifyRef = useRef(false)
   const [plainTextActionNotice, setPlainTextActionNotice] = useState('')
@@ -1867,6 +1849,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const [dragImportActive, setDragImportActive] = useState(false)
   const [dragImportUploading, setDragImportUploading] = useState(false)
   const [dragImportProgress, setDragImportProgress] = useState(0)
+  const [pendingDragPassword, setPendingDragPassword] = useState<{ file: File; error: string } | null>(null)
   const dragDepthRef = useRef(0)
   const [showProtectionPanel, setShowProtectionPanel] = useState(false)
   const [showApprovalPanel, setShowApprovalPanel] = useState(false)
@@ -2136,6 +2119,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       return null
     }
   }, [])
+
+  const scheduleSelectionSync = useCallback(() => {
+    if (selectionSyncFrameRef.current !== null) return
+    selectionSyncFrameRef.current = window.requestAnimationFrame(() => {
+      selectionSyncFrameRef.current = null
+      syncFilterState()
+      syncSelectionState()
+    })
+  }, [syncFilterState, syncSelectionState])
 
   const refreshProtectionSnapshot = useCallback(async () => {
     if (!sheetId) return
@@ -2455,9 +2447,21 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
    * anchored while the sheet scrolls or zooms.
    */
   const refreshPlainTextBadges = useCallback(
-    (options?: { scan?: boolean; notify?: boolean }) => {
+    (options?: { scan?: boolean; notify?: boolean; immediate?: boolean }) => {
       if (options?.scan) pendingPlainTextScanRef.current = true
       if (options?.notify) pendingPlainTextNotifyRef.current = true
+      if (!options?.immediate && !options?.notify) {
+        if (plainTextScanTimerRef.current) clearTimeout(plainTextScanTimerRef.current)
+        plainTextScanTimerRef.current = setTimeout(() => {
+          plainTextScanTimerRef.current = null
+          refreshPlainTextBadgesRef.current({ scan: pendingPlainTextScanRef.current, notify: pendingPlainTextNotifyRef.current, immediate: true })
+        }, 220)
+        return
+      }
+      if (plainTextScanTimerRef.current) {
+        clearTimeout(plainTextScanTimerRef.current)
+        plainTextScanTimerRef.current = null
+      }
       if (plainTextRefreshFrameRef.current !== null) return
       plainTextRefreshFrameRef.current = window.requestAnimationFrame(() => {
         plainTextRefreshFrameRef.current = null
@@ -2914,7 +2918,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     }
   }, [persistCurrentSheet])
 
-  const handleDroppedXlsxImport = useCallback(async (file: File) => {
+  const handleDroppedXlsxImport = useCallback(async (file: File, password?: string) => {
     if (!canImportWorkbook) {
       setActionError('当前账号没有导入 Excel 的权限。')
       return
@@ -2927,11 +2931,21 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     try {
       const result = await uploadWorkbookXlsx(workbookId, file, {
         onProgress: setDragImportProgress,
+        password,
       })
+      setPendingDragPassword(null)
       await onExternalReload?.()
       window.location.href = `/sheets/${workbookId}/${result.sheet_id}`
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Import failed. Please try again later.')
+      if (isExcelPasswordError(error)) {
+        setPendingDragPassword({
+          file,
+          error: error.code === 'excel_password_incorrect' ? error.message : '',
+        })
+      } else {
+        setPendingDragPassword(null)
+        setActionError(error instanceof Error ? error.message : 'Import failed. Please try again later.')
+      }
     } finally {
       setDragImportUploading(false)
       setDragImportActive(false)
@@ -3106,6 +3120,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     setNumberFormatScope(selection?.isEntireColumnSelection ? 'column' : selection?.isEntireRowSelection ? 'row' : 'selection')
     setShowNumberFormatPanel(true)
   }, [syncSelectionState])
+
+  openNumberFormatPanelRef.current = openNumberFormatPanel
+  toggleFilterRef.current = async () => {
+    if (hasFilter) await handleClearFilter()
+    else await handleEnableFilter()
+  }
 
   const handleApplyNumberFormat = useCallback(async () => {
     if (editLocked) {
@@ -4145,7 +4165,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             workbookId, currentSheet,
             worksheetSnapshot,
             localeCode,
-            config.univerStyles as Record<string, unknown> | undefined
+            config.univerStyles as Record<string, unknown> | undefined,
+            false
           )
         } else {
           const rowsRes = await api.get<Row[]>(`/sheets/${currentSheet.id}/data`)
@@ -4341,6 +4362,34 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         const plainTextConvertMenu = registerPlainTextConvertMenu(univerResult.univer, () => {
           convertPlainTextSelectionRef.current()
         })
+        const contextMenuShortcuts = registerSpreadsheetContextMenuShortcuts(univerResult.univer, {
+          onOpenNumberFormat: () => {
+            openNumberFormatPanelRef.current()
+          },
+          onToggleFilter: () => {
+            void toggleFilterRef.current()
+          },
+          onToggleFreezeHeader: () => {
+            const ws = workbookApi.getActiveSheet()
+            if (!ws) return
+            const unitId = workbookApi.getId()
+            const subUnitId = ws.getSheetId()
+            const freeze = (ws as { getFreeze?: () => { ySplit?: number } | null | undefined }).getFreeze?.()
+            const hasFrozenRows = Boolean(freeze && typeof freeze.ySplit === 'number' && freeze.ySplit > 0)
+            if (hasFrozenRows) {
+              void univerAPI.executeCommand(CancelFrozenCommand.id, { unitId, subUnitId })
+            } else {
+              void univerAPI.executeCommand(SetFrozenCommand.id, {
+                unitId,
+                subUnitId,
+                startRow: 1,
+                startColumn: -1,
+                ySplit: 1,
+                xSplit: 0,
+              })
+            }
+          },
+        })
         workbookApiRef.current = workbookApi as { setEditable: (editable: boolean) => void }
         workbookApi.setEditable(effectiveCanEditSheet)
         applyColumnDataControls(univerAPI, workbookApi.getActiveSheet(), currentSheet.columns || [])
@@ -4438,7 +4487,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
          * (the next save then persists a self contained snapshot too).
          */
         const restoreSharedFormulaCells = (sheet: Partial<IWorksheetData>, sheetId: string) => {
-          if (!sheet.cellData || disposed) return
+          if (!sheet.cellData || disposed || !hasSharedFormulaMembers(sheet.cellData)) return
           const { cells, ranges } = collectSharedFormulaCells(
             sheet.cellData as Record<string, Record<string, ICellData> | undefined>,
             sharedFormulaResolverRef.current,
@@ -4721,8 +4770,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             return
           }
 
-          syncFilterState()
-          syncSelectionState()
+          scheduleSelectionSync()
           if (refreshProtectionLayout) requestProtectionHighlightRefresh()
           if (mutatesSnapshot) {
             // Only a content change needs a new scan: Univer keeps the badge DOM
@@ -4765,14 +4813,17 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
         const selectionPresenceDisposable = univerAPI.addEvent(univerAPI.Event.SelectionChanged, () => {
           if (sheetEditorActiveRef.current || imeComposingRef.current) return
-          const selection = syncSelectionState()
+          scheduleSelectionSync()
           scheduleSheetViewMemoryPersist()
-          if (!selection || selection.includesHeaderRow || selection.rowIndex < 0) {
+          const worksheet = workbookApi.getActiveSheet()
+          const activeRange = worksheet?.getActiveRange?.() || worksheet?.getSelection?.()?.getActiveRange?.()
+          const row = activeRange?.getRow?.() ?? -1
+          const column = activeRange?.getColumn?.() ?? -1
+          if (row <= 0 || column < 0 || !latestSheetRef.current.columns?.[column]?.key) {
             wsClient.sendCellPresence(sheetId, 'viewing')
             return
           }
-          const columnIndex = latestSheetRef.current.columns?.findIndex((column) => column.key === selection.columnKey) ?? -1
-          if (columnIndex >= 0) sendPresenceForCell('selected', selection.rowIndex + 1, columnIndex)
+          sendPresenceForCell('selected', row, column)
         })
 
         const searchableOptionClickDisposable = univerAPI.addEvent(univerAPI.Event.CellClicked, (params) => {
@@ -4870,6 +4921,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
               const area = findProtectionInRects(areas, selectionRects(), (item) => Boolean(item.masked_for_current_user || item.formula_hidden_for_current_user || !item.can_edit))
               return area ? `${describe(area)}对你不可见或不可编辑，不能清除其中的数据。` : ''
             }
+            case 'sheet.command.apply-format-painter': {
+              const targetRect = rangeToRect(value.range)
+              const rects = targetRect ? [targetRect] : selectionRects()
+              const area = findProtectionInRects(areas, rects, (item) => Boolean(item.masked_for_current_user || item.formula_hidden_for_current_user || !item.can_edit))
+              return area ? `${describe(area)}对你不可见或不可编辑，不能使用格式刷覆盖格式。` : ''
+            }
             default:
               return ''
           }
@@ -4933,6 +4990,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           completedEditCellRef.current = params.isConfirm ? activeEditCellRef.current : null
           activeEditCellRef.current = null
           sheetEditorActiveRef.current = false
+          imeComposingRef.current = false
           sendPresenceForCell('selected', params.row, params.column)
           if (pendingLocalPersistRef.current) schedulePersist()
           flushDeferredRealtimeUpdatesRef.current()
@@ -4961,6 +5019,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           stopWatchingMarkWipes?.()
           if (overlayRedrawFrame !== null) window.cancelAnimationFrame(overlayRedrawFrame)
           if (overlayRefreshTimerRef.current) { clearTimeout(overlayRefreshTimerRef.current); overlayRefreshTimerRef.current = null }
+          if (selectionSyncFrameRef.current !== null) { window.cancelAnimationFrame(selectionSyncFrameRef.current); selectionSyncFrameRef.current = null }
+          if (plainTextScanTimerRef.current) { clearTimeout(plainTextScanTimerRef.current); plainTextScanTimerRef.current = null }
           protectionMarkLayerRef.current?.clear()
           approvalMarkLayerRef.current?.clear()
           searchMarkLayerRef.current?.clear()
@@ -4971,6 +5031,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           if (searchDataTimerRef.current) { clearTimeout(searchDataTimerRef.current); searchDataTimerRef.current = null }
           pasteNotifier?.dispose?.()
           plainTextConvertMenu?.dispose?.()
+          contextMenuShortcuts?.dispose?.()
           selectionPresenceDisposable.dispose()
           searchableOptionClickDisposable.dispose()
           scrollPositionDisposable.dispose()
@@ -5028,6 +5089,14 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 	  if (plainTextRefreshFrameRef.current !== null) {
 	    window.cancelAnimationFrame(plainTextRefreshFrameRef.current)
 	    plainTextRefreshFrameRef.current = null
+	  }
+	  if (plainTextScanTimerRef.current) {
+	    clearTimeout(plainTextScanTimerRef.current)
+	    plainTextScanTimerRef.current = null
+	  }
+	  if (selectionSyncFrameRef.current !== null) {
+	    window.cancelAnimationFrame(selectionSyncFrameRef.current)
+	    selectionSyncFrameRef.current = null
 	  }
 	  if (plainTextRetryTimerRef.current) {
 	    clearTimeout(plainTextRetryTimerRef.current)
@@ -5887,6 +5956,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           commitActiveCellEditor()
           await pastePlainRef.current?.()
         }}
+        onSave={handleManualSave}
+        hasFilter={hasFilter}
+        onToggleFilter={async () => {
+          if (hasFilter) await handleClearFilter()
+          else await handleEnableFilter()
+        }}
       />
 
       <FormulaErrorTooltip hint={formulaErrorHint} containerRef={containerRef} />
@@ -6053,204 +6128,246 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
       {/* Floating toolbar — collapsible, hidden when any overlay/panel is open */}
       {showFabs && (
-        <div className={`sheet-floating-stack pointer-events-none fixed bottom-36 z-[70] flex flex-col items-end gap-2 opacity-70 transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100 [&_button]:pointer-events-auto md:bottom-[calc(var(--sheet-tabbar-offset)+5.5rem)] ${univerSidebarOpen ? 'right-[22rem] md:right-[24rem]' : 'right-4'}`}>
-          {/* Expanded tools — slide up when toggled */}
+        <div className={`sheet-floating-stack pointer-events-none fixed bottom-36 z-[70] flex flex-col items-end gap-2 transition-opacity duration-200 [&_button]:pointer-events-auto md:bottom-[calc(var(--sheet-tabbar-offset)+5.5rem)] ${toolbarExpanded ? 'opacity-100' : 'opacity-85 hover:opacity-100 focus-within:opacity-100'} ${univerSidebarOpen ? 'right-[22rem] md:right-[24rem]' : 'right-4'}`}>
+          {/* Expanded grouped tools panel — labeled actions instead of blind floating circles */}
           {toolbarExpanded && (
-            <div className="pointer-events-auto flex max-h-[min(calc(100vh-28rem),32rem)] flex-col items-end gap-2 overflow-y-auto overscroll-contain pr-0.5 animate-in fade-in slide-in-from-bottom-2 duration-150">
-              <FloatingToolHint label="数字与默认格式">
+            <div className="pointer-events-auto w-[min(17.5rem,calc(100vw-1rem))] max-h-[min(calc(100vh-14rem),28rem)] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white/98 p-2.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-bottom-2 duration-150">
+              <div className="mb-1.5 flex items-center justify-between px-1.5">
+                <span className="text-[11px] font-semibold tracking-wide text-slate-400">表格快捷工具</span>
                 <button
                   type="button"
-                  onClick={openNumberFormatPanel}
-                  disabled={editLocked}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-sky-200 bg-sky-50 text-sky-700 shadow-lg transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="数字与默认格式"
+                  onClick={() => setToolbarExpanded(false)}
+                  className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  aria-label="关闭工具面板"
                 >
-                  <Hash className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="字段控件（下拉/复选框）">
-                <button
-                  type="button"
-                  onClick={openFieldControls}
-                  disabled={editLocked}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 shadow-lg transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="字段控件"
-                >
-                  <ListChecks className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label={`审批流程${pendingApprovalStates.length > 0 ? ` · ${pendingApprovalStates.length} 个待审` : ''}`}>
-                <button
-                  type="button"
-                  onClick={openApprovalFlowPanel}
-                  disabled={editLocked}
-                  className="relative flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-amber-700 shadow-lg transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="审批流程"
-                >
-                  <ClipboardCheck className="h-4 w-4" />
-                  {pendingApprovalStates.length > 0 && <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">{Math.min(pendingApprovalStates.length, 99)}</span>}
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="保护设置">
-                <button
-                  type="button"
-                  onClick={() => openCustomProtectionPanel()}
-                  className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition ${
-                    showProtectionPanel
-                      ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                  aria-label="保护设置"
-                >
-                  <Shield className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label={hasFilter ? '清除筛选' : '启用筛选'}>
-                <button
-                  type="button"
-                  onClick={hasFilter ? handleClearFilter : handleEnableFilter}
-                  disabled={editLocked}
-                  className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition ${
-                    hasFilter
-                      ? 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
-                  aria-label={hasFilter ? '清除筛选' : '启用筛选'}
-                >
-                  {hasFilter ? <FilterX className="h-4 w-4" /> : <Filter className="h-4 w-4" />}
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="下载当前表 Excel">
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadSheet()}
-                  disabled={!effectiveCanExportSheet || exportAction !== ''}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 shadow-lg transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="下载当前表 Excel"
-                >
-                  <Download className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="下载工作簿 Excel">
-                <button
-                  type="button"
-                  onClick={() => void handleDownloadWorkbookExcel()}
-                  disabled={!effectiveCanExportSheet || exportAction !== ''}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-white text-emerald-700 shadow-lg transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="下载工作簿 Excel"
-                >
-                  <Files className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              {originalWorkbookXlsxAvailable && (
-                <FloatingToolHint label="下载原始 Excel">
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadOriginalWorkbook()}
-                    disabled={!effectiveCanExportSheet || exportAction !== ''}
-                    className="flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200 bg-white text-emerald-700 shadow-lg transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
-                    aria-label="下载原始 Excel"
-                  >
-                    <FileSpreadsheet className="h-4 w-4" />
-                  </button>
-                </FloatingToolHint>
-              )}
-              <FloatingToolHint label="打印当前表">
-                <button
-                  type="button"
-                  onClick={() => void handlePrintSheet()}
-                  disabled={!effectiveCanExportSheet || exportAction !== ''}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="打印当前表"
-                >
-                  <Printer className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="PDF 导出与预览">
-                <button
-                  type="button"
-                  onClick={openPdfExportPanel}
-                  disabled={!effectiveCanExportSheet || exportAction !== ''}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="PDF 导出与预览"
-                >
-                  <FileOutput className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <FloatingToolHint label="AI 分析所选区域（只选一个单元格时分析整张表）">
-                <button
-                  type="button"
-                  onClick={openAISummaryForSelection}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-violet-200 bg-violet-50 text-violet-700 shadow-lg transition hover:bg-violet-100"
-                  aria-label="AI 分析所选区域"
-                >
-                  <Sparkles className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
-              <ImportXlsxButton
-                workbookId={workbookId}
-                canImport={canImportWorkbook}
-                onImported={onExternalReload}
-                onError={setActionError}
-              />
-              <FloatingToolHint label="插入图片">
-                <button
-                  type="button"
-                  onClick={openImagePicker}
-                  disabled={editLocked}
-                  className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label="插入图片"
-                >
-                  <ImagePlus className="h-4 w-4" />
-                </button>
-              </FloatingToolHint>
+              </div>
+              <div className="space-y-2">
+                <div>
+                  <div className="px-1.5 pb-1 text-[10px] font-semibold text-slate-400">格式与数据</div>
+                  <div className="grid grid-cols-1 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={openNumberFormatPanel}
+                      disabled={editLocked}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-700 transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="数字与默认格式"
+                    >
+                      <Hash className="h-4 w-4 shrink-0" />
+                      <span>数字与默认格式</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openFieldControls}
+                      disabled={editLocked}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="字段控件"
+                    >
+                      <ListChecks className="h-4 w-4 shrink-0" />
+                      <span>字段控件（下拉/复选框）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={hasFilter ? handleClearFilter : handleEnableFilter}
+                      disabled={editLocked}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                        hasFilter ? 'bg-sky-50 text-sky-700 hover:bg-sky-100' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                      aria-label={hasFilter ? '清除筛选' : '启用筛选'}
+                    >
+                      {hasFilter ? <FilterX className="h-4 w-4 shrink-0" /> : <Filter className="h-4 w-4 shrink-0 text-slate-500" />}
+                      <span>{hasFilter ? '清除筛选' : '启用筛选'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openImagePicker}
+                      disabled={editLocked}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="插入图片"
+                    >
+                      <ImagePlus className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span>插入图片到单元格</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 pt-2">
+                  <div className="px-1.5 pb-1 text-[10px] font-semibold text-slate-400">权限、审批与 AI</div>
+                  <div className="grid grid-cols-1 gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openCustomProtectionPanel()}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition ${
+                        showProtectionPanel ? 'bg-amber-50 text-amber-700' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                      aria-label="保护设置"
+                    >
+                      <Shield className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span>保护与隐藏设置</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openApprovalFlowPanel}
+                      disabled={editLocked}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-amber-700 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="审批流程"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ClipboardCheck className="h-4 w-4 shrink-0" />
+                        <span>单元格审批流程</span>
+                      </span>
+                      {pendingApprovalStates.length > 0 && (
+                        <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {Math.min(pendingApprovalStates.length, 99)}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openAISummaryForSelection}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-violet-700 transition hover:bg-violet-50"
+                      aria-label="AI 分析所选区域"
+                    >
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                      <span>AI 分析所选区域</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 pt-2">
+                  <div className="px-1.5 pb-1 text-[10px] font-semibold text-slate-400">导入与导出</div>
+                  <div className="grid grid-cols-1 gap-0.5">
+                    <ImportXlsxButton
+                      workbookId={workbookId}
+                      canImport={canImportWorkbook}
+                      onImported={onExternalReload}
+                      onError={setActionError}
+                      variant="menu-item"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadSheet()}
+                      disabled={!effectiveCanExportSheet || exportAction !== ''}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="下载当前表 Excel"
+                    >
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>导出当前表 Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadWorkbookExcel()}
+                      disabled={!effectiveCanExportSheet || exportAction !== ''}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="下载工作簿 Excel"
+                    >
+                      <Files className="h-4 w-4 shrink-0" />
+                      <span>导出整本工作簿</span>
+                    </button>
+                    {originalWorkbookXlsxAvailable && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadOriginalWorkbook()}
+                        disabled={!effectiveCanExportSheet || exportAction !== ''}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        aria-label="下载原始 Excel"
+                      >
+                        <FileSpreadsheet className="h-4 w-4 shrink-0" />
+                        <span>下载原始上传文件</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openPdfExportPanel}
+                      disabled={!effectiveCanExportSheet || exportAction !== ''}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="PDF 导出与预览"
+                    >
+                      <FileOutput className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span>PDF 导出与预览</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePrintSheet()}
+                      disabled={!effectiveCanExportSheet || exportAction !== ''}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label="打印当前表"
+                    >
+                      <Printer className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span>打印当前表</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
-          {/* Always visible: plain text conversion + Save + Toolbar toggle */}
-          <FloatingToolHint label="把所选区域内的富文本、换行转为纯文本（链接会保留）">
-            <button
-              type="button"
-              data-plain-text-convert-selection="true"
-              onClick={convertPlainTextSelection}
-              disabled={editLocked}
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-white text-amber-600 shadow-lg transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label="转为纯文本（所选区域）"
-            >
-              <RemoveFormatting className="h-4 w-4" />
-            </button>
-          </FloatingToolHint>
-          <FloatingToolHint label={saveStatus === 'saving' ? '正在保存' : saveStatus === 'saved' ? '已保存' : '保存表格 (Ctrl+S)'}>
-            <button
-              type="button"
-              onClick={handleManualSave}
-              disabled={editLocked}
-              className={`flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition ${
-                saveStatus === 'saving'
-                  ? 'bg-amber-500 text-white'
-                  : saveStatus === 'saved'
-                  ? 'bg-emerald-500 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-              } disabled:cursor-not-allowed disabled:opacity-50`}
-              aria-label="保存表格"
-            >
-              <Save className="h-4 w-4" />
-            </button>
-          </FloatingToolHint>
-          <FloatingToolHint label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}>
-            <button
-              type="button"
-              onClick={() => setToolbarExpanded((v) => !v)}
-              className={`flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition ${
-                toolbarExpanded
-                  ? 'bg-slate-700 text-white hover:bg-slate-600'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              }`}
-              aria-label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}
-            >
-              {toolbarExpanded ? <ChevronUp className="h-5 w-5" /> : <Wrench className="h-5 w-5" />}
-            </button>
-          </FloatingToolHint>
+          {/* Always visible compact action bar: plain text conversion + Save + Toolbar toggle */}
+          <div className="flex items-center gap-2">
+            <FloatingToolHint label="把所选区域内的富文本、换行转为纯文本（链接会保留）">
+              <button
+                type="button"
+                data-plain-text-convert-selection="true"
+                onClick={convertPlainTextSelection}
+                disabled={editLocked}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-white text-amber-600 shadow-lg transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label="转为纯文本（所选区域）"
+              >
+                <RemoveFormatting className="h-4 w-4" />
+              </button>
+            </FloatingToolHint>
+            <FloatingToolHint label={saveStatus === 'saving' ? '正在保存' : saveStatus === 'saved' ? '已保存' : '保存表格 (Ctrl+S)'}>
+              <button
+                type="button"
+                onClick={handleManualSave}
+                disabled={editLocked}
+                className={`flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
+                  saveStatus === 'saving'
+                    ? 'bg-amber-500 text-white'
+                    : saveStatus === 'saved'
+                    ? 'bg-emerald-500 text-white'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                } disabled:cursor-not-allowed disabled:opacity-50`}
+                aria-label="保存表格"
+              >
+                <Save className="h-4 w-4" />
+                <span className="hidden sm:inline">{saveStatus === 'saving' ? '保存中' : saveStatus === 'saved' ? '已保存' : '保存'}</span>
+              </button>
+            </FloatingToolHint>
+            <FloatingToolHint label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}>
+              <button
+                type="button"
+                onClick={() => setToolbarExpanded((v) => !v)}
+                className={`relative flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
+                  toolbarExpanded
+                    ? 'bg-slate-700 text-white hover:bg-slate-600'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+                aria-label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}
+              >
+                {toolbarExpanded ? <ChevronUp className="h-4 w-4" /> : <Wrench className="h-4 w-4" />}
+                <span>工具</span>
+                {pendingApprovalStates.length > 0 && !toolbarExpanded && (
+                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                    {Math.min(pendingApprovalStates.length, 99)}
+                  </span>
+                )}
+              </button>
+            </FloatingToolHint>
+          </div>
         </div>
+      )}
+
+      {pendingDragPassword && (
+        <ExcelPasswordDialog
+          filename={pendingDragPassword.file.name}
+          error={pendingDragPassword.error}
+          busy={dragImportUploading}
+          onCancel={() => setPendingDragPassword(null)}
+          onSubmit={(password) => {
+            void handleDroppedXlsxImport(pendingDragPassword.file, password)
+          }}
+        />
       )}
 
       {optionPickerTarget && (
