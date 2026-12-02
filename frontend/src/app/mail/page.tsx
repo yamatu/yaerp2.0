@@ -5837,6 +5837,48 @@ export default function MailPage() {
                   请求已读回执
                 </label>
               </div>
+              {composeFiles.length > 0 && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/60 p-2">
+                  <div className="mb-2 flex items-center gap-1.5 px-1 text-xs text-slate-500">
+                    <Paperclip className="h-3.5 w-3.5 text-sky-600" />
+                    附件 {composeFiles.length} 个 · 共{" "}
+                    {formatBytes(
+                      composeFiles.reduce((total, file) => total + file.size, 0),
+                    )}
+                  </div>
+                  <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto">
+                    {composeFiles.map((file, index) => (
+                      <div
+                        key={`${file.name}-${index}`}
+                        className="flex max-w-full items-center gap-2 rounded-lg border border-slate-200 bg-white py-1 pl-3 pr-1 text-xs"
+                      >
+                        <Paperclip className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                        <span className="min-w-0 max-w-48 truncate" title={file.name}>
+                          {file.name}
+                        </span>
+                        <span className="shrink-0 text-slate-400">
+                          {formatBytes(file.size)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setComposeFiles((current) =>
+                              current.filter(
+                                (_, fileIndex) => fileIndex !== index,
+                              ),
+                            )
+                          }
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-slate-100"
+                          title="移除附件"
+                          aria-label={`移除附件 ${file.name}`}
+                        >
+                          <X className="h-3.5 w-3.5 text-slate-400" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {composeView === "preview" ? (
                 <iframe
                   title="邮件发送预览"
@@ -5934,37 +5976,6 @@ export default function MailPage() {
                   )}
                 </div>
               )}
-              {composeFiles.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
-                  {composeFiles.map((file, index) => (
-                    <div
-                      key={`${file.name}-${index}`}
-                      className="flex max-w-full items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 py-1 pl-3 pr-1 text-xs"
-                    >
-                      <Paperclip className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                      <span className="min-w-0 max-w-48 truncate">{file.name}</span>
-                      <span className="shrink-0 text-slate-400">
-                        {formatBytes(file.size)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setComposeFiles((current) =>
-                            current.filter(
-                              (_, fileIndex) => fileIndex !== index,
-                            ),
-                          )
-                        }
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-white"
-                        title="移除附件"
-                        aria-label={`移除附件 ${file.name}`}
-                      >
-                        <X className="h-3.5 w-3.5 text-slate-400" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
               {error && (
                 <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
                   {error}
@@ -5975,7 +5986,7 @@ export default function MailPage() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-slate-500 hover:bg-slate-100 sm:h-9 sm:w-9 sm:px-0"
+                className="relative flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-slate-500 hover:bg-slate-100 sm:h-9 sm:w-9 sm:px-0"
                 title="添加附件"
                 aria-label="添加附件"
               >
@@ -5983,6 +5994,11 @@ export default function MailPage() {
                 <span className="text-xs sm:hidden">
                   附件{composeFiles.length ? ` ${composeFiles.length}` : ""}
                 </span>
+                {composeFiles.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 hidden h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] font-semibold leading-none text-white sm:flex">
+                    {composeFiles.length}
+                  </span>
+                )}
               </button>
               <input
                 ref={fileInputRef}
