@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/page"
@@ -22,7 +25,12 @@ import (
 //go:embed assets/fonts/NotoSansSC.ttf
 var sheetPDFChineseFont []byte
 
-var sheetPDFFontBase64 = base64.StdEncoding.EncodeToString(sheetPDFChineseFont)
+var (
+	sheetPDFFontFileOnce   sync.Once
+	sheetPDFFontFileURL    string
+	sheetPDFFontBase64Once sync.Once
+	sheetPDFFontBase64     string
+)
 
 const sheetPDFBaseFontFamily = "YaERPPDF"
 const pxToMM = 0.2645833333
@@ -147,6 +155,9 @@ func (s *SheetService) BuildWorkbookPDFFile(userID, workbookID int64, sheetIDs [
 
 	layout := buildWorkbookPDFLayoutWithOptions(grids, options)
 	htmlDoc := renderWorkbookPDFHTML(grids, layout)
+	if len(htmlDoc) > sheetPDFMaxHTMLBytes {
+		return nil, fmt.Errorf("workbook is too large to render as PDF (HTML exceeds %d bytes)", sheetPDFMaxHTMLBytes)
+	}
 	pdfBytes, err := renderSheetPDFWithChromium(htmlDoc, layout)
 	if err != nil {
 		return nil, err
@@ -191,16 +202,31 @@ func renderSheetPDFWithChromium(htmlDoc string, layout sheetPDFLayout) ([]byte, 
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
 
+	var navigateActions []chromedp.Action
+	if tempFile, tempErr := os.CreateTemp("", "yaerp-sheet-pdf-*.html"); tempErr == nil {
+		tempPath := tempFile.Name()
+		defer func() { _ = os.Remove(tempPath) }()
+		_, writeErr := tempFile.WriteString(htmlDoc)
+		closeErr := tempFile.Close()
+		if writeErr == nil && closeErr == nil {
+			navigateActions = append(navigateActions, chromedp.Navigate(pathToFileURL(tempPath)))
+		}
+	}
+	if len(navigateActions) == 0 {
+		navigateActions = append(navigateActions,
+			chromedp.Navigate("about:blank"),
+			chromedp.ActionFunc(func(ctx context.Context) error {
+				frameTree, err := page.GetFrameTree().Do(ctx)
+				if err != nil {
+					return fmt.Errorf("load chromium frame tree: %w", err)
+				}
+				return page.SetDocumentContent(frameTree.Frame.ID, htmlDoc).Do(ctx)
+			}),
+		)
+	}
+
 	var pdfData []byte
-	err = chromedp.Run(browserCtx,
-		chromedp.Navigate("about:blank"),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			frameTree, err := page.GetFrameTree().Do(ctx)
-			if err != nil {
-				return fmt.Errorf("load chromium frame tree: %w", err)
-			}
-			return page.SetDocumentContent(frameTree.Frame.ID, htmlDoc).Do(ctx)
-		}),
+	tasks := append(navigateActions,
 		chromedp.ActionFunc(waitForPrintableDocument),
 		chromedp.ActionFunc(func(ctx context.Context) error {
 			data, _, err := page.PrintToPDF().
@@ -220,6 +246,7 @@ func renderSheetPDFWithChromium(htmlDoc string, layout sheetPDFLayout) ([]byte, 
 			return nil
 		}),
 	)
+	err = chromedp.Run(browserCtx, tasks...)
 	if err != nil {
 		return nil, err
 	}
@@ -782,15 +809,52 @@ func renderWorkbookPDFHTML(grids []*sheetPDFGrid, layout sheetPDFLayout) string 
 	return builder.String()
 }
 
+func pathToFileURL(filePath string) string {
+	if resolved, err := filepath.Abs(filePath); err == nil {
+		filePath = resolved
+	}
+	slashPath := filepath.ToSlash(filePath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	return (&url.URL{Scheme: "file", Path: slashPath}).String()
+}
+
+func getSheetPDFFontSourceCSS() string {
+	sheetPDFFontFileOnce.Do(func() {
+		if len(sheetPDFChineseFont) == 0 {
+			return
+		}
+		targetPath := filepath.Join(os.TempDir(), "yaerp-sheet-pdf-notosanssc.ttf")
+		if info, err := os.Stat(targetPath); err == nil && info.Size() == int64(len(sheetPDFChineseFont)) {
+			sheetPDFFontFileURL = pathToFileURL(targetPath)
+			return
+		}
+		if err := os.WriteFile(targetPath, sheetPDFChineseFont, 0o644); err == nil {
+			sheetPDFFontFileURL = pathToFileURL(targetPath)
+		}
+	})
+	if sheetPDFFontFileURL != "" {
+		return fmt.Sprintf("url('%s')", escapeCSSString(sheetPDFFontFileURL))
+	}
+
+	sheetPDFFontBase64Once.Do(func() {
+		sheetPDFFontBase64 = base64.StdEncoding.EncodeToString(sheetPDFChineseFont)
+	})
+	return "url(data:font/ttf;base64," + sheetPDFFontBase64 + ")"
+}
+
 func appendSheetPDFDocumentStart(builder *strings.Builder, layout sheetPDFLayout, multiSheet bool) {
 	builder.WriteString("<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><style>")
-	builder.WriteString("@font-face{font-family:'" + sheetPDFBaseFontFamily + "';src:url(data:font/ttf;base64,")
-	builder.WriteString(sheetPDFFontBase64)
-	builder.WriteString(") format('truetype');font-weight:100 900;font-style:normal;}\n")
+	builder.WriteString("@font-face{font-family:'" + sheetPDFBaseFontFamily + "';src:")
+	builder.WriteString(getSheetPDFFontSourceCSS())
+	builder.WriteString(" format('truetype');font-weight:100 900;font-style:normal;}\n")
 	builder.WriteString(fmt.Sprintf("@page{size:%s;margin:%.2fmm;}\n", layout.CSSPageSize, layout.MarginMM))
 	builder.WriteString("html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact;}\n")
 	builder.WriteString("body{font-family:'" + sheetPDFBaseFontFamily + "','Noto Sans SC','Microsoft YaHei',sans-serif;color:#0f172a;}\n")
 	builder.WriteString("table{border-collapse:collapse;table-layout:fixed;}\n")
+	builder.WriteString("thead{display:table-header-group;}\n")
+	builder.WriteString("tr{break-inside:avoid;page-break-inside:avoid;}\n")
 	builder.WriteString("td{box-sizing:border-box;overflow:hidden;line-height:1.35;}\n")
 	builder.WriteString(".empty{padding:12mm 8mm;border:1px solid #cbd5e1;border-radius:3mm;background:#f8fafc;text-align:center;color:#475569;font-size:12px;}\n")
 	if multiSheet {
@@ -799,6 +863,51 @@ func appendSheetPDFDocumentStart(builder *strings.Builder, layout sheetPDFLayout
 		builder.WriteString(".sheet-title{margin:0 0 5mm 0;font-size:13px;font-weight:700;color:#0f172a;}\n")
 	}
 	builder.WriteString("</style></head><body>")
+}
+
+func sheetPDFCanUseRepeatingHeader(grid *sheetPDFGrid) bool {
+	if grid == nil || len(grid.Rows) <= 1 || grid.Rows[0] != 0 {
+		return false
+	}
+	for _, column := range grid.Columns {
+		cellKey := sheetPDFCellKey(0, column)
+		if merge, ok := grid.MergeStarts[cellKey]; ok && sheetPDFVisibleRowSpan(grid, merge) > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func appendSheetPDFTableRow(builder *strings.Builder, grid *sheetPDFGrid, row int) {
+	builder.WriteString(fmt.Sprintf("<tr style=\"height:%.2fmm\">", grid.RowHeights[row]))
+	for _, column := range grid.Columns {
+		cellKey := sheetPDFCellKey(row, column)
+		if grid.MergeCovered[cellKey] {
+			continue
+		}
+
+		attrs := ""
+		if merge, ok := grid.MergeStarts[cellKey]; ok {
+			rowSpan := sheetPDFVisibleRowSpan(grid, merge)
+			colSpan := sheetPDFVisibleColSpan(grid, merge)
+			if rowSpan > 1 {
+				attrs += fmt.Sprintf(" rowspan=\"%d\"", rowSpan)
+			}
+			if colSpan > 1 {
+				attrs += fmt.Sprintf(" colspan=\"%d\"", colSpan)
+			}
+		}
+
+		cell := grid.Cells[cellKey]
+		builder.WriteString("<td")
+		builder.WriteString(attrs)
+		builder.WriteString(" style=\"")
+		builder.WriteString(buildSheetPDFCellCSS(cell.Style, grid.ShowGridlines, grid.DefaultFontSize))
+		builder.WriteString("\">")
+		builder.WriteString(renderSheetPDFCellHTML(cell.Text))
+		builder.WriteString("</td>")
+	}
+	builder.WriteString("</tr>")
 }
 
 func appendSheetPDFTableHTML(builder *strings.Builder, grid *sheetPDFGrid) {
@@ -814,40 +923,20 @@ func appendSheetPDFTableHTML(builder *strings.Builder, grid *sheetPDFGrid) {
 	for _, column := range grid.Columns {
 		builder.WriteString(fmt.Sprintf("<col style=\"width:%.2fmm\" />", grid.ColumnWidths[column]))
 	}
-	builder.WriteString("</colgroup><tbody>")
+	builder.WriteString("</colgroup>")
 
-	for _, row := range grid.Rows {
-		builder.WriteString(fmt.Sprintf("<tr style=\"height:%.2fmm\">", grid.RowHeights[row]))
-		for _, column := range grid.Columns {
-			cellKey := sheetPDFCellKey(row, column)
-			if grid.MergeCovered[cellKey] {
-				continue
-			}
-
-			attrs := ""
-			if merge, ok := grid.MergeStarts[cellKey]; ok {
-				rowSpan := sheetPDFVisibleRowSpan(grid, merge)
-				colSpan := sheetPDFVisibleColSpan(grid, merge)
-				if rowSpan > 1 {
-					attrs += fmt.Sprintf(" rowspan=\"%d\"", rowSpan)
-				}
-				if colSpan > 1 {
-					attrs += fmt.Sprintf(" colspan=\"%d\"", colSpan)
-				}
-			}
-
-			cell := grid.Cells[cellKey]
-			builder.WriteString("<td")
-			builder.WriteString(attrs)
-			builder.WriteString(" style=\"")
-			builder.WriteString(buildSheetPDFCellCSS(cell.Style, grid.ShowGridlines, grid.DefaultFontSize))
-			builder.WriteString("\">")
-			builder.WriteString(renderSheetPDFCellHTML(cell.Text))
-			builder.WriteString("</td>")
-		}
-		builder.WriteString("</tr>")
+	bodyRows := grid.Rows
+	if sheetPDFCanUseRepeatingHeader(grid) {
+		builder.WriteString("<thead>")
+		appendSheetPDFTableRow(builder, grid, grid.Rows[0])
+		builder.WriteString("</thead>")
+		bodyRows = grid.Rows[1:]
 	}
 
+	builder.WriteString("<tbody>")
+	for _, row := range bodyRows {
+		appendSheetPDFTableRow(builder, grid, row)
+	}
 	builder.WriteString("</tbody></table>")
 }
 

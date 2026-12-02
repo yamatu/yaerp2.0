@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Download, Upload } from 'lucide-react'
+import { Download, Lock, Upload, X } from 'lucide-react'
 import api from '@/lib/api'
 import type { ApiResponse, Sheet, Workbook } from '@/types'
 
@@ -27,6 +27,21 @@ interface UploadWorkbookXlsxOptions {
   onProgress?: (progress: number) => void
   folderId?: number | null
   workbookName?: string
+  password?: string
+}
+
+export class ExcelPasswordError extends Error {
+  readonly code: 'excel_password_required' | 'excel_password_incorrect'
+
+  constructor(code: 'excel_password_required' | 'excel_password_incorrect', message?: string) {
+    super(message || (code === 'excel_password_incorrect' ? 'Excel 打开密码不正确，请重新输入。' : '该 Excel 文件受密码保护，请输入打开密码。'))
+    this.name = 'ExcelPasswordError'
+    this.code = code
+  }
+}
+
+export function isExcelPasswordError(error: unknown): error is ExcelPasswordError {
+  return error instanceof ExcelPasswordError
 }
 
 interface Props {
@@ -34,6 +49,7 @@ interface Props {
   canImport: boolean
   onImported?: () => Promise<void> | void
   onError?: (message: string) => void
+  variant?: 'fab' | 'menu-item'
 }
 
 export const EXCEL_IMPORT_EXTENSIONS = ['.xlsx', '.xlsm', '.xls', '.xltx', '.xltm'] as const
@@ -67,7 +83,7 @@ export function ensureExcelDownloadFilename(filename: string) {
   return getExcelImportExtension(filename) ? filename : `${filename}.xlsx`
 }
 
-async function prepareExcelImportUpload(file: File) {
+async function prepareExcelImportUpload(file: File, password?: string) {
   const extension = getExcelImportExtension(file.name)
   if (!extension) {
     throw new Error(`仅支持 ${EXCEL_IMPORT_FORMATS_LABEL} 格式。`)
@@ -87,6 +103,8 @@ async function prepareExcelImportUpload(file: File) {
       cellDates: true,
       cellFormula: true,
       cellStyles: true,
+      cellNF: true,
+      ...(password ? { password } : {}),
     })
     if (workbook.SheetNames.length === 0) {
       throw new Error('文件中没有可导入的工作表。')
@@ -107,8 +125,16 @@ async function prepareExcelImportUpload(file: File) {
     }
     return { importFile, sourceFile: file }
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('20MB') || error.message.includes('工作表'))) {
-      throw error
+    if (error instanceof Error) {
+      if (error.message.includes('20MB') || error.message.includes('工作表')) {
+        throw error
+      }
+      if (/password|encrypt/i.test(error.message)) {
+        if (/unsupported/i.test(error.message)) {
+          throw new Error('该旧版 XLS 文件使用了受限加密方式，请先在 Excel 中解除密码或另存为 XLSX 后再导入。')
+        }
+        throw new ExcelPasswordError(password ? 'excel_password_incorrect' : 'excel_password_required')
+      }
     }
     throw new Error('无法解析该 XLS 文件，请确认文件未损坏或未加密。')
   }
@@ -141,18 +167,33 @@ function triggerBrowserDownload(blob: Blob, filename: string) {
   window.URL.revokeObjectURL(url)
 }
 
+function parseUploadPayloadError(
+  payload: ApiResponse<unknown> & { error_code?: string; data?: { row?: number } }
+): never {
+  if (payload.error_code === 'excel_password_required' || payload.error_code === 'excel_password_incorrect') {
+    throw new ExcelPasswordError(payload.error_code, payload.message)
+  }
+  const rowMessage = payload.data && 'row' in payload.data && payload.data.row
+    ? ` (error row: ${payload.data.row})`
+    : ''
+  throw new Error(`${payload.message || 'Import failed. Please try again later.'}${rowMessage}`)
+}
+
 export async function uploadWorkbookXlsx(
   workbookId: string | number,
   file: File,
   options: UploadWorkbookXlsxOptions = {}
 ) {
-  const prepared = await prepareExcelImportUpload(file)
+  const prepared = await prepareExcelImportUpload(file, options.password)
 
   const token = typeof window === 'undefined' ? null : localStorage.getItem('access_token')
   const formData = new FormData()
   formData.append('file', prepared.importFile)
   if (prepared.sourceFile) {
     formData.append('source_file', prepared.sourceFile)
+  }
+  if (options.password) {
+    formData.append('password', options.password)
   }
   options.onProgress?.(0)
 
@@ -174,12 +215,9 @@ export async function uploadWorkbookXlsx(
     xhr.send(formData)
   })
 
-  const payload = JSON.parse(responseText) as ApiResponse<ImportResponse> & { data?: ImportResponse & { row?: number } }
+  const payload = JSON.parse(responseText) as ApiResponse<ImportResponse> & { error_code?: string; data?: ImportResponse & { row?: number } }
   if (payload.code !== 0 || !payload.data?.sheet_id) {
-    const rowMessage = payload.data && 'row' in payload.data && payload.data.row
-      ? ` (error row: ${payload.data.row})`
-      : ''
-    throw new Error(`${payload.message || 'Import failed. Please try again later.'}${rowMessage}`)
+    parseUploadPayloadError(payload)
   }
 
   options.onProgress?.(100)
@@ -190,13 +228,16 @@ export async function uploadNewWorkbookXlsx(
   file: File,
   options: UploadWorkbookXlsxOptions = {}
 ) {
-  const prepared = await prepareExcelImportUpload(file)
+  const prepared = await prepareExcelImportUpload(file, options.password)
 
   const token = typeof window === 'undefined' ? null : localStorage.getItem('access_token')
   const formData = new FormData()
   formData.append('file', prepared.importFile)
   if (prepared.sourceFile) {
     formData.append('source_file', prepared.sourceFile)
+  }
+  if (options.password) {
+    formData.append('password', options.password)
   }
   if (options.folderId !== undefined && options.folderId !== null) {
     formData.append('folder_id', String(options.folderId))
@@ -224,24 +265,79 @@ export async function uploadNewWorkbookXlsx(
     xhr.send(formData)
   })
 
-  const payload = JSON.parse(responseText) as ApiResponse<WorkbookImportResponse> & { data?: WorkbookImportResponse & { row?: number } }
+  const payload = JSON.parse(responseText) as ApiResponse<WorkbookImportResponse> & { error_code?: string; data?: WorkbookImportResponse & { row?: number } }
   if (payload.code !== 0 || !payload.data?.workbook?.id) {
-    const rowMessage = payload.data && 'row' in payload.data && payload.data.row
-      ? ` (error row: ${payload.data.row})`
-      : ''
-    throw new Error(`${payload.message || 'Import failed. Please try again later.'}${rowMessage}`)
+    parseUploadPayloadError(payload)
   }
 
   options.onProgress?.(100)
   return payload.data
 }
 
-export default function ImportXlsxButton({ workbookId, canImport, onImported, onError }: Props) {
+export function ExcelPasswordDialog({
+  filename,
+  error,
+  busy,
+  onSubmit,
+  onCancel,
+}: {
+  filename: string
+  error?: string
+  busy?: boolean
+  onSubmit: (password: string) => void
+  onCancel: () => void
+}) {
+  const [password, setPassword] = useState('')
+  return (
+    <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/45 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel() }}>
+      <form
+        className="w-full max-w-sm rounded-xl bg-white p-5 shadow-2xl"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!password.trim() || busy) return
+          onSubmit(password)
+        }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Lock className="h-4 w-4 text-amber-600" />
+            输入 Excel 打开密码
+          </div>
+          <button type="button" onClick={onCancel} disabled={busy} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100" aria-label="关闭">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <p className="mt-2 truncate text-xs text-slate-500">文件：{filename}</p>
+        <input
+          autoFocus
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="请输入密码"
+          className="mt-3 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
+        />
+        {error && <p className="mt-2 text-xs text-rose-600">{error}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onCancel} disabled={busy} className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-50">
+            取消
+          </button>
+          <button type="submit" disabled={!password.trim() || busy} className="h-9 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+            {busy ? '正在解密导入...' : '解锁并导入'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+export default function ImportXlsxButton({ workbookId, canImport, onImported, onError, variant = 'fab' }: Props) {
   const router = useRouter()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [uploading, setUploading] = useState(false)
   const [downloadingTemplate, setDownloadingTemplate] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [pendingPasswordFile, setPendingPasswordFile] = useState<File | null>(null)
+  const [passwordError, setPasswordError] = useState('')
 
   const reportError = (message: string) => {
     onError?.(message)
@@ -275,7 +371,7 @@ export default function ImportXlsxButton({ workbookId, canImport, onImported, on
     }
   }
 
-  const handleFileUpload = async (file: File) => {
+  const handleFileUpload = async (file: File, password?: string) => {
     if (!canImport) {
       reportError('当前账号没有导入 Excel 的权限。')
       return
@@ -288,11 +384,21 @@ export default function ImportXlsxButton({ workbookId, canImport, onImported, on
     try {
       const result = await uploadWorkbookXlsx(workbookId, file, {
         onProgress: setProgress,
+        password,
       })
+      setPendingPasswordFile(null)
+      setPasswordError('')
       await onImported?.()
       router.push(`/sheets/${workbookId}/${result.sheet_id}`)
     } catch (error) {
-      reportError(error instanceof Error ? error.message : 'Import failed. Please try again later.')
+      if (isExcelPasswordError(error)) {
+        setPendingPasswordFile(file)
+        setPasswordError(error.code === 'excel_password_incorrect' ? error.message : '')
+      } else {
+        setPendingPasswordFile(null)
+        setPasswordError('')
+        reportError(error instanceof Error ? error.message : 'Import failed. Please try again later.')
+      }
     } finally {
       setUploading(false)
       setTimeout(() => setProgress(0), 400)
@@ -304,30 +410,30 @@ export default function ImportXlsxButton({ workbookId, canImport, onImported, on
 
   return (
     <>
-      <div className="group relative">
-        <span className="pointer-events-none absolute right-12 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition group-hover:opacity-100 group-focus-within:opacity-100">下载 Excel 导入模板</span>
-        <button
-          type="button"
-          onClick={handleTemplateDownload}
-          disabled={downloadingTemplate || uploading}
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-          title="下载 Excel 导入模板"
-          aria-label="下载 Excel 导入模板"
-        >
-          <Download className="h-4 w-4" />
-        </button>
-      </div>
-      <div className="group relative">
-        <span className="pointer-events-none absolute right-12 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition group-hover:opacity-100 group-focus-within:opacity-100">导入 Excel 工作表</span>
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          disabled={!canImport || uploading || downloadingTemplate}
-          className="relative flex h-10 w-10 items-center justify-center rounded-full border border-indigo-200 bg-indigo-50 text-indigo-700 shadow-lg transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
-          title="导入 Excel 工作表"
-          aria-label="导入 Excel 工作表"
-        >
-          <Upload className="h-4 w-4" />
+      {variant === 'menu-item' ? (
+        <>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={!canImport || uploading || downloadingTemplate}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+            title="导入 Excel 工作表"
+            aria-label="导入 Excel 工作表"
+          >
+            <Upload className="h-4 w-4 shrink-0" />
+            <span className="truncate">{uploading ? `正在导入 (${progress}%)` : '导入 Excel / XLS'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleTemplateDownload}
+            disabled={downloadingTemplate || uploading}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+            title="下载 Excel 导入模板"
+            aria-label="下载 Excel 导入模板"
+          >
+            <Download className="h-4 w-4 shrink-0 text-slate-500" />
+            <span className="truncate">下载导入模板</span>
+          </button>
           <input
             ref={inputRef}
             type="file"
@@ -340,18 +446,73 @@ export default function ImportXlsxButton({ workbookId, canImport, onImported, on
               }
             }}
           />
-        </button>
-      </div>
-      {uploading && (
-        <div className="w-40 rounded-2xl border border-slate-200 bg-white/95 px-3 py-2 shadow-lg backdrop-blur">
-          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-            <span>Importing</span>
-            <span>{progress}%</span>
+        </>
+      ) : (
+        <>
+          <div className="group relative">
+            <span className="pointer-events-none absolute right-12 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition group-hover:opacity-100 group-focus-within:opacity-100">下载 Excel 导入模板</span>
+            <button
+              type="button"
+              onClick={handleTemplateDownload}
+              disabled={downloadingTemplate || uploading}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              title="下载 Excel 导入模板"
+              aria-label="下载 Excel 导入模板"
+            >
+              <Download className="h-4 w-4" />
+            </button>
           </div>
-          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
-            <div className="h-full rounded-full bg-indigo-500 transition-all duration-200" style={{ width: `${progress}%` }} />
+          <div className="group relative">
+            <span className="pointer-events-none absolute right-12 top-1/2 z-10 -translate-y-1/2 whitespace-nowrap rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition group-hover:opacity-100 group-focus-within:opacity-100">导入 Excel 工作表</span>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              disabled={!canImport || uploading || downloadingTemplate}
+              className="relative flex h-10 w-10 items-center justify-center rounded-full border border-indigo-200 bg-indigo-50 text-indigo-700 shadow-lg transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+              title="导入 Excel 工作表"
+              aria-label="导入 Excel 工作表"
+            >
+              <Upload className="h-4 w-4" />
+              <input
+                ref={inputRef}
+                type="file"
+                accept={EXCEL_IMPORT_ACCEPT}
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (file) {
+                    void handleFileUpload(file)
+                  }
+                }}
+              />
+            </button>
           </div>
-        </div>
+          {uploading && (
+            <div className="w-40 rounded-2xl border border-slate-200 bg-white/95 px-3 py-2 shadow-lg backdrop-blur">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                <span>Importing</span>
+                <span>{progress}%</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
+                <div className="h-full rounded-full bg-indigo-500 transition-all duration-200" style={{ width: `${progress}%` }} />
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {pendingPasswordFile && (
+        <ExcelPasswordDialog
+          filename={pendingPasswordFile.name}
+          error={passwordError}
+          busy={uploading}
+          onCancel={() => {
+            setPendingPasswordFile(null)
+            setPasswordError('')
+          }}
+          onSubmit={(password) => {
+            void handleFileUpload(pendingPasswordFile, password)
+          }}
+        />
       )}
     </>
   )

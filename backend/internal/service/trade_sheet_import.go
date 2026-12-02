@@ -420,9 +420,12 @@ func parseTradeOrderSheet(data []byte, fileName, wantedSheet string, modules mod
 	if len(data) == 0 {
 		return nil, fmt.Errorf("请选择要导入的 Excel 文件")
 	}
-	book, err := excelize.OpenReader(bytes.NewReader(data))
+	book, err := openExcelImportFile(data, fileName)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取这个文件，请确认是 .xlsx 格式（.xls 请先在 Excel 里另存为 .xlsx）")
+		if errors.Is(err, ErrExcelPasswordRequired) || errors.Is(err, ErrExcelPasswordIncorrect) {
+			return nil, fmt.Errorf("这个 Excel 文件受密码保护，请先取消密码保护后再导入")
+		}
+		return nil, fmt.Errorf("无法读取这个 Excel 文件（仅支持 .xlsx/.xlsm/.xls）: %w", err)
 	}
 	defer book.Close()
 

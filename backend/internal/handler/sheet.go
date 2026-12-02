@@ -207,6 +207,15 @@ func jsonRawEqual(left, right json.RawMessage) bool {
 		return true
 	}
 
+	var compactLeft bytes.Buffer
+	compactLeft.Grow(len(left))
+	var compactRight bytes.Buffer
+	compactRight.Grow(len(right))
+	if json.Compact(&compactLeft, left) == nil && json.Compact(&compactRight, right) == nil &&
+		bytes.Equal(compactLeft.Bytes(), compactRight.Bytes()) {
+		return true
+	}
+
 	var leftValue any
 	var rightValue any
 	if err := json.Unmarshal(left, &leftValue); err != nil {

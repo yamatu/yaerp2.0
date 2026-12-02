@@ -18,8 +18,6 @@ import (
 	"strings"
 
 	"yaerp/internal/model"
-
-	"github.com/xuri/excelize/v2"
 )
 
 type ToolFunc func(userID int64, args map[string]any) (*toolExecutionResult, error)
@@ -118,10 +116,11 @@ func (s *AIService) buildToolRegistry() map[string]ToolFunc {
 		"update_summary_page":       s.toolUpdateSummaryPage,
 		// Advanced spreadsheet editing: range based tools that replace hundreds
 		// of single-cell turns with one validated call.
-		"inspect_sheet_range":    s.toolInspectSheetRange,
-		"batch_update_cells":     s.toolBatchUpdateCells,
-		"run_sheet_formulas":     s.toolRunSheetFormulas,
-		"sort_sheet_range":       s.toolSortSheetRange,
+		"inspect_sheet_range":        s.toolInspectSheetRange,
+		"batch_update_cells":         s.toolBatchUpdateCells,
+		"run_sheet_formulas":         s.toolRunSheetFormulas,
+		"recalculate_sheet_formulas": s.toolRecalculateSheetFormulas,
+		"sort_sheet_range":           s.toolSortSheetRange,
 		"filter_sheet_rows":      s.toolFilterSheetRows,
 		"aggregate_sheet_rows":   s.toolAggregateSheetRows,
 		"dedupe_sheet_rows":      s.toolDedupeSheetRows,
@@ -447,8 +446,23 @@ func (s *AIService) addAttachmentContext(userID int64, assistant *activeAIAssist
 func readAIAttachmentText(filename, mimeType string, reader io.Reader) (string, error) {
 	lowerName := strings.ToLower(filename)
 	lowerMimeType := strings.ToLower(mimeType)
-	if IsNativeExcelImportFilename(lowerName) || strings.Contains(lowerMimeType, "spreadsheetml") || strings.Contains(lowerMimeType, "macroenabled") {
-		workbook, err := excelize.OpenReader(reader)
+	if IsSupportedExcelImportFilename(lowerName) || strings.Contains(lowerMimeType, "spreadsheetml") || strings.Contains(lowerMimeType, "macroenabled") || strings.Contains(lowerMimeType, "ms-excel") {
+		data, err := io.ReadAll(io.LimitReader(reader, (20<<20)+1))
+		if err != nil {
+			return "", fmt.Errorf("读取 Excel 文件失败: %w", err)
+		}
+		if len(data) > 20<<20 {
+			return "", fmt.Errorf("Excel 文件不能超过 20MB")
+		}
+		openName := filename
+		if !IsSupportedExcelImportFilename(lowerName) {
+			if strings.Contains(lowerMimeType, "ms-excel") && !strings.Contains(lowerMimeType, "macroenabled") {
+				openName = filename + ".xls"
+			} else {
+				openName = filename + ".xlsx"
+			}
+		}
+		workbook, err := openExcelImportFile(data, openName)
 		if err != nil {
 			return "", fmt.Errorf("读取 Excel 文件失败: %w", err)
 		}
@@ -928,7 +942,7 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 			},
 			"required": []string{"sheet_id"},
 		}),
-		buildToolDefinition("run_sheet_formulas", "Write one formula into every row of a column over a range in a single call. Use {{row}} as the placeholder for the Excel row number and {{column_key}} to reference another column of the same row, for example ={{quantity}}*{{unit_price}}. This is the spreadsheet programming entry point: do not write 100 update_cell calls to fill 100 rows.", map[string]any{
+		buildToolDefinition("run_sheet_formulas", "Write one formula into every row of a column over a range in a single call, then automatically calculate cached values and report formula errors. Use {{row}} as the placeholder for the Excel row number and {{column_key}} to reference another column of the same row, for example ={{quantity}}*{{unit_price}}. This is the spreadsheet programming entry point: do not write 100 update_cell calls to fill 100 rows.", map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"sheet_id":   map[string]any{"type": "integer"},
@@ -939,7 +953,17 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 			},
 			"required": []string{"sheet_id", "column_key", "formula"},
 		}),
-		buildToolDefinition("sort_sheet_range", "Sort a contiguous block by one column. Numbers sort numerically, text case-insensitively. Sorting refuses sparse ranges, hidden/unwritable cells, formulas, and rows with approval records, because permuting only part of a row would corrupt data. At most 2000 changed cells per call; split larger ranges.", map[string]any{
+		buildToolDefinition("recalculate_sheet_formulas", "Recalculate all formulas (or a specific column/row range) on the server, refresh cached snapshot values `v` for exports and queries, and return any formula errors (#DIV/0!, #REF!, #VALUE!, #NAME?).", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sheet_id":   map[string]any{"type": "integer"},
+				"column_key": map[string]any{"type": "string", "description": "Optional target formula column key."},
+				"start_row":  map[string]any{"type": "integer", "description": "Optional 0-based first data row."},
+				"end_row":    map[string]any{"type": "integer", "description": "Optional 0-based last data row."},
+			},
+			"required": []string{"sheet_id"},
+		}),
+		buildToolDefinition("sort_sheet_range", "Sort a contiguous block by one column. Numbers sort numerically, text case-insensitively. Translates row-local formulas (e.g. =A2*B2) and $-locked formulas automatically, and refuses sparse ranges, hidden/unwritable cells, cross-row relative formulas, and rows with approval records. At most 2000 changed cells per call; split larger ranges.", map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"sheet_id":   map[string]any{"type": "integer"},

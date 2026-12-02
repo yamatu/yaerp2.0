@@ -65,3 +65,63 @@ func TestBroadcastSheetSyncDeduplicatesSheets(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONRawEqual(t *testing.T) {
+	cases := []struct {
+		name     string
+		left     string
+		right    string
+		expected bool
+	}{
+		{
+			name:     "exact bytes equal",
+			left:     `{"a":1,"b":"x"}`,
+			right:    `{"a":1,"b":"x"}`,
+			expected: true,
+		},
+		{
+			name:     "whitespace differs",
+			left:     "{\n  \"a\": 1,\n  \"b\": \"x\"\n}",
+			right:    `{"a":1,"b":"x"}`,
+			expected: true,
+		},
+		{
+			name:     "key order differs",
+			left:     `{"a":1,"b":[1,2]}`,
+			right:    `{"b":[1,2],"a":1}`,
+			expected: true,
+		},
+		{
+			name:     "numeric format equivalent",
+			left:     `{"v":1.0}`,
+			right:    `{"v":1}`,
+			expected: true,
+		},
+		{
+			name:     "values differ",
+			left:     `{"a":1}`,
+			right:    `{"a":2}`,
+			expected: false,
+		},
+		{
+			name:     "invalid json",
+			left:     `{"a":`,
+			right:    `{"a":`,
+			expected: true, // exact byte fast path preserved
+		},
+		{
+			name:     "invalid json differing bytes",
+			left:     `{"a":`,
+			right:    `{"b":`,
+			expected: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jsonRawEqual(json.RawMessage(tc.left), json.RawMessage(tc.right)); got != tc.expected {
+				t.Fatalf("jsonRawEqual(%s, %s) = %v, want %v", tc.left, tc.right, got, tc.expected)
+			}
+		})
+	}
+}

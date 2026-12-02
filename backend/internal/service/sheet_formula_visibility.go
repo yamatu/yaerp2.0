@@ -322,6 +322,40 @@ type recomputedFormulaResult struct {
 	formulas []model.CellUpdate
 }
 
+type FormulaCellError struct {
+	Ref       string `json:"ref"`
+	Row       int    `json:"row"`
+	ColumnKey string `json:"column_key"`
+	Formula   string `json:"formula"`
+	Error     string `json:"error"`
+}
+
+type FormulaCellSample struct {
+	Ref       string `json:"ref"`
+	Row       int    `json:"row"`
+	ColumnKey string `json:"column_key"`
+	Formula   string `json:"formula"`
+	Value     any    `json:"value"`
+}
+
+type FormulaRecalcReport struct {
+	SheetID        int64               `json:"sheet_id"`
+	EvaluatedCount int                 `json:"evaluated_count"`
+	UpdatedCount   int                 `json:"updated_count"`
+	Errors         []FormulaCellError  `json:"errors,omitempty"`
+	SampleResults  []FormulaCellSample `json:"sample_results,omitempty"`
+}
+
+func isExcelFormulaErrorText(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	switch trimmed {
+	case "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#CALC!", "#SPILL!":
+		return true
+	default:
+		return false
+	}
+}
+
 // foreignSheetLoader returns the cell data of another sheet of the workbook by
 // name, or nil when there is none.
 type foreignSheetLoader func(name string) map[string]map[string]json.RawMessage
@@ -383,17 +417,32 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 	if len(config) == 0 || !hidesFormulaFromUser(protections, userID, departmentIDs) {
 		return nil, nil
 	}
+	result, _, err := evaluateSnapshotFormulaCells(config, sheetName, columnKeys, loadForeign, func(row int, colKey string) bool {
+		return protectionHidesFormula(protections, row, colKey, userID, false, departmentIDs)
+	}, false)
+	return result, err
+}
+
+func RecalculateSnapshotFormulas(config json.RawMessage, sheetName string, columnKeys []string, loadForeign foreignSheetLoader, targetFilter func(dataRow int, colKey string) bool) (*recomputedFormulaResult, *FormulaRecalcReport, error) {
+	if len(config) == 0 {
+		return nil, &FormulaRecalcReport{}, nil
+	}
+	return evaluateSnapshotFormulaCells(config, sheetName, columnKeys, loadForeign, targetFilter, true)
+}
+
+func evaluateSnapshotFormulaCells(config json.RawMessage, sheetName string, columnKeys []string, loadForeign foreignSheetLoader, targetFilter func(dataRow int, colKey string) bool, evaluateAllInWorkbook bool) (*recomputedFormulaResult, *FormulaRecalcReport, error) {
+	report := &FormulaRecalcReport{}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(config, &payload); err != nil {
-		return nil, err
+		return nil, report, err
 	}
 	var sheetData map[string]json.RawMessage
 	if err := json.Unmarshal(payload["univerSheetData"], &sheetData); err != nil || sheetData == nil {
-		return nil, nil
+		return nil, report, nil
 	}
 	var cells map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(sheetData["cellData"], &cells); err != nil || cells == nil {
-		return nil, nil
+		return nil, report, nil
 	}
 
 	type sharedOwner struct {
@@ -413,7 +462,7 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 		}
 		for columnKey, raw := range rowCells {
 			column, err := strconv.Atoi(columnKey)
-			if err != nil || column < 0 || !bytes.Contains(raw, []byte(`"f"`)) && !bytes.Contains(raw, []byte(`"si"`)) {
+			if err != nil || column < 0 || (!bytes.Contains(raw, []byte(`"f"`)) && !bytes.Contains(raw, []byte(`"si"`))) {
 				continue
 			}
 			var cell parsedCell
@@ -430,24 +479,30 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 		}
 	}
 
-	hidden := make([]hiddenFormulaCell, 0)
+	allFormulas := make(map[[2]int]string)
+	targets := make([]hiddenFormulaCell, 0)
 	for position, cell := range parsed {
 		row, column := position[0], position[1]
-		if row < 1 || column >= len(columnKeys) || !protectionHidesFormula(protections, row-1, columnKeys[column], userID, false, departmentIDs) {
-			continue
-		}
 		formula := cell.F
 		if !strings.HasPrefix(formula, "=") && cell.SI != "" {
 			if source, ok := owners[cell.SI]; ok {
 				formula = moveFormulaRelativeRefs(source.formula, column-source.column, row-source.row)
 			}
 		}
-		if strings.HasPrefix(formula, "=") {
-			hidden = append(hidden, hiddenFormulaCell{row: row, column: column, formula: formula})
+		if !strings.HasPrefix(formula, "=") {
+			continue
 		}
+		allFormulas[position] = formula
+		if row < 1 || column >= len(columnKeys) {
+			continue
+		}
+		if targetFilter != nil && !targetFilter(row-1, columnKeys[column]) {
+			continue
+		}
+		targets = append(targets, hiddenFormulaCell{row: row, column: column, formula: formula})
 	}
-	if len(hidden) == 0 {
-		return nil, nil
+	if len(targets) == 0 {
+		return nil, report, nil
 	}
 
 	file := excelize.NewFile()
@@ -458,9 +513,9 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 			ownSheet = "Sheet1"
 		}
 	}
-	hiddenAt := make(map[[2]int]string, len(hidden))
-	for _, cell := range hidden {
-		hiddenAt[[2]int{cell.row, cell.column}] = cell.formula
+	targetMap := make(map[[2]int]string, len(targets))
+	for _, cell := range targets {
+		targetMap[[2]int{cell.row, cell.column}] = cell.formula
 	}
 	for rowKey, rowCells := range cells {
 		row, err := strconv.Atoi(rowKey)
@@ -472,11 +527,20 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 			if err != nil || column < 0 {
 				continue
 			}
-			if formula, isHidden := hiddenAt[[2]int{row, column}]; isHidden {
+			pos := [2]int{row, column}
+			if formula, isTarget := targetMap[pos]; isTarget {
 				if ref, err := excelize.CoordinatesToCellName(column+1, row+1); err == nil {
 					_ = file.SetCellFormula(ownSheet, ref, strings.TrimPrefix(formula, "="))
 				}
 				continue
+			}
+			if evaluateAllInWorkbook {
+				if formula, isFormula := allFormulas[pos]; isFormula {
+					if ref, err := excelize.CoordinatesToCellName(column+1, row+1); err == nil {
+						_ = file.SetCellFormula(ownSheet, ref, strings.TrimPrefix(formula, "="))
+					}
+					continue
+				}
 			}
 			setExcelizeCellFromUniver(file, ownSheet, row, column, raw)
 		}
@@ -484,7 +548,7 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 
 	if loadForeign != nil {
 		loaded := map[string]bool{ownSheet: true}
-		for _, cell := range hidden {
+		for _, cell := range targets {
 			for _, name := range referencedFormulaSheets(cell.formula) {
 				target := excelizeSheetName(name)
 				if loaded[target] {
@@ -515,21 +579,53 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 
 	result := &recomputedFormulaResult{}
 	changed := false
-	for _, cell := range hidden {
+	for _, cell := range targets {
 		ref, err := excelize.CoordinatesToCellName(cell.column+1, cell.row+1)
 		if err != nil {
 			continue
 		}
+		report.EvaluatedCount++
 		value, err := file.CalcCellValue(ownSheet, ref, excelize.Options{RawCellValue: true})
 		if err != nil {
+			report.Errors = append(report.Errors, FormulaCellError{
+				Ref:       ref,
+				Row:       cell.row - 1,
+				ColumnKey: columnKeys[cell.column],
+				Formula:   cell.formula,
+				Error:     err.Error(),
+			})
 			continue
 		}
+		if isExcelFormulaErrorText(value) {
+			report.Errors = append(report.Errors, FormulaCellError{
+				Ref:       ref,
+				Row:       cell.row - 1,
+				ColumnKey: columnKeys[cell.column],
+				Formula:   cell.formula,
+				Error:     strings.TrimSpace(value),
+			})
+		}
+
 		var nextValue interface{} = value
 		cellType := 1
 		if number, err := strconv.ParseFloat(value, 64); err == nil && value != "" {
 			nextValue = number
 			cellType = 2
+		} else if upper := strings.ToUpper(strings.TrimSpace(value)); upper == "TRUE" || upper == "FALSE" {
+			nextValue = upper == "TRUE"
+			cellType = 4
 		}
+
+		if len(report.SampleResults) < 8 {
+			report.SampleResults = append(report.SampleResults, FormulaCellSample{
+				Ref:       ref,
+				Row:       cell.row - 1,
+				ColumnKey: columnKeys[cell.column],
+				Formula:   cell.formula,
+				Value:     nextValue,
+			})
+		}
+
 		rowKey, columnKey := strconv.Itoa(cell.row), strconv.Itoa(cell.column)
 		var current map[string]json.RawMessage
 		if err := json.Unmarshal(cells[rowKey][columnKey], &current); err != nil || current == nil {
@@ -547,27 +643,28 @@ func recomputeHiddenFormulaResults(config json.RawMessage, sheetName string, col
 		}
 		cells[rowKey][columnKey] = updated
 		changed = true
+		report.UpdatedCount++
 		encodedFormula, _ := json.Marshal(cell.formula)
 		result.values = append(result.values, model.CellUpdate{Row: cell.row - 1, Col: columnKeys[cell.column], Value: encodedValue})
 		result.formulas = append(result.formulas, model.CellUpdate{Row: cell.row - 1, Col: columnKeys[cell.column], Value: encodedFormula})
 	}
 	if !changed {
-		return nil, nil
+		return nil, report, nil
 	}
 	encodedCells, err := json.Marshal(cells)
 	if err != nil {
-		return nil, err
+		return nil, report, err
 	}
 	sheetData["cellData"] = encodedCells
 	encodedSheet, err := json.Marshal(sheetData)
 	if err != nil {
-		return nil, err
+		return nil, report, err
 	}
 	payload["univerSheetData"] = encodedSheet
 	if result.config, err = json.Marshal(payload); err != nil {
-		return nil, err
+		return nil, report, err
 	}
-	return result, nil
+	return result, report, nil
 }
 
 // DropHiddenFormulaChanges removes changes a user made to cells whose formula

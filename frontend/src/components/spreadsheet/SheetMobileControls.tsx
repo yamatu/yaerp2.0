@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Eraser, List, Move, Pencil, Redo2, Scaling, Search, Undo2, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Eraser, Filter, FilterX, List, Move, Pencil, Redo2, Save, Scaling, Search, Undo2, X } from 'lucide-react'
 import { columnIndexToLetter } from '@/lib/spreadsheet'
 
 export interface SheetSearchCell { row: number; column: number; text: string; /** text lowercased once when indexed */ lower: string }
@@ -42,6 +42,11 @@ interface Props {
   clearSelected?: () => Promise<void>
   /** Pastes the clipboard text as plain values. */
   pastePlain?: () => Promise<void>
+  /** Saves the sheet immediately from the mobile quick bar. */
+  onSave?: () => Promise<void>
+  /** Whether an autofilter is active and handler to toggle it on mobile. */
+  hasFilter?: boolean
+  onToggleFilter?: () => Promise<void>
   /** Whether a cell is being edited, so Esc cancels that edit instead. */
   isCellEditing?: () => boolean
 }
@@ -323,17 +328,20 @@ export default function SheetMobileControls(props: Props) {
   const canEditSelection = props.ready && props.selectionEditable && !busy
   // Sits above the global quick-nav button (fixed in the bottom-left corner)
   // and above the cell editor form while that is open.
-  const barBottom = editing ? 112 + keyboardInset : 56
+  const editorRows = value.includes('\n') || value.length > 34 ? 3 : 1
+  const barBottom = editing ? (editorRows > 1 ? 156 : 112) + keyboardInset : 56
 
   return <>
     {/* Desktop keeps only the search trigger, sized to sit on the row-number gutter instead of over data. */}
     <div className="pointer-events-auto absolute left-2 z-[60] max-w-[calc(100%-1rem)] rounded-xl border border-slate-200 bg-white/95 p-1 shadow-lg md:left-1.5 md:rounded-lg md:border-0 md:bg-transparent md:p-0 md:shadow-none" style={{ bottom: barBottom }} data-sheet-mobile-controls onPointerDown={(event) => { if (editing) event.preventDefault() }}>
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 overflow-x-auto">
         <button type="button" className={`${buttonClass} md:h-8 md:min-w-8 md:rounded-md md:shadow-md ${searchOpen ? 'border-sky-300 bg-sky-50 text-sky-700' : ''}`} disabled={!props.ready} title="搜索当前表内容" aria-label="搜索当前表内容" aria-expanded={searchOpen} onClick={toggleSearch}><Search className="h-5 w-5 md:h-4 md:w-4" /></button>
         <button type="button" className={`${buttonClass} md:hidden`} disabled={!props.ready || !props.editable || busy} title="撤销上一步" aria-label="撤销上一步" onClick={() => void run(props.undo)}><Undo2 className="h-5 w-5" /></button>
         <button type="button" className={`${buttonClass} md:hidden`} disabled={!props.ready || !props.editable || busy} title="重做" aria-label="重做" onClick={() => void run(props.redo)}><Redo2 className="h-5 w-5" /></button>
         {!editing && <button type="button" className={`${buttonClass} md:hidden`} disabled={!canEditSelection} title="编辑选中单元格" aria-label="编辑选中单元格" onClick={startEditing}><Pencil className="h-5 w-5" /></button>}
         {!editing && props.clearSelected && <button type="button" className={`${buttonClass} md:hidden`} disabled={!canEditSelection} title="清除选中单元格内容" aria-label="清除选中单元格内容" onClick={() => void run(props.clearSelected!)}><Eraser className="h-5 w-5" /></button>}
+        {!editing && props.onToggleFilter && <button type="button" className={`${buttonClass} md:hidden ${props.hasFilter ? 'border-sky-300 bg-sky-50 text-sky-700' : ''}`} disabled={!props.ready || !props.editable || busy} title={props.hasFilter ? '清除筛选' : '启用筛选'} aria-label={props.hasFilter ? '清除筛选' : '启用筛选'} onClick={() => void run(props.onToggleFilter!)}>{props.hasFilter ? <FilterX className="h-5 w-5" /> : <Filter className="h-5 w-5" />}</button>}
+        {!editing && props.onSave && <button type="button" className={`${buttonClass} md:hidden border-emerald-200 bg-emerald-50 text-emerald-700`} disabled={!props.ready || !props.editable || busy} title="保存表格" aria-label="保存表格" onClick={() => void run(props.onSave!)}><Save className="h-5 w-5" /></button>}
         <button type="button" className={`${buttonClass} md:hidden ${padOpen ? 'border-sky-300 bg-sky-50 text-sky-700' : ''}`} disabled={!props.ready} title="方向键与选区" aria-label="虚拟方向键" aria-expanded={padOpen} onClick={() => setPadOpen((open) => !open)}><Move className="h-5 w-5" /></button>
       </div>
       {padOpen && <div className="mt-1 md:hidden">
@@ -380,8 +388,16 @@ export default function SheetMobileControls(props: Props) {
       </div>}
     </div>}
     {editing && editCell && <form className="absolute left-2 right-2 z-[75] rounded-xl border border-sky-200 bg-white p-3 shadow-xl" style={{ bottom: 8 + keyboardInset }} data-sheet-mobile-editor onSubmit={(event) => { event.preventDefault(); void run(async () => { await props.writeSelected(value, editCell); setEditing(false) }) }}>
-      <div className="mb-2 flex items-center justify-between text-sm font-semibold"><span>编辑 {columnIndexToLetter(editCell.column)}{editCell.row + 1}</span><button type="button" aria-label="取消编辑" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 active:bg-slate-100" onClick={() => setEditing(false)}><X className="h-5 w-5" /></button></div>
-      <div className="flex gap-2"><input autoFocus value={value} readOnly={!props.selectionEditable} enterKeyHint="done" onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault() }} className="h-11 min-w-0 flex-1 rounded-lg border px-2 text-base" />
+      <div className="mb-2 flex items-center justify-between text-sm font-semibold">
+        <span>编辑 {columnIndexToLetter(editCell.column)}{editCell.row + 1}</span>
+        <div className="flex items-center gap-1.5">
+          {!value.startsWith('=') && props.selectionEditable && (
+            <button type="button" onClick={() => setValue((current) => `=${current}`)} className="rounded-md border border-slate-200 px-2 py-1 text-xs font-mono font-semibold text-sky-700 active:bg-sky-50" title="以公式编辑">=fx</button>
+          )}
+          <button type="button" aria-label="取消编辑" className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 active:bg-slate-100" onClick={() => setEditing(false)}><X className="h-5 w-5" /></button>
+        </div>
+      </div>
+      <div className="flex items-end gap-2"><textarea autoFocus rows={editorRows} value={value} readOnly={!props.selectionEditable} enterKeyHint="done" onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} className="min-h-11 max-h-28 min-w-0 flex-1 resize-none rounded-lg border px-2.5 py-2 text-base leading-snug" />
       {value !== '' && <button type="button" aria-label="清空输入" className="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 active:bg-slate-100" onClick={() => setValue('')}><Eraser className="h-4 w-4" /></button>}
       <button type="submit" disabled={busy || !props.ready || !props.selectionEditable} className="h-11 shrink-0 rounded-lg bg-sky-600 px-3 text-sm text-white disabled:opacity-50">保存</button></div>
     </form>}

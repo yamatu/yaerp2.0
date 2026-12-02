@@ -1,5 +1,5 @@
 import { CellValueType, CommandType, ICommandService } from '@univerjs/core'
-import { ISheetClipboardService, SheetPasteShortKeyCommand } from '@univerjs/sheets-ui'
+import { ISheetClipboardService, SheetPasteCommand, SheetPasteShortKeyCommand } from '@univerjs/sheets-ui'
 import {
   ContextMenuGroup,
   ContextMenuPosition,
@@ -445,7 +445,7 @@ export function registerPasteNotifier(univer: unknown, onPaste: () => void): Dis
     const subscriber = commandService as unknown as CommandServiceLike | undefined
     if (!subscriber?.onCommandExecuted) return null
     const disposable = subscriber.onCommandExecuted((info) => {
-      if (!info || info.id !== SheetPasteShortKeyCommand.id) return
+      if (!info || (info.id !== SheetPasteShortKeyCommand.id && info.id !== SheetPasteCommand.id)) return
       onPaste()
     })
     return disposable ?? null
@@ -599,11 +599,12 @@ export function registerQuotedClipboardFixes(
     }
 
     // Paste side: when the clipboard text is quoted, it - and not the (line break
-    // losing) HTML flavour - describes the intended layout.
+    // losing) HTML flavour - describes the intended layout. Handle both keyboard
+    // Ctrl/Cmd+V (`SheetPasteShortKeyCommand`) and context-menu/toolbar Paste (`SheetPasteCommand`).
     const commandService = injector.get<CommandServiceLike | null | undefined>(ICommandService)
     if (commandService && typeof commandService.beforeCommandExecuted === 'function') {
       const listener = commandService.beforeCommandExecuted((info) => {
-        if (info?.id !== SheetPasteShortKeyCommand.id) return
+        if (info?.id !== SheetPasteShortKeyCommand.id && info?.id !== SheetPasteCommand.id) return
         const params = info.params as PasteByShortKeyParams | undefined
         if (!params || typeof params !== 'object') return
         const text = params.textContent

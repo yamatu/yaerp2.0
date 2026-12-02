@@ -892,6 +892,30 @@ func (s *SheetService) UpdateSheetForUserWithSource(userID int64, existing, shee
 
 // recomputeHiddenFormulasForSave refreshes the results of formulas hidden from
 // the saving user: that user's editor has no formula to compute them with.
+func (s *SheetService) loadForeignSheetCellLoader(workbookID, excludeSheetID int64) foreignSheetLoader {
+	var workbookSheets map[string]map[string]map[string]json.RawMessage
+	return func(name string) map[string]map[string]json.RawMessage {
+		if workbookSheets == nil {
+			workbookSheets = map[string]map[string]map[string]json.RawMessage{}
+			siblings, err := s.sheetRepo.GetSheetsByWorkbook(workbookID)
+			if err != nil {
+				return nil
+			}
+			for _, sibling := range siblings {
+				if sibling.ID == excludeSheetID {
+					continue
+				}
+				// The formula's owner chose to publish its result, so it is
+				// computed from the stored data; only the result is returned.
+				if cells, err := decodeRawCellData(sibling.Config); err == nil && cells != nil {
+					workbookSheets[sibling.Name] = cells
+				}
+			}
+		}
+		return workbookSheets[name]
+	}
+}
+
 func (s *SheetService) recomputeHiddenFormulasForSave(userID int64, existing, next *model.Sheet) (*recomputedFormulaResult, error) {
 	protections, _, err := readSheetProtections(next.Config)
 	if err != nil || !hasHiddenFormulaProtection(protections) {
@@ -909,28 +933,50 @@ func (s *SheetService) recomputeHiddenFormulasForSave(userID int64, existing, ne
 	if err != nil {
 		return nil, err
 	}
-	var workbookSheets map[string]map[string]map[string]json.RawMessage
-	loadForeign := func(name string) map[string]map[string]json.RawMessage {
-		if workbookSheets == nil {
-			workbookSheets = map[string]map[string]map[string]json.RawMessage{}
-			siblings, err := s.sheetRepo.GetSheetsByWorkbook(existing.WorkbookID)
+	loadForeign := s.loadForeignSheetCellLoader(existing.WorkbookID, existing.ID)
+	return recomputeHiddenFormulaResults(next.Config, next.Name, columnKeys, protections, userID, int64Set(departmentIDs), loadForeign)
+}
+
+func (s *SheetService) RecalculateSheetFormulas(userID, sheetID int64, targetFilter func(dataRow int, colKey string) bool) (*FormulaRecalcReport, error) {
+	if userID > 0 && s.permService != nil {
+		isAdmin, err := s.permService.IsAdmin(userID)
+		if err != nil {
+			return nil, err
+		}
+		if !isAdmin {
+			matrix, err := s.permService.GetPermissionMatrix(sheetID, userID)
 			if err != nil {
-				return nil
+				return nil, err
 			}
-			for _, sibling := range siblings {
-				if sibling.ID == existing.ID {
-					continue
-				}
-				// The formula's owner chose to publish its result, so it is
-				// computed from the stored data; only the result is returned.
-				if cells, err := decodeRawCellData(sibling.Config); err == nil && cells != nil {
-					workbookSheets[sibling.Name] = cells
-				}
+			if matrix == nil || !matrix.Sheet.CanEdit {
+				return nil, fmt.Errorf("%w: no edit permission for sheet %d", ErrSheetPermissionDenied, sheetID)
 			}
 		}
-		return workbookSheets[name]
 	}
-	return recomputeHiddenFormulaResults(next.Config, next.Name, columnKeys, protections, userID, int64Set(departmentIDs), loadForeign)
+	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	if err != nil {
+		return nil, err
+	}
+	columnKeys, err := parseColumnKeys(sheet.Columns)
+	if err != nil {
+		return nil, err
+	}
+	loadForeign := s.loadForeignSheetCellLoader(sheet.WorkbookID, sheet.ID)
+	recomputed, report, err := RecalculateSnapshotFormulas(sheet.Config, sheet.Name, columnKeys, loadForeign, targetFilter)
+	if err != nil {
+		return nil, err
+	}
+	if report == nil {
+		report = &FormulaRecalcReport{}
+	}
+	report.SheetID = sheetID
+	if recomputed != nil && len(recomputed.config) > 0 {
+		sheet.Config = recomputed.config
+		if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
+			return nil, err
+		}
+	}
+	return report, nil
 }
 
 func (s *SheetService) GetSheet(id int64) (*model.Sheet, error) {

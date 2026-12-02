@@ -3,6 +3,8 @@ package service
 import (
 	"strings"
 	"testing"
+
+	"yaerp/internal/model"
 )
 
 func TestParseSpreadsheetScriptStatementKinds(t *testing.T) {
@@ -352,5 +354,116 @@ func TestBoolArgAcceptsCommonTruthyForms(t *testing.T) {
 	}
 	if boolArg(map[string]any{}, "apply") {
 		t.Fatal("a missing key must default to false")
+	}
+}
+
+func TestRecalculateSnapshotFormulasEvaluatesAndDetectsErrors(t *testing.T) {
+	config := []byte(`{
+		"univerSheetData": {
+			"cellData": {
+				"0": {"0": {"v": "qty"}, "1": {"v": "price"}, "2": {"v": "subtotal"}, "3": {"v": "ratio"}},
+				"1": {"0": {"v": 3, "t": 2}, "1": {"v": 15.5, "t": 2}, "2": {"f": "=A2*B2"}, "3": {"f": "=C2/0"}},
+				"2": {"0": {"v": 2, "t": 2}, "1": {"v": 10, "t": 2}, "2": {"f": "=A3*B3"}, "3": {"f": "=C3/A3"}}
+			}
+		}
+	}`)
+	columns := []string{"qty", "price", "subtotal", "ratio"}
+	recomputed, report, err := RecalculateSnapshotFormulas(config, "报价表", columns, nil, nil)
+	if err != nil {
+		t.Fatalf("RecalculateSnapshotFormulas() error = %v", err)
+	}
+	if report.EvaluatedCount != 4 {
+		t.Fatalf("EvaluatedCount = %d, want 4", report.EvaluatedCount)
+	}
+	if recomputed == nil || report.UpdatedCount == 0 {
+		t.Fatalf("expected updated cached values in snapshot")
+	}
+	if len(report.Errors) != 1 || report.Errors[0].Ref != "D2" || report.Errors[0].Error != "#DIV/0!" {
+		t.Fatalf("unexpected formula errors: %+v", report.Errors)
+	}
+
+	previewCols := []sheetColumnPayload{{Key: "qty"}, {Key: "price"}, {Key: "subtotal"}, {Key: "ratio"}}
+	rows, ok := snapshotDataRows(recomputed.config, previewCols)
+	if !ok || len(rows) != 2 {
+		t.Fatalf("expected 2 snapshot rows, got %d (ok=%v)", len(rows), ok)
+	}
+	byIdx := map[int]map[string]any{}
+	for _, r := range rows {
+		byIdx[r.RowIndex] = r.Data
+	}
+	if byIdx[1]["subtotal"] != 46.5 {
+		t.Fatalf("row 1 subtotal = %#v, want 46.5", byIdx[1]["subtotal"])
+	}
+	if byIdx[2]["subtotal"] != 20.0 || byIdx[2]["ratio"] != 10.0 {
+		t.Fatalf("row 2 computed = %+v", byIdx[2])
+	}
+}
+
+func TestPlanSheetSortWithFormulasTranslatesRowLocalAndRejectsCrossRow(t *testing.T) {
+	columns := []sheetColumnPayload{{Key: "qty"}, {Key: "price"}, {Key: "total"}}
+	// Safe row-local formulas: =A2*B2 and =A3*B3, plus $-locked =A2*$D$1
+	safeSheet := &model.Sheet{
+		ID:     1,
+		Name:   "明细",
+		Config: []byte(`{"univerSheetData":{"cellData":{"1":{"0":{"v":20},"1":{"v":2},"2":{"f":"=A2*$B$1","v":40}},"2":{"0":{"v":5},"1":{"v":3},"2":{"f":"=A3*$B$1","v":15}}}}}`),
+	}
+	rows := []aiPreviewRow{
+		{Row: 0, Data: map[string]any{"qty": 20, "price": 2, "total": 40}},
+		{Row: 1, Data: map[string]any{"qty": 5, "price": 3, "total": 15}},
+	}
+	updates, movedFormulas, err := planSheetSortWithFormulas(safeSheet, rows, rows, columns, 0, 1, "qty", false)
+	if err != nil {
+		t.Fatalf("expected row-local formulas to sort cleanly, got err=%v", err)
+	}
+	if movedFormulas != 2 || len(updates) == 0 {
+		t.Fatalf("expected translated formula updates, got updates=%d movedFormulas=%d", len(updates), movedFormulas)
+	}
+
+	// Unsafe cross-row relative formula (=A1+B3 at row 1 / Excel row 3)
+	unsafeSheet := &model.Sheet{
+		ID:     1,
+		Name:   "明细",
+		Config: []byte(`{"univerSheetData":{"cellData":{"1":{"0":{"v":20},"1":{"v":2},"2":{"f":"=A2*B2","v":40}},"2":{"0":{"v":5},"1":{"v":3},"2":{"f":"=C2+A3","v":45}}}}}`),
+	}
+	if _, _, err := planSheetSortWithFormulas(unsafeSheet, rows, rows, columns, 0, 1, "qty", false); err == nil {
+		t.Fatal("expected error when sorting across cross-row relative formula")
+	}
+
+	// Unsafe cross-sheet relative formula (Sheet2!A2 without $)
+	crossSheet := &model.Sheet{
+		ID:     1,
+		Name:   "明细",
+		Config: []byte(`{"univerSheetData":{"cellData":{"1":{"0":{"v":20},"1":{"v":2},"2":{"f":"=Sheet2!A2","v":10}},"2":{"0":{"v":5},"1":{"v":3},"2":{"v":15}}}}}`),
+	}
+	if _, _, err := planSheetSortWithFormulas(crossSheet, rows, rows, columns, 0, 1, "qty", false); err == nil {
+		t.Fatal("expected error when sorting row referencing cross-sheet relative row without $")
+	}
+}
+
+func TestEvaluateScriptFormulaExpression(t *testing.T) {
+	columns := []sheetColumnPayload{{Key: "qty"}, {Key: "price"}, {Key: "discount"}}
+	visible := []map[string]any{
+		{"qty": 2, "price": 100.0, "discount": 10.0},
+		{"qty": 3, "price": 50.0, "discount": 5.0},
+	}
+	got, err := evaluateScriptFormulaExpression(visible, []int{0, 1}, columns, "ROUND(SUMPRODUCT({{qty}}, {{price}}) - SUM({{discount}}), 2)")
+	if err != nil {
+		t.Fatalf("evaluateScriptFormulaExpression() error = %v", err)
+	}
+	if got != 335.0 {
+		t.Fatalf("computed = %#v, want 335.0", got)
+	}
+	medianGot, err := evaluateScriptFormulaExpression(visible, []int{0, 1}, columns, "MEDIAN({{qty}})")
+	if err != nil {
+		t.Fatalf("MEDIAN() error = %v", err)
+	}
+	if medianGot != 2.5 {
+		t.Fatalf("median = %#v, want 2.5", medianGot)
+	}
+	if _, err := evaluateScriptFormulaExpression(visible, []int{0, 1}, columns, "SUM({{missing_col}})"); err == nil {
+		t.Fatal("expected error for unknown column")
+	}
+	if _, err := evaluateScriptFormulaExpression(visible, []int{0, 1}, columns, "UNKNOWN_CUSTOM_FUNC({{qty}})"); err == nil {
+		t.Fatal("expected error for unsupported excel formula")
 	}
 }

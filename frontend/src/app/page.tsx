@@ -95,6 +95,8 @@ import {
   ensureExcelDownloadFilename,
   EXCEL_IMPORT_ACCEPT,
   EXCEL_IMPORT_FORMATS_LABEL,
+  ExcelPasswordDialog,
+  isExcelPasswordError,
   isSupportedExcelImportFile,
   uploadNewWorkbookXlsx,
 } from "@/components/spreadsheet/ImportXlsxButton";
@@ -443,6 +445,10 @@ export default function HomePage() {
   const [workbookFolderImportStatus, setWorkbookFolderImportStatus] =
     useState("");
   const [workbookImportError, setWorkbookImportError] = useState("");
+  const [pendingWorkbookPassword, setPendingWorkbookPassword] = useState<{
+    file: File;
+    error: string;
+  } | null>(null);
   const [duplicatingWorkbookId, setDuplicatingWorkbookId] = useState<
     number | null
   >(null);
@@ -1246,7 +1252,7 @@ export default function HomePage() {
     setCreateError("");
   };
 
-  const handleImportWorkbookXlsx = async (file: File) => {
+  const handleImportWorkbookXlsx = async (file: File, password?: string) => {
     if (!canWriteCurrentFolder || importingWorkbook || importingWorkbookFolder)
       return;
 
@@ -1258,7 +1264,9 @@ export default function HomePage() {
       const result = await uploadNewWorkbookXlsx(file, {
         folderId: currentFolderId,
         onProgress: setWorkbookImportProgress,
+        password,
       });
+      setPendingWorkbookPassword(null);
       await Promise.all([refresh(), refreshFolder()]);
       setWorkbookPage(1);
       if (result.first_sheet_id) {
@@ -1267,9 +1275,17 @@ export default function HomePage() {
         router.push(`/sheets/${result.workbook.id}`);
       }
     } catch (err) {
-      setWorkbookImportError(
-        err instanceof Error ? err.message : "Excel 导入失败，请稍后再试。",
-      );
+      if (isExcelPasswordError(err)) {
+        setPendingWorkbookPassword({
+          file,
+          error: err.code === "excel_password_incorrect" ? err.message : "",
+        });
+      } else {
+        setPendingWorkbookPassword(null);
+        setWorkbookImportError(
+          err instanceof Error ? err.message : "Excel 导入失败，请稍后再试。",
+        );
+      }
     } finally {
       setImportingWorkbook(false);
       setTimeout(() => setWorkbookImportProgress(0), 400);
@@ -3718,6 +3734,17 @@ export default function HomePage() {
           if (event.target.files?.length) void handleImportWorkbookFolder(event.target.files);
         }}
       />
+      {pendingWorkbookPassword && (
+        <ExcelPasswordDialog
+          filename={pendingWorkbookPassword.file.name}
+          error={pendingWorkbookPassword.error}
+          busy={importingWorkbook}
+          onCancel={() => setPendingWorkbookPassword(null)}
+          onSubmit={(password) => {
+            void handleImportWorkbookXlsx(pendingWorkbookPassword.file, password);
+          }}
+        />
+      )}
     </section>
   );
 

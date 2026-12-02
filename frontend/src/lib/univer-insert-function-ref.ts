@@ -19,6 +19,9 @@ const INSERT_FUNCTION_OPERATION = 'formula-ui.operation.insert-function'
 const SETTLE_FRAMES = 2
 const MAX_FRAMES = 30
 const SUGGESTED_FORMULA = /^(=[A-Za-z_][\w.]*\()(\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?)$/
+const EMPTY_PARENS_FORMULA = /^(=[A-Za-z_][\w.]*\()(\))$/
+// Matches a formula ending in an open reference slot (e.g. `=`, `=SUM(`, `=A1+`, `=SUM(A1,`).
+const OPEN_REF_SLOT = /^=.*(?:[(,;+\-*/^&=<>])$/
 
 type Injector = { get: <T>(token: unknown) => T }
 
@@ -100,9 +103,21 @@ export function registerInsertFunctionRefPicking(univer: unknown): { dispose: ()
 
   const subscription = commandService.onCommandExecuted((command) => {
     if (command.id !== INSERT_FUNCTION_OPERATION) return
-    const formula = draftText(editors().cell)
-    const match = SUGGESTED_FORMULA.exec(formula)
-    if (match) unlock(formula, match[1])
+    const { cell, bar } = editors()
+    const formula = draftText(cell) || draftText(bar)
+    const suggestedMatch = SUGGESTED_FORMULA.exec(formula)
+    if (suggestedMatch) {
+      unlock(formula, suggestedMatch[1])
+      return
+    }
+    const emptyMatch = EMPTY_PARENS_FORMULA.exec(formula)
+    if (emptyMatch) {
+      unlock(formula, emptyMatch[1])
+      return
+    }
+    if (OPEN_REF_SLOT.test(formula.trimEnd()) && !picking()) {
+      contextService.setContextValue(REF_SELECTIONS_ENABLED, true)
+    }
   })
 
   return {

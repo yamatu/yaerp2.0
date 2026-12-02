@@ -306,6 +306,7 @@ func TestNewAdvancedToolsAreRegistered(t *testing.T) {
 		"inspect_sheet_range",
 		"batch_update_cells",
 		"run_sheet_formulas",
+		"recalculate_sheet_formulas",
 		"sort_sheet_range",
 		"filter_sheet_rows",
 		"dedupe_sheet_rows",

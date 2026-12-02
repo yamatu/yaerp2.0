@@ -28,6 +28,8 @@ import {
 } from "@/components/whatsapp/WhatsAppSendDialog";
 import {
   EXCEL_IMPORT_FORMATS_LABEL,
+  ExcelPasswordDialog,
+  isExcelPasswordError,
   isSupportedExcelImportFile,
   uploadWorkbookXlsx,
 } from "@/components/spreadsheet/ImportXlsxButton";
@@ -108,6 +110,10 @@ export default function WorkbookEditorShell({
   const [sidebarDragImportUploading, setSidebarDragImportUploading] =
     useState(false);
   const [sidebarDragImportProgress, setSidebarDragImportProgress] = useState(0);
+  const [pendingSidebarPassword, setPendingSidebarPassword] = useState<{
+    file: File;
+    error: string;
+  } | null>(null);
   const [whatsAppResource, setWhatsAppResource] =
     useState<WhatsAppSendResource | null>(null);
   const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
@@ -136,7 +142,7 @@ export default function WorkbookEditorShell({
   }, [workbook?.metadata]);
 
   const handleSidebarDroppedXlsxImport = useCallback(
-    async (file: File) => {
+    async (file: File, password?: string) => {
       if (!canManageWorkbook) {
         setSheetActionError("当前账号没有导入 Excel 的权限。");
         return;
@@ -149,15 +155,25 @@ export default function WorkbookEditorShell({
       try {
         const result = await uploadWorkbookXlsx(workbookId, file, {
           onProgress: setSidebarDragImportProgress,
+          password,
         });
+        setPendingSidebarPassword(null);
         await handleSheetReload();
         router.replace(`/sheets/${workbookId}/${result.sheet_id}`);
       } catch (error) {
-        setSheetActionError(
-          error instanceof Error
-            ? error.message
-            : "Import failed. Please try again later.",
-        );
+        if (isExcelPasswordError(error)) {
+          setPendingSidebarPassword({
+            file,
+            error: error.code === "excel_password_incorrect" ? error.message : "",
+          });
+        } else {
+          setPendingSidebarPassword(null);
+          setSheetActionError(
+            error instanceof Error
+              ? error.message
+              : "Import failed. Please try again later.",
+          );
+        }
       } finally {
         setSidebarDragImportUploading(false);
         setSidebarDragImportActive(false);
@@ -953,6 +969,20 @@ export default function WorkbookEditorShell({
           resource={whatsAppResource}
           onClose={() => setWhatsAppResource(null)}
         />
+        {pendingSidebarPassword && (
+          <ExcelPasswordDialog
+            filename={pendingSidebarPassword.file.name}
+            error={pendingSidebarPassword.error}
+            busy={sidebarDragImportUploading}
+            onCancel={() => setPendingSidebarPassword(null)}
+            onSubmit={(password) => {
+              void handleSidebarDroppedXlsxImport(
+                pendingSidebarPassword.file,
+                password,
+              );
+            }}
+          />
+        )}
       </div>
     </AuthGuard>
   );
