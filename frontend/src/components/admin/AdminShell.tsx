@@ -103,7 +103,8 @@ export function AdminShell({ title, description, children, summary, help, action
   const groups = groupedAdminModules()
 
   useEffect(() => {
-    setProfileName(getStoredUser()?.username || '')
+    const stored = getStoredUser()
+    setProfileName(stored?.real_user?.username || stored?.username || '')
   }, [])
 
   const openHelp = () => {
@@ -115,24 +116,24 @@ export function AdminShell({ title, description, children, summary, help, action
     <AuthGuard requireRole="admin">
       <AdminProviders>
         <>
-          <div className="min-h-screen bg-slate-100 text-slate-900">
-            <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-              <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-3 px-3 py-2 md:px-5">
+          <div className="min-h-screen bg-[#F8F9FB] text-slate-900">
+            <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
+              <div className="mx-auto flex min-h-14 max-w-[1600px] items-center justify-between gap-3 px-3 py-2 md:px-6">
                 <div className="flex min-w-0 items-center gap-3">
                   <Link
                     href="/"
-                    className="ui-tooltip inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:h-9 md:w-9"
+                    className="ui-tooltip inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 md:hidden"
                     title="返回业务工作台"
                     aria-label="返回业务工作台"
                     data-tooltip="返回业务工作台"
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </Link>
-                  <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
-                    <TitleIcon className="h-5 w-5" />
+                  <div className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
+                    <TitleIcon className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <h1 className="truncate text-base font-semibold md:text-lg">{title}</h1>
+                    <h1 className="truncate text-base font-semibold tracking-tight text-slate-900">{title}</h1>
                     <p className="truncate text-xs text-slate-500">{description}</p>
                   </div>
                 </div>
@@ -143,15 +144,15 @@ export function AdminShell({ title, description, children, summary, help, action
                       type="button"
                       onClick={() => (helpOpen ? setHelpOpen(false) : openHelp())}
                       aria-pressed={helpOpen}
-                      className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition md:h-9 ${helpOpen ? 'border-sky-300 bg-sky-50 text-sky-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition ${helpOpen ? 'border-blue-200 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
                     >
-                      <CircleHelp className="h-4 w-4" />
+                      <CircleHelp className="h-3.5 w-3.5" />
                       <span className="hidden sm:inline">使用说明</span>
                     </button>
                   )}
                   {profileName && (
-                    <span className="hidden items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs text-slate-500 xl:inline-flex">
-                      管理员<strong className="max-w-28 truncate font-semibold text-slate-800">{profileName}</strong>
+                    <span className="hidden items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-500 xl:inline-flex">
+                      管理员 <strong className="max-w-28 truncate font-semibold text-slate-800">{profileName}</strong>
                     </span>
                   )}
                 </div>
@@ -160,13 +161,13 @@ export function AdminShell({ title, description, children, summary, help, action
               <MobileModuleNav pathname={pathname} />
             </header>
 
-            <div className="mx-auto flex max-w-[1600px] gap-4 p-3 md:p-5">
+            <div className="mx-auto flex max-w-[1600px] gap-5 p-3 md:p-6">
               {/* Desktop: grouped sidebar. */}
               <aside className="hidden w-60 shrink-0 lg:block">
-                <nav aria-label="后台模块" className="sticky top-[84px] space-y-4 rounded-lg border border-slate-200 bg-white p-3">
+                <nav aria-label="后台模块" className="sticky top-[calc(var(--app-topbar-height)+4.5rem)] space-y-4 rounded-xl border border-slate-200/80 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                   {groups.map((group) => (
                     <div key={group.id}>
-                      {group.id !== 'overview' && <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{group.label}</div>}
+                      {group.id !== 'overview' && <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{group.label}</div>}
                       <div className="space-y-0.5">
                         {group.modules.map((module) => {
                           const Icon = module.icon
@@ -177,9 +178,9 @@ export function AdminShell({ title, description, children, summary, help, action
                               href={module.href}
                               title={module.description}
                               aria-current={active ? 'page' : undefined}
-                              className={`flex h-9 items-center gap-2.5 rounded-lg px-2 text-sm font-medium transition ${active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}
+                              className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium transition ${active ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}
                             >
-                              <Icon className={`h-4 w-4 shrink-0 ${active ? '' : 'text-slate-400'}`} />
+                              <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
                               <span className="truncate">{module.id === 'admin' ? '后台总览' : module.label}</span>
                             </Link>
                           )
@@ -190,9 +191,9 @@ export function AdminShell({ title, description, children, summary, help, action
                 </nav>
               </aside>
 
-              <main className="min-w-0 flex-1 space-y-3">
+              <main className="min-w-0 flex-1 space-y-4">
                 {help && <HelpPanel content={help} open={helpOpen} onToggle={() => setHelpOpen(!helpOpen)} />}
-                {summary && <section className="rounded-lg border border-slate-200 bg-white p-4">{summary}</section>}
+                {summary && <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">{summary}</section>}
                 {children}
               </main>
             </div>

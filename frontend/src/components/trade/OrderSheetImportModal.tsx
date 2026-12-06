@@ -329,6 +329,14 @@ export function OrderSheetImportModal({
                 </div>
               )}
 
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
+                <span>
+                  共读取 <strong className="text-slate-900">{preview.rows.length}</strong> 行 ·
+                  可导入 <strong className="text-emerald-700">{preview.rows.filter((r) => !r.existing_order_no && !r.skip).length}</strong> 行 ·
+                  自动识别已导入 <strong className="text-slate-900">{preview.rows.filter((r) => Boolean(r.existing_order_no)).length}</strong> 行
+                </span>
+              </div>
+
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full min-w-[1180px] text-sm">
                   <thead className="bg-slate-50 text-left text-xs text-slate-500">
@@ -439,7 +447,9 @@ export function OrderSheetImportModal({
                           </td>
                           <td className="max-w-60 px-2 py-2 text-xs">
                             {locked ? (
-                              <span className="text-slate-500">已导入 {row.existing_order_no}</span>
+                              <span className={row.existing_in_trash ? "text-amber-700" : "text-slate-500"}>
+                                {row.match_reason || `已导入 ${row.existing_order_no}`}
+                              </span>
                             ) : row.skip ? (
                               <span className="text-slate-500">{row.skip_reason}</span>
                             ) : row.problems.length > 0 ? (

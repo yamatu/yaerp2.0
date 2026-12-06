@@ -4,11 +4,15 @@ import { ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
+  ACT_AS_CHANGED_EVENT,
+  clearActAsUser,
   clearTokens,
   fetchCurrentUser,
+  getActAsUserId,
   getStoredUser,
   hasRole,
   isAuthenticated,
+  isRealAdmin,
 } from '@/lib/auth'
 import type { AuthUser } from '@/types'
 
@@ -37,9 +41,21 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
         try {
           user = await fetchCurrentUser()
         } catch {
-          clearTokens()
-          router.replace('/login')
-          return
+          // If impersonation failed (revoked delegation), fall back cleanly to own account once.
+          if (getActAsUserId()) {
+            clearActAsUser()
+            try {
+              user = await fetchCurrentUser()
+            } catch {
+              clearTokens()
+              router.replace('/login')
+              return
+            }
+          } else {
+            clearTokens()
+            router.replace('/login')
+            return
+          }
         }
       }
 
@@ -49,7 +65,7 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
         return
       }
 
-      if (requireRole && !hasRole(user, requireRole)) {
+      if (requireRole && (requireRole === 'admin' ? !isRealAdmin(user) : !hasRole(user, requireRole))) {
         router.replace('/')
         return
       }
@@ -59,24 +75,29 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
       }
     }
 
-    verify()
+    void verify()
+    const handleActAsChange = () => {
+      void verify()
+    }
+    window.addEventListener(ACT_AS_CHANGED_EVENT, handleActAsChange)
 
     return () => {
       mounted = false
+      window.removeEventListener(ACT_AS_CHANGED_EVENT, handleActAsChange)
     }
   }, [requireRole, router])
 
   if (!checked) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[linear-gradient(180deg,#f8fafc_0%,#eff6ff_100%)] px-6">
-        <div className="rounded-[28px] border border-white/80 bg-white/90 px-8 py-10 text-center shadow-[0_24px_80px_-48px_rgba(15,23,42,0.65)] backdrop-blur">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-900 text-white">
-            <ShieldCheck className="h-6 w-6" />
+      <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] px-6">
+        <div className="w-full max-w-xs rounded-2xl border border-slate-200/80 bg-white px-7 py-8 text-center shadow-sm">
+          <div className="mx-auto mb-3.5 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white">
+            <ShieldCheck className="h-5 w-5" />
           </div>
-          <div className="mb-2 text-sm font-semibold uppercase tracking-[0.24em] text-sky-600">
-            Security
+          <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
+            YaERP Workspace
           </div>
-          <div className="text-lg font-semibold text-slate-900">正在验证身份...</div>
+          <div className="mt-1 text-sm font-semibold text-slate-900">正在验证会话安全...</div>
         </div>
       </div>
     )

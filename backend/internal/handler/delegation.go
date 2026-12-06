@@ -1,0 +1,138 @@
+package handler
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+
+	"yaerp/internal/model"
+	"yaerp/internal/repo"
+	"yaerp/pkg/response"
+)
+
+type DelegationHandler struct {
+	delegationRepo *repo.DelegationRepo
+	userRepo       *repo.UserRepo
+}
+
+func NewDelegationHandler(delegationRepo *repo.DelegationRepo, userRepo *repo.UserRepo) *DelegationHandler {
+	return &DelegationHandler{delegationRepo: delegationRepo, userRepo: userRepo}
+}
+
+func realOperatorID(c *gin.Context) int64 {
+	if id := c.GetInt64("real_user_id"); id > 0 {
+		return id
+	}
+	return c.GetInt64("user_id")
+}
+
+func (h *DelegationHandler) ListTargets(c *gin.Context) {
+	operatorID := realOperatorID(c)
+	roles, err := h.userRepo.GetUserRoles(operatorID)
+	if err != nil {
+		response.ServerError(c, "读取用户角色失败")
+		return
+	}
+	isAdmin := false
+	for _, role := range roles {
+		if role.Code == "admin" {
+			isAdmin = true
+			break
+		}
+	}
+	targets, err := h.delegationRepo.ListTargetsForOperator(operatorID, isAdmin)
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, targets)
+}
+
+func (h *DelegationHandler) ListAll(c *gin.Context) {
+	items, err := h.delegationRepo.ListAll()
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, items)
+}
+
+func (h *DelegationHandler) CreateOrUpdate(c *gin.Context) {
+	var req model.CreateDelegationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "授权参数无效")
+		return
+	}
+	canEdit := true
+	if req.CanEdit != nil {
+		canEdit = *req.CanEdit
+	}
+	op, err := h.userRepo.GetByID(req.OperatorID)
+	if err != nil || op == nil {
+		response.BadRequest(c, "操作人账号不存在")
+		return
+	}
+	target, err := h.userRepo.GetByID(req.TargetUserID)
+	if err != nil || target == nil {
+		response.BadRequest(c, "目标业务员账号不存在")
+		return
+	}
+	item, err := h.delegationRepo.Upsert(req.OperatorID, req.TargetUserID, realOperatorID(c), canEdit, req.Note)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, item)
+}
+
+func (h *DelegationHandler) ReplaceForOperator(c *gin.Context) {
+	operatorID, err := strconv.ParseInt(c.Param("userId"), 10, 64)
+	if err != nil || operatorID <= 0 {
+		response.BadRequest(c, "无效的操作人编号")
+		return
+	}
+	op, err := h.userRepo.GetByID(operatorID)
+	if err != nil || op == nil {
+		response.NotFound(c, "操作人账号不存在")
+		return
+	}
+	var req model.ReplaceOperatorDelegationsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请求格式无效")
+		return
+	}
+	canEdit := true
+	if req.CanEdit != nil {
+		canEdit = *req.CanEdit
+	}
+	if err := h.delegationRepo.ReplaceForOperator(operatorID, realOperatorID(c), req.TargetUserIDs, canEdit, req.Note); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	items, err := h.delegationRepo.ListAll()
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, items)
+}
+
+func (h *DelegationHandler) Delete(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "无效的授权编号")
+		return
+	}
+	if err := h.delegationRepo.Delete(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			response.NotFound(c, "授权记录不存在")
+			return
+		}
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"deleted": true, "status": http.StatusOK})
+}

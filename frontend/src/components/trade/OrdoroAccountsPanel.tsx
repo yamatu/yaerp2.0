@@ -164,9 +164,9 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
 
   return (
     <div className="space-y-3">
-      <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs leading-5 text-sky-800">
-        只有在这里开通了 Ordoro 的员工才能看到「Ordoro 导入」，每人使用自己的 Ordoro API 密钥，只导入自己 Ordoro 账号里的订单。
-        已发货的订单导入为成交订单，其余导入为未成交记录（不带金额和付款）。订单里的「打印 Ordoro 面单」也用这里的密钥；没有开通的员工（例如仓库）会使用订单负责人的密钥。
+      <div className="rounded-xl border border-slate-200 bg-slate-50/90 px-3.5 py-2.5 text-xs leading-5 text-slate-600">
+        为员工（包含管理员本人）开通并保存各自的 Ordoro API 密钥后，即可在「外贸业务中心 → Ordoro 导入」同步订单并打印面单；
+        仓库/打包员无需单独配置密钥，打印面单时会自动复用订单负责人的 Ordoro 账号。
       </div>
       <label className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-500">
         <Search className="h-4 w-4" />

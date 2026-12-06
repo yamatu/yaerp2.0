@@ -1,6 +1,7 @@
 'use client'
 
-import { KeyRound, PencilLine, RefreshCw, ShieldCheck, Trash2, UserCheck, UserRound, UserRoundPlus, UserX, Users, Wand2 } from 'lucide-react'
+import { ArrowRightLeft, KeyRound, PencilLine, RefreshCw, ShieldCheck, Trash2, UserCheck, UserRound, UserRoundPlus, UserX, Users, Wand2 } from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { usersHelp } from '@/components/admin/adminHelp'
@@ -26,7 +27,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
-import { getStoredUser } from '@/lib/auth'
+import { getStoredUser, setActAsUser } from '@/lib/auth'
 import type { AuthUser, PageData, Role } from '@/types'
 
 interface CreateUserForm {
@@ -59,6 +60,7 @@ export default function UsersManagementPage() {
   const toast = useToast()
   const confirm = useConfirm()
   const [currentUserId, setCurrentUserId] = useState<number | null>(null)
+  const router = useRouter()
   const [users, setUsers] = useState<AuthUser[]>([])
   const [roles, setRoles] = useState<Role[]>([])
   const [loading, setLoading] = useState(true)
@@ -83,7 +85,8 @@ export default function UsersManagementPage() {
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
   useEffect(() => {
-    setCurrentUserId(getStoredUser()?.id ?? null)
+    const stored = getStoredUser()
+    setCurrentUserId(stored?.real_user?.id ?? stored?.id ?? null)
   }, [])
 
   const loadData = useCallback(async () => {
@@ -354,8 +357,30 @@ export default function UsersManagementPage() {
       mobile: 'actions',
       render: (user) => {
         const protectedUser = isDefaultAdmin(user) || isSelf(user)
+        const canImpersonateUser = user.status === 1 && !isSelf(user)
         return (
           <div className="flex justify-end gap-2">
+            {canImpersonateUser && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={ArrowRightLeft}
+                onClick={() => {
+                  setActAsUser({
+                    id: user.id,
+                    username: user.username,
+                    email: user.email,
+                    avatar: user.avatar,
+                    trade_positions: [],
+                    ordoro_configured: false,
+                    can_edit: true,
+                  })
+                  router.push('/trade')
+                }}
+              >
+                附着操控
+              </Button>
+            )}
             <Button size="sm" icon={PencilLine} onClick={() => openEdit(user)}>
               编辑
             </Button>

@@ -100,6 +100,7 @@ func main() {
 	tradeRepo := repo.NewTradeRepo(db)
 	mailRepo := repo.NewMailRepo(db)
 	proxyRepo := repo.NewProxyRepo(db)
+	delegationRepo := repo.NewDelegationRepo(db)
 
 	// Services
 	authService := service.NewAuthService(userRepo, jwtUtil, rdb)
@@ -288,6 +289,7 @@ func main() {
 	tradeHandler := handler.NewTradeHandler(tradeService)
 	mailHandler := handler.NewMailHandler(mailService)
 	proxyHandler := handler.NewProxyHandler(proxyService)
+	delegationHandler := handler.NewDelegationHandler(delegationRepo, userRepo)
 
 	// Router
 	gin.SetMode(cfg.Server.Mode)
@@ -318,9 +320,10 @@ func main() {
 
 	// Protected routes
 	api := r.Group("/api")
-	api.Use(middleware.AuthMiddleware(jwtUtil, rdb))
+	api.Use(middleware.AuthMiddleware(jwtUtil, rdb, middleware.NewImpersonationChecker(userRepo, delegationRepo)))
 	{
 		api.GET("/auth/me", authHandler.Me)
+		api.GET("/auth/impersonation/targets", delegationHandler.ListTargets)
 		api.POST("/auth/logout", authHandler.Logout)
 		api.POST("/auth/ws-ticket", authHandler.CreateWebSocketTicket)
 		api.POST("/auth/change-password", authHandler.ChangePassword)
@@ -400,7 +403,10 @@ func main() {
 		api.DELETE("/trade/ordoro/accounts/:userId", tradeHandler.DeleteOrdoroAccount)
 		api.GET("/trade/ordoro/import/preview", tradeHandler.PreviewOrdoroImport)
 		api.POST("/trade/ordoro/import/apply", tradeHandler.ApplyOrdoroImport)
+		api.POST("/trade/ordoro/labels/batch", tradeHandler.OrdoroBatchLabels)
 		api.GET("/trade/orders/:id/ordoro-label", tradeHandler.OrdoroLabel)
+		api.GET("/trade/orders/:id/ordoro-info", tradeHandler.GetOrderOrdoroInfo)
+		api.PUT("/trade/orders/:id/ordoro-link", tradeHandler.LinkOrderOrdoro)
 		api.POST("/trade/orders/:id/ai-import/complete", tradeHandler.CompleteAIImport)
 		api.PUT("/trade/orders/:id/profit-settings", tradeHandler.UpdateProfitSettings)
 		api.PUT("/trade/orders/:id/pricing", tradeHandler.UpdateOrderPricing)
@@ -628,6 +634,12 @@ func main() {
 			admin.DELETE("/users/:id", userHandler.DeleteUser)
 			admin.POST("/users/:id/roles", userHandler.AssignRoles)
 			admin.POST("/users/:id/password", userHandler.ResetPassword)
+
+			// User delegations (impersonation / acting as salesperson)
+			admin.GET("/admin/delegations", delegationHandler.ListAll)
+			admin.POST("/admin/delegations", delegationHandler.CreateOrUpdate)
+			admin.PUT("/admin/delegations/operator/:userId", delegationHandler.ReplaceForOperator)
+			admin.DELETE("/admin/delegations/:id", delegationHandler.Delete)
 
 			// Roles
 			admin.GET("/roles", roleHandler.ListRoles)

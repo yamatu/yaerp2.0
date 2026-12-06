@@ -191,10 +191,38 @@ func (c *ordoroClient) companyName(ctx context.Context) (string, error) {
 	return strings.TrimSpace(company.Name), nil
 }
 
+// getOrder fetches a single order from Ordoro by order_number.
+func (c *ordoroClient) getOrder(ctx context.Context, orderNumber string) (*ordoroOrder, error) {
+	trimmed := strings.TrimSpace(orderNumber)
+	if trimmed == "" {
+		return nil, fmt.Errorf("Ordoro 订单号不能为空")
+	}
+	var order ordoroOrder
+	if err := c.get(ctx, "/v3/order/"+url.PathEscape(trimmed), nil, &order); err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
 // label downloads the shipping label PDF Ordoro holds for an order;
 // pdfType is single_page (one label per page) or multi_page.
 func (c *ordoroClient) label(ctx context.Context, orderNumber, pdfType string) ([]byte, error) {
-	body, contentType, err := c.do(ctx, "/v3/label", url.Values{"o": {orderNumber}, "pdf_type": {pdfType}})
+	return c.labelsBatch(ctx, []string{orderNumber}, pdfType)
+}
+
+// labelsBatch downloads one merged shipping label PDF for one or more Ordoro orders.
+func (c *ordoroClient) labelsBatch(ctx context.Context, orderNumbers []string, pdfType string) ([]byte, error) {
+	query := url.Values{"pdf_type": {pdfType}}
+	for _, number := range orderNumbers {
+		trimmed := strings.TrimSpace(number)
+		if trimmed != "" {
+			query.Add("o", trimmed)
+		}
+	}
+	if len(query["o"]) == 0 {
+		return nil, fmt.Errorf("请至少提供一个 Ordoro 订单号")
+	}
+	body, contentType, err := c.do(ctx, "/v3/label", query)
 	if err != nil {
 		var apiErr *ordoroError
 		if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.message), "no label data") {

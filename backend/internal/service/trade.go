@@ -758,8 +758,11 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	}
 	if key := strings.TrimSpace(request.ImportKey); key != "" {
 		order.Source = "excel_import"
-		if strings.HasPrefix(key, ordoroImportPrefix) {
+		if ordoroNo, ok := strings.CutPrefix(key, ordoroImportPrefix); ok {
 			order.Source = "ordoro"
+			order.OrdoroOrderNumber = strings.TrimSpace(ordoroNo)
+			uid := userID
+			order.OrdoroAccountUserID = &uid
 		}
 		order.ImportKey = key
 	}

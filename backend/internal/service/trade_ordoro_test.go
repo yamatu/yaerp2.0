@@ -253,3 +253,53 @@ func TestTradeSheetRowRefsMapToOrdoroKeys(t *testing.T) {
 		t.Fatalf("refs = %v", refs)
 	}
 }
+
+func TestOrdoroClientBatchLabelsAndGetOrder(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v3/label":
+			orders := r.URL.Query()["o"]
+			if len(orders) != 2 || orders[0] != "1-1-101" || orders[1] != "1-1-102" {
+				t.Fatalf("unexpected label query = %v", r.URL.Query())
+			}
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write([]byte("%PDF-1.4 batch"))
+		case "/v3/order/1-1-101":
+			_ = json.NewEncoder(w).Encode(ordoroOrder{
+				OrderNumber: "1-1-101",
+				Status:      "shipped",
+				Lines: []ordoroLine{
+					{SKU: "SKU-A", ProductName: "Product A", Quantity: 2},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := newOrdoroClient(server.URL, "key", "secret")
+	client.http = server.Client()
+
+	pdf, err := client.labelsBatch(context.Background(), []string{"1-1-101", "1-1-102"}, "multi_page")
+	if err != nil || string(pdf) != "%PDF-1.4 batch" {
+		t.Fatalf("labelsBatch = %q, err = %v", pdf, err)
+	}
+
+	order, err := client.getOrder(context.Background(), "1-1-101")
+	if err != nil || order.OrderNumber != "1-1-101" || len(order.Lines) != 1 {
+		t.Fatalf("getOrder = %+v, err = %v", order, err)
+	}
+}
+
+func TestOrderOrdoroNumberPriority(t *testing.T) {
+	if got := orderOrdoroNumber(&model.TradeOrder{OrdoroOrderNumber: "1-1-999", ImportKey: "ordoro:1-1-888"}); got != "1-1-999" {
+		t.Fatalf("expected explicit ordoro_order_number, got %q", got)
+	}
+	if got := orderOrdoroNumber(&model.TradeOrder{ImportKey: "ordoro:1-1-888"}); got != "1-1-888" {
+		t.Fatalf("expected fallback from import_key, got %q", got)
+	}
+	if got := orderOrdoroNumber(&model.TradeOrder{ImportKey: "sheet:2611:3"}); got != "" {
+		t.Fatalf("expected empty for sheet import key, got %q", got)
+	}
+}

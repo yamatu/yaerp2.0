@@ -322,8 +322,8 @@ export default function AISummariesPage() {
 
   return (
     <AuthGuard>
-      <div className="h-[calc(100dvh-var(--mobile-tabbar-offset))] overflow-hidden bg-slate-100 md:p-4">
-        <div className="mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden bg-white md:rounded-lg md:border md:border-slate-200 md:shadow-sm">
+      <div className="h-[calc(100dvh-var(--mobile-tabbar-offset))] overflow-hidden bg-[#F8F9FB] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-4">
+        <div className="mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200/80 md:shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <header className={`${detailOpen && selectedPage ? 'hidden md:flex' : 'flex'} min-h-14 items-center justify-between gap-2 border-b border-slate-200 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:min-h-16 md:flex-wrap md:gap-3 md:px-5 md:py-3`}>
             <div className="flex min-w-0 items-center gap-2 md:gap-3">
               <button type="button" onClick={() => router.push('/')} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 md:h-9 md:w-9" title="返回工作台" aria-label="返回工作台">

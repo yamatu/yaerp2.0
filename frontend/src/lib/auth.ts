@@ -1,7 +1,9 @@
-import type { AuthUser, TokenResponse } from '@/types'
+import type { AuthUser, ImpersonationTarget, TokenResponse } from '@/types'
 import api from './api'
 
 const CURRENT_USER_KEY = 'current_user'
+const ACT_AS_USER_KEY = 'yaerp:act_as_user'
+export const ACT_AS_CHANGED_EVENT = 'yaerp:act-as-changed'
 
 interface TokenClaims {
   user_id: number
@@ -43,10 +45,46 @@ export function getStoredUser(): AuthUser | null {
   }
 }
 
+export function getActAsUser(): ImpersonationTarget | null {
+  if (typeof window === 'undefined') return null
+  const raw = localStorage.getItem(ACT_AS_USER_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as ImpersonationTarget
+    if (parsed && typeof parsed.id === 'number' && parsed.id > 0) {
+      return parsed
+    }
+    return null
+  } catch {
+    localStorage.removeItem(ACT_AS_USER_KEY)
+    return null
+  }
+}
+
+export function getActAsUserId(): number | null {
+  return getActAsUser()?.id ?? null
+}
+
+export function setActAsUser(target: ImpersonationTarget | null) {
+  if (typeof window === 'undefined') return
+  if (target && target.id > 0) {
+    localStorage.setItem(ACT_AS_USER_KEY, JSON.stringify(target))
+  } else {
+    localStorage.removeItem(ACT_AS_USER_KEY)
+  }
+  localStorage.removeItem(CURRENT_USER_KEY)
+  window.dispatchEvent(new CustomEvent(ACT_AS_CHANGED_EVENT, { detail: { target } }))
+}
+
+export function clearActAsUser() {
+  setActAsUser(null)
+}
+
 export function clearTokens() {
   localStorage.removeItem('access_token')
   localStorage.removeItem('refresh_token')
   localStorage.removeItem(CURRENT_USER_KEY)
+  localStorage.removeItem(ACT_AS_USER_KEY)
 }
 
 export function parseJWT(token: string): TokenClaims | null {
@@ -94,4 +132,8 @@ export function hasRole(user: AuthUser | null, roleCode: string): boolean {
 
 export function isAdmin(user: AuthUser | null): boolean {
   return hasRole(user, 'admin')
+}
+
+export function isRealAdmin(user: AuthUser | null): boolean {
+  return Boolean(user?.real_user?.is_admin || isAdmin(user))
 }

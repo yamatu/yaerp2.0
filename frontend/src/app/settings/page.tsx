@@ -195,8 +195,8 @@ export default function SettingsPage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-slate-100 md:min-h-screen">
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:static md:bg-white">
+      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-[#F8F9FB] md:min-h-[calc(100dvh-var(--app-topbar-height))]">
+        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:static md:bg-white">
           <div className="mx-auto flex h-14 max-w-5xl items-center gap-3 px-3 md:h-16 md:px-5">
             <Link
               href="/"

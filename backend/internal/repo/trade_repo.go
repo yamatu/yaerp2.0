@@ -466,8 +466,8 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 			payment_terms, payment_method, total_amount, channel_id, notes,
 			source, data_status, ai_import_id, ai_source_text, ai_missing_fields, ai_import_model,
 			stage_updated_at, created_at, updated_at,
-			deal_date, settlement_month, shipping_address, import_key
-		 ) VALUES ($1,$2,$3,$4,'inquiry',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24,$25,$26,$27,$28)
+			deal_date, settlement_month, shipping_address, import_key, ordoro_order_number, ordoro_account_user_id
+		 ) VALUES ($1,$2,$3,$4,'inquiry',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24,$25,$26,$27,$28,$29,$30)
 		 RETURNING id`,
 		order.OrderNo, order.CustomerID, order.OwnerID, order.Title, order.Priority, order.InquiryDate,
 		order.QuoteDeadline, order.ExpectedShipDate, order.Currency, order.Incoterm,
@@ -476,6 +476,7 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 		source, dataStatus, strings.TrimSpace(order.AIImportID), strings.TrimSpace(order.AISourceText),
 		missingRaw, strings.TrimSpace(order.AIImportModel), now,
 		order.DealDate, order.SettlementMonth, order.ShippingAddress, strings.TrimSpace(order.ImportKey),
+		strings.TrimSpace(order.OrdoroOrderNumber), order.OrdoroAccountUserID,
 	).Scan(&order.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "uq_trade_orders_import_key") {
@@ -716,7 +717,8 @@ const tradeOrderSelect = `
 	           FROM trade_order_items item WHERE item.order_id = o.id ORDER BY item.line_no, item.id LIMIT 4
 	       ) preview), ''),
 	       o.stage_updated_at, o.created_at, o.updated_at,
-	       o.deal_date, o.settlement_month, o.shipping_address, o.import_key
+	       o.deal_date, o.settlement_month, o.shipping_address, o.import_key,
+	       o.ordoro_order_number, o.ordoro_account_user_id
 	FROM (SELECT * FROM trade_orders WHERE deleted_at IS NULL) o
 	JOIN trade_customers c ON c.id = o.customer_id
 	LEFT JOIN users u ON u.id = o.owner_id`
@@ -725,7 +727,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	var order model.TradeOrder
 	var quoteDeadline, expectedShipDate, dealDate sql.NullTime
 	var channelID sql.NullInt64
-	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID sql.NullInt64
+	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID, ordoroAccountUserID sql.NullInt64
 	var aiMissingFieldsRaw []byte
 	if err := scanner.Scan(
 		&order.ID, &order.OrderNo, &order.CustomerID, &order.CustomerName, &order.CustomerCompany,
@@ -746,8 +748,12 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.ReworkReason, &order.ReworkCount, &order.ItemCount, &order.SKUPreview,
 		&order.StageUpdatedAt, &order.CreatedAt, &order.UpdatedAt,
 		&dealDate, &order.SettlementMonth, &order.ShippingAddress, &order.ImportKey,
+		&order.OrdoroOrderNumber, &ordoroAccountUserID,
 	); err != nil {
 		return nil, err
+	}
+	if ordoroAccountUserID.Valid {
+		order.OrdoroAccountUserID = &ordoroAccountUserID.Int64
 	}
 	if dealDate.Valid {
 		order.DealDate = &dealDate.Time

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
 import api from "@/lib/api";
 import { encodeCode128B } from "@/lib/code128";
 import { consumeReturnTarget } from "@/lib/returnNavigation";
@@ -163,6 +164,7 @@ export default function TradeLabelPrintPage() {
   const [groupCopies, setGroupCopies] = useState<Record<number, number>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [ordoroModalOpen, setOrdoroModalOpen] = useState(false);
 
   useEffect(() => {
     setOptions(readOptions());
@@ -765,37 +767,56 @@ export default function TradeLabelPrintPage() {
         }
       `}</style>
 
-      <div className="trade-label-screen min-h-screen bg-slate-100 text-slate-900">
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-          <div className="mx-auto flex min-h-16 max-w-[1500px] items-center justify-between gap-3 px-3 py-2 md:px-5">
+      <div className="trade-label-screen min-h-screen bg-[#F8F9FB] text-slate-900">
+        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+          <div className="mx-auto flex min-h-14 max-w-[1560px] items-center justify-between gap-3 px-3 py-2 md:px-5">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => router.push(consumeReturnTarget("/trade"))}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
                 title="返回外贸业务中心"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
               <div className="min-w-0">
-                <h1 className="truncate text-base font-semibold">SKU 箱唛标签</h1>
+                <h1 className="truncate text-base font-semibold">SKU 箱唛与产品标签</h1>
                 <p className="truncate text-xs text-slate-400">
                   {order ? `${order.order_no} · ${order.customer_name}` : "正在读取业务单"}
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              disabled={printableItems.length === 0 || printablePages.length === 0 || Boolean(layoutError)}
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
-              title="按当前排版打印"
-            >
-              <Printer className="h-4 w-4" />
-              打印 {printableItems.length} 张{!printerMode && ` / ${printablePages.length} 页`}
-            </button>
+            <div className="flex items-center gap-2">
+              {order && (
+                <button
+                  type="button"
+                  onClick={() => setOrdoroModalOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  Ordoro 物流面单
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={printableItems.length === 0 || printablePages.length === 0 || Boolean(layoutError)}
+                className="inline-flex h-8 items-center gap-2 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white disabled:opacity-40"
+                title="按当前排版打印"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                打印 {printableItems.length} 张{!printerMode && ` / ${printablePages.length} 页`}
+              </button>
+            </div>
           </div>
         </header>
+        {ordoroModalOpen && order && (
+          <OrdoroLabelModal
+            order={order}
+            onClose={() => setOrdoroModalOpen(false)}
+            onOrderUpdated={(updated) => setOrder(updated)}
+          />
+        )}
 
         <main className="mx-auto grid max-w-[1500px] gap-4 p-3 lg:grid-cols-[380px_minmax(0,1fr)] lg:p-5">
           <aside className="space-y-3 self-start lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">

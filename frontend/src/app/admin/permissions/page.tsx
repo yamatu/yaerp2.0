@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   Archive,
+  Briefcase,
   Building2,
   Columns3,
   ExternalLink,
@@ -18,12 +19,15 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  UserCheck,
   UserRound,
   Users,
 } from 'lucide-react'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
+import { DelegationsTab } from '@/components/admin/DelegationsTab'
+import { TradePermissionsTab } from '@/components/admin/TradePermissionsTab'
 import { permissionsHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
 import { useConfirm, useToast } from '@/components/admin/feedback'
@@ -57,6 +61,7 @@ type PrincipalType = 'department' | 'user'
 type RangePermission = 'none' | 'read' | 'write'
 type ScopeType = 'column' | 'row' | 'cell'
 type SheetPermissionKey = 'can_view' | 'can_edit' | 'can_delete' | 'can_export'
+type PermissionCenterTab = 'sheets' | 'trade' | 'delegations'
 
 interface SheetOption {
   id: number
@@ -222,9 +227,29 @@ export default function PermissionsPage() {
   const [overviewLoading, setOverviewLoading] = useState(false)
   const [overviewError, setOverviewError] = useState('')
 
-  /** Active, non-admin employees: the only accounts permissions apply to. */
+  /** Active, non-admin employees: the only accounts sheet permissions apply to. */
   const users = useMemo(() => allUsers.filter((user) => user.status === 1 && !user.roles?.some((role) => role.code === 'admin')), [allUsers])
-  const activeUserIds = useMemo(() => new Set(allUsers.filter((user) => user.status === 1).map((user) => user.id)), [allUsers])
+  /** All active users including admin (used for Trade / Ordoro & delegation permissions). */
+  const activeUsers = useMemo(() => allUsers.filter((user) => user.status === 1), [allUsers])
+  const activeUserIds = useMemo(() => new Set(activeUsers.map((user) => user.id)), [activeUsers])
+
+  const [activeTab, setActiveTab] = useState<PermissionCenterTab>('sheets')
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tabParam = new URLSearchParams(window.location.search).get('tab')
+    if (tabParam === 'trade' || tabParam === 'delegations' || tabParam === 'sheets') {
+      setActiveTab(tabParam)
+    }
+  }, [])
+  const switchTab = (tab: PermissionCenterTab) => {
+    setActiveTab(tab)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      if (tab === 'sheets') url.searchParams.delete('tab')
+      else url.searchParams.set('tab', tab)
+      window.history.replaceState({}, '', url.toString())
+    }
+  }
 
   const loadDepartments = useCallback(async () => {
     const response = await api.get<Department[]>('/departments')
@@ -773,12 +798,43 @@ export default function PermissionsPage() {
 
   return (
     <AdminShell
-      title="部门与表格权限"
-      description="部门成员，以及工作表 / 行 / 列 / 单元格的可见与可编辑范围"
+      title="权限与授权中心"
+      description="统一配置部门与表格权限、订单与 Ordoro 权限（含管理员）、以及附着业务员操控权限"
       help={permissionsHelp}
       actions={<IconButton icon={RefreshCw} label="重新加载" spin={loading} onClick={() => void loadInitialData()} />}
     >
-      <StatGrid
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        {[
+          { id: 'sheets' as const, label: '部门与表格权限', icon: FileSpreadsheet },
+          { id: 'trade' as const, label: '订单与 Ordoro 权限', icon: Briefcase },
+          { id: 'delegations' as const, label: '附着业务员权限', icon: UserCheck },
+        ].map((tab) => {
+          const Icon = tab.icon
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => switchTab(tab.id)}
+              className={`inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-medium transition sm:text-sm ${
+                active
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              <Icon className={`h-4 w-4 ${active ? 'text-white' : 'text-slate-400'}`} />
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {activeTab === 'trade' && <TradePermissionsTab users={activeUsers} />}
+      {activeTab === 'delegations' && <DelegationsTab users={activeUsers} />}
+
+      {activeTab === 'sheets' && (
+        <>
+          <StatGrid
         items={[
           { label: '部门', value: departments.length, icon: Building2 },
           { label: '受权限控制的员工', value: users.length, icon: Users, tone: 'sky', hint: '不含管理员与停用账号' },
@@ -1213,6 +1269,8 @@ export default function PermissionsPage() {
           </div>
         )}
       </Modal>
+        </>
+      )}
     </AdminShell>
   )
 }

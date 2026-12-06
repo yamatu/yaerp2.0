@@ -48,6 +48,7 @@ import {
   ShoppingCart,
   Sparkles,
   Store,
+  Tag,
   Trash2,
   Truck,
   UserPlus,
@@ -89,6 +90,7 @@ import {
 } from "@/components/trade/OrderSheetImportModal";
 import { OrdoroImportModal } from "@/components/trade/OrdoroImportModal";
 import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
+import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
 import { OrderDealInfo, formatDealDay } from "@/components/trade/OrderDealInfo";
 import {
   currentSettlementMonth,
@@ -128,6 +130,7 @@ import type {
   AIAssistant,
   AITradeOrderImportDraft,
   AITradeOrderImportItem,
+  PageData,
   TradeCustomer,
   TradeCustomerDeleteRequest,
   TradeCustomerQuoteRound,
@@ -946,6 +949,11 @@ export default function TradeWorkspacePage() {
   const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [ordoroConfigured, setOrdoroConfigured] = useState(false);
   const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
+  const [ordoroLabelOrder, setOrdoroLabelOrder] = useState<TradeOrder | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
+  const [batchPrintingLabels, setBatchPrintingLabels] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement>(null);
   const [monthRateOpen, setMonthRateOpen] = useState(false);
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
   const [pricingOrder, setPricingOrder] = useState<{
@@ -1213,9 +1221,11 @@ export default function TradeWorkspacePage() {
           ),
         );
         if (adminMode) {
-          const userResponse = await api.get<User[]>("/users/shareable");
+          const userResponse = await api.get<PageData<User>>("/users?page=1&size=1000");
           if (userResponse.code === 0) {
-            const availableUsers = userResponse.data || [];
+            const availableUsers = (userResponse.data?.list || []).filter(
+              (user) => user.status === 1,
+            );
             setUsers(availableUsers);
             setPaymentRecordPermissionsDraft((current) => {
               const next: Record<number, TradePaymentRecordAccess> = {};
@@ -2656,6 +2666,53 @@ export default function TradeWorkspacePage() {
     }
   };
 
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!importMenuRef.current?.contains(event.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [importMenuOpen]);
+
+  const printBatchOrdoroLabels = async (type: "single_page" | "multi_page") => {
+    if (selectedOrderIds.length === 0) return;
+    const target = window.open("", "_blank");
+    setBatchPrintingLabels(true);
+    setError("");
+    try {
+      const response = await api.download("/trade/ordoro/labels/batch", {
+        method: "POST",
+        body: JSON.stringify({ order_ids: selectedOrderIds, pdf_type: type }),
+      });
+      if (!response.ok) {
+        let message = "批量读取 Ordoro 面单失败。";
+        try {
+          const body = (await response.json()) as { message?: string };
+          if (body.message) message = body.message;
+        } catch {
+          // keep fallback
+        }
+        throw new Error(message);
+      }
+      const pdf = new Blob([await response.blob()], { type: "application/pdf" });
+      if (target) {
+        const url = window.URL.createObjectURL(pdf);
+        target.location.href = url;
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
+      } else {
+        triggerTradeDownload(pdf, `ordoro-labels-batch-${selectedOrderIds.length}.pdf`);
+      }
+    } catch (batchError) {
+      target?.close();
+      setError(batchError instanceof Error ? batchError.message : "批量读取 Ordoro 面单失败。");
+    } finally {
+      setBatchPrintingLabels(false);
+    }
+  };
+
   const downloadPI = async () => {
     if (!detailOrder) return;
     setPIAction("download");
@@ -3707,7 +3764,7 @@ export default function TradeWorkspacePage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-screen bg-slate-100 text-slate-900">
+      <div className="min-h-screen bg-[#F8F9FB] text-slate-900">
         <CurrencySearchEnhancer />
         <datalist id="trade-payment-options">
           {paymentOptions.map((method) => (
@@ -3715,21 +3772,21 @@ export default function TradeWorkspacePage() {
           ))}
         </datalist>
 
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-          <div className="mx-auto flex min-h-16 max-w-[1600px] items-center justify-between gap-3 px-3 py-2 md:px-5">
+        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
+          <div className="mx-auto flex min-h-14 max-w-[1680px] items-center justify-between gap-3 px-3 py-2 md:px-5">
             <div className="flex min-w-0 items-center gap-3">
               <Link
                 href="/"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
                 title="返回工作台"
               >
                 <ArrowLeft className="h-4 w-4" />
               </Link>
-              <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
-                <BriefcaseBusiness className="h-5 w-5" />
+              <div className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
+                <BriefcaseBusiness className="h-4 w-4" />
               </div>
               <div className="min-w-0">
-                <h1 className="truncate text-base font-semibold sm:text-lg">外贸业务中心</h1>
+                <h1 className="truncate text-base font-semibold tracking-tight text-slate-950">外贸业务中心</h1>
                 <p className="truncate text-xs text-slate-500">
                   {tradeAccess?.scope_label ||
                     [
@@ -3745,84 +3802,128 @@ export default function TradeWorkspacePage() {
             <div className="flex items-center gap-2">
               <Link
                 href="/trade/guide"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                 title="外贸 ERP 使用教程"
               >
-                <BookOpen className="h-4 w-4" />
-                <span className="hidden lg:inline">使用教程</span>
+                <BookOpen className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">教程</span>
               </Link>
               <button
                 type="button"
                 onClick={() => void loadData(true)}
                 disabled={refreshing}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:opacity-40"
                 title="刷新业务数据"
               >
                 <RefreshCw
-                  className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
+                  className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                 />
               </button>
               {adminMode && (
                 <button
                   type="button"
                   onClick={() => setSettingsOpen(true)}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                  title="职位与外贸设置"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  title="职位、权限与 Ordoro 设置"
                 >
-                  <Settings className="h-4 w-4" />
+                  <Settings className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">流程与权限</span>
                 </button>
               )}
               {tradeAccess?.can_create_customers && (
                 <button
                   type="button"
                   onClick={() => openCustomerModal("manual")}
-                  className="hidden h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
                 >
-                  <UserPlus className="h-4 w-4" />
+                  <UserPlus className="h-3.5 w-3.5" />
                   录入客户
                 </button>
               )}
               {tradeAccess?.can_create_orders && (
-                <button
-                  type="button"
-                  onClick={() => void openAIImport()}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 text-sm font-semibold text-sky-700 hover:bg-sky-100"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span className="hidden sm:inline">AI 智能建单</span>
-                </button>
-              )}
-              {tradeAccess?.can_create_orders && (
-                <button
-                  type="button"
-                  onClick={() => setSheetImportOpen(true)}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
-                  title="导入业务员的月度外贸工作表"
-                  aria-label="导入订单表"
-                >
-                  <FileSpreadsheet className="h-4 w-4" />
-                  <span className="hidden sm:inline">导入订单表</span>
-                </button>
-              )}
-              {tradeAccess?.can_create_orders && ordoroConfigured && (
-                <button
-                  type="button"
-                  onClick={() => setOrdoroImportOpen(true)}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 text-sm font-semibold text-violet-700 hover:bg-violet-100"
-                  title="从 Ordoro 读取订单并导入"
-                  aria-label="从 Ordoro 导入"
-                >
-                  <CloudDownload className="h-4 w-4" />
-                  <span className="hidden sm:inline">Ordoro 导入</span>
-                </button>
+                <div ref={importMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setImportMenuOpen((open) => !open)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <CloudDownload className="h-3.5 w-3.5 text-slate-500" />
+                    <span>导入订单</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  </button>
+                  {importMenuOpen && (
+                    <div className="absolute right-0 top-full z-40 mt-1.5 w-64 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                      {ordoroConfigured ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportMenuOpen(false);
+                            setOrdoroImportOpen(true);
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                        >
+                          <CloudDownload className="mt-0.5 h-4 w-4 shrink-0 text-slate-700" />
+                          <span>
+                            <span className="block text-xs font-semibold text-slate-900">从 Ordoro 同步导入</span>
+                            <span className="block text-[11px] text-slate-400">自动识别已导入订单与运单号</span>
+                          </span>
+                        </button>
+                      ) : adminMode ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportMenuOpen(false);
+                            setSettingsTab("ordoro");
+                            setSettingsOpen(true);
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                        >
+                          <CloudDownload className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                          <span>
+                            <span className="block text-xs font-semibold text-slate-700">配置 Ordoro API 密钥</span>
+                            <span className="block text-[11px] text-slate-400">当前账号尚未配置 Ordoro，点击开通</span>
+                          </span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImportMenuOpen(false);
+                          setSheetImportOpen(true);
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                      >
+                        <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                        <span>
+                          <span className="block text-xs font-semibold text-slate-900">导入月度 Excel 订单表</span>
+                          <span className="block text-[11px] text-slate-400">批量解析订单金额、地址与打包图</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImportMenuOpen(false);
+                          void openAIImport();
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                      >
+                        <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                        <span>
+                          <span className="block text-xs font-semibold text-slate-900">AI 智能建单</span>
+                          <span className="block text-[11px] text-slate-400">粘贴聊天/邮件/表格文本自动识别</span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
               {tradeAccess?.can_create_orders && modules.quotation && (
                 <button
                   type="button"
                   onClick={() => openOrderModal()}
-                  className="hidden h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-3.5 w-3.5" />
                   新建询价
                 </button>
               )}
@@ -3830,9 +3931,9 @@ export default function TradeWorkspacePage() {
                 <button
                   type="button"
                   onClick={() => setConfirmedOrderOpen(true)}
-                  className="hidden h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white hover:bg-slate-700 sm:inline-flex"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white shadow-xs hover:bg-slate-800 sm:inline-flex"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-3.5 w-3.5" />
                   录入成交订单
                 </button>
               )}
@@ -3870,27 +3971,29 @@ export default function TradeWorkspacePage() {
             </div>
           )}
 
-          <section className="flex overflow-x-auto rounded-lg border border-slate-200 bg-white [scrollbar-width:none] md:overflow-hidden">
+          <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
             {metrics.map((metric) => {
               const Icon = metric.icon;
               return (
                 <div
                   key={metric.label}
-                  className="flex min-h-16 min-w-[128px] shrink-0 items-center gap-3 border-r border-slate-100 px-4 py-3 last:border-r-0 md:min-h-20 md:min-w-0 md:flex-1"
+                  className="flex min-h-18 items-center gap-3 rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs"
                 >
-                  <Icon className={`h-5 w-5 shrink-0 ${metric.color}`} />
-                  <div>
-                    <div className="text-xl font-semibold tabular-nums">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-50">
+                    <Icon className={`h-4 w-4 ${metric.color}`} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-lg font-semibold tabular-nums text-slate-950">
                       {metric.value}
                     </div>
-                    <div className="text-xs text-slate-500">{metric.label}</div>
+                    <div className="truncate text-xs text-slate-500">{metric.label}</div>
                   </div>
                 </div>
               );
             })}
           </section>
 
-          <section className="mt-3 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <section className="mt-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-xs">
             <div className="flex flex-col gap-3 border-b border-slate-200 p-3 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
                 <button
@@ -4256,10 +4359,59 @@ export default function TradeWorkspacePage() {
                     })
                   )}
                 </div>
+                {selectedOrderIds.length > 0 && (
+                  <div className="hidden items-center justify-between gap-3 border-b border-slate-200 bg-slate-900 px-4 py-2 text-xs text-white md:flex">
+                    <span>
+                      已勾选 <strong>{selectedOrderIds.length}</strong> 笔订单
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void printBatchOrdoroLabels("single_page")}
+                        disabled={batchPrintingLabels}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-white px-2.5 font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        {batchPrintingLabels ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+                        批量打印热敏面单
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void printBatchOrdoroLabels("multi_page")}
+                        disabled={batchPrintingLabels}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-white/25 px-2.5 font-medium text-white hover:bg-white/10 disabled:opacity-50"
+                      >
+                        A4 合并面单
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderIds([])}
+                        className="ml-1 text-slate-300 hover:text-white"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full min-w-[1120px] text-sm">
-                    <thead className="bg-slate-50 text-left text-xs text-slate-500">
+                  <table className="w-full min-w-[1160px] text-sm">
+                    <thead className="bg-slate-50/90 text-left text-xs text-slate-500">
                       <tr>
+                        <th className="w-9 px-3 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label="全选当前列表订单"
+                            checked={
+                              filteredOrders.length > 0 &&
+                              filteredOrders.every((o) => selectedOrderIds.includes(o.id))
+                            }
+                            onChange={(event) => {
+                              setSelectedOrderIds(
+                                event.target.checked ? filteredOrders.map((o) => o.id) : [],
+                              );
+                            }}
+                            className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                          />
+                        </th>
                         <th className="px-4 py-3">业务单</th>
                         <th className="px-4 py-3">客户</th>
                         <th className="px-4 py-3">当前环节</th>
@@ -4275,7 +4427,7 @@ export default function TradeWorkspacePage() {
                       {loading ? (
                         <tr>
                           <td
-                            colSpan={9}
+                            colSpan={10}
                             className="h-56 text-center text-slate-400"
                           >
                             <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin" />
@@ -4285,7 +4437,7 @@ export default function TradeWorkspacePage() {
                       ) : filteredOrders.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={9}
+                            colSpan={10}
                             className="h-48 text-center text-slate-400"
                           >
                             没有匹配的业务单
@@ -4295,11 +4447,30 @@ export default function TradeWorkspacePage() {
                         filteredOrders.map((order) => {
                           const stage = stageDefinition(order.stage);
                           const StageIcon = stage?.icon || BriefcaseBusiness;
+                          const hasOrdoro = Boolean(
+                            order.ordoro_order_number || order.source === "ordoro",
+                          );
+                          const isChecked = selectedOrderIds.includes(order.id);
                           return (
                             <tr
                               key={order.id}
-                              className="border-t border-slate-100 hover:bg-slate-50/70"
+                              className={`border-t border-slate-100 hover:bg-slate-50/70 ${isChecked ? "bg-slate-50/90" : ""}`}
                             >
+                              <td className="px-3 py-3">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`选择订单 ${order.order_no}`}
+                                  checked={isChecked}
+                                  onChange={(event) =>
+                                    setSelectedOrderIds((curr) =>
+                                      event.target.checked
+                                        ? [...curr, order.id]
+                                        : curr.filter((id) => id !== order.id),
+                                    )
+                                  }
+                                  className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                                />
+                              </td>
                               <td className="px-4 py-3">
                                 <div className="flex items-end gap-1">
                                   <button
@@ -4403,6 +4574,17 @@ export default function TradeWorkspacePage() {
                               <td className="px-4 py-3">{order.owner_name}</td>
                               <td className="px-4 py-3">
                                 <div className="flex justify-end gap-1">
+                                  {hasOrdoro && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setOrdoroLabelOrder(order)}
+                                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                      title="打印 Ordoro 面单与对应产品配货单"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                      面单
+                                    </button>
+                                  )}
                                   {order.channel_id && (
                                     <button
                                       type="button"
@@ -6343,6 +6525,22 @@ export default function TradeWorkspacePage() {
           />
         )}
 
+        {ordoroLabelOrder && (
+          <OrdoroLabelModal
+            order={ordoroLabelOrder}
+            onClose={() => setOrdoroLabelOrder(null)}
+            onOrderUpdated={(updated) => {
+              setOrders((curr) => curr.map((item) => (item.id === updated.id ? updated : item)));
+              if (detailOrder?.id === updated.id) setDetailOrder(updated);
+              setOrdoroLabelOrder(updated);
+            }}
+            onOpenSKULabels={(orderID) => {
+              setOrdoroLabelOrder(null);
+              rememberAndNavigate(`/trade/labels/${orderID}`);
+            }}
+          />
+        )}
+
         {monthRateOpen && orderMonth !== "all" && (
           <MonthExchangeRateModal
             month={orderMonth}
@@ -7097,12 +7295,13 @@ export default function TradeWorkspacePage() {
                         {detailOrder.rework_reason || "请重新核对采购资料后继续。"}
                       </div>
                     )}
-                    {detailOrder.source === "ordoro" && (
-                      <div className="flex flex-col gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs text-violet-900 sm:flex-row sm:items-center sm:justify-between">
+                    {(detailOrder.source === "ordoro" || detailOrder.ordoro_order_number) && (
+                      <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-800 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
-                          Ordoro 订单{" "}
-                          <strong className="font-mono">
-                            {(detailOrder.import_key || "").replace(/^ordoro:/, "")}
+                          Ordoro 关联单号{" "}
+                          <strong className="font-mono text-slate-950">
+                            {detailOrder.ordoro_order_number ||
+                              (detailOrder.import_key || "").replace(/^ordoro:/, "")}
                           </strong>
                           {!detailOrder.deal_date &&
                             detailOrder.stage !== "cancelled" &&
@@ -7113,25 +7312,33 @@ export default function TradeWorkspacePage() {
                             </div>
                           )}
                         </div>
-                        <div className="flex shrink-0 gap-1.5">
+                        <div className="flex shrink-0 flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setOrdoroLabelOrder(detailOrder)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-900 px-3 font-semibold text-white hover:bg-slate-800"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            对应产品与面单中心
+                          </button>
                           <button
                             type="button"
                             onClick={() => void printOrdoroLabel("single_page")}
                             disabled={printingOrdoroLabel}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-violet-300 bg-white px-3 font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                           >
                             {printingOrdoroLabel ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               <Printer className="h-3.5 w-3.5" />
                             )}
-                            打印 Ordoro 面单
+                            热敏面单
                           </button>
                           <button
                             type="button"
                             onClick={() => void printOrdoroLabel("multi_page")}
                             disabled={printingOrdoroLabel}
-                            className="inline-flex h-8 items-center rounded-md border border-violet-200 bg-white px-2.5 text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                            className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white px-2.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
                             title="多张面单排在同一页（A4）"
                           >
                             A4 多联
@@ -7291,12 +7498,21 @@ export default function TradeWorkspacePage() {
                                 `/trade/labels/${detailOrder.id}`,
                               )
                             }
-                            className="inline-flex h-9 items-center gap-2 rounded-lg border border-orange-200 px-3 text-sm font-semibold text-orange-700 hover:bg-orange-50"
+                            className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            <Printer className="h-4 w-4" />
+                            <Tag className="h-4 w-4" />
                             SKU 标签
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setOrdoroLabelOrder(detailOrder)}
+                          className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                          title="绑定 Ordoro 单号、打印物流面单及对应产品配货单"
+                        >
+                          <Printer className="h-4 w-4" />
+                          Ordoro 面单
+                        </button>
                         {detailOrder.access?.can_view_profit && (
                           <button
                             type="button"

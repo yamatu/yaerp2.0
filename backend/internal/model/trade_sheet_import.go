@@ -42,7 +42,11 @@ type TradeOrderSheetRow struct {
 	MatchedCustomerID   int64                  `json:"matched_customer_id,omitempty"`
 	MatchedCustomerName string                 `json:"matched_customer_name,omitempty"`
 	ImportKey           string                 `json:"import_key"`
+	ExistingOrderID     int64                  `json:"existing_order_id,omitempty"`
 	ExistingOrderNo     string                 `json:"existing_order_no,omitempty"`
+	MatchType           string                 `json:"match_type,omitempty"`
+	MatchReason         string                 `json:"match_reason,omitempty"`
+	ExistingInTrash     bool                   `json:"existing_in_trash,omitempty"`
 	Skip                bool                   `json:"skip"`
 	SkipReason          string                 `json:"skip_reason,omitempty"`
 	Problems            []string               `json:"problems"`

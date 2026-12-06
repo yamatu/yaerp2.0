@@ -1,8 +1,9 @@
 # Pinned to a patched release (Oct 2026 Node.js security release); bump on new security releases.
 FROM node:24.22.1-alpine AS deps
 WORKDIR /app
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY package.json package-lock.json* ./
-RUN npm install --legacy-peer-deps
+RUN npm install --legacy-peer-deps --registry=${NPM_REGISTRY} --fetch-retries=5
 
 FROM node:24.22.1-alpine AS builder
 WORKDIR /app

@@ -88,14 +88,22 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 		return err
 	}
 	index := tradeSheetCustomerIndex(customers)
-	keys := make([]string, 0, len(rows))
+	keys := make([]string, 0, len(rows)*2)
+	ordoroNumbers := make([]string, 0, len(rows))
+	trackings := make([]string, 0, len(rows))
 	for _, row := range rows {
 		keys = append(keys, row.ImportKey)
 		for _, ref := range tradeSheetRowRefs(row) {
 			keys = append(keys, tradeSheetOrdoroKey(ref))
+			ordoroNumbers = append(ordoroNumbers, "1-"+ref)
 		}
+		trackings = append(trackings, row.TrackingNumbers...)
 	}
-	existing, err := s.repo.ImportedOrderNumbers(keys)
+	byKey, byOrdoroNo, err := s.repo.ImportedOrdersIncludingTrash(keys, ordoroNumbers)
+	if err != nil {
+		return err
+	}
+	byTracking, err := s.repo.FindOrdersByTrackingNumbers(trackings)
 	if err != nil {
 		return err
 	}
@@ -105,16 +113,63 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 			row.MatchedCustomerID = customer.ID
 			row.MatchedCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
 		}
-		if orderNo := existing[row.ImportKey]; orderNo != "" {
-			row.ExistingOrderNo = orderNo
-			if !row.Skip {
-				row.Skip, row.SkipReason = true, "已导入为 "+orderNo
+		if order, ok := byKey[row.ImportKey]; ok {
+			row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+			if order.Deleted {
+				row.ExistingInTrash = true
+				row.MatchType = "recycle_bin"
+				row.MatchReason = fmt.Sprintf("曾导入为 %s（目前位于回收站）", order.OrderNo)
+				if !row.Skip {
+					row.Skip, row.SkipReason = true, fmt.Sprintf("曾在回收站中（%s），请先还原或彻底删除", order.OrderNo)
+				}
+			} else {
+				row.MatchType = "exact"
+				row.MatchReason = "已导入为 " + order.OrderNo
+				if !row.Skip {
+					row.Skip, row.SkipReason = true, "已导入为 "+order.OrderNo
+				}
 			}
 			continue
 		}
+		matchedRef := false
 		for _, ref := range tradeSheetRowRefs(*row) {
-			if orderNo := existing[tradeSheetOrdoroKey(ref)]; orderNo != "" && !row.Skip {
-				row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s），默认不再导入", orderNo, ref)
+			if order, ok := byKey[tradeSheetOrdoroKey(ref)]; ok && !order.Deleted {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "ordoro_ref"
+				row.MatchReason = fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s）", order.OrderNo, ref)
+				if !row.Skip {
+					row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s），默认不再导入", order.OrderNo, ref)
+				}
+				matchedRef = true
+				break
+			}
+			if order, ok := byOrdoroNo["1-"+ref]; ok && !order.Deleted {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "ordoro_ref"
+				row.MatchReason = fmt.Sprintf("已关联 Ordoro 单号 1-%s（%s）", ref, order.OrderNo)
+				if !row.Skip {
+					row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（匹配 %s）", order.OrderNo, ref)
+				}
+				matchedRef = true
+				break
+			}
+		}
+		if matchedRef {
+			continue
+		}
+		for _, tracking := range row.TrackingNumbers {
+			norm := strings.ToUpper(strings.TrimSpace(tracking))
+			if norm == "" {
+				continue
+			}
+			if order, ok := byTracking[norm]; ok {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "tracking"
+				row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", tracking, order.OrderNo)
+				if !row.Skip {
+					row.Skip, row.SkipReason = true, fmt.Sprintf("自动识别已导入为 %s（匹配运单号 %s）", order.OrderNo, tracking)
+				}
+				break
 			}
 		}
 	}

@@ -1,7 +1,9 @@
 # Pinned to a patched release (Oct 2026 Node.js security release); bump on new security releases.
 FROM node:24.22.1-bookworm-slim
+ARG DEBIAN_MIRROR=mirrors.aliyun.com
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN (sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources || true) && apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     chromium \
     ca-certificates \
     fonts-noto-cjk \
@@ -12,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY package.json package-lock.json* ./
-RUN npm install --omit=dev
+RUN npm install --omit=dev --registry=${NPM_REGISTRY} --fetch-retries=5
 COPY server.js ./
 
 ENV NODE_ENV=production \

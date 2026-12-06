@@ -542,9 +542,9 @@ const iconTiles: Record<Tone, string> = {
 
 export function SectionCard({ title, description, icon: Icon, iconTone = 'slate', actions, children, flush, tone = 'default', className, bodyClassName, id }: SectionCardProps) {
   return (
-    <section id={id} className={cx('min-w-0 overflow-hidden rounded-lg border bg-white', tone === 'danger' ? 'border-rose-200' : 'border-slate-200', className)}>
+    <section id={id} className={cx('min-w-0 overflow-hidden rounded-xl border bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]', tone === 'danger' ? 'border-rose-200' : 'border-slate-200/80', className)}>
       {(title || actions) && (
-        <div className={cx('flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3', children !== undefined && 'border-b border-slate-200')}>
+        <div className={cx('flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3.5', children !== undefined && 'border-b border-slate-100')}>
           <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
             {Icon && (
               <span className={cx('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', iconTiles[tone === 'danger' ? 'rose' : iconTone])}>
@@ -630,7 +630,7 @@ const statIconTones: Record<Tone, string> = {
 export function StatGrid({ items, className }: { items: StatItem[]; className?: string }) {
   const columns = items.length >= 4 ? 'md:grid-cols-4' : items.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
   return (
-    <section className={cx('grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200', columns, className)}>
+    <section className={cx('grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200/80 bg-slate-200/70 shadow-[0_1px_2px_rgba(15,23,42,0.03)]', columns, className)}>
       {items.map((item) => {
         const Icon = item.icon
         return (
@@ -869,8 +869,8 @@ export function Modal({ open, onClose, title, description, icon: Icon, iconTone 
         role="dialog"
         aria-modal="true"
         className={cx(
-          'flex max-h-[calc(var(--vv-height,100dvh)-1.5rem)] w-full flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl',
-          drawer ? 'sm:h-full sm:max-h-none sm:max-w-xl sm:rounded-none' : cx('sm:max-h-[88vh] sm:rounded-lg', modalSizes[size]),
+          'flex max-h-[calc(var(--vv-height,100dvh)-1.5rem)] w-full flex-col overflow-hidden rounded-t-xl border border-slate-200/80 bg-white shadow-2xl',
+          drawer ? 'sm:h-full sm:max-h-none sm:max-w-xl sm:rounded-none' : cx('sm:max-h-[88vh] sm:rounded-xl', modalSizes[size]),
         )}
       >
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-300 sm:hidden" aria-hidden />
