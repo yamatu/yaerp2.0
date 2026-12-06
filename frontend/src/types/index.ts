@@ -20,8 +20,41 @@ export interface Department {
   updated_at: string;
 }
 
+export interface UserSummary {
+  id: number;
+  username: string;
+  email: string;
+  is_admin: boolean;
+}
+
+export interface ImpersonationTarget {
+  id: number;
+  username: string;
+  email: string;
+  avatar?: string;
+  trade_positions: string[];
+  ordoro_configured: boolean;
+  can_edit: boolean;
+}
+
+export interface UserDelegation {
+  id: number;
+  operator_id: number;
+  operator_username: string;
+  target_user_id: number;
+  target_username: string;
+  target_email: string;
+  can_edit: boolean;
+  note: string;
+  created_by?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AuthUser extends User {
   roles: Role[];
+  impersonating?: boolean;
+  real_user?: UserSummary;
 }
 
 export interface Role {
@@ -1905,6 +1938,8 @@ export interface TradeOrder {
   notes: string;
   source: "manual" | "ai_import" | "excel_import" | "ordoro";
   import_key?: string;
+  ordoro_order_number?: string;
+  ordoro_account_user_id?: number;
   data_status: "ready" | "incomplete" | "importing";
   ai_import_id?: string;
   ai_source_text?: string;
@@ -2069,7 +2104,11 @@ export interface TradeOrderSheetRow {
   matched_customer_id?: number;
   matched_customer_name?: string;
   import_key: string;
+  existing_order_id?: number;
   existing_order_no?: string;
+  match_type?: string;
+  match_reason?: string;
+  existing_in_trash?: boolean;
   skip: boolean;
   skip_reason?: string;
   problems: string[];
@@ -2124,6 +2163,10 @@ export interface TradeOrdoroRow {
   import_key: string;
   existing_order_id?: number;
   existing_order_no?: string;
+  match_type?: string;
+  match_reason?: string;
+  existing_in_trash?: boolean;
+  can_link_existing?: boolean;
   // deal: shipped, imported with its amount; record: not shipped or
   // cancelled, imported without prices; upgrade/cancel: follow Ordoro for a
   // record imported earlier; "": nothing to do.
@@ -2131,6 +2174,24 @@ export interface TradeOrdoroRow {
   skip: boolean;
   skip_reason?: string;
   problems: string[];
+}
+
+export interface TradeOrdoroOrderInfo {
+  order_id: number;
+  order_no: string;
+  ordoro_order_number: string;
+  ordoro_account_user_id?: number;
+  status?: string;
+  sales_channel?: string;
+  ship_to_name?: string;
+  ship_to_company?: string;
+  shipping_address?: string;
+  carrier?: string;
+  tracking_number?: string;
+  ship_date?: string;
+  lines: { sku: string; product_name: string; quantity: number }[];
+  has_ordoro_account: boolean;
+  warning?: string;
 }
 
 export interface TradeOrdoroPreview {

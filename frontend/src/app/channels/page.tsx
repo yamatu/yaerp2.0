@@ -2565,12 +2565,12 @@ export default function ChannelsPage() {
   return (
     <AuthGuard>
       <div
-        className={`overflow-hidden bg-[#111b21] p-0 md:p-4 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset))]'}`}
+        className={`overflow-hidden bg-[#111b21] p-0 md:bg-[#F8F9FB] md:p-4 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
         // While the on-screen keyboard is up, pin the page to the visible part
         // of the viewport so the composer sits right on top of the keyboard.
         style={keyboardOpen ? { top: keyboardViewport.offsetTop, height: keyboardViewport.height } : undefined}
       >
-        <div className="mx-auto flex h-full max-w-[1440px] flex-col overflow-hidden">
+        <div className="mx-auto flex h-full max-w-[1440px] flex-col overflow-hidden md:rounded-xl md:border md:border-slate-200/80 md:bg-white md:shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
           <header className="hidden h-14 shrink-0 items-center justify-between border-b border-[#334047] bg-[#202c33] px-4 text-slate-100 md:border md:border-b-0 md:border-[#334047] lg:flex">
             <button type="button" onClick={() => { window.location.href = consumeReturnTarget('/') }} className="inline-flex items-center gap-2 text-sm text-slate-300 transition hover:text-white">
               <ArrowLeft className="h-4 w-4" />

@@ -24,6 +24,10 @@ func NewUserHandler(userRepo *repo.UserRepo, authService *service.AuthService, u
 }
 
 func (h *UserHandler) UpdateOwnAvatar(c *gin.Context) {
+	if c.GetBool("impersonating") {
+		response.Forbidden(c, "附着业务员模式下不能修改对方头像")
+		return
+	}
 	var req model.UserAvatarRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "invalid request body")
@@ -80,7 +84,10 @@ func (h *UserHandler) ListUsers(c *gin.Context) {
 }
 
 func (h *UserHandler) ListShareableUsers(c *gin.Context) {
-	currentUserID := c.GetInt64("user_id")
+	currentUserID := c.GetInt64("real_user_id")
+	if currentUserID == 0 {
+		currentUserID = c.GetInt64("user_id")
+	}
 
 	users, _, err := h.userRepo.List(1, 1000)
 	if err != nil {
@@ -157,7 +164,11 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		response.Error(c, http.StatusForbidden, "default admin user cannot be disabled")
 		return
 	}
-	if id == c.GetInt64("user_id") && req.Status != nil && *req.Status == 0 {
+	actorID := c.GetInt64("real_user_id")
+	if actorID == 0 {
+		actorID = c.GetInt64("user_id")
+	}
+	if id == actorID && req.Status != nil && *req.Status == 0 {
 		response.Error(c, http.StatusForbidden, "cannot disable the currently signed-in account")
 		return
 	}
@@ -182,7 +193,10 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 		response.BadRequest(c, "invalid user id")
 		return
 	}
-	currentUserID := c.GetInt64("user_id")
+	currentUserID := c.GetInt64("real_user_id")
+	if currentUserID == 0 {
+		currentUserID = c.GetInt64("user_id")
+	}
 	if id == currentUserID {
 		response.Error(c, http.StatusForbidden, "cannot delete the currently signed-in account")
 		return
@@ -228,7 +242,11 @@ func (h *UserHandler) AssignRoles(c *gin.Context) {
 		response.ServerError(c, err.Error())
 		return
 	}
-	if id == c.GetInt64("user_id") {
+	actorID := c.GetInt64("real_user_id")
+	if actorID == 0 {
+		actorID = c.GetInt64("user_id")
+	}
+	if id == actorID {
 		// Removing your own admin role would end the session's admin access
 		// mid-request; another administrator must do that.
 		roles, err := h.userRepo.GetUserRoles(id)

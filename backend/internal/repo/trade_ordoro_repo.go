@@ -2,6 +2,7 @@ package repo
 
 import (
 	"database/sql"
+	"strings"
 
 	"github.com/lib/pq"
 
@@ -49,6 +50,23 @@ func (r *TradeRepo) ListOrdoroAccounts() ([]model.TradeOrdoroAccount, error) {
 	return accounts, rows.Err()
 }
 
+func (r *TradeRepo) ListEnabledOrdoroAccountUserIDs() ([]int64, error) {
+	rows, err := r.db.Query(`SELECT user_id FROM trade_ordoro_accounts WHERE enabled = TRUE ORDER BY user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r *TradeRepo) SaveOrdoroAccount(account *model.TradeOrdoroAccount, actorID int64) error {
 	_, err := r.db.Exec(
 		`INSERT INTO trade_ordoro_accounts(user_id, api_key, api_secret_encrypted, company_name, enabled, updated_by, created_at, updated_at)
@@ -71,14 +89,27 @@ func (r *TradeRepo) TouchOrdoroImport(userID int64) error {
 	return err
 }
 
-// ImportedOrders maps the given import keys to the orders holding them.
+func (r *TradeRepo) LinkOrderOrdoro(orderID int64, ordoroOrderNumber string, accountUserID *int64) error {
+	_, err := r.db.Exec(
+		`UPDATE trade_orders
+		 SET ordoro_order_number = $2,
+		     ordoro_account_user_id = COALESCE($3, ordoro_account_user_id),
+		     updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		orderID, strings.TrimSpace(ordoroOrderNumber), accountUserID,
+	)
+	return err
+}
+
+// ImportedOrders maps the given import keys to the active orders holding them.
 func (r *TradeRepo) ImportedOrders(keys []string) (map[string]model.TradeImportedOrder, error) {
 	found := make(map[string]model.TradeImportedOrder)
 	if len(keys) == 0 {
 		return found, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT import_key, id, order_no, stage, deal_date IS NOT NULL FROM trade_orders
+		`SELECT import_key, id, order_no, stage, deal_date IS NOT NULL, ordoro_order_number
+		 FROM trade_orders
 		 WHERE deleted_at IS NULL AND import_key = ANY($1)`, pq.Array(keys),
 	)
 	if err != nil {
@@ -88,10 +119,147 @@ func (r *TradeRepo) ImportedOrders(keys []string) (map[string]model.TradeImporte
 	for rows.Next() {
 		var key string
 		var order model.TradeImportedOrder
-		if err := rows.Scan(&key, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt); err != nil {
+		if err := rows.Scan(&key, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber); err != nil {
 			return nil, err
 		}
 		found[key] = order
+	}
+	return found, rows.Err()
+}
+
+// ImportedOrdersIncludingTrash finds active or soft-deleted orders matching import_key or ordoro_order_number.
+func (r *TradeRepo) ImportedOrdersIncludingTrash(keys []string, ordoroNumbers []string) (map[string]model.TradeImportedOrder, map[string]model.TradeImportedOrder, error) {
+	byKey := make(map[string]model.TradeImportedOrder)
+	byOrdoro := make(map[string]model.TradeImportedOrder)
+	if len(keys) == 0 && len(ordoroNumbers) == 0 {
+		return byKey, byOrdoro, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT import_key, ordoro_order_number, id, order_no, stage, deal_date IS NOT NULL, deleted_at IS NOT NULL
+		 FROM trade_orders
+		 WHERE (import_key <> '' AND import_key = ANY($1))
+		    OR (ordoro_order_number <> '' AND ordoro_order_number = ANY($2))
+		 ORDER BY (deleted_at IS NULL) DESC, id DESC`,
+		pq.Array(keys), pq.Array(ordoroNumbers),
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, ordoroNo string
+		var order model.TradeImportedOrder
+		if err := rows.Scan(&key, &ordoroNo, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.Deleted); err != nil {
+			return nil, nil, err
+		}
+		order.OrdoroOrderNumber = ordoroNo
+		if key != "" {
+			if _, exists := byKey[key]; !exists {
+				byKey[key] = order
+			}
+		}
+		if ordoroNo != "" {
+			if _, exists := byOrdoro[ordoroNo]; !exists {
+				byOrdoro[ordoroNo] = order
+			}
+		}
+	}
+	return byKey, byOrdoro, rows.Err()
+}
+
+// FindOrdersByTrackingNumbers maps normalized uppercase tracking numbers to active orders.
+func (r *TradeRepo) FindOrdersByTrackingNumbers(trackings []string) (map[string]model.TradeImportedOrder, error) {
+	found := make(map[string]model.TradeImportedOrder)
+	clean := make([]string, 0, len(trackings))
+	seen := map[string]bool{}
+	for _, t := range trackings {
+		norm := strings.ToUpper(strings.TrimSpace(t))
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		clean = append(clean, norm)
+	}
+	if len(clean) == 0 {
+		return found, nil
+	}
+
+	rows, err := r.db.Query(
+		`SELECT UPPER(TRIM(p.tracking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		 FROM trade_order_parcels p
+		 JOIN trade_orders o ON o.id = p.order_id
+		 WHERE o.deleted_at IS NULL
+		   AND TRIM(p.tracking_no) <> ''
+		   AND UPPER(TRIM(p.tracking_no)) = ANY($1)
+		 UNION ALL
+		 SELECT UPPER(TRIM(s.booking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		 FROM trade_order_shipments s
+		 JOIN trade_orders o ON o.id = s.order_id
+		 WHERE o.deleted_at IS NULL
+		   AND TRIM(s.booking_no) <> ''
+		   AND UPPER(TRIM(s.booking_no)) = ANY($1)`,
+		pq.Array(clean),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var token string
+		var order model.TradeImportedOrder
+		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber); err != nil {
+			return nil, err
+		}
+		order.MatchedToken = token
+		if _, exists := found[token]; !exists {
+			found[token] = order
+		}
+	}
+	return found, rows.Err()
+}
+
+// FindOrdersByRefTokens finds active orders whose title, notes, or order_no mention any of the given order/cart reference tokens.
+func (r *TradeRepo) FindOrdersByRefTokens(tokens []string) (map[string]model.TradeImportedOrder, error) {
+	found := make(map[string]model.TradeImportedOrder)
+	clean := make([]string, 0, len(tokens))
+	seen := map[string]bool{}
+	for _, token := range tokens {
+		trimmed := strings.TrimSpace(token)
+		if len(trimmed) < 5 || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		clean = append(clean, trimmed)
+	}
+	if len(clean) == 0 {
+		return found, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT tok, o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		 FROM unnest($1::text[]) AS tok
+		 JOIN trade_orders o ON o.deleted_at IS NULL
+		   AND (
+		     POSITION(tok IN o.title) > 0
+		     OR POSITION(tok IN o.notes) > 0
+		     OR POSITION(tok IN o.order_no) > 0
+		   )
+		 ORDER BY o.id DESC`,
+		pq.Array(clean),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var token string
+		var order model.TradeImportedOrder
+		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber); err != nil {
+			return nil, err
+		}
+		order.MatchedToken = token
+		if _, exists := found[token]; !exists {
+			found[token] = order
+		}
 	}
 	return found, rows.Err()
 }

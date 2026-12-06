@@ -89,7 +89,7 @@ function ToolButton({
       // Keep the selection in the editor.
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${active ? "bg-sky-100 text-sky-700" : "text-slate-600 hover:bg-slate-100"}`}
+      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
     >
       {children}
     </button>

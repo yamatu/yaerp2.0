@@ -23,7 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useFloatingDrag, type FloatingDragPosition } from '@/hooks/useFloatingDrag'
-import { getStoredUser, isAdmin, isAuthenticated } from '@/lib/auth'
+import { getStoredUser, isAuthenticated, isRealAdmin } from '@/lib/auth'
 import api from '@/lib/api'
 import type { Workbook } from '@/types'
 import {
@@ -186,7 +186,7 @@ export default function GlobalQuickNav() {
   const authenticated = isAuthenticated()
   if (!authenticated || pathname === '/login') return null
 
-  return <QuickNavWidget admin={isAdmin(getStoredUser())} />
+  return <QuickNavWidget admin={isRealAdmin(getStoredUser())} />
 }
 
 function QuickNavWidget({ admin }: { admin: boolean }) {
@@ -506,12 +506,14 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
         onClick={() => setOpen(true)}
         title={`快捷导航（${isMac ? '⌘' : 'Ctrl'} + K）· 可拖动`}
         aria-label="打开快捷导航"
-        className={`fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] left-3 z-[70] h-10 touch-none select-none items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 text-xs font-semibold text-slate-600 shadow-lg backdrop-blur transition hover:border-sky-200 hover:text-sky-700 md:bottom-[calc(var(--sheet-tabbar-offset)+1rem)] md:left-4 md:inline-flex md:h-9 ${
+        className={`fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] left-3 z-[70] h-10 touch-none select-none items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 text-xs font-medium text-slate-600 shadow-lg shadow-slate-900/5 backdrop-blur transition hover:border-slate-300 hover:text-slate-900 md:bottom-[calc(var(--sheet-tabbar-offset)+1rem)] md:left-4 md:h-9 ${
           hideLauncherOnPhone ? 'hidden' : 'inline-flex'
+        } ${
+          isMobileTabBarHidden(pathname || '/') ? 'md:inline-flex' : 'md:hidden'
         } ${
           drag.dragging
             ? 'cursor-grabbing opacity-100'
-            : 'cursor-grab opacity-80 hover:opacity-100'
+            : 'cursor-grab opacity-85 hover:opacity-100'
         }`}
       >
         <Search className="h-3.5 w-3.5" />

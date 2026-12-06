@@ -130,11 +130,15 @@ export default function AdminPage() {
       links: [{ label: '员工账号', href: '/admin/users' }],
     },
     {
-      title: '配置部门与工作簿权限',
-      description: '把员工分进部门，再为部门设置能看 / 能改哪些工作表、哪些列。否则普通员工只能看到自己创建或被共享的内容。',
+      title: '配置部门、订单与附着操控权限',
+      description: '配置工作表权限、订单岗位与 Ordoro 面单（含管理员自身），以及主管/跟单附着业务员操控权限。',
       done: data.departments ? data.departments.length > 0 : null,
       status: data.departments ? `${data.departments.length} 个部门` : '',
-      links: [{ label: '部门与表格权限', href: '/admin/permissions' }],
+      links: [
+        { label: '权限中心', href: '/admin/permissions' },
+        { label: '订单与 Ordoro', href: '/admin/permissions?tab=trade' },
+        { label: '附着业务员', href: '/admin/permissions?tab=delegations' },
+      ],
     },
     {
       title: '配置邮件 / WhatsApp',

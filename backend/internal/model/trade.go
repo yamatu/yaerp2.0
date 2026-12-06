@@ -615,6 +615,8 @@ type TradeOrder struct {
 	SettlementMonth        string     `json:"settlement_month"`
 	ShippingAddress        string     `json:"shipping_address"`
 	ImportKey              string     `json:"import_key,omitempty"`
+	OrdoroOrderNumber      string     `json:"ordoro_order_number,omitempty"`
+	OrdoroAccountUserID    *int64     `json:"ordoro_account_user_id,omitempty"`
 	QuoteDeadline          *time.Time `json:"quote_deadline,omitempty"`
 	ExpectedShipDate       *time.Time `json:"expected_ship_date,omitempty"`
 	Currency               string     `json:"currency"`

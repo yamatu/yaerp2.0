@@ -65,7 +65,10 @@ func PermissionMiddleware(permSvc *service.PermissionService, perm string) gin.H
 
 func RequireAdmin(userRepo *repo.UserRepo) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := c.GetInt64("user_id")
+		userID := c.GetInt64("real_user_id")
+		if userID == 0 {
+			userID = c.GetInt64("user_id")
+		}
 		if userID == 0 {
 			response.Unauthorized(c, "user not authenticated")
 			c.Abort()

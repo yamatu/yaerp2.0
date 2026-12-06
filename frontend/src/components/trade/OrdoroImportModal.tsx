@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, CloudDownload, KeyRound, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
@@ -81,6 +81,8 @@ export function OrdoroImportModal({
   const [error, setError] = useState("");
   const [result, setResult] = useState<TradeOrdoroImportResult | null>(null);
   const [keyFormOpen, setKeyFormOpen] = useState(false);
+  const [rowFilter, setRowFilter] = useState<"all" | "pending" | "imported">("all");
+  const [linkingOrder, setLinkingOrder] = useState<string | null>(null);
   const busy = loading || applying;
 
   const loadPreview = useCallback(async (from: string) => {
@@ -109,6 +111,39 @@ export function OrdoroImportModal({
     setEdits((current) => ({ ...current, [number]: { ...current[number], ...patch } }));
 
   const rows = useMemo(() => preview?.rows || [], [preview]);
+  const summaryStats = useMemo(() => {
+    let pendingNew = 0;
+    let pendingUpdate = 0;
+    let recognizedImported = 0;
+    for (const row of rows) {
+      if (row.action === "deal" || row.action === "record") pendingNew += 1;
+      else if (row.action === "upgrade" || row.action === "cancel") pendingUpdate += 1;
+      else if (row.existing_order_no || row.match_type) recognizedImported += 1;
+    }
+    return { pendingNew, pendingUpdate, recognizedImported };
+  }, [rows]);
+  const visibleRows = useMemo(() => {
+    if (rowFilter === "pending") return rows.filter((row) => row.action !== "" && !row.skip);
+    if (rowFilter === "imported") return rows.filter((row) => Boolean(row.existing_order_no || row.match_type));
+    return rows;
+  }, [rowFilter, rows]);
+  const linkExistingOrder = async (row: TradeOrdoroRow) => {
+    if (!row.existing_order_id) return;
+    setLinkingOrder(row.order_number);
+    setError("");
+    try {
+      const res = await api.put(`/trade/orders/${row.existing_order_id}/ordoro-link`, {
+        ordoro_order_number: row.order_number,
+      });
+      if (res.code !== 0) throw new Error(res.message || "关联失败");
+      await loadPreview(since);
+      await onImported();
+    } catch (linkErr) {
+      setError(linkErr instanceof Error ? linkErr.message : "关联失败");
+    } finally {
+      setLinkingOrder(null);
+    }
+  };
   const selectedRows = useMemo(
     () => rows.filter((row) => !isLocked(row) && edits[row.order_number]?.import),
     [edits, rows],
@@ -292,6 +327,35 @@ export function OrdoroImportModal({
                 </div>
               )}
 
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                  <span>共读取 <strong className="text-slate-900">{rows.length}</strong> 单</span>
+                  <span>待新导入 <strong className="text-emerald-700">{summaryStats.pendingNew}</strong> 单</span>
+                  {summaryStats.pendingUpdate > 0 && (
+                    <span>状态同步 <strong className="text-blue-700">{summaryStats.pendingUpdate}</strong> 单</span>
+                  )}
+                  <span>自动识别已导入 <strong className="text-slate-900">{summaryStats.recognizedImported}</strong> 单</span>
+                </div>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  {([
+                    ["all", `全部 (${rows.length})`],
+                    ["pending", `待处理 (${summaryStats.pendingNew + summaryStats.pendingUpdate})`],
+                    ["imported", `已识别 (${summaryStats.recognizedImported})`],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setRowFilter(key)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                        rowFilter === key ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full min-w-[1180px] text-sm">
                   <thead className="bg-slate-50 text-left text-xs text-slate-500">
@@ -323,7 +387,7 @@ export function OrdoroImportModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row) => {
+                    {visibleRows.map((row) => {
                       const edit = edits[row.order_number];
                       if (!edit) return null;
                       const locked = isLocked(row);
@@ -415,6 +479,26 @@ export function OrdoroImportModal({
                           </td>
                           <td className="max-w-72 px-2 py-2 text-xs">
                             <ActionLabel row={row} />
+                            {row.match_reason && (
+                              <div className={`mt-0.5 ${row.existing_in_trash ? "text-amber-700" : "text-slate-500"}`}>
+                                {row.match_reason}
+                              </div>
+                            )}
+                            {row.can_link_existing && row.existing_order_id && (
+                              <button
+                                type="button"
+                                onClick={() => void linkExistingOrder(row)}
+                                disabled={linkingOrder === row.order_number}
+                                className="mt-1 inline-flex h-6 items-center gap-1 rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                {linkingOrder === row.order_number ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Link2 className="h-3 w-3" />
+                                )}
+                                关联以解锁面单打印
+                              </button>
+                            )}
                             {!locked && row.skip && row.skip_reason && <div className="text-slate-500">{row.skip_reason}</div>}
                             {!locked &&
                               row.problems.map((problem) => (

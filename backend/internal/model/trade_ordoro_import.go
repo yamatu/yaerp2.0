@@ -88,6 +88,10 @@ type TradeOrdoroRow struct {
 	ImportKey           string `json:"import_key"`
 	ExistingOrderID     int64  `json:"existing_order_id,omitempty"`
 	ExistingOrderNo     string `json:"existing_order_no,omitempty"`
+	MatchType           string `json:"match_type,omitempty"`
+	MatchReason         string `json:"match_reason,omitempty"`
+	ExistingInTrash     bool   `json:"existing_in_trash,omitempty"`
+	CanLinkExisting     bool   `json:"can_link_existing,omitempty"`
 	// What importing does; empty when there is nothing to do.
 	Action     string   `json:"action"`
 	Skip       bool     `json:"skip"`
@@ -136,10 +140,40 @@ type TradeOrdoroImportRowResult struct {
 	Message string `json:"message,omitempty"`
 }
 
-// TradeImportedOrder is an order already holding an import key.
+// TradeImportedOrder is an order already holding an import key or matched signal.
 type TradeImportedOrder struct {
-	ID      int64
-	OrderNo string
-	Stage   string
-	Dealt   bool
+	ID                int64
+	OrderNo           string
+	Stage             string
+	Dealt             bool
+	Deleted           bool
+	OrdoroOrderNumber string
+	MatchedToken      string
+}
+
+type TradeOrdoroOrderInfo struct {
+	OrderID             int64             `json:"order_id"`
+	OrderNo             string            `json:"order_no"`
+	OrdoroOrderNumber   string            `json:"ordoro_order_number"`
+	OrdoroAccountUserID *int64            `json:"ordoro_account_user_id,omitempty"`
+	Status              string            `json:"status,omitempty"`
+	SalesChannel        string            `json:"sales_channel,omitempty"`
+	ShipToName          string            `json:"ship_to_name,omitempty"`
+	ShipToCompany       string            `json:"ship_to_company,omitempty"`
+	ShippingAddress     string            `json:"shipping_address,omitempty"`
+	Carrier             string            `json:"carrier,omitempty"`
+	TrackingNumber      string            `json:"tracking_number,omitempty"`
+	ShipDate            string            `json:"ship_date,omitempty"`
+	Lines               []TradeOrdoroLine `json:"lines"`
+	HasOrdoroAccount    bool              `json:"has_ordoro_account"`
+	Warning             string            `json:"warning,omitempty"`
+}
+
+type LinkTradeOrdoroRequest struct {
+	OrdoroOrderNumber string `json:"ordoro_order_number"`
+}
+
+type BatchOrdoroLabelRequest struct {
+	OrderIDs []int64 `json:"order_ids" binding:"required,min=1"`
+	PDFType  string  `json:"pdf_type"`
 }

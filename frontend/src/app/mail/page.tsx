@@ -1617,6 +1617,49 @@ export default function MailPage() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // Desktop keyboard shortcuts for rapid inbox triage (j/k navigate, c compose, r reply).
+  useEffect(() => {
+    if (isMobile) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (composeOpen || modalOpen) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "c") {
+        event.preventDefault();
+        startNewCompose();
+      } else if (key === "r" && selected) {
+        event.preventDefault();
+        void composeFromDetail(selected, "reply");
+      } else if (key === "j" && pageData.messages.length > 0) {
+        event.preventDefault();
+        const idx = selected
+          ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
+          : -1;
+        const next = pageData.messages[Math.min(pageData.messages.length - 1, idx + 1)];
+        if (next) void openMessage(next);
+      } else if (key === "k" && pageData.messages.length > 0) {
+        event.preventDefault();
+        const idx = selected
+          ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
+          : pageData.messages.length;
+        const prev = pageData.messages[Math.max(0, idx - 1)];
+        if (prev) void openMessage(prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const closeCompose = () => {
     if (sending) return;
     if (composeDirty && !window.confirm("放弃这封未发送的邮件？")) return;
@@ -2682,7 +2725,7 @@ export default function MailPage() {
   if (account === undefined)
     return (
       <AuthGuard>
-        <div className="flex min-h-[calc(100dvh-var(--mobile-tabbar-offset))] items-center justify-center bg-slate-100 text-sm text-slate-500 md:min-h-screen">
+        <div className="flex min-h-[calc(100dvh-var(--mobile-tabbar-offset))] items-center justify-center bg-[#F8F9FB] text-sm text-slate-500 md:min-h-[calc(100dvh-var(--app-topbar-height))]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           正在载入邮件客户端
         </div>
@@ -2692,9 +2735,9 @@ export default function MailPage() {
   if (!account) {
     return (
       <AuthGuard>
-        <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white sm:min-h-screen sm:bg-slate-100 sm:p-6">
-          <div className="mx-auto max-w-3xl overflow-hidden bg-white sm:rounded-lg sm:border sm:border-slate-200 sm:shadow-sm">
-            <div className="flex items-center gap-3 border-b border-slate-200 px-4 pb-4 pt-[calc(env(safe-area-inset-top)+1rem)] sm:px-6 sm:pt-4">
+        <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8">
+          <div className="mx-auto max-w-3xl overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-slate-200/80 sm:shadow-sm">
+            <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 pb-4 pt-[calc(env(safe-area-inset-top)+1rem)] sm:px-6 sm:pt-5">
               <button
                 type="button"
                 onClick={() => router.push("/")}
@@ -2703,15 +2746,15 @@ export default function MailPage() {
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white">
                 <Mail className="h-5 w-5" />
               </div>
               <div>
                 <h1 className="text-lg font-semibold text-slate-950">
-                  添加工作邮箱
+                  绑定工作邮箱
                 </h1>
-                <p className="mt-0.5 text-sm text-slate-500">
-                  可绑定 Poste.io / IMAP 或阿里邮箱 OpenAPI
+                <p className="mt-0.5 text-xs text-slate-500">
+                  支持企业 IMAP / SMTP 或阿里邮箱 OpenAPI，支持多账号一键切换
                 </p>
               </div>
             </div>
@@ -2760,24 +2803,14 @@ export default function MailPage() {
   return (
     <AuthGuard>
       <div
-        className="notranslate flex h-[calc(100dvh-var(--mobile-tabbar-offset))] flex-col overflow-hidden bg-slate-100 text-slate-800 md:h-screen"
+        className="notranslate flex h-[calc(100dvh-var(--mobile-tabbar-offset))] flex-col overflow-hidden bg-[#F8F9FB] text-slate-800 md:h-[calc(100dvh-var(--app-topbar-height))]"
         translate="no"
       >
-        <header className="hidden h-16 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 sm:px-4 md:flex">
-          <button
-            type="button"
-            onClick={() => router.push("/")}
-            className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
-            title="返回首页"
-            aria-label="返回首页"
-            data-tooltip="返回首页"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-white">
+        <header className="hidden h-14 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white px-4 md:flex">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
             <Mail className="h-4 w-4" />
           </div>
-          <div className="min-w-0 max-w-[260px]">
+          <div className="min-w-0 max-w-[300px]">
             <label className="sr-only" htmlFor="active-mail-account">
               当前邮箱账号
             </label>
@@ -2785,7 +2818,7 @@ export default function MailPage() {
               id="active-mail-account"
               value={account.id}
               onChange={(event) => void activateAccount(Number(event.target.value))}
-              className="block h-6 max-w-full truncate bg-transparent pr-5 text-sm font-semibold text-slate-950 outline-none"
+              className="block h-5 max-w-full truncate bg-transparent pr-5 text-sm font-semibold text-slate-950 outline-none"
               title="切换当前邮箱账号"
             >
               {accounts.map((item) => (
@@ -2797,30 +2830,32 @@ export default function MailPage() {
             </select>
             <div className="truncate text-[11px] text-slate-400">
               {account.email_address}
-              {` · ${account.provider_label}`}
               {summary ? ` · ${summary.unread} 封未读` : ""}
             </div>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
+            <span className="mr-2 hidden text-[11px] text-slate-400 xl:inline">
+              快捷键：J / K 切换 · C 写信 · R 回复
+            </span>
             <button
               type="button"
               onClick={addAccount}
-              className="ui-tooltip flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               title="添加另一个邮箱"
               aria-label="添加另一个邮箱"
-              data-tooltip="添加另一个邮箱"
+              data-tooltip="添加邮箱"
             >
               <Plus className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => startNewCompose()}
-              className="ui-tooltip inline-flex h-9 items-center gap-2 rounded-lg bg-sky-600 px-3 text-sm font-semibold text-white hover:bg-sky-700"
-              title="新建邮件"
+              className="ui-tooltip inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+              title="新建邮件 (C)"
               aria-label="新建邮件"
-              data-tooltip="新建邮件"
+              data-tooltip="新建邮件 (C)"
             >
-              <Pencil className="h-4 w-4" />
+              <Pencil className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">写邮件</span>
             </button>
             <button
@@ -2831,10 +2866,10 @@ export default function MailPage() {
                 setComposeFiles([]);
                 setComposeView("edit");
               }}
-              className="ui-tooltip hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 sm:flex"
+              className="ui-tooltip hidden h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 sm:flex"
               title="新建群发邮件"
               aria-label="新建群发邮件"
-              data-tooltip="新建群发邮件"
+              data-tooltip="群发邮件"
             >
               <Users className="h-4 w-4" />
             </button>
@@ -2844,14 +2879,14 @@ export default function MailPage() {
                 setBulkJobsOpen(true);
                 void loadBulkJobs();
               }}
-              className="ui-tooltip relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              className="ui-tooltip relative flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               title="群发任务"
               aria-label="群发任务"
               data-tooltip="群发任务"
             >
               <ListChecks className="h-4 w-4" />
               {hasActiveBulkJobs && (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-sky-500" />
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
               )}
             </button>
             <button
@@ -2861,10 +2896,10 @@ export default function MailPage() {
                 setSelectedContactKeys(new Set());
                 setContactsOpen(true);
               }}
-              className="ui-tooltip flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               title="邮箱通讯录"
               aria-label="邮箱通讯录"
-              data-tooltip="邮箱通讯录"
+              data-tooltip="通讯录"
             >
               <BookUser className="h-4 w-4" />
             </button>
@@ -2877,7 +2912,7 @@ export default function MailPage() {
                   loadContacts(),
                 ])
               }
-              className="ui-tooltip flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               title="刷新邮件"
               aria-label="刷新邮件"
               data-tooltip="刷新邮件"
@@ -2889,7 +2924,7 @@ export default function MailPage() {
             <button
               type="button"
               onClick={() => editAccount(account)}
-              className="ui-tooltip flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               title="邮箱设置"
               aria-label="邮箱设置"
               data-tooltip="邮箱设置"
@@ -2913,9 +2948,9 @@ export default function MailPage() {
           </div>
         )}
 
-        <main className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[210px_minmax(300px,390px)_minmax(0,1fr)]">
+        <main className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[220px_minmax(310px,375px)_minmax(0,1fr)]">
           <aside
-            className={`${mobilePane === "folders" ? "flex" : "hidden"} app-scroll min-h-0 flex-col overflow-y-auto border-r border-slate-200 bg-slate-50 pb-20 md:flex md:overflow-visible md:pb-0`}
+            className={`${mobilePane === "folders" ? "flex" : "hidden"} app-scroll min-h-0 flex-col overflow-y-auto border-r border-slate-200/80 bg-[#F8F9FB] pb-20 md:flex md:overflow-visible md:pb-0`}
           >
             <div className="sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
               <div className="flex h-14 items-center gap-1 px-1.5">
@@ -3011,14 +3046,14 @@ export default function MailPage() {
                       type="button"
                       onClick={() => selectFolder(folder)}
                       disabled={!folder.selectable}
-                      className={`mb-0.5 flex h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition md:h-10 md:text-sm ${active ? "bg-sky-50 font-semibold text-sky-700 md:bg-white md:shadow-sm" : folder.selectable ? "text-slate-600 hover:bg-white active:bg-slate-50" : "cursor-default text-slate-400"}`}
+                      className={`mb-0.5 flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition md:h-9 md:text-[13px] ${active ? "bg-slate-900 font-semibold text-white md:bg-white md:text-slate-900 md:shadow-xs md:ring-1 md:ring-slate-200/80" : folder.selectable ? "text-slate-600 hover:bg-white/80 hover:text-slate-900 active:bg-slate-50" : "cursor-default text-slate-400"}`}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">
                         {folder.display_name}
                       </span>
                       {folder.unread > 0 && (
-                        <span className="rounded-full bg-sky-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${active ? "bg-slate-900 text-white" : "bg-slate-200/90 text-slate-700"}`}>
                           {folder.unread > 99 ? "99+" : folder.unread}
                         </span>
                       )}
@@ -3438,33 +3473,49 @@ export default function MailPage() {
                   </button>
                 </form>
               )}
-              <div
-                className={`${!correspondenceContact && (filterMode !== "all" || startDate || endDate) ? "flex" : "hidden"} mt-1 items-center gap-2 px-1 md:mt-2 md:flex md:px-0`}
-              >
-                <button
-                  type="button"
-                  onClick={toggleAllVisible}
-                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2 text-xs text-slate-600 md:inline-flex"
-                >
-                  <CheckSquare className="h-3.5 w-3.5" />
-                  {allVisibleSelected ? "取消全选" : "全选本页"}
-                </button>
-                {!correspondenceContact &&
-                  (filterMode !== "all" || startDate || endDate) && (
-                    <span className="min-w-0 truncate text-xs text-sky-700">
-                      {filterMode === "unread"
-                        ? "未读邮件"
-                        : filterMode === "attachment"
-                          ? "包含附件"
-                          : filterMode === "contacts"
-                            ? "来自联系人"
-                            : "全部邮件"}
-                      {startDate || endDate
-                        ? ` · ${startDate || "最早"} 至 ${endDate || "今天"}`
-                        : ""}
+              {!correspondenceContact && (
+                <div className="mt-2 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  <button
+                    type="button"
+                    onClick={toggleAllVisible}
+                    className={`hidden h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition md:inline-flex ${
+                      allVisibleSelected
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                    title="全选/取消全选本页"
+                  >
+                    <CheckSquare className="h-3 w-3" />
+                    全选
+                  </button>
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["unread", "未读"],
+                      ["attachment", "有附件"],
+                      ["contacts", "联系人"],
+                    ] as Array<[MailFilterMode, string]>
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setFilterMode(value)}
+                      className={`h-7 shrink-0 rounded-md px-2.5 text-[11px] font-medium transition ${
+                        filterMode === value
+                          ? "bg-slate-900 text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {(startDate || endDate) && (
+                    <span className="shrink-0 truncate text-[11px] text-slate-500">
+                      {startDate || "最早"}~{endDate || "今天"}
                     </span>
                   )}
-              </div>
+                </div>
+              )}
             </div>
             {selectedKeys.size > 0 && (
               <div className="hidden min-h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-sky-100 bg-sky-50 px-3 md:flex">
@@ -3618,8 +3669,46 @@ export default function MailPage() {
                       }
                       openContextMenu(event, message);
                     }}
-                    className={`flex w-full cursor-pointer gap-2 border-b border-slate-100 px-3 py-3 text-left transition hover:bg-slate-50 ${(selected && messageKey(selected) === key && !isMobile) || (isMobile && checked) ? "bg-sky-50" : "bg-white"}`}
+                    className={`group relative flex w-full cursor-pointer gap-2.5 border-b border-slate-100 px-3 py-3 text-left transition hover:bg-slate-50/80 ${
+                      (selected && messageKey(selected) === key && !isMobile) || (isMobile && checked)
+                        ? "border-l-2 border-l-slate-900 bg-slate-100/75"
+                        : "border-l-2 border-l-transparent bg-white"
+                    }`}
                   >
+                    {!isMobile && (
+                      <div
+                        className="absolute right-2 top-2 z-10 hidden items-center gap-0.5 rounded-lg border border-slate-200/90 bg-white/95 p-0.5 shadow-sm backdrop-blur group-hover:flex"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void performBatch([message], message.read ? "unread" : "read")}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                          title={message.read ? "标为未读" : "标为已读"}
+                          aria-label={message.read ? "标为未读" : "标为已读"}
+                        >
+                          {message.read ? <Mail className="h-3.5 w-3.5" /> : <MailOpen className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void performBatch([message], message.starred ? "unstar" : "star")}
+                          className={`flex h-6 w-6 items-center justify-center rounded-md hover:bg-slate-100 ${message.starred ? "text-amber-500" : "text-slate-500 hover:text-slate-900"}`}
+                          title={message.starred ? "取消星标" : "加星标"}
+                          aria-label={message.starred ? "取消星标" : "加星标"}
+                        >
+                          <Star className={`h-3.5 w-3.5 ${message.starred ? "fill-current" : ""}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void performBatch([message], "delete")}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          title="删除邮件"
+                          aria-label="删除邮件"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                     {showCheckbox ? (
                       <input
                         type="checkbox"
@@ -3855,51 +3944,43 @@ export default function MailPage() {
               </div>
             ) : (
               <>
-                <div className="hidden min-h-14 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200 px-2 sm:px-3 md:flex md:overflow-visible">
-                  <button
-                    type="button"
-                    onClick={() => setMobilePane("messages")}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 md:hidden"
-                    title="返回邮件列表"
-                    aria-label="返回邮件列表"
-                    data-tooltip="返回邮件列表"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
+                <div className="hidden min-h-13 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200/80 bg-white px-4 md:flex md:overflow-visible">
                   <button
                     type="button"
                     onClick={() => void composeFromDetail(selected, "reply")}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
-                    title="回复"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800"
+                    title="回复 (R)"
                     aria-label="回复"
-                    data-tooltip="回复"
                   >
-                    <Reply className="h-4 w-4" />
+                    <Reply className="h-3.5 w-3.5" />
+                    回复
                   </button>
                   <button
                     type="button"
                     onClick={() => void composeFromDetail(selected, "replyAll")}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="ui-tooltip inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                     title="回复全部"
                     aria-label="回复全部"
                     data-tooltip="回复全部"
                   >
-                    <ReplyAll className="h-4 w-4" />
+                    <ReplyAll className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">全部</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void composeFromDetail(selected, "forward")}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="ui-tooltip inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                     title="转发"
                     aria-label="转发"
                     data-tooltip="转发"
                   >
-                    <Forward className="h-4 w-4" />
+                    <Forward className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">转发</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void composeFromDetail(selected, "edit")}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="ui-tooltip flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                     title="复制并编辑为新邮件"
                     aria-label="复制并编辑为新邮件"
                     data-tooltip="复制并编辑为新邮件"
@@ -3909,20 +3990,20 @@ export default function MailPage() {
                   <button
                     type="button"
                     onClick={() => openSaveSender(selected)}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="ui-tooltip flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                     title="保存发件人"
                     aria-label="保存发件人"
                     data-tooltip="保存发件人"
                   >
                     <UserPlus className="h-4 w-4" />
                   </button>
-                  <div className="mx-1 h-5 w-px shrink-0 bg-slate-200" />
+                  <div className="mx-1 h-4 w-px shrink-0 bg-slate-200" />
                   <button
                     type="button"
                     onClick={() =>
                       void updateFlag("starred", !selected.starred)
                     }
-                    className={`ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${selected.starred ? "text-amber-500" : "text-slate-500"}`}
+                    className={`ui-tooltip flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${selected.starred ? "text-amber-500" : "text-slate-500"}`}
                     title={selected.starred ? "取消星标" : "添加星标"}
                     aria-label={selected.starred ? "取消星标" : "添加星标"}
                     data-tooltip={selected.starred ? "取消星标" : "添加星标"}
@@ -3934,7 +4015,7 @@ export default function MailPage() {
                   <button
                     type="button"
                     onClick={() => void updateFlag("read", !selected.read)}
-                    className="ui-tooltip flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="ui-tooltip flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
                     title={selected.read ? "标记未读" : "标记已读"}
                     aria-label={selected.read ? "标记未读" : "标记已读"}
                     data-tooltip={selected.read ? "标记未读" : "标记已读"}
@@ -3953,13 +4034,13 @@ export default function MailPage() {
                           htmlToText(selected.html_body),
                       )
                     }
-                    className="ui-tooltip inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
+                    className="ui-tooltip inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     title="使用 AI 按原文逐段对照翻译整封邮件"
                     aria-label="全文对照翻译"
                     data-tooltip="全文对照翻译"
                   >
-                    <Languages className="h-4 w-4" />
-                    全文对照翻译
+                    <Languages className="h-3.5 w-3.5 text-blue-600" />
+                    AI 翻译
                   </button>
                   <label
                     className="ui-tooltip ml-auto flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-slate-500 hover:bg-slate-100"

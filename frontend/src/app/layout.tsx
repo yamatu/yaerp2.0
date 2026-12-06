@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
 import AIChatWrapper from '@/components/ai/AIChatWrapper'
+import AppShellNav from '@/components/nav/AppShellNav'
 import GlobalQuickNav from '@/components/nav/GlobalQuickNav'
 import MobileTabBar from '@/components/nav/MobileTabBar'
 import ViewportMetrics from '@/components/nav/ViewportMetrics'
@@ -36,7 +37,8 @@ export default function RootLayout({
 }) {
   return (
     <html lang="zh-CN">
-      <body className="h-full bg-gray-50 text-gray-900 antialiased">
+      <body className="h-full bg-[#F8F9FB] text-slate-900 antialiased">
+        <AppShellNav />
         {children}
         <ViewportMetrics />
         <DialogMover />

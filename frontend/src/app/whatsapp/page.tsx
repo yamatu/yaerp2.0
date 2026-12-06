@@ -275,7 +275,7 @@ export default function WhatsAppWorkspacePage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-[#efeae2]">
+      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-[#F8F9FB] md:min-h-[calc(100dvh-var(--app-topbar-height))]">
         <header className="sticky top-0 z-20 border-b border-emerald-900/20 bg-[#075e54] pt-[env(safe-area-inset-top)] text-white shadow-sm lg:static">
           <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-2 sm:h-16 sm:px-5">
             <div className="flex min-w-0 items-center gap-2 sm:gap-3">

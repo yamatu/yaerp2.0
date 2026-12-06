@@ -2804,7 +2804,7 @@ export default function HomePage() {
     "relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 md:h-9 md:w-9 md:border md:border-slate-200";
 
   const header = (
-    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
+    <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:top-[var(--app-topbar-height)]">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2 md:h-16 md:flex-nowrap md:gap-x-3 md:px-5 md:py-0">
         <div className="flex min-w-0 flex-1 items-center gap-2.5 md:flex-none">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white md:h-10 md:w-10">
@@ -3029,7 +3029,7 @@ export default function HomePage() {
   );
 
   const appsSection = (
-    <section aria-label="应用" className="rounded-lg border border-slate-200 bg-white">
+    <section aria-label="应用" className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       <div className="flex gap-1 overflow-x-auto px-2 py-2 [scrollbar-width:none] md:grid md:grid-cols-5 md:gap-0 md:overflow-visible md:p-0 xl:grid-cols-9 [&::-webkit-scrollbar]:hidden">
         {apps.map((app) => {
           const Icon = app.icon;
@@ -4342,7 +4342,7 @@ export default function HomePage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-screen overflow-x-clip bg-slate-100 text-slate-900">
+      <div className="min-h-screen overflow-x-clip bg-[#F8F9FB] text-slate-900">
         {header}
         <main className="mx-auto max-w-[1600px] space-y-3 p-3 pb-36 md:p-5 md:pb-24">
           {totalChannelUnread > 0 && unreadChannels.length > 0 && (

@@ -59,6 +59,28 @@ func (h *AuthHandler) Me(c *gin.Context) {
 		return
 	}
 
+	if c.GetBool("impersonating") {
+		realUserID := c.GetInt64("real_user_id")
+		if realUserID > 0 && realUserID != userID {
+			if realProfile, realErr := h.authService.GetProfile(realUserID); realErr == nil && realProfile != nil {
+				isRealAdmin := false
+				for _, role := range realProfile.Roles {
+					if role.Code == "admin" {
+						isRealAdmin = true
+						break
+					}
+				}
+				profile.Impersonating = true
+				profile.RealUser = &model.UserSummary{
+					ID:       realProfile.ID,
+					Username: realProfile.Username,
+					Email:    realProfile.Email,
+					IsAdmin:  isRealAdmin,
+				}
+			}
+		}
+	}
+
 	response.OK(c, profile)
 }
 
@@ -114,6 +136,10 @@ func (h *AuthHandler) CreateWebSocketTicket(c *gin.Context) {
 }
 
 func (h *AuthHandler) ChangePassword(c *gin.Context) {
+	if c.GetBool("impersonating") {
+		response.Forbidden(c, "附着业务员模式下不能修改对方登录密码")
+		return
+	}
 	userID := c.GetInt64("user_id")
 
 	var req model.ChangePasswordRequest

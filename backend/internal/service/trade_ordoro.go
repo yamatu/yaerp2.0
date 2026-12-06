@@ -113,10 +113,31 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 	}
 	index := tradeSheetCustomerIndex(customers)
 	keys := make([]string, 0, len(rows))
+	ordoroNumbers := make([]string, 0, len(rows))
+	trackings := make([]string, 0, len(rows))
+	refTokens := make([]string, 0, len(rows)*2)
 	for _, row := range rows {
 		keys = append(keys, row.ImportKey)
+		if row.OrderNumber != "" {
+			ordoroNumbers = append(ordoroNumbers, row.OrderNumber)
+			refTokens = append(refTokens, row.OrderNumber)
+		}
+		if row.CartOrderID != "" {
+			refTokens = append(refTokens, row.CartOrderID)
+		}
+		if row.TrackingNumber != "" {
+			trackings = append(trackings, row.TrackingNumber)
+		}
 	}
-	existing, err := s.repo.ImportedOrders(keys)
+	byKey, byOrdoroNo, err := s.repo.ImportedOrdersIncludingTrash(keys, ordoroNumbers)
+	if err != nil {
+		return err
+	}
+	byTracking, err := s.repo.FindOrdersByTrackingNumbers(trackings)
+	if err != nil {
+		return err
+	}
+	byRefToken, err := s.repo.FindOrdersByRefTokens(refTokens)
 	if err != nil {
 		return err
 	}
@@ -134,12 +155,81 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			row.ChannelCustomerID = customer.ID
 			row.ChannelCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
 		}
-		if order, ok := existing[row.ImportKey]; ok {
-			applyOrdoroExisting(row, order)
+		if order, ok := byKey[row.ImportKey]; ok {
+			if order.Deleted {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingInTrash = true
+				row.MatchType = "recycle_bin"
+				row.MatchReason = fmt.Sprintf("曾在系统中导入为 %s，目前位于回收站", order.OrderNo)
+				row.Action, row.Skip = "", true
+				row.SkipReason = fmt.Sprintf("已在回收站中（%s），请先去回收站还原或彻底删除后再导入", order.OrderNo)
+				row.Problems = []string{}
+			} else {
+				applyOrdoroExisting(row, order)
+				row.MatchType = "exact"
+				row.MatchReason = "已从 Ordoro 导入为 " + order.OrderNo
+			}
 			continue
 		}
-		if orderNo := sheetRefs[tradeSheetRefPattern.FindString(row.CartOrderID)]; orderNo != "" && !row.Skip {
-			row.Skip, row.SkipReason = true, fmt.Sprintf("月度订单表已导入为 %s（照片含 %s），默认不再导入", orderNo, row.CartOrderID)
+		if order, ok := byOrdoroNo[row.OrderNumber]; ok {
+			if order.Deleted {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingInTrash = true
+				row.MatchType = "recycle_bin"
+				row.MatchReason = fmt.Sprintf("订单号 %s 曾关联 Ordoro 单号，目前位于回收站", order.OrderNo)
+				row.Action, row.Skip = "", true
+				row.SkipReason = fmt.Sprintf("已在回收站中（%s），请先还原或彻底删除", order.OrderNo)
+				row.Problems = []string{}
+			} else {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "ordoro_number"
+				row.MatchReason = "已关联 Ordoro 单号：" + order.OrderNo
+				row.Action, row.Skip = "", true
+				row.SkipReason = "已导入/关联为 " + order.OrderNo
+				row.Problems = []string{}
+			}
+			continue
+		}
+		if normTrack := strings.ToUpper(strings.TrimSpace(row.TrackingNumber)); normTrack != "" {
+			if order, ok := byTracking[normTrack]; ok {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "tracking"
+				row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", row.TrackingNumber, order.OrderNo)
+				row.CanLinkExisting = order.OrdoroOrderNumber == ""
+				row.Action, row.Skip = "", true
+				row.SkipReason = fmt.Sprintf("自动识别已导入为 %s（匹配运单号 %s）", order.OrderNo, row.TrackingNumber)
+				row.Problems = []string{}
+				continue
+			}
+		}
+		if orderNo := sheetRefs[tradeSheetRefPattern.FindString(row.CartOrderID)]; orderNo != "" {
+			row.ExistingOrderNo = orderNo
+			if matched, ok := byRefToken[row.CartOrderID]; ok {
+				row.ExistingOrderID = matched.ID
+				row.CanLinkExisting = matched.OrdoroOrderNumber == ""
+			}
+			row.MatchType = "cart_ref"
+			row.MatchReason = fmt.Sprintf("月度订单表照片含 %s（%s）", row.CartOrderID, orderNo)
+			row.Action, row.Skip = "", true
+			row.SkipReason = fmt.Sprintf("自动识别已导入为 %s（照片含 %s）", orderNo, row.CartOrderID)
+			row.Problems = []string{}
+			continue
+		}
+		for _, tok := range []string{row.OrderNumber, row.CartOrderID} {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			if order, ok := byRefToken[tok]; ok {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.MatchType = "note_ref"
+				row.MatchReason = fmt.Sprintf("订单 %s 的标题或备注包含 %s", order.OrderNo, tok)
+				row.CanLinkExisting = order.OrdoroOrderNumber == ""
+				row.Action, row.Skip = "", true
+				row.SkipReason = fmt.Sprintf("自动识别已导入为 %s（匹配单号 %s）", order.OrderNo, tok)
+				row.Problems = []string{}
+				break
+			}
 		}
 	}
 	return nil

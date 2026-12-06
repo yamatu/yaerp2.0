@@ -57,10 +57,10 @@ export default function MobileTabBar() {
               key={tab.href}
               href={tab.href}
               aria-current={active ? 'page' : undefined}
-              className={`flex select-none flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition [-webkit-tap-highlight-color:transparent] active:scale-95 ${active ? 'text-sky-700' : 'text-slate-500'}`}
+              className={`flex select-none flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition [-webkit-tap-highlight-color:transparent] active:scale-95 ${active ? 'text-slate-900' : 'text-slate-500'}`}
             >
-              <span className={`flex h-7 w-12 items-center justify-center rounded-full transition ${active ? 'bg-sky-50' : ''}`}>
-                <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : ''}`} />
+              <span className={`flex h-7 w-12 items-center justify-center rounded-full transition ${active ? 'bg-slate-900 text-white' : ''}`}>
+                <Icon className={`h-4 w-4 ${active ? 'stroke-[2.2]' : ''}`} />
               </span>
               {tab.label}
             </Link>

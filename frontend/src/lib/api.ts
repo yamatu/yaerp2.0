@@ -2,6 +2,23 @@ import type { ApiResponse, TokenResponse } from '@/types'
 import { getRealtimeClientId } from './realtimeClient'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api'
+const ACT_AS_USER_KEY = 'yaerp:act_as_user'
+const ACT_AS_CHANGED_EVENT = 'yaerp:act-as-changed'
+
+function readActAsUserId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(ACT_AS_USER_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { id?: number }
+    if (typeof parsed?.id === 'number' && parsed.id > 0) {
+      return String(parsed.id)
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return null
+}
 
 /** Maps a server path such as /api/mail/file?t=… onto the configured API base. */
 export function resolveApiPath(path: string) {
@@ -45,6 +62,10 @@ class ApiClient {
     if (clientId && !headers['X-Client-Id']) {
       headers['X-Client-Id'] = clientId
     }
+    const actAsId = readActAsUserId()
+    if (actAsId && !headers['X-Act-As-User-Id']) {
+      headers['X-Act-As-User-Id'] = actAsId
+    }
     if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
     }
@@ -81,6 +102,7 @@ class ApiClient {
         localStorage.removeItem('access_token')
         localStorage.removeItem('refresh_token')
         localStorage.removeItem('current_user')
+        localStorage.removeItem(ACT_AS_USER_KEY)
         window.location.href = '/login'
       }
     }
@@ -150,11 +172,20 @@ class ApiClient {
   // identical GETs that are in flight share one network request.
   private inflightGets = new Map<string, Promise<Response>>()
 
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener(ACT_AS_CHANGED_EVENT, () => {
+        this.inflightGets.clear()
+      })
+    }
+  }
+
   async get<T>(endpoint: string): Promise<ApiResponse<T>> {
-    let pending = this.inflightGets.get(endpoint)
+    const cacheKey = `${readActAsUserId() || 'self'}:${endpoint}`
+    let pending = this.inflightGets.get(cacheKey)
     if (!pending) {
-      pending = this.requestRaw(endpoint).finally(() => this.inflightGets.delete(endpoint))
-      this.inflightGets.set(endpoint, pending)
+      pending = this.requestRaw(endpoint).finally(() => this.inflightGets.delete(cacheKey))
+      this.inflightGets.set(cacheKey, pending)
     }
     return (await pending).clone().json()
   }
@@ -255,12 +286,17 @@ class ApiClient {
 
   async upload(file: File): Promise<ApiResponse<{ id: number; url: string }>> {
     const token = this.getToken()
+    const actAsId = readActAsUserId()
     const formData = new FormData()
     formData.append('file', file)
 
+    const headers: Record<string, string> = {}
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    if (actAsId) headers['X-Act-As-User-Id'] = actAsId
+
     const res = await fetch(`${API_BASE}/upload`, {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers,
       body: formData,
     })
     return res.json()

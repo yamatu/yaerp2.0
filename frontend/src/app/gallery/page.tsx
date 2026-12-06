@@ -477,10 +477,10 @@ export default function GalleryPage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-screen bg-[linear-gradient(180deg,#f8fafc_0%,#eff6ff_100%)]">
+      <div className="min-h-screen bg-[#F8F9FB]">
         {/* Header */}
-        <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-8 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
-          <div className="sticky top-0 z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-6 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+        <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-6 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
+          <div className="sticky top-0 z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-6 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
             <div className="flex min-w-0 items-center gap-2 md:gap-4">
               <a
                 href="/"
