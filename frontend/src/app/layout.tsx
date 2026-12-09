@@ -39,7 +39,7 @@ export default function RootLayout({
     <html lang="zh-CN">
       <body className="h-full bg-[#F8F9FB] text-slate-900 antialiased">
         <AppShellNav />
-        {children}
+        <div className="app-shell-main min-h-full">{children}</div>
         <ViewportMetrics />
         <DialogMover />
         <GlobalQuickNav />

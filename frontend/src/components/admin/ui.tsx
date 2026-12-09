@@ -46,17 +46,17 @@ function cx(...values: Array<string | false | null | undefined>) {
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'danger-outline' | 'accent' | 'ghost' | 'success'
 
 const buttonVariants: Record<ButtonVariant, string> = {
-  primary: 'bg-slate-900 text-white hover:bg-slate-700',
-  secondary: 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-  danger: 'bg-rose-600 text-white hover:bg-rose-700',
-  'danger-outline': 'border border-rose-200 bg-white text-rose-600 hover:bg-rose-50',
-  accent: 'border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100',
+  primary: 'bg-[#2F567E] text-white shadow-2xs hover:bg-[#254668]',
+  secondary: 'border border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50',
+  danger: 'bg-rose-600/90 text-white shadow-2xs hover:bg-rose-700',
+  'danger-outline': 'border border-rose-200/80 bg-rose-50/40 text-rose-700 hover:bg-rose-50',
+  accent: 'border border-sky-200/80 bg-sky-50/60 text-sky-800 hover:bg-sky-50',
   ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-  success: 'bg-emerald-600 text-white hover:bg-emerald-700',
+  success: 'bg-emerald-600/90 text-white shadow-2xs hover:bg-emerald-700',
 }
 
 const buttonBase =
-  'inline-flex shrink-0 select-none items-center justify-center gap-2 rounded-lg text-sm font-medium transition [-webkit-tap-highlight-color:transparent] disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex shrink-0 select-none items-center justify-center gap-2 rounded-lg text-sm font-semibold leading-none transition [-webkit-tap-highlight-color:transparent] disabled:cursor-not-allowed disabled:opacity-50'
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant
@@ -127,9 +127,12 @@ export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLIn
 
 export function SelectInput({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cx(controlClass, 'pr-8', className)} {...rest}>
-      {children}
-    </select>
+    <span className={cx('relative inline-flex w-full items-center', className)}>
+      <select className={cx('ui-select h-10 w-full rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-800 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9')} {...rest}>
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400" aria-hidden />
+    </span>
   )
 }
 

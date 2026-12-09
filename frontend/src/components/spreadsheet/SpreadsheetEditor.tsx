@@ -50,6 +50,7 @@ import type {
 import Toolbar from './Toolbar'
 import FormulaBar from './FormulaBar'
 import SearchBar from './SearchBar'
+import { buildSearchMatchKeySet } from '@/lib/spreadsheet-search'
 import ColumnFilterDropdown from './ColumnFilterDropdown'
 import SheetOverview from './SheetOverview'
 
@@ -287,7 +288,13 @@ export default function SpreadsheetEditor({ sheetId, sheet: initialSheet }: Prop
   // Search state
   const [showSearch, setShowSearch] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
   const [searchMatchIndex, setSearchMatchIndex] = useState(0)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 150)
+    return () => window.clearTimeout(timer)
+  }, [searchQuery])
 
   // Column filter state
   const [columnFilterTarget, setColumnFilterTarget] = useState<{
@@ -489,15 +496,28 @@ export default function SpreadsheetEditor({ sheetId, sheet: initialSheet }: Prop
     [displayRowIndices]
   )
 
-  // Search: compute matches
+  // Search: compute matches with debounced query + fast plain-cell path + O(1) lookup set
   const searchMatches = useMemo(() => {
-    if (!searchQuery.trim()) return []
-    const q = searchQuery.toLowerCase()
+    const q = debouncedSearchQuery.trim().toLowerCase()
+    if (!q) return []
     const matches: Array<{ row: number; col: string }> = []
-    for (const rowIndex of displayRowIndices) {
-      for (const column of columns) {
-        const raw = rowMap.get(rowIndex)?.data?.[column.key]
-        const resolved = evaluateCellValue(rows, parsedColumns, rowIndex, column.key, raw)
+    const formulaCols = new Set(
+      parsedColumns
+        .filter((col) => col.type === 'formula' || col.type === 'currency')
+        .map((col) => col.key),
+    )
+    for (let i = 0; i < displayRowIndices.length; i += 1) {
+      const rowIndex = displayRowIndices[i]
+      const rowData = rowMap.get(rowIndex)?.data
+      if (!rowData) continue
+      for (let j = 0; j < columns.length; j += 1) {
+        const column = columns[j]
+        const raw = rowData[column.key]
+        if (raw === undefined || raw === null || raw === '') continue
+        const needsEval = formulaCols.has(column.key) || (typeof raw === 'string' && raw.startsWith('='))
+        const resolved = needsEval
+          ? evaluateCellValue(rows, parsedColumns, rowIndex, column.key, raw)
+          : raw
         const text = `${resolved ?? ''}`.toLowerCase()
         if (text.includes(q)) {
           matches.push({ row: rowIndex, col: column.key })
@@ -505,40 +525,63 @@ export default function SpreadsheetEditor({ sheetId, sheet: initialSheet }: Prop
       }
     }
     return matches
-  }, [searchQuery, displayRowIndices, columns, rowMap, rows, parsedColumns])
+  }, [debouncedSearchQuery, displayRowIndices, columns, rowMap, rows, parsedColumns])
+
+  const searchMatchKeySet = useMemo(() => buildSearchMatchKeySet(searchMatches), [searchMatches])
+
+  const safeSearchMatchIndex = searchMatches.length > 0
+    ? Math.min(Math.max(0, searchMatchIndex), searchMatches.length - 1)
+    : 0
+
+  useEffect(() => {
+    if (searchMatches.length === 0) {
+      if (searchMatchIndex !== 0) setSearchMatchIndex(0)
+      return
+    }
+    if (searchMatchIndex >= searchMatches.length) {
+      setSearchMatchIndex(0)
+    }
+  }, [searchMatches.length, searchMatchIndex])
+
+  const scrollToMatchedCell = useCallback((match: { row: number; col: string } | undefined) => {
+    if (!match) return
+    setActiveCell({ row: match.row, col: match.col })
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(`td[data-cell-row="${match.row}"][data-cell-col="${match.col}"]`)
+      el?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+    })
+  }, [])
 
   const isSearchMatch = useCallback(
     (rowIndex: number, colKey: string) => {
-      if (!searchQuery.trim()) return false
-      return searchMatches.some((m) => m.row === rowIndex && m.col === colKey)
+      if (searchMatchKeySet.size === 0) return false
+      return searchMatchKeySet.has(`${rowIndex}:${colKey}`)
     },
-    [searchMatches, searchQuery]
+    [searchMatchKeySet]
   )
 
   const isCurrentSearchMatch = useCallback(
     (rowIndex: number, colKey: string) => {
       if (searchMatches.length === 0) return false
-      const current = searchMatches[searchMatchIndex]
+      const current = searchMatches[safeSearchMatchIndex]
       return current?.row === rowIndex && current?.col === colKey
     },
-    [searchMatches, searchMatchIndex]
+    [searchMatches, safeSearchMatchIndex]
   )
 
   const handleSearchNext = useCallback(() => {
     if (searchMatches.length === 0) return
-    const nextIndex = (searchMatchIndex + 1) % searchMatches.length
+    const nextIndex = (safeSearchMatchIndex + 1) % searchMatches.length
     setSearchMatchIndex(nextIndex)
-    const match = searchMatches[nextIndex]
-    if (match) setActiveCell({ row: match.row, col: match.col })
-  }, [searchMatches, searchMatchIndex])
+    scrollToMatchedCell(searchMatches[nextIndex])
+  }, [searchMatches, safeSearchMatchIndex, scrollToMatchedCell])
 
   const handleSearchPrev = useCallback(() => {
     if (searchMatches.length === 0) return
-    const prevIndex = (searchMatchIndex - 1 + searchMatches.length) % searchMatches.length
+    const prevIndex = (safeSearchMatchIndex - 1 + searchMatches.length) % searchMatches.length
     setSearchMatchIndex(prevIndex)
-    const match = searchMatches[prevIndex]
-    if (match) setActiveCell({ row: match.row, col: match.col })
-  }, [searchMatches, searchMatchIndex])
+    scrollToMatchedCell(searchMatches[prevIndex])
+  }, [searchMatches, safeSearchMatchIndex, scrollToMatchedCell])
 
   // Column filter: get unique values for a column
   const getUniqueValuesForColumn = useCallback(
@@ -2137,6 +2180,8 @@ export default function SpreadsheetEditor({ sheetId, sheet: initialSheet }: Prop
                   return (
                     <td
                       key={column.key}
+                      data-cell-row={rowIndex}
+                      data-cell-col={column.key}
                       rowSpan={mergeState?.rowSpan}
                       colSpan={mergeState?.colSpan}
                       className={`relative border-b border-r border-slate-200 px-0 py-0 align-top transition ${

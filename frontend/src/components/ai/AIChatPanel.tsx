@@ -2,16 +2,16 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import Link from 'next/link'
-import { BarChart3, Bot, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download, ExternalLink, FileSpreadsheet, FolderOpen, Loader2, Maximize2, Minimize2, Plus, RefreshCw, RotateCcw, Search, Send, Sparkles, Square, Table2, Trash2, Wand2, Workflow, X } from 'lucide-react'
+import { BarChart3, Bot, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Crosshair, Download, ExternalLink, Eye, FileSpreadsheet, FolderOpen, Loader2, Lock, Maximize2, Minimize2, Plus, RefreshCw, RotateCcw, Search, Send, ShieldCheck, Sparkles, Square, Table2, Trash2, Wand2, Workflow, X } from 'lucide-react'
 import AIMessageContent from '@/components/ai/AIMessageContent'
 import { useFloatingDrag, computeTopLeftResize } from '@/hooks/useFloatingDrag'
 import { useWorkbooks } from '@/hooks/useSheet'
 import { useAIConversations } from '@/hooks/useAIConversations'
 import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPreference } from '@/hooks/useUserPreference'
 import api from '@/lib/api'
-import { getStoredUser } from '@/lib/auth'
-import { AI_CONTEXT_DROP_EVENT, getActiveSheet, isContextDrag, prepareDataMutation, readContextDrag, subscribeActiveSheet, type ActiveSheetDetail, type AIContextDragPayload } from '@/lib/dataEvents'
-import type { AIAssistant, AIChatToolTrace, AIERPPendingPlan, AISpreadsheetOperation, Workbook } from '@/types'
+import { ACT_AS_CHANGED_EVENT, getActAsUserId, getStoredUser } from '@/lib/auth'
+import { AI_CONTEXT_DROP_EVENT, getActiveSelection, getActiveSheet, isContextDrag, prepareDataMutation, publishAIPanelOpen, readContextDrag, subscribeActiveSelection, subscribeActiveSheet, subscribeDataChanged, type ActiveSelectionDetail, type ActiveSheetDetail, type AIContextDragPayload } from '@/lib/dataEvents'
+import type { AIAssistant, AIChatToolTrace, AIERPPendingPlan, AISpreadsheetOperation, Sheet, Workbook } from '@/types'
 
 interface PersistedMessage {
   id: string
@@ -44,6 +44,9 @@ interface AIComposeSelection {
   end_row?: number
   column_keys: string[]
   range_label: string
+  a1_range?: string
+  selected_text?: string
+  can_edit?: boolean
 }
 
 interface AIComposeEventDetail {
@@ -51,6 +54,71 @@ interface AIComposeEventDetail {
   workbookId?: number
   sheetId?: number
   selection?: AIComposeSelection
+  autoSend?: boolean
+}
+
+interface MyPermissionSheetEntry {
+  sheet_id: number
+  sheet_name: string
+  can_view: boolean
+  can_edit: boolean
+  readonly_columns?: string[]
+  hidden_columns?: string[]
+}
+
+interface MyPermissionWorkbookEntry {
+  workbook_id: number
+  workbook_name: string
+  access_level?: string
+  is_locked?: boolean
+  is_hidden?: boolean
+  sheets?: MyPermissionSheetEntry[]
+}
+
+interface MyPermissionsSnapshot {
+  user_id: number
+  is_admin: boolean
+  role_names?: string[]
+  workbooks?: MyPermissionWorkbookEntry[]
+}
+
+type PermissionBadgeKind = 'edit' | 'partial' | 'readonly' | 'locked' | 'unknown'
+
+function renderPermissionBadge(kind: PermissionBadgeKind, compact = false) {
+  if (kind === 'unknown') return null
+  const cls = compact
+    ? 'inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none'
+    : 'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-none'
+  if (kind === 'locked') {
+    return (
+      <span className={`${cls} border border-rose-200/80 bg-rose-50/90 text-rose-700`}>
+        <Lock className="h-2.5 w-2.5" />
+        已锁定
+      </span>
+    )
+  }
+  if (kind === 'readonly') {
+    return (
+      <span className={`${cls} border border-amber-200/80 bg-amber-50/90 text-amber-700`}>
+        <Eye className="h-2.5 w-2.5" />
+        仅查看
+      </span>
+    )
+  }
+  if (kind === 'partial') {
+    return (
+      <span className={`${cls} border border-sky-200/80 bg-sky-50/90 text-sky-700`}>
+        <ShieldCheck className="h-2.5 w-2.5" />
+        部分可改
+      </span>
+    )
+  }
+  return (
+    <span className={`${cls} border border-emerald-200/80 bg-emerald-50/90 text-emerald-700`}>
+      <ShieldCheck className="h-2.5 w-2.5" />
+      可编辑
+    </span>
+  )
 }
 
 const DEFAULT_PANEL_SIZE: PanelSize = { width: 576, height: 720 }
@@ -91,6 +159,8 @@ type ToolTraceRenderItem =
 
 const ERP_READ_TOOL_NAMES = new Set([
   'get_erp_context',
+  'get_erp_actionable_summary',
+  'search_erp_quote_history',
   'search_erp_customers',
   'search_erp_orders',
   'get_erp_order',
@@ -113,8 +183,8 @@ function shuffleIdeas(seed: number) {
 }
 
 function groupToolTraces(traces: AIChatToolTrace[]): ToolTraceRenderItem[] {
-  const querySheetTraces = traces.filter((trace) => trace.name === 'query_sheet')
-  const erpReadTraces = traces.filter((trace) => ERP_READ_TOOL_NAMES.has(trace.name))
+  const querySheetTraces = traces.filter((trace) => trace.name === 'query_sheet' && trace.status !== 'running')
+  const erpReadTraces = traces.filter((trace) => ERP_READ_TOOL_NAMES.has(trace.name) && trace.status !== 'running')
   if (querySheetTraces.length <= 1 && erpReadTraces.length <= 1) {
     return traces.map((trace, sourceIndex) => ({ kind: 'single', trace, sourceIndex }))
   }
@@ -123,6 +193,10 @@ function groupToolTraces(traces: AIChatToolTrace[]): ToolTraceRenderItem[] {
   let queryGroupAdded = false
   let erpGroupAdded = false
   traces.forEach((trace, sourceIndex) => {
+    if (trace.status === 'running') {
+      items.push({ kind: 'single', trace, sourceIndex })
+      return
+    }
     if (trace.name === 'query_sheet' && querySheetTraces.length > 1) {
       if (!queryGroupAdded) {
         items.push({ kind: 'query-sheet-group', traces: querySheetTraces, sourceIndex })
@@ -143,10 +217,10 @@ function groupToolTraces(traces: AIChatToolTrace[]): ToolTraceRenderItem[] {
 }
 
 function ideaIcon(icon: AIIdeaIcon) {
-  if (icon === 'table') return <Table2 className="h-3 w-3" />
-  if (icon === 'chart') return <BarChart3 className="h-3 w-3" />
-  if (icon === 'wand') return <Wand2 className="h-3 w-3" />
-  return <Sparkles className="h-3 w-3" />
+  if (icon === 'table') return <Table2 className="h-3.5 w-3.5 text-emerald-600" />
+  if (icon === 'chart') return <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
+  if (icon === 'wand') return <Wand2 className="h-3.5 w-3.5 text-amber-600" />
+  return <Sparkles className="h-3.5 w-3.5 text-violet-600" />
 }
 
 function getThinkingProgress(elapsedSeconds: number) {
@@ -184,6 +258,8 @@ const TOOL_TITLES: Record<string, string> = {
   get_my_permissions: '核对我的权限',
   get_open_workbook_context: '识别当前工作簿',
   get_erp_context: 'ERP 权限与任务',
+  get_erp_actionable_summary: '分析待处理与异常订单',
+  search_erp_quote_history: '检索产品历史报价库',
   search_erp_customers: '搜索 ERP 客户',
   search_erp_orders: '搜索 ERP 业务单',
   get_erp_order: '读取 ERP 业务单',
@@ -373,32 +449,78 @@ function renderTraceData(trace: AIChatToolTrace) {
 }
 
 function ToolTraceCard({ trace }: { trace: AIChatToolTrace }) {
+  const isRunning = trace.status === 'running'
+  const isError = trace.status === 'error'
+  const title = trace.label || toolTitle(trace.name)
+  const hasDetail = trace.data !== undefined || Boolean(renderTracePreview(trace))
+
   return (
-    <details className="group/trace overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+    <details
+      className={`group/trace overflow-hidden rounded-lg border transition-colors ${
+        isRunning
+          ? 'border-[#2F567E]/30 bg-sky-50/40'
+          : isError
+            ? 'border-rose-200/80 bg-rose-50/20'
+            : 'border-slate-200/90 bg-white'
+      }`}
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 hover:bg-slate-50/80 [&::-webkit-details-marker]:hidden">
         <div className="flex min-w-0 items-center gap-2">
-          <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${trace.status === 'success' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
-            {trace.name === 'schedule_daily_report'
-              ? <Clock3 className="h-4 w-4" />
-              : trace.name === 'preview_spreadsheet_plan'
-                ? <Wand2 className="h-4 w-4" />
-                : trace.name.includes('erp')
-                  ? <BriefcaseBusiness className="h-4 w-4" />
-                  : <Bot className="h-4 w-4" />}
+          <div
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${
+              isRunning
+                ? 'bg-[#2F567E]/10 text-[#2F567E]'
+                : isError
+                  ? 'bg-rose-50 text-rose-600'
+                  : 'bg-emerald-50 text-emerald-600'
+            }`}
+          >
+            {isRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : trace.name === 'schedule_daily_report' ? (
+              <Clock3 className="h-3.5 w-3.5" />
+            ) : trace.name === 'preview_spreadsheet_plan' ? (
+              <Wand2 className="h-3.5 w-3.5" />
+            ) : trace.name.includes('erp') ? (
+              <BriefcaseBusiness className="h-3.5 w-3.5" />
+            ) : (
+              <Bot className="h-3.5 w-3.5" />
+            )}
           </div>
           <div className="min-w-0">
-            <div className="truncate text-[13px] font-semibold text-slate-800">{toolTitle(trace.name)}</div>
-            <div className={`line-clamp-2 text-xs leading-5 ${trace.status === 'success' ? 'text-slate-500' : 'text-rose-600'}`}>
-              {trace.summary || (trace.status === 'success' ? '执行成功' : '执行失败')}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-[12.5px] font-semibold text-slate-800">{title}</span>
+              {trace.args_preview && (
+                <span className="max-w-[210px] truncate rounded bg-slate-100/90 px-1.5 py-0.5 text-[10.5px] font-normal text-slate-600">
+                  {trace.args_preview}
+                </span>
+              )}
+              {isRunning && (
+                <span className="inline-flex items-center gap-1 rounded bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#2F567E]">
+                  执行中
+                </span>
+              )}
+              {!isRunning && typeof trace.duration_ms === 'number' && trace.duration_ms >= 0 && (
+                <span className="text-[10px] tabular-nums text-slate-400">
+                  {trace.duration_ms < 1000 ? `${trace.duration_ms}ms` : `${(trace.duration_ms / 1000).toFixed(1)}s`}
+                </span>
+              )}
+            </div>
+            <div className={`mt-0.5 line-clamp-2 text-[11.5px] leading-5 ${isError ? 'text-rose-600' : 'text-slate-500'}`}>
+              {trace.summary || (isRunning ? '正在调用工具并同步数据…' : isError ? '执行失败' : '执行成功')}
             </div>
           </div>
         </div>
-        <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-open/trace:rotate-90" />
+        {hasDetail && (
+          <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition-transform group-open/trace:rotate-90" />
+        )}
       </summary>
-      <div className="border-t border-slate-100 bg-slate-50/60 px-3 py-2.5">
-        {renderTracePreview(trace)}
-        {renderTraceData(trace)}
-      </div>
+      {hasDetail && (
+        <div className="border-t border-slate-100 bg-slate-50/60 px-3 py-2.5">
+          {renderTracePreview(trace)}
+          {renderTraceData(trace)}
+        </div>
+      )}
     </details>
   )
 }
@@ -517,11 +639,25 @@ function ERPReadTraceGroup({ traces }: { traces: AIChatToolTrace[] }) {
 
 export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   const userId = getStoredUser()?.id ?? 0
+  const [actAsUserId, setActAsUserId] = useState<number | null>(() => getActAsUserId())
+  useEffect(() => {
+    const syncActAs = () => setActAsUserId(getActAsUserId())
+    window.addEventListener(ACT_AS_CHANGED_EVENT, syncActAs)
+    return () => window.removeEventListener(ACT_AS_CHANGED_EVENT, syncActAs)
+  }, [])
+  const effectiveUserId = actAsUserId || userId
   const cloud = useAIConversations(userId, open)
   const { messages, loading } = cloud
   const [sendError, setSendError] = useState('')
   const [inputValue, setInputValue] = useState('')
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [thinkingElapsed, setThinkingElapsed] = useState(0)
+  const [permSnapshot, setPermSnapshot] = useState<MyPermissionsSnapshot | null>(null)
+  const [screenActiveSheet, setScreenActiveSheet] = useState<ActiveSheetDetail | null>(() => getActiveSheet())
+  const [isFollowingActiveSheet, setIsFollowingActiveSheet] = useState(false)
+  const [liveSelection, setLiveSelection] = useState<ActiveSelectionDetail | null>(() => getActiveSelection())
+  const [attachLiveSelection, setAttachLiveSelection] = useState(true)
+  const [pendingAutoSend, setPendingAutoSend] = useState<{ prompt: string; context?: Record<string, unknown> } | null>(null)
   // Live activity of the running agent turn. It is derived from the SSE event
   // stream so the panel can show what the agent is doing right now instead of
   // an opaque spinner.
@@ -597,20 +733,86 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
     if (selected?.assistant_id) setAssistantId(selected.assistant_id)
   }, [cloud.conversationId, setAssistantId])
 
+  const refreshPermissionSnapshot = useCallback(async () => {
+    try {
+      const res = await api.get<MyPermissionsSnapshot>('/me/permissions')
+      if (res.code === 0 && res.data) {
+        setPermSnapshot(res.data)
+      }
+    } catch {
+      // Keep previous snapshot when offline.
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open && !contextPickerOpen) return
+    void refreshPermissionSnapshot()
+  }, [open, contextPickerOpen, effectiveUserId, refreshPermissionSnapshot])
+
+  useEffect(() => {
+    return subscribeDataChanged((detail) => {
+      if (detail.resourcesChanged || detail.sheetIds.length > 0) {
+        void refreshPermissionSnapshot()
+      }
+    })
+  }, [refreshPermissionSnapshot])
+
+  const { workbookPermMap, sheetPermMap } = useMemo(() => {
+    const wbMap = new Map<number, MyPermissionWorkbookEntry>()
+    const shMap = new Map<number, MyPermissionSheetEntry>()
+    for (const wb of permSnapshot?.workbooks || []) {
+      wbMap.set(wb.workbook_id, wb)
+      for (const sh of wb.sheets || []) {
+        shMap.set(sh.sheet_id, sh)
+      }
+    }
+    return { workbookPermMap: wbMap, sheetPermMap: shMap }
+  }, [permSnapshot])
+
+  const getSheetPermBadge = useCallback((sheet: Sheet, workbook?: Workbook | null): PermissionBadgeKind => {
+    if (workbook?.is_locked || sheet.is_locked || sheet.is_archived) return 'locked'
+    const entry = sheetPermMap.get(sheet.id)
+    if (entry) {
+      if (!entry.can_edit) return 'readonly'
+      if ((entry.readonly_columns?.length || 0) > 0 || (entry.hidden_columns?.length || 0) > 0) return 'partial'
+      return 'edit'
+    }
+    if (permSnapshot?.is_admin) return 'edit'
+    return 'unknown'
+  }, [permSnapshot?.is_admin, sheetPermMap])
+
+  const getWorkbookPermBadge = useCallback((workbook: Workbook): PermissionBadgeKind => {
+    if (workbook.is_locked) return 'locked'
+    const entry = workbookPermMap.get(workbook.id)
+    if (entry) {
+      if (entry.is_locked) return 'locked'
+      const sheets = entry.sheets || []
+      if (sheets.length === 0) return entry.access_level === 'admin' || entry.access_level === 'owner' ? 'edit' : 'unknown'
+      const editableCount = sheets.filter((s) => s.can_edit).length
+      if (editableCount === 0) return 'readonly'
+      const hasRestrictedCols = sheets.some((s) => (s.readonly_columns?.length || 0) > 0 || (s.hidden_columns?.length || 0) > 0)
+      if (editableCount < sheets.length || hasRestrictedCols) return 'partial'
+      return 'edit'
+    }
+    if (permSnapshot?.is_admin) return 'edit'
+    return 'unknown'
+  }, [permSnapshot?.is_admin, workbookPermMap])
+
   const filteredContextWorkbooks = useMemo(() => {
     const keyword = normalizeSearchText(contextWorkbookSearch)
     return [...workbooks]
-      .filter((workbook) => !contextOnlyMine || workbook.owner_id === userId)
+      .filter((workbook) => !contextOnlyMine || workbook.owner_id === effectiveUserId)
       .filter((workbook) => {
         if (!keyword) return true
         return [workbook.name, workbook.description, workbook.owner_name, ...(workbook.sheets || []).map((sheet) => sheet.name)]
           .some((value) => normalizeSearchText(value).includes(keyword))
       })
       .sort((left, right) => {
-        const ownerOrder = Number(right.owner_id === userId) - Number(left.owner_id === userId)
-        return ownerOrder || right.updated_at.localeCompare(left.updated_at) || left.name.localeCompare(right.name, 'zh-CN')
+        const activeOrder = Number(right.id === screenActiveSheet?.workbookId) - Number(left.id === screenActiveSheet?.workbookId)
+        const ownerOrder = Number(right.owner_id === effectiveUserId) - Number(left.owner_id === effectiveUserId)
+        return activeOrder || ownerOrder || right.updated_at.localeCompare(left.updated_at) || left.name.localeCompare(right.name, 'zh-CN')
       })
-  }, [contextOnlyMine, contextWorkbookSearch, userId, workbooks])
+  }, [contextOnlyMine, contextWorkbookSearch, effectiveUserId, screenActiveSheet?.workbookId, workbooks])
 
   const filteredContextSheets = useMemo(() => {
     if (!contextWorkbook) return []
@@ -662,6 +864,11 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   }, [messages, scrollToBottom])
 
   useEffect(() => {
+    publishAIPanelOpen(open)
+    return () => publishAIPanelOpen(false)
+  }, [open])
+
+  useEffect(() => {
     // On phones focusing would immediately cover half the sheet with the
     // keyboard, so the employee taps the input when they are ready to type.
     if (open && textareaRef.current && window.matchMedia('(min-width: 768px)').matches) {
@@ -674,70 +881,144 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   }, [open, scrollToBottom])
 
   useEffect(() => {
-    if (!contextOnlyMine || !contextWorkbook || contextWorkbook.owner_id === userId) return
+    if (contextAutoRef.current) return
+    if (!contextOnlyMine || !contextWorkbook || contextWorkbook.owner_id === effectiveUserId) return
     setContextWorkbook(null)
     setContextSheetIds([])
     setContextSelection(null)
-  }, [contextOnlyMine, contextWorkbook, userId])
+  }, [contextOnlyMine, contextWorkbook, effectiveUserId])
 
   // The context follows the sheet on screen until the employee picks one by
   // hand; switching to another sheet hands control back to the screen.
   const contextAutoRef = useRef(false)
   const contextWorkbookRef = useRef<Workbook | null>(null)
   contextWorkbookRef.current = contextWorkbook
+
+  useEffect(() => {
+    const unsubscribe = subscribeActiveSelection((detail) => {
+      setLiveSelection(detail)
+      if (detail) {
+        setAttachLiveSelection(true)
+        setContextSelection(null)
+      }
+    })
+    return unsubscribe
+  }, [])
+
+  const matchingLiveSelection = useMemo(() => {
+    if (!liveSelection || !contextWorkbook) return null
+    if (liveSelection.workbookId !== contextWorkbook.id) return null
+    if (contextSheetIds.length > 0 && !contextSheetIds.includes(liveSelection.sheetId)) return null
+    return liveSelection
+  }, [contextSheetIds, contextWorkbook, liveSelection])
+
+  const effectiveSelection = useMemo<AIComposeSelection | null>(() => {
+    if (contextSelection) return contextSelection
+    if (!attachLiveSelection || !matchingLiveSelection) return null
+    return {
+      sheet_id: matchingLiveSelection.sheetId,
+      start_row: matchingLiveSelection.startRow,
+      end_row: matchingLiveSelection.endRow,
+      column_keys: matchingLiveSelection.columnKeys,
+      range_label: matchingLiveSelection.rangeLabel,
+      a1_range: matchingLiveSelection.a1Range,
+      selected_text: matchingLiveSelection.selectedText,
+      can_edit: matchingLiveSelection.canEdit,
+    }
+  }, [attachLiveSelection, contextSelection, matchingLiveSelection])
+
+  const activeContextPermBadge = useMemo<PermissionBadgeKind>(() => {
+    if (!contextWorkbook) return 'unknown'
+    if (contextSheetIds.length === 1) {
+      const targetSheet = (contextWorkbook.sheets || []).find((s) => s.id === contextSheetIds[0])
+      if (targetSheet) return getSheetPermBadge(targetSheet, contextWorkbook)
+    }
+    return getWorkbookPermBadge(contextWorkbook)
+  }, [contextSheetIds, contextWorkbook, getSheetPermBadge, getWorkbookPermBadge])
+
   const hasContext = Boolean(contextWorkbook || contextFolder || contextExtraWorkbooks.length)
   const contextLabel = contextFolder
     ? `文件夹「${contextFolder.name}」· 含子文件夹`
     : contextWorkbook
-      ? `${contextWorkbook.name}${contextExtraWorkbooks.length ? ` 等 ${contextExtraWorkbooks.length + 1} 个工作簿` : contextSelection ? ` · ${contextSelection.range_label}` : contextSheetIds.length > 0 ? ` · ${contextSheetIds.length} 张工作表` : ' · 整个工作簿'}`
+      ? `${contextWorkbook.name}${contextExtraWorkbooks.length ? ` 等 ${contextExtraWorkbooks.length + 1} 个工作簿` : contextSheetIds.length === 1 ? ` / ${(contextWorkbook.sheets || []).find((s) => s.id === contextSheetIds[0])?.name || '工作表'}` : contextSheetIds.length > 1 ? ` · ${contextSheetIds.length} 张工作表` : ' · 整个工作簿'}`
       : ''
   const chatContextPayload = useMemo(() => {
     if (!contextWorkbook && !contextFolder && contextExtraWorkbooks.length === 0) return undefined
     return {
-      ...(contextWorkbook ? { workbook_id: contextWorkbook.id, sheet_ids: contextSheetIds, selection: contextSelection || undefined } : {}),
+      ...(contextWorkbook ? { workbook_id: contextWorkbook.id, sheet_ids: contextSheetIds, selection: effectiveSelection || undefined } : {}),
       ...(contextExtraWorkbooks.length ? { workbook_ids: contextExtraWorkbooks.map((workbook) => workbook.id) } : {}),
       ...(contextFolder ? { folder_id: contextFolder.id } : {}),
     }
-  }, [contextExtraWorkbooks, contextFolder, contextSelection, contextSheetIds, contextWorkbook])
-  useEffect(() => {
-    const follow = async (detail: ActiveSheetDetail | null) => {
-      if (!detail) {
-        if (contextAutoRef.current) {
-          setContextWorkbook(null); setContextSheetIds([]); setContextSelection(null)
-        }
-        contextAutoRef.current = false
-        return
+  }, [contextExtraWorkbooks, contextFolder, contextSheetIds, contextWorkbook, effectiveSelection])
+
+  const followActiveSheetDetail = useCallback(async (detail: ActiveSheetDetail | null) => {
+    setScreenActiveSheet(detail)
+    if (!detail) {
+      if (contextAutoRef.current) {
+        setContextWorkbook(null); setContextSheetIds([]); setContextSelection(null)
       }
-      let workbook = contextWorkbookRef.current?.id === detail.workbookId ? contextWorkbookRef.current : null
-      if (!workbook) {
-        const res = await api.get<Workbook>(`/workbooks/${detail.workbookId}`)
-        if (res.code !== 0 || !res.data) return
-        workbook = res.data
-      }
-      const current = getActiveSheet()
-      if (current?.workbookId !== detail.workbookId || current.sheetId !== detail.sheetId) return
-      contextAutoRef.current = true
-      setContextFolder(null)
-      setContextExtraWorkbooks([])
-      setContextWorkbook(workbook)
-      setContextSheetIds([detail.sheetId])
-      setContextSelection(null)
+      contextAutoRef.current = false
+      setIsFollowingActiveSheet(false)
+      return
+    }
+    let workbook = contextWorkbookRef.current?.id === detail.workbookId ? contextWorkbookRef.current : null
+    if (!workbook) {
+      const res = await api.get<Workbook>(`/workbooks/${detail.workbookId}`)
+      if (res.code !== 0 || !res.data) return
+      workbook = res.data
     }
     const current = getActiveSheet()
-    if (current) void follow(current)
-    return subscribeActiveSheet((detail) => { void follow(detail) })
+    if (current?.workbookId !== detail.workbookId || current.sheetId !== detail.sheetId) return
+    contextAutoRef.current = true
+    setIsFollowingActiveSheet(true)
+    setContextFolder(null)
+    setContextExtraWorkbooks([])
+    setContextWorkbook(workbook)
+    setContextSheetIds([detail.sheetId])
+    setContextSelection(null)
   }, [])
+
+  useEffect(() => {
+    const current = getActiveSheet()
+    if (current) void followActiveSheetDetail(current)
+    return subscribeActiveSheet((detail) => { void followActiveSheetDetail(detail) })
+  }, [followActiveSheetDetail])
 
   useEffect(() => {
     const handleCompose = (event: Event) => {
       const detail = (event as CustomEvent<AIComposeEventDetail>).detail || {}
-      contextAutoRef.current = false
-      if (detail.prompt) setInputValue(detail.prompt)
-      if (detail.selection) setContextSelection(detail.selection)
+      const trimmedPrompt = (detail.prompt || '').trim().slice(0, MAX_CHAT_INPUT_CHARS)
+      const active = getActiveSheet()
+      const matchesScreen = Boolean(active && detail.workbookId && active.workbookId === detail.workbookId && (!detail.sheetId || active.sheetId === detail.sheetId))
+      contextAutoRef.current = matchesScreen
+      setIsFollowingActiveSheet(matchesScreen)
+
+      if (detail.selection) {
+        setContextSelection(detail.selection)
+        setAttachLiveSelection(true)
+      }
+      if (!detail.autoSend && detail.prompt) {
+        setInputValue(detail.prompt)
+      }
+
+      if (detail.autoSend && trimmedPrompt) {
+        const explicitContext = detail.workbookId
+          ? {
+              workbook_id: detail.workbookId,
+              sheet_ids: detail.sheetId ? [detail.sheetId] : [],
+              ...(detail.selection ? { selection: detail.selection } : {}),
+            }
+          : undefined
+        setInputValue('')
+        setPendingAutoSend({ prompt: trimmedPrompt, context: explicitContext })
+      }
+
       if (!detail.workbookId) return
       void (async () => {
         const res = await api.get<Workbook>(`/workbooks/${detail.workbookId}`)
         if (res.code !== 0 || !res.data) return
+        setContextFolder(null)
+        setContextExtraWorkbooks([])
         setContextWorkbook(res.data)
         setContextSheetIds(detail.sheetId ? [detail.sheetId] : [])
         setContextPickerOpen(false)
@@ -748,7 +1029,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   }, [])
 
   useEffect(() => {
-    if (!open || assistants.length > 0) return
+    if (!open) return
     let active = true
     ;(async () => {
       try {
@@ -764,7 +1045,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
       }
     })()
     return () => { active = false }
-  }, [assistants.length, open])
+  }, [effectiveUserId, open, setAssistantId])
 
 
   useEffect(() => {
@@ -822,18 +1103,45 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   }, [loading])
 
 
-  const runChatTurn = useCallback(async (prompt: string) => {
+  const runChatTurn = useCallback(async (prompt: string, overrideContext?: Record<string, unknown>) => {
     if (loadingRef.current || !cloud.ready) return
     const origin = cloud.conversationId
     setSendError('')
     try {
       await prepareDataMutation()
-      await cloud.start(prompt, assistantId, chatContextPayload)
+      await cloud.start(prompt, assistantId, overrideContext ?? chatContextPayload)
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '提交失败，请重试')
       if (cloud.isCurrent(origin)) setInputValue(prompt)
     }
-  }, [assistantId, contextSelection, contextSheetIds, contextWorkbook, cloud.start, cloud.ready, cloud.conversationId])
+  }, [assistantId, chatContextPayload, cloud.start, cloud.ready, cloud.conversationId, cloud.isCurrent])
+
+  useEffect(() => {
+    if (!pendingAutoSend || !open || !cloud.ready || loading) return
+    const task = pendingAutoSend
+    setPendingAutoSend(null)
+    void runChatTurn(task.prompt, task.context)
+  }, [cloud.ready, loading, open, pendingAutoSend, runChatTurn])
+
+  const handleQuoteSelection = useCallback((quotedText: string) => {
+    const clean = quotedText.replace(/\s+/g, ' ').trim()
+    if (!clean) return
+    setInputValue((prev) => {
+      const prefix = `关于「${clean}」：`
+      return prev.trim() ? `${prefix}\n${prev}` : prefix
+    })
+    window.setTimeout(() => textareaRef.current?.focus(), 40)
+  }, [])
+
+  const handleRegenerateMessage = useCallback((messageIndex: number) => {
+    if (loading || !cloud.ready) return
+    for (let idx = messageIndex - 1; idx >= 0; idx -= 1) {
+      if (messages[idx]?.role === 'user' && messages[idx].content.trim()) {
+        void runChatTurn(messages[idx].content.trim())
+        return
+      }
+    }
+  }, [cloud.ready, loading, messages, runChatTurn])
 
   // Closing the panel/browser only disconnects observation. This button is the
   // ONLY action that explicitly cancels the owner-authorized backend run.
@@ -859,7 +1167,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '提交确认方案失败')
     }
-  }, [loading, cloud.ready, cloud.startAction, agentMode, assistantId, contextWorkbook, contextSheetIds, contextSelection])
+  }, [loading, cloud.ready, cloud.startAction, agentMode, assistantId, chatContextPayload])
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
@@ -961,6 +1269,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
 
   const selectContextWorkbook = useCallback(async (workbook: Workbook) => {
     contextAutoRef.current = false
+    setIsFollowingActiveSheet(false)
     setContextFolder(null)
     setContextExtraWorkbooks([])
     setLoadingContextWorkbookId(workbook.id)
@@ -977,6 +1286,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
 
   const clearContext = useCallback(() => {
     contextAutoRef.current = false
+    setIsFollowingActiveSheet(false)
     setContextWorkbook(null); setContextSheetIds([]); setContextSelection(null)
     setContextFolder(null); setContextExtraWorkbooks([])
     setContextPickerOpen(false)
@@ -984,6 +1294,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
 
   const applyContextDrop = useCallback(async (payload: AIContextDragPayload) => {
     contextAutoRef.current = false
+    setIsFollowingActiveSheet(false)
     setContextSelection(null)
     setContextPickerOpen(false)
     if (payload.folder) {
@@ -1012,6 +1323,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
 
   const toggleContextSheet = useCallback((sheetId: number) => {
     contextAutoRef.current = false
+    setIsFollowingActiveSheet(false)
     setContextSelection(null)
     setContextSheetIds((current) => current.includes(sheetId)
       ? current.filter((id) => id !== sheetId)
@@ -1077,16 +1389,19 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
       )}
       <div
         {...(isDesktopViewport ? panelDrag.handleProps : {})}
-        className={`flex shrink-0 items-center justify-between bg-slate-900 px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
+        className={`flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-[#2C3E50] px-3 pb-2.5 pt-[calc(0.6rem+env(safe-area-inset-top))] text-white md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
       >
-        <div className="flex min-w-0 items-center gap-3 md:pl-6">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white">
-            <Bot className="h-5 w-5" />
+        <div className="flex min-w-0 items-center gap-2.5 md:pl-5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/12 text-sky-200">
+            <Sparkles className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-white" title="按住标题栏可拖动对话框">AI 工作助手</h2>
-            <select value={assistantId ?? ''} onChange={(event) => setAssistantId(Number(event.target.value) || null)} aria-label="选择 AI 助手" className="mt-0.5 max-w-[180px] bg-transparent text-[11px] text-slate-300 outline-none sm:max-w-[220px]">
-              {assistants.length === 0 && <option value="">默认助手</option>}
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold leading-none text-white" title="按住标题栏可拖动对话框">YaERP AI 智能体</h2>
+              <span className="inline-flex h-4 items-center rounded bg-white/15 px-1.5 text-[10px] font-medium leading-none text-slate-200">Copilot</span>
+            </div>
+            <select value={assistantId ?? ''} onChange={(event) => setAssistantId(Number(event.target.value) || null)} aria-label="选择 AI 助手" className="mt-1 max-w-[180px] rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-slate-200 outline-none hover:bg-white/15 sm:max-w-[230px]">
+              {assistants.length === 0 && <option value="" className="text-slate-900">默认智能体</option>}
               {assistants.map((assistant) => <option key={assistant.id} value={assistant.id} className="text-slate-900">{assistant.name} · {assistant.model}</option>)}
             </select>
           </div>
@@ -1096,18 +1411,18 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={() => setAgentMode(!agentMode)}
             aria-pressed={agentMode}
-            className={`mr-1 hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition md:inline-flex ${
-              agentMode ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            className={`mr-1 hidden h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium leading-none transition md:inline-flex ${
+              agentMode ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-inset ring-emerald-300/30 hover:bg-emerald-400/30' : 'bg-white/10 text-slate-300 hover:bg-white/20 hover:text-white'
             }`}
             title={agentMode ? '智能体模式：确认方案后自动继续执行后续步骤' : '智能体模式已关闭：每次都需要手动发起下一步'}
           >
-            <Workflow className="h-3.5 w-3.5" />
-            {agentMode ? '智能体已开启' : '智能体已关闭'}
+            <Workflow className="h-3.5 w-3.5 shrink-0" />
+            <span>{agentMode ? 'Agent 自动连贯' : '单步模式'}</span>
           </button>
           <button
             type="button"
             onClick={resetPanelSize}
-            className="hidden rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white md:inline-flex"
+            className="hidden h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white md:inline-flex"
             aria-label="恢复默认对话框大小"
             title="恢复默认大小"
           >
@@ -1117,7 +1432,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={() => setAgentMode(!agentMode)}
             aria-pressed={agentMode}
-            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg transition md:hidden ${agentMode ? 'text-emerald-300' : 'text-slate-500'}`}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition md:hidden ${agentMode ? 'bg-emerald-400 text-slate-950' : 'text-blue-100 hover:bg-white/15'}`}
             aria-label={agentMode ? '关闭智能体模式' : '开启智能体模式'}
             title={agentMode ? '智能体模式已开启' : '智能体模式已关闭'}
           >
@@ -1126,16 +1441,18 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
           <button
             type="button"
             onClick={handleClearHistory}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white md:h-auto md:w-auto md:p-2"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white"
             aria-label="删除当前对话"
+            title="删除当前对话"
           >
             <Trash2 className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white md:h-auto md:w-auto md:p-2 md:text-slate-400"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white"
             aria-label="关闭"
+            title="关闭 AI 面板"
           >
             <ChevronDown className="h-5 w-5 md:hidden" />
             <X className="hidden h-4 w-4 md:block" />
@@ -1143,41 +1460,74 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2" title="对话已云端同步：手机和电脑可以接着聊，关闭页面不会停止后台任务">
-        <select aria-label="选择历史对话" value={cloud.conversationId || ''} onChange={(event) => { setSendError(''); setInputValue(''); void cloud.select(Number(event.target.value)).catch((error) => setSendError(error.message)) }} className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700 outline-none focus:border-slate-400 md:h-9">
-          {!cloud.ready && <option value="">正在同步对话…</option>}
+      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200/80 bg-slate-50/80 px-3 py-2" title="对话已云端同步：手机和电脑可以接着聊，关闭页面不会停止后台任务">
+        <select aria-label="选择历史对话" value={cloud.conversationId || ''} onChange={(event) => { setSendError(''); setInputValue(''); void cloud.select(Number(event.target.value)).catch((error) => setSendError(error.message)) }} className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-slate-400">
+          {!cloud.ready && <option value="">正在同步历史对话…</option>}
           {cloud.conversations.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}
         </select>
-        <button type="button" disabled={!cloud.ready} onClick={() => { setSendError(''); setInputValue(''); void cloud.create(assistantId).catch((error) => setSendError(error.message)) }} className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 disabled:opacity-50 md:h-9"><Plus className="h-4 w-4" />新对话</button>
+        <button type="button" disabled={!cloud.ready} onClick={() => { setSendError(''); setInputValue(''); void cloud.create(assistantId).catch((error) => setSendError(error.message)) }} className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold leading-none text-slate-700 shadow-2xs transition hover:bg-slate-100 disabled:opacity-50"><Plus className="h-3.5 w-3.5 text-[#2F567E]" /><span>新对话</span></button>
       </div>
-      {(sendError || cloud.error) && <div role="alert" className="shrink-0 bg-rose-50 px-3 py-2 text-xs text-rose-700">{sendError || cloud.error}</div>}
-      <div ref={messagesScrollRef} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-4 md:px-4">
+      {(sendError || cloud.error) && <div role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{sendError || cloud.error}</div>}
+      <div ref={messagesScrollRef} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/40 px-3 py-4 md:px-4">
         {messages.length === 0 && (
-          <div className="mx-auto mt-6 max-w-md px-1 text-center">
-            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-slate-900 text-white">
-              <Sparkles className="h-5 w-5" />
+          <div className="mx-auto mt-3 max-w-lg px-1">
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 text-center shadow-2xs">
+              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-[#2F567E]">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {contextWorkbook ? `已挂载「${contextWorkbook.name}」` : '外贸 ERP 与在线表格智能体'}
+              </div>
+              <div className="mt-1 text-xs leading-5 text-slate-500">
+                可直接查单催办、检索历史报价库、操作表格公式与生成待确认 ERP 方案
+              </div>
             </div>
-            <div className="text-sm font-semibold text-slate-900">{contextWorkbook ? `已连接「${contextWorkbook.name}」，可以直接这样说` : '你可以直接这样说'}</div>
-            <div className="mt-1 text-xs text-slate-500">点击示例填入输入框，修改后发送</div>
-            <div className="mt-4 grid gap-2 text-left">
-              {(contextWorkbook ? EMPTY_PROMPTS_WITH_SHEET : EMPTY_PROMPTS).map((prompt) => (
-                <button key={prompt} type="button" onClick={() => { setInputValue(prompt); textareaRef.current?.focus() }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-[13px] leading-5 text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900">
-                  {prompt}
+
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(contextWorkbook
+                ? [
+                    { title: '全表汇总与异常核查', desc: '自动识别异常值、空值与汇总指标', prompt: EMPTY_PROMPTS_WITH_SHEET[0], tone: 'border-slate-200/85 bg-white hover:border-sky-200 hover:bg-sky-50/30', badge: '表格分析', badgeTone: 'bg-sky-50 text-sky-700' },
+                    { title: '筛选待处理记录', desc: '按条件快速提取重点数据行', prompt: EMPTY_PROMPTS_WITH_SHEET[1], tone: 'border-slate-200/85 bg-white hover:border-amber-200 hover:bg-amber-50/30', badge: '数据筛选', badgeTone: 'bg-amber-50 text-amber-700' },
+                    { title: '追加行并继承公式', desc: '安全生成待确认表格修改方案', prompt: EMPTY_PROMPTS_WITH_SHEET[2], tone: 'border-slate-200/85 bg-white hover:border-emerald-200 hover:bg-emerald-50/30', badge: '智能写入', badgeTone: 'bg-emerald-50 text-emerald-700' },
+                    { title: '美化表头样式', desc: '一键设置主题底色、加粗与列宽', prompt: EMPTY_PROMPTS_WITH_SHEET[3], tone: 'border-slate-200/85 bg-white hover:border-violet-200 hover:bg-violet-50/30', badge: '自动排版', badgeTone: 'bg-violet-50 text-violet-700' },
+                  ]
+                : [
+                    { title: '今日待办与异常订单排查', desc: '统计各阶段单量、卡单、缺资料与 Ordoro 状态', prompt: '帮我分析今天最需要优先处理的外贸订单，列出可推进、异常重购或缺失资料的业务单及下一步建议', tone: 'border-slate-200/85 bg-white hover:border-indigo-200 hover:bg-indigo-50/30', badge: '外贸 ERP', badgeTone: 'bg-indigo-50 text-indigo-700' },
+                    { title: '查历史报价与供应商比价', desc: '从产品报价库按 SKU/品名检索历史最低成本与对客报价', prompt: '帮我检索产品历史报价库中最近的报价记录，并汇总常见产品的供应商成本区间', tone: 'border-slate-200/85 bg-white hover:border-emerald-200 hover:bg-emerald-50/30', badge: '报价核价', badgeTone: 'bg-emerald-50 text-emerald-700' },
+                    { title: '智能创建客户询价', desc: '匹配客户与产品，生成可一键确认写入的 ERP 方案', prompt: '根据客户、询价主题和 SKU 准备一条 ERP 询价（先生成预备数据让我核对确认）', tone: 'border-slate-200/85 bg-white hover:border-sky-200 hover:bg-sky-50/30', badge: '快速建单', badgeTone: 'bg-sky-50 text-sky-700' },
+                    { title: '核查账号与表格权限', desc: '查看我可编辑的工作簿、外贸岗位与数据范围', prompt: '我有哪些系统权限？可以查看和编辑哪些外贸环节和业务工作簿？', tone: 'border-slate-200/85 bg-white hover:border-amber-200 hover:bg-amber-50/30', badge: '权限自查', badgeTone: 'bg-amber-50 text-amber-700' },
+                  ]
+              ).map((card) => (
+                <button
+                  key={card.title}
+                  type="button"
+                  onClick={() => { setInputValue(card.prompt); textareaRef.current?.focus() }}
+                  className={`flex flex-col items-start rounded-xl border p-3 text-left shadow-2xs transition ${card.tone}`}
+                >
+                  <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${card.badgeTone}`}>{card.badge}</span>
+                  <span className="mt-1.5 text-xs font-semibold text-slate-800">{card.title}</span>
+                  <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-slate-500">{card.desc}</span>
                 </button>
               ))}
             </div>
           </div>
         )}
 
-        {messages.map((message) => (
+        {messages.map((message, messageIndex) => (
           <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[94%] ${message.role === 'user' ? 'items-end' : 'items-start'} flex flex-col gap-3`}>
+            <div className={`max-w-[94%] ${message.role === 'user' ? 'items-end' : 'items-start'} flex flex-col gap-2.5`}>
               {message.role === 'assistant' && (message.toolTraces?.length ?? 0) > 0 && (
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                  <Bot className="h-3.5 w-3.5" />
-                  智能体执行了 {message.toolTraces?.length} 个动作
-                  {message.pendingOperations && message.pendingOperations.length > 0 ? ' · 等待你确认表格修改' : ''}
-                  {message.pendingERPPlan ? ' · 等待你确认 ERP 步骤' : ''}
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/85 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 shadow-2xs">
+                  {message.toolTraces?.some((t) => t.status === 'running')
+                    ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#2F567E]" />
+                    : <Sparkles className="h-3 w-3 shrink-0 text-[#2F567E]" />}
+                  <span>
+                    {message.toolTraces?.some((t) => t.status === 'running')
+                      ? `正在执行工具步骤 (${message.toolTraces.filter((t) => t.status !== 'running').length}/${message.toolTraces.length})`
+                      : `智能体执行了 ${message.toolTraces?.length} 个动作`}
+                  </span>
+                  {message.pendingOperations && message.pendingOperations.length > 0 ? ' · 待确认表格写入' : ''}
+                  {message.pendingERPPlan ? ' · 待确认 ERP 写入' : ''}
                 </div>
               )}
 
@@ -1188,20 +1538,50 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
                     ? <QuerySheetTraceGroup key={`${message.id}-query-sheet-group-${item.sourceIndex}`} traces={item.traces} />
                     : item.kind === 'erp-read-group'
                       ? <ERPReadTraceGroup key={`${message.id}-erp-read-group-${item.sourceIndex}`} traces={item.traces} />
-                      : <ToolTraceCard key={`${message.id}-trace-${item.sourceIndex}`} trace={item.trace} />)}
+                      : <ToolTraceCard key={`${message.id}-trace-${item.trace.id || item.sourceIndex}`} trace={item.trace} />)}
                 </div>
               )}
 
               <div
-                className={`min-w-0 max-w-full rounded-2xl text-sm leading-6 ${
+                className={`group/msg relative min-w-0 max-w-full rounded-2xl text-sm leading-6 shadow-2xs ${
                   message.role === 'user'
-                    ? 'whitespace-pre-wrap rounded-br-md bg-slate-900 px-3.5 py-2.5 text-white'
-                    : 'rounded-bl-md border border-slate-200 bg-white px-4 py-3 text-slate-800'
+                    ? 'whitespace-pre-wrap rounded-br-sm bg-[#2F567E] px-3.5 py-2.5 text-white'
+                    : 'rounded-bl-sm border border-slate-200/90 bg-white px-4 py-3 text-slate-800'
                 }`}
               >
                 {message.role === 'assistant'
-                  ? <AIMessageContent content={message.content} />
+                  ? <AIMessageContent content={message.content} onQuoteSelection={handleQuoteSelection} />
                   : message.content}
+                {message.role === 'assistant' && message.content && (
+                  <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+                    <span className="text-[10.5px] text-slate-400">划选文字可追问</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={loading || !cloud.ready}
+                        onClick={() => handleRegenerateMessage(messageIndex)}
+                        className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:opacity-40"
+                        title="基于同一问题重新生成"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>重试</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(message.content)
+                          setCopiedMessageId(message.id)
+                          window.setTimeout(() => setCopiedMessageId((cur) => (cur === message.id ? null : cur)), 1600)
+                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-[#2F567E]"
+                        title="复制回复内容"
+                      >
+                        {copiedMessageId === message.id ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedMessageId === message.id ? '已复制' : '复制'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {message.role === 'assistant' && Array.isArray(message.pendingOperations) && message.pendingOperations.length > 0 && (
@@ -1382,26 +1762,103 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
           </button>
           <Link href="/ai/summaries" onClick={() => { if (!window.matchMedia('(min-width: 768px)').matches) onClose() }} className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-sky-700 hover:bg-sky-50"><BarChart3 className="h-3 w-3" />总结中心</Link>
         </div>
-        <div className="relative mb-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <button type="button" onClick={() => setContextPickerOpen((current) => !current)} className={`inline-flex h-9 shrink-0 md:h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition ${hasContext ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="选择 AI 需要读取的工作簿或工作表，也可以把工作簿或文件夹直接拖进对话框">
+        <div className="relative mb-2 space-y-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setContextPickerOpen((current) => !current)}
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition md:h-8 ${
+                hasContext
+                  ? 'border-[#2F567E]/25 bg-[#2F567E]/[0.06] text-[#2F567E]'
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="选择 AI 需要读取的工作簿或工作表，实时同步员工配置权限"
+            >
               <Table2 className="h-3.5 w-3.5" />
-              {hasContext ? '已选择表格' : '选择表格'}
+              {hasContext ? '当前表格' : '选择表格'}
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
-            {hasContext && (
-              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
-                {contextFolder && <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-600" />}
+            {hasContext ? (
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-xs text-slate-700">
+                {contextFolder && <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />}
+                {isFollowingActiveSheet && (
+                  <span className="shrink-0 rounded bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#2F567E]">
+                    自动识别
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 truncate font-medium" title={contextLabel}>{contextLabel}</span>
-                <button type="button" onClick={clearContext} className="-my-1 inline-flex h-8 w-8 shrink-0 items-center justify-center text-slate-400 hover:text-slate-700 md:my-0 md:h-auto md:w-auto" title="清除表格上下文"><X className="h-3.5 w-3.5" /></button>
+                {!contextFolder && renderPermissionBadge(activeContextPermBadge, true)}
+                <button type="button" onClick={clearContext} className="-my-1 inline-flex h-7 w-7 shrink-0 items-center justify-center text-slate-400 hover:text-slate-700 md:my-0 md:h-auto md:w-auto" title="清除表格上下文"><X className="h-3.5 w-3.5" /></button>
               </div>
-            )}
+            ) : screenActiveSheet ? (
+              <button
+                type="button"
+                onClick={() => void followActiveSheetDetail(screenActiveSheet)}
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-dashed border-[#2F567E]/30 bg-sky-50/40 px-2.5 py-1.5 text-xs font-medium text-[#2F567E] transition hover:bg-sky-50"
+                title="点击自动挂载当前屏幕打开的工作表"
+              >
+                <Crosshair className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">挂载当前打开的表{screenActiveSheet.sheetName ? `：${screenActiveSheet.sheetName}` : ''}</span>
+              </button>
+            ) : null}
           </div>
+
+          {(matchingLiveSelection || contextSelection) && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition ${
+                effectiveSelection
+                  ? 'border-[#2F567E]/25 bg-sky-50/50 text-slate-700'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-500'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Crosshair className={`h-3.5 w-3.5 shrink-0 ${effectiveSelection ? 'text-[#2F567E]' : 'text-slate-400'}`} />
+                <span className="truncate font-medium">
+                  {effectiveSelection
+                    ? `已绑定选区 ${effectiveSelection.a1_range || effectiveSelection.range_label}`
+                    : `检测到表格选区 ${matchingLiveSelection?.a1Range || matchingLiveSelection?.rangeLabel}`}
+                </span>
+                {matchingLiveSelection && (
+                  <span className="shrink-0 text-[10.5px] text-slate-500">
+                    ({matchingLiveSelection.rowCount}行×{matchingLiveSelection.colCount}列)
+                  </span>
+                )}
+                {renderPermissionBadge(
+                  (contextSelection?.can_edit ?? matchingLiveSelection?.canEdit) === false ? 'readonly' : 'edit',
+                  true
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {contextSelection ? (
+                  <button
+                    type="button"
+                    onClick={() => setContextSelection(null)}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition hover:bg-white hover:text-slate-800"
+                  >
+                    取消锁定
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAttachLiveSelection((cur) => !cur)}
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
+                      attachLiveSelection
+                        ? 'bg-white/90 text-[#2F567E] hover:bg-white'
+                        : 'bg-[#2F567E] text-white hover:bg-[#254566]'
+                    }`}
+                  >
+                    {attachLiveSelection ? '暂不限定选区' : '绑定该选区'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {contextPickerOpen && (
-            <div className="absolute bottom-full left-0 z-30 mb-2 flex max-h-[min(25rem,calc(var(--vv-height)-180px))] w-[min(560px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
-              <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-2">
-                <div className="flex h-9 min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-500 focus-within:border-amber-300 focus-within:bg-white">
-                  <Search className="h-3.5 w-3.5 shrink-0" />
+            <div className="absolute bottom-full left-0 z-30 mb-2 flex max-h-[min(26rem,calc(var(--vv-height)-180px))] w-[min(580px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 p-2">
+                <div className="flex h-8 min-w-[160px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-600 focus-within:border-[#2F567E]/40">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   <input
                     type="text"
                     value={contextWorkbookSearch}
@@ -1417,40 +1874,123 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
                     </button>
                   )}
                 </div>
+                {screenActiveSheet && !isFollowingActiveSheet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void followActiveSheetDetail(screenActiveSheet)
+                      setContextPickerOpen(false)
+                    }}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.08] px-2.5 text-xs font-medium text-[#2F567E] transition hover:bg-[#2F567E]/15"
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    回到当前表
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setContextOnlyMine((current) => !current)}
                   aria-pressed={contextOnlyMine}
-                  className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition ${contextOnlyMine ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'}`}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${contextOnlyMine ? 'border-[#2F567E]/30 bg-[#2F567E]/[0.08] text-[#2F567E]' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
                 >
-                  <span className={`flex h-4 w-4 items-center justify-center rounded border ${contextOnlyMine ? 'border-amber-400 bg-amber-400 text-white' : 'border-slate-300'}`}>
-                    {contextOnlyMine && <Check className="h-3 w-3" />}
+                  <span className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${contextOnlyMine ? 'border-[#2F567E] bg-[#2F567E] text-white' : 'border-slate-300'}`}>
+                    {contextOnlyMine && <Check className="h-2.5 w-2.5" />}
                   </span>
-                  仅看自己的工作簿
+                  仅看我的
                 </button>
               </div>
-              <div className="grid min-h-0 flex-1 grid-cols-[minmax(150px,0.9fr)_minmax(170px,1.1fr)] overflow-hidden">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-white px-3 py-1.5 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  已同步当前员工权限（{permSnapshot?.is_admin ? '管理员 · 全量权限' : permSnapshot?.role_names?.join(' / ') || '按岗位与表格授权生效'}）
+                </span>
+                <span className="text-[10.5px] text-slate-400">只读表仅支持分析，不会写入</span>
+              </div>
+              <div className="grid min-h-0 flex-1 grid-cols-[minmax(175px,1fr)_minmax(175px,1fr)] overflow-hidden">
                 <div className="min-h-0 overflow-y-auto border-r border-slate-200 p-1.5">
                   <div className="flex items-center justify-between px-2 py-1.5 text-[11px] font-semibold text-slate-400"><span>工作簿</span><span className="font-normal">{filteredContextWorkbooks.length}</span></div>
                   {filteredContextWorkbooks.length === 0 ? (
                     <div className="px-3 py-10 text-center text-xs text-slate-400">没有匹配的工作簿</div>
-                  ) : filteredContextWorkbooks.map((workbook) => (
-                    <button key={workbook.id} type="button" onClick={() => void selectContextWorkbook(workbook)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${contextWorkbook?.id === workbook.id ? 'bg-amber-50 text-amber-900' : 'text-slate-600 hover:bg-slate-50'}`}>
-                      {loadingContextWorkbookId === workbook.id ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />}
-                      <span className="min-w-0 flex-1"><span className="block truncate">{workbook.name}</span>{!contextOnlyMine && workbook.owner_id !== userId && <span className="mt-0.5 block truncate text-[10px] text-slate-400">{workbook.owner_name || '其他成员'}</span>}</span>
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-                    </button>
-                  ))}
+                  ) : filteredContextWorkbooks.map((workbook) => {
+                    const isScreenOpen = screenActiveSheet?.workbookId === workbook.id
+                    const permBadge = getWorkbookPermBadge(workbook)
+                    return (
+                      <button
+                        key={workbook.id}
+                        type="button"
+                        onClick={() => void selectContextWorkbook(workbook)}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${
+                          contextWorkbook?.id === workbook.id ? 'bg-[#2F567E]/[0.08] text-[#2F567E]' : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {loadingContextWorkbookId === workbook.id ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1">
+                            <span className="truncate font-medium">{workbook.name}</span>
+                            {isScreenOpen && (
+                              <span className="shrink-0 rounded bg-sky-50 px-1 py-0.5 text-[9.5px] font-medium text-sky-700">当前打开</span>
+                            )}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1.5">
+                            {renderPermissionBadge(permBadge, true)}
+                            {!contextOnlyMine && workbook.owner_id !== effectiveUserId && (
+                              <span className="truncate text-[10px] text-slate-400">{workbook.owner_name || '共享成员'}</span>
+                            )}
+                          </span>
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                      </button>
+                    )
+                  })}
                 </div>
                 <div className="min-h-0 overflow-y-auto p-1.5">
-                  <div className="flex items-center justify-between px-2 py-1.5 text-[11px] font-semibold text-slate-400"><span>工作表</span>{contextWorkbook && <button type="button" onClick={() => setContextSheetIds([])} className="font-medium text-amber-700">选择整个工作簿</button>}</div>
+                  <div className="flex items-center justify-between px-2 py-1.5 text-[11px] font-semibold text-slate-400">
+                    <span>工作表</span>
+                    {contextWorkbook && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          contextAutoRef.current = false
+                          setIsFollowingActiveSheet(false)
+                          setContextSheetIds([])
+                        }}
+                        className="font-medium text-[#2F567E] hover:underline"
+                      >
+                        选整个工作簿
+                      </button>
+                    )}
+                  </div>
                   {!contextWorkbook ? (
-                    <div className="px-2 py-8 text-center text-xs text-slate-400">先选择工作簿</div>
+                    <div className="px-2 py-8 text-center text-xs text-slate-400">先选择左侧工作簿</div>
                   ) : filteredContextSheets.length === 0 ? (
                     <div className="px-2 py-8 text-center text-xs text-slate-400">没有匹配的工作表</div>
                   ) : filteredContextSheets.map((sheet) => {
                     const selected = contextSheetIds.includes(sheet.id)
-                    return <button key={sheet.id} type="button" onClick={() => toggleContextSheet(sheet.id)} className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${selected ? 'bg-amber-50 text-amber-900' : 'text-slate-600 hover:bg-slate-50'}`}><span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${selected ? 'border-amber-400 bg-amber-400 text-white' : 'border-slate-200'}`}>{selected && <Check className="h-3 w-3" />}</span><span className="min-w-0 flex-1 truncate">{sheet.name}</span></button>
+                    const isScreenSheet = screenActiveSheet?.sheetId === sheet.id
+                    const permBadge = getSheetPermBadge(sheet, contextWorkbook)
+                    return (
+                      <button
+                        key={sheet.id}
+                        type="button"
+                        onClick={() => toggleContextSheet(sheet.id)}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${
+                          selected ? 'bg-[#2F567E]/[0.08] text-[#2F567E]' : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${selected ? 'border-[#2F567E] bg-[#2F567E] text-white' : 'border-slate-300 bg-white'}`}>
+                          {selected && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1">
+                            <span className="truncate font-medium">{sheet.name}</span>
+                            {isScreenSheet && (
+                              <span className="shrink-0 rounded bg-sky-50 px-1 py-0.5 text-[9.5px] font-medium text-sky-700">当前</span>
+                            )}
+                          </span>
+                        </span>
+                        {renderPermissionBadge(permBadge, true)}
+                      </button>
+                    )
                   })}
                 </div>
               </div>
@@ -1484,7 +2024,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={loading ? handleStop : () => void handleSend()}
             disabled={!loading && !inputValue.trim()}
-            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-white transition disabled:cursor-not-allowed ${loading ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800 disabled:opacity-40'}`}
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-2xs transition disabled:cursor-not-allowed ${loading ? 'bg-rose-600/90 hover:bg-rose-700' : 'bg-[#2F567E] hover:bg-[#254668] disabled:opacity-40'}`}
             aria-label={loading ? '停止生成' : '发送'}
             title={loading ? '停止生成（已生成的内容会保留）' : '发送'}
           >

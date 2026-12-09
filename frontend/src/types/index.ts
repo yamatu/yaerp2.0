@@ -686,6 +686,25 @@ export interface WhatsAppChat {
   searchAliases?: string[];
 }
 
+export interface WhatsAppDirectMessage {
+  id: string;
+  chatId: string;
+  fromMe: boolean;
+  body: string;
+  type: string;
+  timestamp: number;
+  hasMedia: boolean;
+  ack?: number;
+  senderName?: string;
+  senderNumber?: string;
+  quotedMessageId?: string;
+  quotedMessageBody?: string;
+  quotedMessageSenderName?: string;
+  mediaDataUrl?: string;
+  mediaFilename?: string;
+  mediaMimetype?: string;
+}
+
 export interface WhatsAppChannelLink {
   channel_id: number;
   whatsapp_account_id: number;
@@ -742,8 +761,12 @@ export interface AIChatMessage {
 }
 
 export interface AIChatToolTrace {
+  id?: string;
   name: string;
-  status: "success" | "error";
+  label?: string;
+  status: "running" | "success" | "error";
+  args_preview?: string;
+  duration_ms?: number;
   summary?: string;
   data?: unknown;
   touched_sheet_ids?: number[];
@@ -780,6 +803,8 @@ export interface AIAgentToolEvent {
   name: string;
   label?: string;
   status?: "running" | "success" | "error";
+  args_preview?: string;
+  duration_ms?: number;
   summary?: string;
   data?: unknown;
   touched_sheet_ids?: number[];

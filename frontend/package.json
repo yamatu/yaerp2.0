@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test:spreadsheet": "node --experimental-strip-types --test src/lib/univer-formula-consistency.test.mjs src/lib/univer-protection-guard.test.mjs src/lib/univer-snapshot-perf.test.mjs"
+    "test:spreadsheet": "node --experimental-strip-types --test src/lib/univer-formula-consistency.test.mjs src/lib/univer-protection-guard.test.mjs src/lib/univer-snapshot-perf.test.mjs src/lib/spreadsheet-search.test.mjs"
   },
   "dependencies": {
     "@univerjs/docs": "^1.6.2",

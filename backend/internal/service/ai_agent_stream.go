@@ -327,25 +327,27 @@ func (s *AIService) runToolBatch(
 	turn int,
 	emit AgentEventSink,
 ) error {
-	// Show the model's requested calls before execution, without preparing them
-	// against stale state. A write may create a pending ERP plan that must block
-	// the next preview in the SAME batch.
+	// Show the model's requested calls before execution, including a concise
+	// human-readable argument preview (like the pi agent loop).
 	for _, call := range toolCalls {
+		previewArgs := summarizeToolArgsJSON(call.Function.Name, call.Function.Arguments)
 		if err := emit(AgentEvent{Type: AgentEventToolStart, Turn: turn, Tool: &AgentToolEvent{
-			ID: call.ID, Name: call.Function.Name, Label: toolDisplayLabel(call.Function.Name), Status: "running",
+			ID: call.ID, Name: call.Function.Name, Label: toolDisplayLabel(call.Function.Name), Status: "running", ArgsPreview: previewArgs,
 		}}); err != nil {
 			return err
 		}
 	}
 
-	execute := func(call preparedToolCall) (*toolExecutionResult, error) {
+	execute := func(call preparedToolCall) (*toolExecutionResult, int64, error) {
+		started := time.Now()
 		if call.invalid != nil {
-			return nil, call.invalid
+			return nil, time.Since(started).Milliseconds(), call.invalid
 		}
 		if call.tool == nil {
-			return nil, fmt.Errorf("工具不存在")
+			return nil, time.Since(started).Milliseconds(), fmt.Errorf("工具不存在")
 		}
-		return call.tool(state.userID, call.args)
+		res, err := call.tool(state.userID, call.args)
+		return res, time.Since(started).Milliseconds(), err
 	}
 
 	// Only adjacent reads run together: a read-before-write must see the old
@@ -357,8 +359,8 @@ func (s *AIService) runToolBatch(
 		}
 		if !readOnlyAgentTools[toolCalls[index].Function.Name] {
 			call := s.prepareToolCall(state, toolCalls[index])
-			result, runErr := execute(call)
-			if err := s.recordToolOutcome(state, call, result, runErr, emit); err != nil {
+			result, durationMs, runErr := execute(call)
+			if err := s.recordToolOutcome(state, call, result, durationMs, runErr, emit); err != nil {
 				return err
 			}
 			index++
@@ -371,6 +373,7 @@ func (s *AIService) runToolBatch(
 		}
 		calls := make([]preparedToolCall, end-index)
 		results := make([]*toolExecutionResult, len(calls))
+		durations := make([]int64, len(calls))
 		errors := make([]error, len(calls))
 		for offset := range calls {
 			calls[offset] = s.prepareToolCall(state, toolCalls[index+offset])
@@ -388,12 +391,12 @@ func (s *AIService) runToolBatch(
 					errors[offset] = ctx.Err()
 					return
 				}
-				results[offset], errors[offset] = execute(calls[offset])
+				results[offset], durations[offset], errors[offset] = execute(calls[offset])
 			}(offset)
 		}
 		waitGroup.Wait()
 		for offset, call := range calls {
-			if err := s.recordToolOutcome(state, call, results[offset], errors[offset], emit); err != nil {
+			if err := s.recordToolOutcome(state, call, results[offset], durations[offset], errors[offset], emit); err != nil {
 				return err
 			}
 		}
@@ -404,11 +407,12 @@ func (s *AIService) runToolBatch(
 
 // preparedToolCall is a tool call with its arguments already decoded.
 type preparedToolCall struct {
-	id      string
-	name    string
-	args    map[string]any
-	tool    ToolFunc
-	invalid error
+	id          string
+	name        string
+	args        map[string]any
+	argsPreview string
+	tool        ToolFunc
+	invalid     error
 }
 
 func (s *AIService) prepareToolCall(state *agentRunState, call openAIToolCall) preparedToolCall {
@@ -461,7 +465,121 @@ func (s *AIService) prepareToolCall(state *agentRunState, call openAIToolCall) p
 		}
 	}
 	prepared.args = args
+	prepared.argsPreview = summarizeToolArgs(call.Function.Name, args)
 	return prepared
+}
+
+func summarizeToolArgsJSON(name, rawJSON string) string {
+	if strings.TrimSpace(rawJSON) == "" {
+		return ""
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &args); err != nil {
+		return ""
+	}
+	return summarizeToolArgs(name, args)
+}
+
+func summarizeToolArgs(name string, args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	str := func(key string) string {
+		if v, ok := args[key].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	num := func(key string) (int, bool) {
+		switch v := args[key].(type) {
+		case float64:
+			return int(v), true
+		case int:
+			return v, true
+		case int64:
+			return int(v), true
+		}
+		return 0, false
+	}
+	var parts []string
+	switch name {
+	case "batch_update_cells":
+		if updates, ok := args["updates"].([]any); ok && len(updates) > 0 {
+			parts = append(parts, fmt.Sprintf("修改 %d 个单元格", len(updates)))
+		} else if cells, ok := args["cells"].([]any); ok && len(cells) > 0 {
+			parts = append(parts, fmt.Sprintf("修改 %d 个单元格", len(cells)))
+		}
+		if id, ok := num("sheet_id"); ok && id > 0 {
+			parts = append(parts, fmt.Sprintf("表 #%d", id))
+		}
+	case "run_sheet_formulas":
+		if col := str("column_key"); col != "" {
+			parts = append(parts, "列 "+col)
+		}
+		if start, ok := num("start_row"); ok {
+			if end, ok2 := num("end_row"); ok2 {
+				parts = append(parts, fmt.Sprintf("第 %d-%d 行", start+2, end+2))
+			} else {
+				parts = append(parts, fmt.Sprintf("自第 %d 行起", start+2))
+			}
+		}
+	case "format_cell_range":
+		if start, ok := num("start_row"); ok {
+			if end, ok2 := num("end_row"); ok2 {
+				parts = append(parts, fmt.Sprintf("第 %d-%d 行", start+2, end+2))
+			}
+		}
+		if cols, ok := args["column_keys"].([]any); ok && len(cols) > 0 {
+			parts = append(parts, fmt.Sprintf("%d 列样式", len(cols)))
+		}
+	case "search_sheet_content", "search_sheet_rows", "search_erp_orders", "search_erp_customers", "search_erp_suppliers", "search_erp_quote_history":
+		if q := str("query"); q != "" {
+			parts = append(parts, fmt.Sprintf("关键词「%s」", q))
+		} else if kws, ok := args["keywords"].([]any); ok && len(kws) > 0 {
+			var list []string
+			for _, kw := range kws {
+				if s, ok := kw.(string); ok && strings.TrimSpace(s) != "" {
+					list = append(list, strings.TrimSpace(s))
+				}
+			}
+			if len(list) > 0 {
+				parts = append(parts, fmt.Sprintf("关键词「%s」", strings.Join(list, ", ")))
+			}
+		}
+		if stage := str("stage"); stage != "" {
+			parts = append(parts, "环节 "+stage)
+		}
+	case "query_sheet":
+		if id, ok := num("sheet_id"); ok && id > 0 {
+			parts = append(parts, fmt.Sprintf("表 #%d", id))
+		}
+		if start, ok := num("start_row"); ok {
+			if limit, ok2 := num("limit"); ok2 && limit > 0 {
+				parts = append(parts, fmt.Sprintf("第 %d-%d 行", start+2, start+limit+1))
+			}
+		}
+	case "preview_spreadsheet_plan":
+		if ops, ok := args["operations"].([]any); ok && len(ops) > 0 {
+			parts = append(parts, fmt.Sprintf("生成 %d 项待确认变更", len(ops)))
+		}
+	case "preview_erp_action":
+		if action := str("action"); action != "" {
+			parts = append(parts, "动作 "+action)
+		}
+	default:
+		if q := str("query"); q != "" {
+			parts = append(parts, fmt.Sprintf("「%s」", q))
+		} else if q := str("order_query"); q != "" {
+			parts = append(parts, fmt.Sprintf("「%s」", q))
+		} else if id, ok := num("sheet_id"); ok && id > 0 {
+			parts = append(parts, fmt.Sprintf("表 #%d", id))
+		}
+	}
+	summary := strings.Join(parts, " · ")
+	if len([]rune(summary)) > 72 {
+		summary = string([]rune(summary)[:72]) + "…"
+	}
+	return summary
 }
 
 // recordToolOutcome writes the tool result into the conversation, the trace list
@@ -470,32 +588,41 @@ func (s *AIService) recordToolOutcome(
 	state *agentRunState,
 	call preparedToolCall,
 	result *toolExecutionResult,
+	durationMs int64,
 	runErr error,
 	emit AgentEventSink,
 ) error {
 	if runErr == nil && result == nil {
 		runErr = fmt.Errorf("工具返回空结果")
 	}
+	label := toolDisplayLabel(call.name)
 	if runErr != nil {
 		message := runErr.Error()
 		state.consecutiveErrors++
-		state.traces = append(state.traces, ChatToolTrace{Name: call.name, Status: "error", Summary: message})
+		state.traces = append(state.traces, ChatToolTrace{
+			ID: call.id, Name: call.name, Label: label, Status: "error",
+			ArgsPreview: call.argsPreview, DurationMs: durationMs, Summary: message,
+		})
 		state.conversation = append(state.conversation, map[string]any{
 			"role":         "tool",
 			"tool_call_id": call.id,
 			"content":      mustJSON(map[string]any{"error": message}, runErr),
 		})
 		return emit(AgentEvent{Type: AgentEventToolEnd, Tool: &AgentToolEvent{
-			ID: call.id, Name: call.name, Label: toolDisplayLabel(call.name),
-			Status: "error", Summary: message,
+			ID: call.id, Name: call.name, Label: label, Status: "error",
+			ArgsPreview: call.argsPreview, DurationMs: durationMs, Summary: message,
 		}})
 	}
 
 	state.consecutiveErrors = 0
 	state.recordToolResult(result)
 	state.traces = append(state.traces, ChatToolTrace{
+		ID:              call.id,
 		Name:            call.name,
+		Label:           label,
 		Status:          "success",
+		ArgsPreview:     call.argsPreview,
+		DurationMs:      durationMs,
 		Summary:         result.Summary,
 		Data:            compactAITraceData(result.Data),
 		TouchedSheetIDs: result.TouchedSheetIDs,
@@ -511,8 +638,10 @@ func (s *AIService) recordToolOutcome(
 	return emit(AgentEvent{Type: AgentEventToolEnd, Tool: &AgentToolEvent{
 		ID:               call.id,
 		Name:             call.name,
-		Label:            toolDisplayLabel(call.name),
+		Label:            label,
 		Status:           "success",
+		ArgsPreview:      call.argsPreview,
+		DurationMs:       durationMs,
 		Summary:          result.Summary,
 		Data:             compactAITraceData(result.Data),
 		TouchedSheetIDs:  result.TouchedSheetIDs,
@@ -579,8 +708,10 @@ func encodeToolResult(data any) string {
 var readOnlyAgentTools = map[string]bool{
 	"get_user_context":          true,
 	"get_my_permissions":        true,
-	"get_erp_context":           true,
-	"search_erp_customers":      true,
+	"get_erp_context":            true,
+	"get_erp_actionable_summary": true,
+	"search_erp_quote_history":   true,
+	"search_erp_customers":       true,
 	"search_erp_orders":         true,
 	"get_erp_order":             true,
 	"search_erp_suppliers":      true,
@@ -610,8 +741,10 @@ func toolDisplayLabel(name string) string {
 var agentToolLabels = map[string]string{
 	"get_user_context":          "读取可访问表格",
 	"get_my_permissions":        "核对权限",
-	"get_erp_context":           "读取 ERP 概览",
-	"search_erp_customers":      "搜索客户",
+	"get_erp_context":            "读取 ERP 概览",
+	"get_erp_actionable_summary": "分析待处理与异常订单",
+	"search_erp_quote_history":   "检索产品历史报价库",
+	"search_erp_customers":       "搜索客户",
 	"search_erp_orders":         "搜索业务单",
 	"get_erp_order":             "读取业务单",
 	"search_erp_suppliers":      "搜索供应商",

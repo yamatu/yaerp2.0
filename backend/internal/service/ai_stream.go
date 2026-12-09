@@ -64,6 +64,8 @@ type AgentToolEvent struct {
 	Name             string  `json:"name"`
 	Label            string  `json:"label,omitempty"`
 	Status           string  `json:"status,omitempty"`
+	ArgsPreview      string  `json:"args_preview,omitempty"`
+	DurationMs       int64   `json:"duration_ms,omitempty"`
 	Summary          string  `json:"summary,omitempty"`
 	Data             any     `json:"data,omitempty"`
 	TouchedSheetIDs  []int64 `json:"touched_sheet_ids,omitempty"`

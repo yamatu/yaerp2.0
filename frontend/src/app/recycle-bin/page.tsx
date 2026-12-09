@@ -217,7 +217,7 @@ export default function RecycleBinPage() {
         <div className="mx-auto max-w-[1200px] space-y-2 md:space-y-3">
           <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
             <div className="flex min-w-0 items-center gap-3">
-              <Link href="/" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:h-9 md:w-9" title="返回工作台" aria-label="返回工作台"><ArrowLeft className="h-4 w-4" /></Link>
+              <Link href="/" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden" title="返回工作台" aria-label="返回工作台"><ArrowLeft className="h-4 w-4" /></Link>
               <div className="min-w-0">
                 <h1 className="text-lg font-semibold text-slate-950 md:text-xl">回收站</h1>
                 <p className="mt-0.5 truncate text-xs text-slate-500 md:text-sm">删除内容保留 {retentionDays} 天，过期后自动清理</p>
@@ -228,11 +228,11 @@ export default function RecycleBinPage() {
 
           <div className="space-y-2 px-2 md:space-y-3 md:px-0">
           <section className="grid grid-cols-2 gap-2 md:gap-3 lg:grid-cols-5">
-            <div className="col-span-2 rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-4 sm:py-4 lg:col-span-1"><div className="text-xs text-slate-500">待处理内容</div><div className="mt-1 text-2xl font-semibold text-slate-950">{total}</div></div>
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-4 sm:py-4"><div className="text-xs text-slate-500">业务订单</div><div className="mt-1 text-2xl font-semibold text-slate-950">{contents.trade_orders.length}</div></div>
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-4 sm:py-4"><div className="text-xs text-slate-500">付款凭证</div><div className="mt-1 text-2xl font-semibold text-slate-950">{contents.trade_payment_proofs.length}</div></div>
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-4 sm:py-4"><div className="text-xs text-slate-500">工作簿与目录</div><div className="mt-1 text-2xl font-semibold text-slate-950">{contents.workbooks.length + contents.folders.length}</div></div>
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm sm:px-4 sm:py-4"><div className="text-xs text-slate-500">最近到期</div><div className="mt-1 text-2xl font-semibold text-slate-950">{total > 0 ? `${oldestRemaining} 天` : '-'}</div></div>
+            <div className="col-span-2 rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4 lg:col-span-1"><div className="text-xs text-slate-500">待处理内容</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{total}</div></div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4"><div className="text-xs text-slate-500">业务订单</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{contents.trade_orders.length}</div></div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4"><div className="text-xs text-slate-500">付款凭证</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{contents.trade_payment_proofs.length}</div></div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4"><div className="text-xs text-slate-500">工作簿与目录</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{contents.workbooks.length + contents.folders.length}</div></div>
+            <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4"><div className="text-xs text-slate-500">最近到期</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{total > 0 ? `${oldestRemaining} 天` : '-'}</div></div>
           </section>
 
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}

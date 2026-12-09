@@ -14,15 +14,18 @@ function getInjector(univer: unknown): Injector | undefined {
   return (univer as { __getInjector?: () => Injector } | null)?.__getInjector?.()
 }
 
+export const YAERP_AI_SELECTION_COMMAND_ID = 'yaerp-open-ai-selection'
 export const YAERP_NUMBER_FORMAT_COMMAND_ID = 'yaerp-open-number-format'
 export const YAERP_TOGGLE_FILTER_COMMAND_ID = 'yaerp-toggle-filter'
 export const YAERP_TOGGLE_FREEZE_HEADER_COMMAND_ID = 'yaerp-toggle-freeze-header'
 
+const AI_SELECTION_MENU_KEY = 'yaerpAISelectionEdit'
 const NUMBER_FORMAT_MENU_KEY = 'yaerpNumberFormat'
 const TOGGLE_FILTER_MENU_KEY = 'yaerpToggleFilter'
 const TOGGLE_FREEZE_HEADER_MENU_KEY = 'yaerpToggleFreezeHeader'
 
 interface QuickMenuCallbacks {
+  onOpenAISelectionEdit?: () => void
   onOpenNumberFormat: () => void
   onToggleFilter: () => void
   onToggleFreezeHeader: () => void
@@ -43,6 +46,14 @@ export function registerSpreadsheetContextMenuShortcuts(
     if (!commandService?.registerCommand) return null
 
     const disposables = [
+      commandService.registerCommand({
+        id: YAERP_AI_SELECTION_COMMAND_ID,
+        type: CommandType.OPERATION,
+        handler: () => {
+          callbacks.onOpenAISelectionEdit?.()
+          return true
+        },
+      }),
       commandService.registerCommand({
         id: YAERP_NUMBER_FORMAT_COMMAND_ID,
         type: CommandType.OPERATION,
@@ -72,6 +83,15 @@ export function registerSpreadsheetContextMenuShortcuts(
     const menuManager = injector?.get<{ mergeMenu?: (source: unknown) => unknown } | undefined>(IMenuManagerService)
     if (menuManager?.mergeMenu) {
       const mainEntries = {
+        [AI_SELECTION_MENU_KEY]: {
+          order: 805,
+          menuItemFactory: (): IMenuItem => ({
+            id: AI_SELECTION_MENU_KEY,
+            commandId: YAERP_AI_SELECTION_COMMAND_ID,
+            title: '✨ AI 编辑 / 分析选中区域 (Alt+K)',
+            type: MenuItemType.BUTTON,
+          }),
+        },
         [NUMBER_FORMAT_MENU_KEY]: {
           order: 810,
           menuItemFactory: (): IMenuItem => ({
@@ -107,11 +127,13 @@ export function registerSpreadsheetContextMenuShortcuts(
           },
           [ContextMenuPosition.ROW_HEADER]: {
             [ContextMenuGroup.OTHERS]: {
+              [AI_SELECTION_MENU_KEY]: mainEntries[AI_SELECTION_MENU_KEY],
               [TOGGLE_FREEZE_HEADER_MENU_KEY]: mainEntries[TOGGLE_FREEZE_HEADER_MENU_KEY],
             },
           },
           [ContextMenuPosition.COL_HEADER]: {
             [ContextMenuGroup.OTHERS]: {
+              [AI_SELECTION_MENU_KEY]: mainEntries[AI_SELECTION_MENU_KEY],
               [NUMBER_FORMAT_MENU_KEY]: mainEntries[NUMBER_FORMAT_MENU_KEY],
               [TOGGLE_FILTER_MENU_KEY]: mainEntries[TOGGLE_FILTER_MENU_KEY],
             },

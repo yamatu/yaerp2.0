@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import api from '@/lib/api'
+import { ACT_AS_CHANGED_EVENT, getActAsUserId } from '@/lib/auth'
 import { notifyDataChanged } from '@/lib/dataEvents'
 import type { AIChatResponse, AIChatToolTrace, AIERPPendingPlan, AISpreadsheetOperation } from '@/types'
 
@@ -36,6 +37,14 @@ function readLegacyMessages(userId: number): CloudChatMessage[] {
 // Polling observes backend-owned runs. Unmount/close only detaches the observer;
 // it never sends cancellation. Only stop() explicitly cancels an owned run.
 export function useAIConversations(userId: number, open: boolean) {
+  const [actAsUserId, setActAsUserId] = useState<number | null>(() => getActAsUserId())
+  useEffect(() => {
+    const syncActAs = () => setActAsUserId(getActAsUserId())
+    window.addEventListener(ACT_AS_CHANGED_EVENT, syncActAs)
+    return () => window.removeEventListener(ACT_AS_CHANGED_EVENT, syncActAs)
+  }, [])
+  const effectiveUserId = actAsUserId || userId
+
   const [conversations, setConversations] = useState<CloudConversation[]>([])
   const [conversationId, setConversationId] = useState<number | null>(null)
   const [messages, setMessages] = useState<CloudChatMessage[]>([])
@@ -44,7 +53,7 @@ export function useAIConversations(userId: number, open: boolean) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const idRef = useRef<number | null>(null)
-  const accountRef = useRef(userId)
+  const accountRef = useRef(effectiveUserId)
   const startRef = useRef(false)
   const actionClaims = useRef(new Map<string, { conversationId: number; claimId: string }>())
   const generation = useRef(0)
@@ -52,15 +61,15 @@ export function useAIConversations(userId: number, open: boolean) {
   const notified = useRef(new Set<number>())
   const pendingRequest = useRef<{ prompt: string; id: string; conversationId: number; approvalKey: string } | null>(null)
   const active = run?.status === 'running' || run?.status === 'queued'
-  const pointerKey = `yaerp_ai_active_conversation_${userId}`
+  const pointerKey = `yaerp_ai_active_conversation_${effectiveUserId}`
 
   useEffect(() => {
-    if (accountRef.current === userId) return
-    accountRef.current = userId; generation.current++; idRef.current = null
+    if (accountRef.current === effectiveUserId) return
+    accountRef.current = effectiveUserId; generation.current++; idRef.current = null
     versions.current.clear(); notified.current.clear(); actionClaims.current.clear()
     pendingRequest.current = null
     setMessages([]); setConversations([]); setConversationId(null); setRun(null); setReady(false); setError('')
-  }, [userId])
+  }, [effectiveUserId])
 
   const list = useCallback(async () => {
     const account = accountRef.current
@@ -113,7 +122,7 @@ export function useAIConversations(userId: number, open: boolean) {
   }, [list, select])
 
   useEffect(() => {
-    if (!userId || !open || ready) return
+    if (!effectiveUserId || !open || ready) return
     let cancelled = false
     const initialize = async () => {
       try {
@@ -126,14 +135,14 @@ export function useAIConversations(userId: number, open: boolean) {
         else {
           // One-time text-only migration. Old pending plans are stripped by the
           // server; importing history must not resurrect executable writes.
-          await create(null, readLegacyMessages(userId))
+          await create(null, readLegacyMessages(effectiveUserId))
         }
         if (!cancelled) setReady(true)
       } catch (err) { if (!cancelled) setError(err instanceof Error ? err.message : '连接历史对话失败') }
     }
     void initialize()
     return () => { cancelled = true }
-  }, [userId, open, ready, list, select, create, pointerKey])
+  }, [effectiveUserId, open, ready, list, select, create, pointerKey])
 
   useEffect(() => {
     if (!open || !ready || !conversationId) return
@@ -141,10 +150,10 @@ export function useAIConversations(userId: number, open: boolean) {
     let timer: ReturnType<typeof setTimeout>
     const refresh = async () => {
       try { await load(conversationId) } catch (err) { if (!cancelled) setError(`${err instanceof Error ? err.message : '连接中断'}；后台任务仍会继续，正在重连`) }
-      if (!cancelled) timer = setTimeout(refresh, active ? 500 : 4000)
+      if (!cancelled) timer = setTimeout(refresh, active ? 250 : 3500)
     }
     const onVisible = () => { if (document.visibilityState === 'visible') { void load(conversationId).catch(() => {}); void list().catch(() => {}) } }
-    timer = setTimeout(refresh, 500)
+    timer = setTimeout(refresh, active ? 250 : 600)
     const listTimer = setInterval(() => { void list().catch(() => {}) }, 10000)
     document.addEventListener('visibilitychange', onVisible)
     return () => { cancelled = true; clearTimeout(timer); clearInterval(listTimer); document.removeEventListener('visibilitychange', onVisible) }
@@ -198,7 +207,7 @@ export function useAIConversations(userId: number, open: boolean) {
     else actionClaims.current.delete(key)
   }, [])
 
-  const sameAccount = accountRef.current === userId
+  const sameAccount = accountRef.current === effectiveUserId
   return { conversations: sameAccount ? conversations : [], conversationId: sameAccount ? conversationId : null, messages: sameAccount ? messages : [], setMessages, run: sameAccount ? run : null, ready: sameAccount && ready, error, loading: sameAccount && (starting || active),
     liveActivity: sameAccount && active ? { label: run?.status === 'queued' ? '已提交后台，等待执行' : run?.activity || '智能体正在后台运行', detail: '关闭浏览器不会停止，手机/电脑可继续查看' } : null,
     select, create, start, startAction, stop, remove, patchAction, isCurrent: (id: number | null) => idRef.current === id }

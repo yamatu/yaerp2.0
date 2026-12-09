@@ -151,11 +151,13 @@ type ChatContext struct {
 }
 
 type ChatSelectionContext struct {
-	SheetID    int64    `json:"sheet_id"`
-	StartRow   *int     `json:"start_row,omitempty"`
-	EndRow     *int     `json:"end_row,omitempty"`
-	ColumnKeys []string `json:"column_keys"`
-	RangeLabel string   `json:"range_label"`
+	SheetID      int64    `json:"sheet_id"`
+	StartRow     *int     `json:"start_row,omitempty"`
+	EndRow       *int     `json:"end_row,omitempty"`
+	ColumnKeys   []string `json:"column_keys"`
+	RangeLabel   string   `json:"range_label"`
+	A1Range      string   `json:"a1_range,omitempty"`
+	SelectedText string   `json:"selected_text,omitempty"`
 }
 
 type ChatResponse struct {
@@ -185,8 +187,12 @@ type AITranslationSegment struct {
 }
 
 type ChatToolTrace struct {
+	ID              string      `json:"id,omitempty"`
 	Name            string      `json:"name"`
+	Label           string      `json:"label,omitempty"`
 	Status          string      `json:"status"`
+	ArgsPreview     string      `json:"args_preview,omitempty"`
+	DurationMs      int64       `json:"duration_ms,omitempty"`
 	Summary         string      `json:"summary,omitempty"`
 	Data            interface{} `json:"data,omitempty"`
 	TouchedSheetIDs []int64     `json:"touched_sheet_ids,omitempty"`

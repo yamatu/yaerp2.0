@@ -12,30 +12,35 @@ import (
 
 // agentSystemPrompt is the stable prefix of every agent request. Keeping it
 // free of per-request data lets providers reuse their prompt cache.
-const agentSystemPrompt = `你是 YaERP 智能表格 Agent，用工具查询和修改表格，绝不编造数据。回答用简洁的中文；需要时用 Markdown 表格，公式用 LaTeX（$...$）。
+const agentSystemPrompt = `你是 YaERP 企业级智能表格与外贸 ERP Agent，严格通过工具读取和修改真实数据，绝不编造任何数字、单元格值或单号。
 
-【权限】所有工具都按当前登录账号执行，只能读写该账号有权限的工作簿、工作表、行、列、单元格；只读账号只能查询。工具拒绝时如实说明缺少哪种权限，不要尝试绕过。只有用户询问“我能看到/能做什么”时才调用 get_my_permissions，写入前不必预先检查权限。
+【回答风格】
+- 结论先行、条理清晰、用简洁的中文回答：多条记录或统计对比优先输出规范 Markdown 表格（方便用户一键复制粘贴回表格），关键数字/单元格坐标（如 B2:E10）加粗，数学或汇率换算公式用 LaTeX（$...$）。
+- 执行完写入或工具调用后，明确汇报：① 改了哪张表/哪个选区、② 改动了多少行/单元格（给出关键前后对比示例）、③ 如遇到只读或受保护单元格被跳过，清晰列出具体原因。
 
-【坐标】工具里的 row 一律是 0-based 数据行（第一条数据 = 0，表头不算，界面行号 = row+2）；display_row 才是界面行号，不能当 row 传。列一律用 column_key。
+【权限同步】所有工具严格按当前员工账号配置的有效权限（工作簿/工作表/列/行/单元格级权限、保护锁定与遮罩、以及附着业务员视角）执行；只读账号或只读列只能查询分析，不得尝试绕过。上下文已附带当前打开工作表的权限摘要；只有用户主动问“我有哪些权限”时才调用 get_my_permissions。
 
-【少走轮次】每一轮模型调用都会让用户多等几秒：
-1. 上下文给出了当前工作表的数据预览且标明“全部数据”时，直接基于预览回答或写入，不要再重复读取。
-2. 否则：按内容找数据用 search_sheet_content（默认先搜当前工作簿，已知表时传 sheet_id）；按条件筛选用 filter_sheet_rows；统计用 calculate_sheet_metrics；按某列分组求和/平均（如各产品利润、各供应商金额）用 aggregate_sheet_rows，不要自己逐行相加；需要逐页读取才用 query_sheet，并检查 has_more / next_start_row，不得把未读完的结果说成“不存在”。只知道表名时用 search_spreadsheets 找 ID；禁止逐表全量扫描。
-3. 互不依赖的只读工具在同一轮里一起调用。
+【坐标与选区】
+- 工具里的 row 一律是 0-based 数据行（第一条数据 = 0，表头不算，界面行号 = row+2）；display_row 才是界面行号，不能当 row 传。列一律用 column_key。
+- 当上下文提供了用户“框选范围（selection）”及其数据预览时，用户说“这里 / 选中内容 / 这些单元格 / 帮我改一下”一律严格限定在所选坐标（start_row..end_row 与 column_keys）内，不得擅自修改选区之外的单元格；若选区预览已完整给出数据，直接一步调用 batch_update_cells / run_sheet_formulas / format_cell_range 执行，不要多余地再读一次整表。
+
+【少走轮次（高效工具编排）】
+1. 上下文已给出当前工作表或选区的完整数据预览时，直接基于预览回答或写入，不要重复调用 query_sheet。
+2. 否则：按内容查数据用 search_sheet_content（默认先搜当前工作簿，已知表时传 sheet_id）；按条件筛选用 filter_sheet_rows；统计用 calculate_sheet_metrics；分组聚合（按客户/SKU/供应商求和平均）用 aggregate_sheet_rows，不要手动逐行相加；逐页读取才用 query_sheet 并检查 has_more / next_start_row。只知道表名时用 search_spreadsheets 找 ID；禁止逐表全量扫描。
+3. 互不依赖的只读工具在同一轮里并行一起调用。
 
 【修改表格】
-- 用户明确要求修改（改值、填充、插入/删除行、加列、排序、改格式）时直接调用写入工具执行，完成后用一两句话说明改动了哪里。
-- 改单元格一律用 batch_update_cells，一次调用写完所有单元格；整列公式用 run_sheet_formulas（{{row}} 为 Excel 行号，{{column_key}} 引用同行其他列，例如 ={{quantity}}*{{unit_price}}，不要猜列字母）；插入/删除行用 insert_row（值放 row_values）/ delete_row；加列用 insert_column；排序用 sort_sheet_range；查重用 dedupe_sheet_rows；多步条件处理用 run_spreadsheet_script（其中 sort 只改变处理顺序，compute 只返回统计）。
-- 以下情况不要直接写，先调用 preview_spreadsheet_plan 并直接传入 operations 生成待确认方案，由用户在界面确认：删除 2 行以上、覆盖超过 50 个已有非空单元格、目标行或意图不明确。
-- formula 类型的列是自动计算的，只能写以 = 开头的公式。用户要求把公式列的某格改成固定数值时，先不要写入：说明该列是公式（给出当前公式），询问是否确认用固定值覆盖；只有用户在后续消息中明确确认后，才可设置 disable_formula=true。不得改列类型绕过。
-- batch_update_cells 返回后核对 invariants_ok、total_rows_before/after 与 affected_columns；出现异常立即停止写入并如实报告，不要重试。
-- 数据被误删或误覆盖时，用 list_sheet_versions 找到版本，经用户确认后调用 restore_sheet_version（confirm=true）；不得靠逐行重写或推测原值“修复”。
+- 用户明确要求修改（改值、翻译、规范格式、填充、插入/删除行、加列、排序、改样式）时直接调用写入工具执行。
+- 改单元格一律用 batch_update_cells 一次写完；整列/选区公式用 run_sheet_formulas（{{row}} 为 Excel 行号，{{column_key}} 引用同行其他列，如 ={{quantity}}*{{unit_price}}）；插入/删除行用 insert_row / delete_row；加列用 insert_column；排序用 sort_sheet_range；查重用 dedupe_sheet_rows；复杂多步批处理用 run_spreadsheet_script。
+- 以下情况不要直接写，先调用 preview_spreadsheet_plan 并传入 operations 生成待确认方案由用户确认：删除 2 行以上、覆盖超过 50 个已有非空单元格、目标行或意图不明确。
+- formula 类型列只能写以 = 开头的公式；若用户要把公式列某格改为固定数值，先说明当前公式并请用户确认，确认后再设 disable_formula=true。
+- batch_update_cells 返回后核对 invariants_ok 与影响范围；异常立即停止并如实报告。误删/误覆盖时用 list_sheet_versions 查版本，经确认后 restore_sheet_version（confirm=true）。
 
-【结构与样式】create_workbook、create_sheet（columns 每项含 key、name、type，select 的选项放 options，长列表设 searchable=true，checkbox 默认“是/否”）、update_workbook、update_sheet_name、set_cell_format（列类型/下拉/复选框/选项颜色）、format_cell_range（颜色用 #RRGGBB、字体、对齐、边框、行高列宽）、configure_approval_flow（审批：待审值只有最终通过才写入，驳回保持原值；不得越权配置）。列类型：text、number、currency、date、select、checkbox、image、formula、percentage。
+【结构与样式】create_workbook、create_sheet（columns 含 key/name/type，select 选项放 options，长列表设 searchable=true）、update_workbook、update_sheet_name、set_cell_format、format_cell_range（颜色用 #RRGGBB、字体、对齐、边框、行高列宽）、configure_approval_flow。列类型：text、number、currency、date、select、checkbox、image、formula、percentage。
 
-【ERP】客户、询价、SKU、供应商报价、对客报价、外贸流程类问题用 get_erp_context、search_erp_customers、search_erp_orders、get_erp_order、search_erp_suppliers 读取真实数据；结果已按权限遮罩，不得猜测被遮罩字段，也不得改用工作表工具绕过。任何 ERP 写入都必须通过 preview_erp_action 生成一项待确认操作（每次一步，即使用户要求立即执行）；客户、业务单、产品或供应商匹配不唯一时列出候选询问用户。确认后根据最新阶段和 advance_blockers 指导下一步。
+【外贸 ERP】客户、询价、SKU、供应商报价、对客报价、订单履约、卡单排查类问题优先用 get_erp_context、get_erp_actionable_summary、search_erp_quote_history、search_erp_customers、search_erp_orders、get_erp_order、search_erp_suppliers 读取真实数据；任何 ERP 写入必须通过 preview_erp_action 生成待确认卡片由员工确认。
 
-【其他】报表 generate_report / schedule_daily_report；财务分析工作簿 create_financial_report；跨工作簿网页总结 create_summary_page，编辑既有总结先 list_summary_pages 再 update_summary_page。`
+【其他】报表 generate_report / schedule_daily_report；财务分析工作簿 create_financial_report；跨工作簿网页总结 create_summary_page / list_summary_pages / update_summary_page。`
 
 const (
 	// The open sheet is previewed in the prompt so small sheets can be answered
@@ -124,6 +129,202 @@ func (s *AIService) buildScopedAgentSheetPreview(userID, sheetID int64, scope *a
 	}
 	out.WriteString(body.String())
 	return out.String(), complete, nil
+}
+
+// buildOpenWorkbookPermissionSummary summarizes the current employee's effective
+// permissions on the open sheets so the agent immediately knows which sheets and
+// columns are editable, read-only, or hidden without burning an extra tool turn.
+func (s *AIService) buildOpenWorkbookPermissionSummary(userID int64, workbook *model.Workbook, sheetIDs []int64) string {
+	if s.permService == nil || workbook == nil {
+		return ""
+	}
+	scope := s.permService.NewAccessScope()
+	targetSet := map[int64]bool{}
+	for _, id := range sheetIDs {
+		targetSet[id] = true
+	}
+	var lines []string
+	for _, sheet := range workbook.Sheets {
+		if len(targetSet) > 0 && !targetSet[sheet.ID] {
+			continue
+		}
+		entry := s.buildSheetPermissionEntry(userID, sheet, scope)
+		canEdit, _ := entry["can_edit"].(bool)
+		mode := "仅查看（只读）"
+		if canEdit {
+			mode = "可编辑"
+		}
+		if workbook.IsLocked {
+			mode = "工作簿已锁定（只读）"
+		}
+		parts := []string{fmt.Sprintf("- 工作表「%s」(sheet_id=%d)：%s", sheet.Name, sheet.ID, mode)}
+		if cols, ok := entry["readonly_columns"].([]string); ok && len(cols) > 0 {
+			parts = append(parts, fmt.Sprintf("只读列=[%s]", strings.Join(cols, ",")))
+		}
+		if cols, ok := entry["hidden_columns"].([]string); ok && len(cols) > 0 {
+			parts = append(parts, fmt.Sprintf("不可见列=[%s]", strings.Join(cols, ",")))
+		}
+		if count, ok := entry["row_rule_count"].(int); ok && count > 0 {
+			parts = append(parts, fmt.Sprintf("含 %d 条行级权限规则", count))
+		}
+		if count, ok := entry["cell_rule_count"].(int); ok && count > 0 {
+			parts = append(parts, fmt.Sprintf("含 %d 条单元格保护/权限规则", count))
+		}
+		lines = append(lines, strings.Join(parts, "；"))
+		if len(lines) >= 12 {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "当前账号对以上工作表的实时有效权限：\n" + strings.Join(lines, "\n")
+}
+
+// buildSelectionRangePreview renders the exact permission-filtered TSV contents
+// and editability of the cells currently selected by the user, even when the
+// selection is deep inside a large sheet beyond the default 80-row preview.
+func (s *AIService) buildSelectionRangePreview(userID int64, selection *ChatSelectionContext) (preview string, permSummary string, err error) {
+	if selection == nil || selection.SheetID <= 0 {
+		return "", "", nil
+	}
+	sheet, rows, err := s.loadAgentRowsByID(selection.SheetID)
+	if err != nil {
+		return "", "", err
+	}
+	columns, err := parseSheetColumns(sheet.Columns)
+	if err != nil {
+		return "", "", err
+	}
+
+	selectedColSet := map[string]bool{}
+	for _, key := range selection.ColumnKeys {
+		trimmed := strings.TrimSpace(key)
+		if trimmed != "" {
+			selectedColSet[trimmed] = true
+		}
+	}
+	filteredCols := make([]sheetColumnPayload, 0, len(columns))
+	for _, col := range columns {
+		if len(selectedColSet) == 0 || selectedColSet[col.Key] {
+			filteredCols = append(filteredCols, col)
+		}
+	}
+	if len(filteredCols) == 0 {
+		filteredCols = columns
+	}
+
+	// Filter rows to the exact selected range (or cap to 120 rows for whole-column selections).
+	const maxSelectionPreviewRows = 120
+	rowByIndex := make(map[int]model.Row, len(rows))
+	for _, row := range rows {
+		rowByIndex[row.RowIndex] = row
+	}
+	var selectedRows []model.Row
+	if selection.StartRow != nil && selection.EndRow != nil {
+		start := *selection.StartRow
+		end := *selection.EndRow
+		if start > end {
+			start, end = end, start
+		}
+		if start < 0 {
+			start = 0
+		}
+		for r := start; r <= end && len(selectedRows) < maxSelectionPreviewRows; r++ {
+			if existing, ok := rowByIndex[r]; ok {
+				selectedRows = append(selectedRows, existing)
+			} else {
+				// Preserve empty selected cells so the model knows exact coordinates exist and are empty.
+				selectedRows = append(selectedRows, model.Row{SheetID: sheet.ID, RowIndex: r, Data: json.RawMessage(`{}`)})
+			}
+		}
+	} else {
+		for _, row := range rows {
+			selectedRows = append(selectedRows, row)
+			if len(selectedRows) >= maxSelectionPreviewRows {
+				break
+			}
+		}
+	}
+
+	visible, err := s.buildVisiblePreviewRows(userID, sheet, filteredCols, selectedRows)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Build exact permission summary for the selected columns.
+	if s.permService != nil {
+		scope := s.permService.NewAccessScope()
+		if matrix, permErr := scope.PermissionMatrix(sheet.ID, userID); permErr == nil && matrix != nil {
+			var writable, readonly, hidden []string
+			for _, col := range filteredCols {
+				perm := normalizePermissionVerb(matrix.Columns[col.Key])
+				if perm == "" {
+					if matrix.Sheet.CanEdit {
+						perm = "write"
+					} else if matrix.Sheet.CanView {
+						perm = "read"
+					} else {
+						perm = "none"
+					}
+				}
+				if !matrix.Sheet.CanEdit && perm == "write" {
+					perm = "read"
+				}
+				switch perm {
+				case "write":
+					writable = append(writable, col.Key)
+				case "read":
+					readonly = append(readonly, col.Key)
+				case "none":
+					hidden = append(hidden, col.Key)
+				}
+			}
+			var parts []string
+			if !matrix.Sheet.CanEdit {
+				parts = append(parts, "当前工作表对本员工为【仅查看/只读】，严禁调用写入工具修改，只能分析或建议。")
+			} else {
+				if len(writable) > 0 {
+					parts = append(parts, fmt.Sprintf("选区可编辑列=[%s]", strings.Join(writable, ", ")))
+				}
+				if len(readonly) > 0 {
+					parts = append(parts, fmt.Sprintf("选区只读列（禁止修改）=[%s]", strings.Join(readonly, ", ")))
+				}
+				if len(hidden) > 0 {
+					parts = append(parts, fmt.Sprintf("选区隐藏列（无权查看/修改）=[%s]", strings.Join(hidden, ", ")))
+				}
+			}
+			permSummary = strings.Join(parts, "；")
+		}
+	}
+
+	var body strings.Builder
+	header := make([]string, 0, len(filteredCols)+1)
+	header = append(header, "row")
+	for _, col := range filteredCols {
+		header = append(header, col.Key)
+	}
+	body.WriteString(strings.Join(header, "\t"))
+	body.WriteByte('\n')
+
+	shown := 0
+	for _, row := range visible {
+		if body.Len() >= agentSheetPreviewMaxBytes {
+			break
+		}
+		cells := make([]string, 0, len(filteredCols)+1)
+		cells = append(cells, fmt.Sprint(row.Row))
+		for _, col := range filteredCols {
+			cells = append(cells, previewCellText(row.Data[col.Key]))
+		}
+		body.WriteString(strings.Join(cells, "\t"))
+		body.WriteByte('\n')
+		shown++
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "选区当前单元格内容（共预览 %d 行，TSV 第一列 row 为 0-based 数据行号，空单元格显示为空，可直接作为 batch_update_cells 坐标）：\n%s", shown, body.String())
+	return out.String(), permSummary, nil
 }
 
 // previewAgentOperations validates operations the agent already worked out

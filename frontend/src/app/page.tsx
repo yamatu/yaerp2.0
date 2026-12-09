@@ -84,6 +84,7 @@ import {
   type MenuPoint,
   type WorkbenchAction,
 } from "@/components/workbench/types";
+import WorkbenchExecutiveOverview from "@/components/workbench/WorkbenchExecutiveOverview";
 import { useBrowserInteractions } from "@/components/workbench/useBrowserInteractions";
 import {
   useCoarsePointer,
@@ -211,7 +212,7 @@ function legacyOwnWorkbookFilterStorageKey(userId: number) {
 }
 
 function workbookViewStorageKey(userId: number) {
-  return `yaerp:home:${userId}:workbook-view`;
+  return `yaerp:home:${userId}:workbook-view-v2`;
 }
 
 function getWorkbookImportSource(
@@ -465,10 +466,10 @@ export default function HomePage() {
   const [workbookViewMode, setWorkbookViewMode] = useState<WorkbookViewMode>(
     () => {
       const user = getStoredUser();
-      if (!user || typeof window === "undefined") return "desktop";
-      return localStorage.getItem(workbookViewStorageKey(user.id)) === "list"
-        ? "list"
-        : "desktop";
+      if (!user || typeof window === "undefined") return "list";
+      return localStorage.getItem(workbookViewStorageKey(user.id)) === "desktop"
+        ? "desktop"
+        : "list";
     },
   );
   const [groupByOwner, setGroupByOwner] = useState(true);
@@ -2804,22 +2805,18 @@ export default function HomePage() {
     "relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 md:h-9 md:w-9 md:border md:border-slate-200";
 
   const header = (
-    <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:top-[var(--app-topbar-height)]">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2 md:h-16 md:flex-nowrap md:gap-x-3 md:px-5 md:py-0">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 md:flex-none">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white md:h-10 md:w-10">
+    <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:top-[var(--app-topbar-height)]">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2 md:h-13 md:flex-nowrap md:gap-x-3 md:px-5 md:py-0">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 md:hidden">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
             <FolderKanban className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold text-slate-950 md:text-lg">
+            <h1 className="truncate text-base font-semibold text-slate-950">
               YaERP 工作台
             </h1>
             <p className="truncate text-xs text-slate-500">
               {greeting}，{profile?.username || "欢迎回来"}
-              <span className="hidden sm:inline">
-                {" · "}
-                {profile?.roles?.[0]?.name || "普通用户"}
-              </span>
             </p>
           </div>
         </div>
@@ -3029,7 +3026,7 @@ export default function HomePage() {
   );
 
   const appsSection = (
-    <section aria-label="应用" className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+    <section aria-label="应用" className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:hidden">
       <div className="flex gap-1 overflow-x-auto px-2 py-2 [scrollbar-width:none] md:grid md:grid-cols-5 md:gap-0 md:overflow-visible md:p-0 xl:grid-cols-9 [&::-webkit-scrollbar]:hidden">
         {apps.map((app) => {
           const Icon = app.icon;
@@ -3504,7 +3501,7 @@ export default function HomePage() {
             <select
               value={workbookSortBy}
               onChange={(event) => setWorkbookSortBy(event.target.value as WorkbenchSortKey)}
-              className="h-10 appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 outline-none transition hover:bg-slate-50 focus:border-sky-300 focus:ring-2 focus:ring-sky-100 md:h-9"
+              className="ui-select h-10 appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 outline-none transition hover:bg-slate-50 focus:border-sky-300 focus:ring-2 focus:ring-sky-100 md:h-9"
             >
               {SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -3541,27 +3538,27 @@ export default function HomePage() {
           <div className="order-first inline-flex h-10 shrink-0 items-center rounded-lg bg-slate-100 p-1 md:order-none md:h-9" role="group" aria-label="显示方式">
             <button
               type="button"
-              onClick={() => setWorkbookViewMode("desktop")}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition md:h-7 ${
-                workbookViewMode === "desktop" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
-              }`}
-              aria-pressed={workbookViewMode === "desktop"}
-              title="桌面图标视图"
-            >
-              <LayoutGrid className="h-4 w-4" />
-              <span className="hidden sm:inline">桌面</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setWorkbookViewMode("list")}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition md:h-7 ${
-                workbookViewMode === "list" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-medium leading-none transition md:h-7 ${
+                workbookViewMode === "list" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"
               }`}
               aria-pressed={workbookViewMode === "list"}
               title="详细列表视图"
             >
-              <ListIcon className="h-4 w-4" />
+              <ListIcon className={`h-4 w-4 shrink-0 ${workbookViewMode === "list" ? "text-[#2F567E]" : ""}`} />
               <span className="hidden sm:inline">列表</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkbookViewMode("desktop")}
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-medium leading-none transition md:h-7 ${
+                workbookViewMode === "desktop" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"
+              }`}
+              aria-pressed={workbookViewMode === "desktop"}
+              title="桌面图标视图"
+            >
+              <LayoutGrid className={`h-4 w-4 shrink-0 ${workbookViewMode === "desktop" ? "text-[#2F567E]" : ""}`} />
+              <span className="hidden sm:inline">图标</span>
             </button>
           </div>
         </div>
@@ -4371,6 +4368,18 @@ export default function HomePage() {
               <ChevronRight className="h-5 w-5 shrink-0 text-sky-500 sm:hidden" />
             </button>
           )}
+          <WorkbenchExecutiveOverview
+            username={profile?.username}
+            greeting={greeting}
+            roleLabel={profile?.roles?.[0]?.name || "普通用户"}
+            taskUnread={totalTaskUnread}
+            mailSummary={mailSummary}
+            channelUnread={totalChannelUnread}
+            workbookCount={workbooks.length}
+            pinnedCount={pinnedEntries.length}
+            isAdminUser={adminMode}
+            onCreateWorkbook={canWriteCurrentFolder ? () => setCreating(true) : undefined}
+          />
           {appsSection}
           {quickAccessStrip}
           <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
