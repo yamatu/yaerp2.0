@@ -62,6 +62,14 @@ export function OrdoroLabelModal({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pdfUrlRef = useRef("");
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const revokePdf = useCallback(() => {
     if (pdfUrlRef.current) {
       window.URL.revokeObjectURL(pdfUrlRef.current);

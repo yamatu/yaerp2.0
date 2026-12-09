@@ -157,6 +157,88 @@ func (s *AIService) toolSearchERPCustomers(userID int64, args map[string]any) (*
 	}, nil
 }
 
+func (s *AIService) toolGetERPActionableSummary(userID int64, args map[string]any) (*toolExecutionResult, error) {
+	if s.tradeService == nil {
+		return nil, fmt.Errorf("ERP Agent 尚未启用")
+	}
+	limit, err := intArgWithDefault(args, "limit", 15)
+	if err != nil {
+		return nil, err
+	}
+	limit = clampInt(limit, 1, 30)
+
+	orders, err := s.tradeService.ListOrders(userID, model.TradeOrderFilter{})
+	if err != nil {
+		return nil, err
+	}
+	stageCounts := map[string]int{}
+	actionable := make([]map[string]any, 0, limit)
+	attention := make([]map[string]any, 0, limit)
+	ordoroReady := 0
+	for index := range orders {
+		order := &orders[index]
+		stageCounts[order.Stage]++
+		if order.Source == "ordoro" || strings.TrimSpace(order.OrdoroOrderNumber) != "" {
+			ordoroReady++
+		}
+		if order.CanOperateStage && order.Stage != "completed" && order.Stage != "cancelled" && len(actionable) < limit {
+			actionable = append(actionable, erpOrderHeaderForAgent(order))
+		}
+		needsAttention := order.ReworkRequired ||
+			(order.DataStatus != "" && order.DataStatus != "ready") ||
+			(order.Stage != "completed" && order.Stage != "cancelled" && order.Priority == "urgent")
+		if needsAttention && len(attention) < limit {
+			row := erpOrderHeaderForAgent(order)
+			row["rework_required"] = order.ReworkRequired
+			row["rework_reason"] = order.ReworkReason
+			row["data_status"] = order.DataStatus
+			row["priority"] = order.Priority
+			attention = append(attention, row)
+		}
+	}
+	return &toolExecutionResult{
+		Data: map[string]any{
+			"total_orders":       len(orders),
+			"stage_counts":       stageCounts,
+			"ordoro_linked":      ordoroReady,
+			"actionable_count":   len(actionable),
+			"actionable_orders":  actionable,
+			"attention_count":    len(attention),
+			"attention_orders":   attention,
+		},
+		Summary: fmt.Sprintf("汇总了 %d 笔可见订单：%d 笔可立即推进，%d 笔需优先关注/补齐", len(orders), len(actionable), len(attention)),
+	}, nil
+}
+
+func (s *AIService) toolSearchERPQuoteHistory(userID int64, args map[string]any) (*toolExecutionResult, error) {
+	if s.tradeService == nil {
+		return nil, fmt.Errorf("ERP Agent 尚未启用")
+	}
+	query, _ := stringArgWithDefault(args, "query", "")
+	customerID, _ := int64Arg(args, "customer_id")
+	limit, err := intArgWithDefault(args, "limit", 25)
+	if err != nil {
+		return nil, err
+	}
+	limit = clampInt(limit, 1, 60)
+
+	history, err := s.tradeService.QuoteHistory(userID, model.TradeQuoteHistoryFilter{
+		Search:     strings.TrimSpace(query),
+		CustomerID: customerID,
+		Limit:      limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &toolExecutionResult{
+		Data: map[string]any{
+			"query":   query,
+			"history": history,
+		},
+		Summary: fmt.Sprintf("已从产品报价库检索「%s」相关历史报价记录", strings.TrimSpace(query)),
+	}, nil
+}
+
 func (s *AIService) toolSearchERPOrders(userID int64, args map[string]any) (*toolExecutionResult, error) {
 	if s.tradeService == nil {
 		return nil, fmt.Errorf("ERP Agent 尚未启用")

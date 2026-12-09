@@ -129,6 +129,56 @@ func (h *WhatsAppHandler) MarkOwnChatRead(c *gin.Context) {
 	response.OKMsg(c, "WhatsApp conversation marked as read")
 }
 
+func (h *WhatsAppHandler) ListOwnChatMessages(c *gin.Context) {
+	chatID := strings.TrimSpace(c.Param("chatId"))
+	if chatID == "" {
+		response.BadRequest(c, "invalid WhatsApp chat id")
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
+	includeMedia := c.DefaultQuery("include_media", "1") != "0"
+	messages, err := h.service.ListOwnChatMessages(c.GetInt64("user_id"), chatID, limit, includeMedia)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, messages)
+}
+
+func (h *WhatsAppHandler) SendOwnChatMessage(c *gin.Context) {
+	chatID := strings.TrimSpace(c.Param("chatId"))
+	if chatID == "" {
+		response.BadRequest(c, "invalid WhatsApp chat id")
+		return
+	}
+	var request model.WhatsAppDirectSendRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	sent, err := h.service.SendDirectChatMessage(c.GetInt64("user_id"), chatID, &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, sent)
+}
+
+func (h *WhatsAppHandler) ForwardChatMessagesToChannel(c *gin.Context) {
+	chatID := strings.TrimSpace(c.Param("chatId"))
+	var request model.WhatsAppForwardToChannelRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	created, err := h.service.ForwardWhatsAppMessagesToChannel(c.GetInt64("user_id"), chatID, &request)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, created)
+}
+
 func (h *WhatsAppHandler) SyncChannelHistory(c *gin.Context) {
 	channelID, err := parseIDParam(c, "id")
 	if err != nil {

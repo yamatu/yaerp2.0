@@ -2565,129 +2565,134 @@ export default function ChannelsPage() {
   return (
     <AuthGuard>
       <div
-        className={`overflow-hidden bg-[#111b21] p-0 md:bg-[#F8F9FB] md:p-4 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
+        className={`overflow-hidden bg-[#ECECEC] p-0 md:bg-[#F3F4F6] md:p-3 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
         // While the on-screen keyboard is up, pin the page to the visible part
         // of the viewport so the composer sits right on top of the keyboard.
         style={keyboardOpen ? { top: keyboardViewport.offsetTop, height: keyboardViewport.height } : undefined}
       >
-        <div className="mx-auto flex h-full max-w-[1440px] flex-col overflow-hidden md:rounded-xl md:border md:border-slate-200/80 md:bg-white md:shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <header className="hidden h-14 shrink-0 items-center justify-between border-b border-[#334047] bg-[#202c33] px-4 text-slate-100 md:border md:border-b-0 md:border-[#334047] lg:flex">
-            <button type="button" onClick={() => { window.location.href = consumeReturnTarget('/') }} className="inline-flex items-center gap-2 text-sm text-slate-300 transition hover:text-white">
-              <ArrowLeft className="h-4 w-4" />
-              返回首页
-            </button>
-            <div className="flex items-center gap-1">
-              <a href="/whatsapp" className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-[#25d366]" title="管理我的 WhatsApp"><MessageCircle className="h-4 w-4" /></a>
-              <button type="button" onClick={() => setNotificationSettingsOpen(true)} className="relative inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white" title="频道通知设置">
-                {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
-                {totalUnreadCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-semibold leading-4 text-white">{totalUnreadCount > 99 ? '99+' : totalUnreadCount}</span>
-                )}
-              </button>
-              <button type="button" onClick={() => void Promise.all([loadChannels(), activeChannelId ? loadMessages(activeChannelId) : Promise.resolve()])} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white" title="刷新">
-                <RefreshCw className="h-4 w-4" />
-              </button>
-            </div>
-          </header>
-
+        <div className="mx-auto flex h-full max-w-[1440px] flex-col overflow-hidden bg-[#F5F5F5] md:rounded-xl md:border md:border-slate-200/90 md:shadow-[0_4px_24px_rgba(15,23,42,0.06)]">
           {error && (
-            <div className="flex items-center justify-between border-x border-t border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
+            <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
               <span>{error}</span>
-              <button type="button" onClick={() => setError('')} className="inline-flex h-10 w-10 sm:h-7 sm:w-7 items-center justify-center rounded-lg hover:bg-rose-100" title="关闭提示">
+              <button type="button" onClick={() => setError('')} className="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-rose-100" title="关闭提示">
                 <X className="h-4 w-4" />
               </button>
             </div>
           )}
 
           {notice && (
-            <div className="border-x border-t border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-700">
+            <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-700">
               {notice}
             </div>
           )}
 
-          <main className="flex min-h-0 flex-1 overflow-hidden bg-white md:border-x md:border-b md:border-[#334047]">
-            <aside className={`${mobileChatOpen && activeChannel ? 'hidden lg:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white lg:w-[360px]`}>
-              <div className="flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-[#f0f2f5] px-4 pt-[env(safe-area-inset-top)] lg:h-16 lg:pt-0">
-                <div className="min-w-0">
-                  <div className="text-base font-semibold text-slate-900">频道</div>
-                  <div className="mt-0.5 truncate text-xs text-slate-400">{channels.length} 个会话{totalUnreadCount > 0 ? ` · ${totalUnreadCount > 99 ? '99+' : totalUnreadCount} 条未读` : ''}</div>
+          <main className="flex min-h-0 flex-1 overflow-hidden bg-[#F5F5F5]">
+            {/* WeChat Desktop Left Session Rail */}
+            <aside className={`${mobileChatOpen && activeChannel ? 'hidden lg:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-[#E5E5E5] bg-[#F7F7F7] lg:w-[320px] xl:w-[340px]`}>
+              <div className="flex shrink-0 flex-col gap-2.5 border-b border-[#E7E7E7] bg-[#F7F7F7] px-3 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] lg:pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[#2F9E66]/90 text-white shadow-2xs">
+                      <MessageSquare className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[14px] font-bold leading-none text-slate-900">团队频道</span>
+                        {totalUnreadCount > 0 && (
+                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white">
+                            {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] leading-none text-slate-500">{channels.length} 个群聊会话</div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <a href="/whatsapp" className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-[#00A884]" title="WhatsApp 客户会话" aria-label="WhatsApp 客户会话">
+                      <MessageCircle className="h-4 w-4" />
+                    </a>
+                    <button type="button" onClick={() => setNotificationSettingsOpen(true)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-slate-900" title="通知与提示音设置" aria-label="通知与提示音设置">
+                      {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+                    </button>
+                    <button type="button" onClick={() => { setIsAssistantPickerOpen(true); void loadAvailableAssistants() }} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-violet-600" title="AI 机器人私聊" aria-label="AI 机器人私聊">
+                      <Bot className="h-4 w-4" />
+                    </button>
+                    <button type="button" onClick={() => void Promise.all([loadChannels(), activeChannelId ? loadMessages(activeChannelId) : Promise.resolve()])} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-slate-900" title="刷新会话">
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <a href="/whatsapp" className="inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-500 transition hover:bg-white hover:text-[#008069] lg:hidden" title="管理我的 WhatsApp" aria-label="管理我的 WhatsApp"><MessageCircle className="h-5 w-5" /></a>
-                  <button type="button" onClick={() => setNotificationSettingsOpen(true)} className="inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-500 transition hover:bg-white hover:text-slate-800 lg:hidden" title="频道通知设置" aria-label="频道通知设置">
-                    {soundEnabled ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
-                  </button>
-                  <button type="button" onClick={() => { setIsAssistantPickerOpen(true); void loadAvailableAssistants() }} className="inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-500 transition hover:bg-white hover:text-emerald-700 lg:h-9 lg:w-9 lg:rounded-lg lg:border lg:border-slate-200 lg:hover:border-emerald-200 lg:hover:bg-emerald-50" title="打开 AI 机器人私聊" aria-label="打开 AI 机器人私聊">
-                    <Bot className="h-5 w-5 lg:h-4 lg:w-4" />
-                  </button>
-                  <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#008069] text-white transition hover:bg-[#006d59] lg:h-9 lg:w-9" title="新建频道" aria-label="新建频道">
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
 
-              <div className="border-b border-slate-100 p-3">
-                <div className="mb-2 grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-medium">
-                  <button type="button" onClick={() => setSidebarSearchMode('channels')} className={`h-10 rounded-md transition lg:h-7 ${sidebarSearchMode === 'channels' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>频道</button>
-                  <button type="button" onClick={() => { setSidebarSearchMode('history'); setHistoryChannelId(''); setHistoryResults([]); setHistoryTotal(0); void loadShareableUsers() }} className={`h-10 rounded-md transition lg:h-7 ${sidebarSearchMode === 'history' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>历史消息</button>
-                </div>
+                {/* WeChat-style Search + Create "+" Row */}
                 <div className="flex items-center gap-2">
-                  <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:bg-white focus-within:ring-1 focus-within:ring-sky-300 lg:h-9">
-                    <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                  <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] bg-[#E2E2E2]/80 px-2.5 text-xs text-slate-600 transition focus-within:bg-white focus-within:ring-1 focus-within:ring-[#07C160]">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <input
                       value={sidebarSearchMode === 'channels' ? channelSearch : historyKeyword}
                       onChange={(event) => sidebarSearchMode === 'channels' ? setChannelSearch(event.target.value) : setHistoryKeyword(event.target.value)}
                       onKeyDown={(event) => { if (sidebarSearchMode === 'history' && event.key === 'Enter') void runHistorySearch('') }}
-                      placeholder={sidebarSearchMode === 'channels' ? '搜索频道' : '搜索历史消息'}
-                      className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-slate-400"
+                      placeholder={sidebarSearchMode === 'channels' ? '搜索群聊或联系人' : '搜索聊天记录'}
+                      className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
                     />
                   </label>
-                  {sidebarSearchMode === 'history' && (
-                    <button type="button" onClick={() => openHistorySearch()} className="inline-flex h-10 w-10 lg:h-9 lg:w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-sky-600" title="历史搜索筛选">
-                      <SlidersHorizontal className="h-4 w-4" />
+                  {sidebarSearchMode === 'history' ? (
+                    <button type="button" onClick={() => openHistorySearch()} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[#E2E2E2]/80 text-slate-600 transition hover:bg-[#D8D8D8] hover:text-slate-900" title="高级搜索筛选">
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[#E2E2E2]/80 text-slate-700 transition hover:bg-[#07C160] hover:text-white" title="发起群聊 / 新建频道" aria-label="发起群聊">
+                      <Plus className="h-4 w-4" />
                     </button>
                   )}
                 </div>
+
+                <div className="grid grid-cols-2 rounded-[6px] bg-[#EAEAEA] p-0.5 text-xs font-semibold">
+                  <button type="button" onClick={() => setSidebarSearchMode('channels')} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'channels' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天列表</button>
+                  <button type="button" onClick={() => { setSidebarSearchMode('history'); setHistoryChannelId(''); setHistoryResults([]); setHistoryTotal(0); void loadShareableUsers() }} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'history' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天记录</button>
+                </div>
+
                 {sidebarSearchMode === 'history' && (
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>{historyTotal ? `找到 ${historyTotal} 条消息` : '支持精确和正则匹配'}</span>
-                    <button type="button" onClick={() => void runHistorySearch('')} disabled={searchingHistory} className="-my-2 px-2 py-2 font-medium text-sky-600 disabled:text-slate-300">{searchingHistory ? '搜索中...' : '搜索'}</button>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>{historyTotal ? `找到 ${historyTotal} 条记录` : '支持按词/正则搜索'}</span>
+                    <button type="button" onClick={() => void runHistorySearch('')} disabled={searchingHistory} className="rounded px-2 py-0.5 font-semibold text-[#07C160] hover:bg-emerald-50 disabled:text-slate-300">{searchingHistory ? '搜索中...' : '立即搜索'}</button>
                   </div>
                 )}
               </div>
 
-              <div ref={channelListRef} onScroll={handleChannelListScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+              <div ref={channelListRef} onScroll={handleChannelListScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
                 {sidebarSearchMode === 'history' ? (
                   searchingHistory ? (
-                    <div className="p-4 text-sm text-slate-400">正在搜索历史消息...</div>
+                    <div className="p-4 text-center text-xs text-slate-400">正在搜索聊天记录...</div>
                   ) : historyResults.length === 0 ? (
-                    <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-slate-400">
+                    <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-slate-400">
                       <Search className="h-6 w-6 text-slate-300" />
-                      输入关键词搜索，或打开筛选设置按时间、账号和消息类型查询。
+                      输入关键词搜索历史聊天，或点击右侧筛选按钮精确查询。
                     </div>
                   ) : historyResults.map((result) => (
-                    <button key={`${result.channel_id}-${result.id}`} type="button" onClick={() => selectHistoryResult(result)} className={`flex w-full gap-3 border-b border-slate-100 px-4 py-3 text-left transition hover:bg-slate-50 ${highlightMessageId === result.id ? 'bg-sky-50' : ''}`}>
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 text-slate-500">
-                        {isImageMessage(result) ? <img src={imageThumbnailUrl(result.attachment_url, 160)} alt="" className="h-full w-full object-cover" /> : <MessageSquare className="h-4 w-4" />}
+                    <button key={`${result.channel_id}-${result.id}`} type="button" onClick={() => selectHistoryResult(result)} className={`flex w-full items-center gap-2.5 border-b border-[#EFEFEF] px-3 py-2.5 text-left transition hover:bg-[#EAEAEA] ${highlightMessageId === result.id ? 'bg-[#E3F5EA]' : ''}`}>
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-white text-slate-500 shadow-2xs">
+                        {isImageMessage(result) ? <img src={imageThumbnailUrl(result.attachment_url, 160)} alt="" className="h-full w-full object-cover" /> : <MessageSquare className="h-4 w-4 text-[#07C160]" />}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-800">#{result.channel_name}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-slate-900">{result.channel_name}</span>
                           <span className="shrink-0 text-[10px] text-slate-400">{formatChannelTime(result.created_at)}</span>
                         </div>
-                        <div className="mt-1 line-clamp-2 text-xs leading-5 text-slate-600">{result.content || result.attachment_filename || result.linked_sheet_name || result.linked_workbook_name || '消息'}</div>
-                        <div className="mt-1 truncate text-[10px] text-slate-400">{result.sender_name || `用户 #${result.sender_id}`}</div>
+                        <div className="mt-0.5 line-clamp-1 text-xs text-slate-600">{result.content || result.attachment_filename || result.linked_sheet_name || result.linked_workbook_name || '消息'}</div>
+                        <div className="mt-0.5 truncate text-[10px] text-slate-400">{result.sender_name || `用户 #${result.sender_id}`}</div>
                       </div>
                     </button>
                   ))
                 ) : loadingChannels ? (
-                  <div className="p-4 text-sm text-slate-400">正在加载...</div>
+                  <div className="p-4 text-center text-xs text-slate-400">正在加载会话...</div>
                 ) : filteredChannels.length === 0 ? (
-                  <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-slate-400">
+                  <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-slate-400">
                     <MessageSquare className="h-6 w-6 text-slate-300" />
-                    {channels.length === 0 ? '还没有频道，点击右上角新建。' : '没有匹配的频道。'}
+                    {channels.length === 0 ? '还没有群聊频道，点击上方「+」发起群聊。' : '没有匹配的会话。'}
                   </div>
-                ) : filteredChannels.map((channel) => (
+                ) : filteredChannels.map((channel) => {
+                  const isActive = channel.id === activeChannelId && !compactLayout
+                  return (
                   <div
                     key={channel.id}
                     data-channel-drop-id={channel.id}
@@ -2710,165 +2715,206 @@ export default function ChannelsPage() {
                       void handlePinnedChannelDrop(channel.id)
                     }}
                     onDragEnd={() => setDraggingPinnedChannelId(null)}
-                    className={`group/channel flex border-b border-slate-100 transition ${draggingPinnedChannelId === channel.id ? 'opacity-45' : ''} ${draggingPinnedChannelId && channel.is_pinned && draggingPinnedChannelId !== channel.id ? 'hover:bg-emerald-50' : ''} ${dropTargetChannelId === channel.id ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-300' : channel.id === activeChannelId && !compactLayout ? 'bg-[#f0f2f5]' : 'hover:bg-[#f5f6f6]'}`}
+                    className={`group/channel flex items-center transition ${draggingPinnedChannelId === channel.id ? 'opacity-45' : ''} ${draggingPinnedChannelId && channel.is_pinned && draggingPinnedChannelId !== channel.id ? 'hover:bg-emerald-50' : ''} ${dropTargetChannelId === channel.id ? 'bg-emerald-50 ring-2 ring-inset ring-[#07C160]' : isActive ? 'bg-[#DCDCDC]/85' : channel.is_pinned ? 'bg-[#EFEFEF]/80 hover:bg-[#E6E6E6]' : 'hover:bg-[#ECECEC]'}`}
                   >
                     {channel.is_pinned && !channelSearch.trim() && (
-                      <div className="flex w-5 shrink-0 cursor-grab items-center justify-center text-slate-300 active:cursor-grabbing" title="拖动调整置顶顺序">
-                        <GripVertical className="h-4 w-4" />
+                      <div className="flex w-4 shrink-0 cursor-grab items-center justify-center text-slate-400 active:cursor-grabbing" title="拖动调整置顶顺序">
+                        <GripVertical className="h-3.5 w-3.5" />
                       </div>
                     )}
-                    <button type="button" onClick={() => openChannel(channel.id)} className="flex min-w-0 flex-1 gap-3 px-4 py-3 text-left active:bg-slate-100 lg:active:bg-transparent">
-                      <div className={`flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full lg:h-11 lg:w-11 ${channel.id === activeChannelId && !compactLayout ? 'bg-[#008069] text-white' : 'bg-slate-200 text-slate-500'}`}>
-                        <WhatsAppAvatarImage src={channel.avatar_url} alt={channel.name} fallback={channel.channel_type === 'ai_private' ? <Bot className="h-4 w-4" /> : <span className="text-xs font-semibold">{initials(channel.name)}</span>} />
+                    <button type="button" onClick={() => openChannel(channel.id)} className={`flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-2 text-left ${channel.is_pinned && !channelSearch.trim() ? 'pl-1' : 'pl-3'}`}>
+                      {/* WeChat classic rounded-square avatar + red unread dot */}
+                      <div className="relative shrink-0">
+                        <div className={`flex h-11 w-11 items-center justify-center overflow-hidden rounded-[6px] text-xs font-semibold shadow-2xs ${channel.channel_type === 'ai_private' ? 'bg-[#5B6B92] text-white' : isActive ? 'bg-[#3D8B68] text-white' : 'bg-[#6A8E7F] text-white'}`}>
+                          <WhatsAppAvatarImage src={channel.avatar_url} alt={channel.name} fallback={channel.channel_type === 'ai_private' ? <Bot className="h-5 w-5" /> : <span>{initials(channel.name)}</span>} />
+                        </div>
+                        {channel.unread_count > 0 && (
+                          <span className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-[#F7F7F7]">
+                            {channel.unread_count > 99 ? '99+' : channel.unread_count}
+                          </span>
+                        )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          {channel.is_pinned && <Pin className="h-3 w-3 shrink-0 text-sky-600" />}
-                          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">{channel.name}</span>
-                          {channel.unread_count > 0 && <span className="shrink-0 rounded-full bg-[#25d366] px-1.5 py-0.5 text-[10px] font-semibold text-white">{channel.unread_count > 99 ? '99+' : channel.unread_count}</span>}
-                          <span className="shrink-0 text-[11px] text-slate-400">{formatChannelTime(channel.updated_at)}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1">
+                            {channel.is_pinned && <Pin className="h-3 w-3 shrink-0 text-[#07C160]" />}
+                            <span className="truncate text-[13.5px] font-semibold text-slate-900">{channel.name}</span>
+                          </div>
+                          <span className="shrink-0 text-[11px] tabular-nums text-slate-400">{formatChannelTime(channel.updated_at)}</span>
                         </div>
-                        <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
-                          <span className="min-w-0 flex-1 truncate">{channel.channel_type === 'ai_private' ? 'AI 机器人私聊' : (channel.description || `由 ${channel.owner_name || '成员'} 创建`)}</span>
-                          <span className="shrink-0">{channel.channel_type === 'ai_private' ? '专属会话' : `${channel.member_count || 1} 人${channel.ai_assistant_count ? ` · ${channel.ai_assistant_count} 机器人` : ''}`}</span>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="min-w-0 flex-1 truncate">{channel.channel_type === 'ai_private' ? 'AI 专属助手对话' : (channel.description || `${channel.owner_name || '成员'} 创建的群聊`)}</span>
+                          <span className="shrink-0 text-[11px] text-slate-400">{channel.channel_type === 'ai_private' ? 'AI' : `${channel.member_count || 1}人`}</span>
                         </div>
                       </div>
                     </button>
-                    <button type="button" onClick={() => void handleTogglePin(channel)} disabled={pinningChannelId === channel.id} className="mr-1 self-center inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 opacity-100 transition hover:bg-white hover:text-sky-600 disabled:opacity-40 lg:mr-2 lg:h-8 lg:w-8 lg:pointer-fine:opacity-0 lg:group-hover/channel:opacity-100 lg:focus-visible:opacity-100" title={channel.is_pinned ? '取消置顶' : '置顶频道'}>
+                    <button type="button" onClick={() => void handleTogglePin(channel)} disabled={pinningChannelId === channel.id} className="mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] text-slate-400 opacity-100 transition hover:bg-white hover:text-[#07C160] disabled:opacity-40 lg:pointer-fine:opacity-0 lg:group-hover/channel:opacity-100 lg:focus-visible:opacity-100" title={channel.is_pinned ? '取消置顶' : '置顶聊天'}>
                       {channel.is_pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
                     </button>
                   </div>
-                ))}
+                )})}
               </div>
             </aside>
 
+            {/* WeChat Desktop Right Chat Canvas */}
             <section
               onDragEnter={handleExternalFileDragEnter}
               onDragOver={handleExternalFileDragOver}
               onDragLeave={handleExternalFileDragLeave}
               onDrop={handleExternalFileDrop}
-              className={`${mobileChatOpen && activeChannel ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#efeae2]`}
+              className={`${mobileChatOpen && activeChannel ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F5F5F5]`}
             >
               {isExternalFileDragging && activeChannel && (
-                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-lg border-2 border-dashed border-sky-400 bg-sky-50/95 shadow-xl">
+                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-xl border-2 border-dashed border-[#07C160] bg-emerald-50/95 shadow-xl">
                   <div className="text-center">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-sky-600 text-white">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#07C160] text-white shadow-md">
                       <FileUp className="h-6 w-6" />
                     </div>
-                    <div className="mt-3 text-base font-semibold text-slate-900">松开鼠标添加到当前频道</div>
-                    <div className="mt-1 max-w-sm px-6 text-sm text-slate-500">文件会进入消息附件区，确认内容后点击发送</div>
+                    <div className="mt-3 text-base font-bold text-slate-900">松开鼠标发送文件到当前群聊</div>
+                    <div className="mt-1 max-w-sm px-6 text-xs text-slate-600">支持图片、文档与表格附件，确认后一键发送</div>
                   </div>
                 </div>
               )}
               {activeChannel ? (
                 <>
-                  <div className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-slate-300 bg-[#f0f2f5] px-3 pt-[env(safe-area-inset-top)] sm:gap-3 sm:px-4 lg:h-16 lg:pt-0">
-                    <button type="button" onClick={closeMobileChat} className="-ml-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-200 lg:hidden" title="返回频道列表" aria-label="返回频道列表">
-                      <ChevronLeft className="h-5 w-5" />
-                    </button>
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#008069] text-white">
-                      <WhatsAppAvatarImage src={activeChannel.avatar_url || whatsAppLink?.whatsapp_chat_avatar_url} alt={activeChannel.name} fallback={activeChannel.channel_type === 'ai_private' ? <Bot className="h-4 w-4" /> : <span className="text-xs font-semibold">{initials(activeChannel.name)}</span>} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold text-slate-900">{activeChannel.name}</div>
-                      <div className="mt-0.5 truncate text-xs text-slate-500">{whatsAppLink ? `${whatsAppLink.whatsapp_chat_name} · 通过 ${whatsAppLink.whatsapp_display_name || whatsAppLink.whatsapp_username} 沟通${whatsAppLink.whatsapp_is_group && whatsAppLink.whatsapp_participant_count ? ` · ${whatsAppLink.whatsapp_participant_count} 位成员` : ''}` : activeChannel.channel_type === 'ai_private' ? '专属 AI 机器人会话' : (activeChannel.description || `${messages.length} 条消息`)}</div>
-                    </div>
-                    <div className="hidden items-center gap-3 text-xs text-slate-400 sm:flex">
-                      <span>{activeChannel.channel_type === 'ai_private' ? 'AI 私聊' : `${activeChannel.member_count || 1} 位成员`}</span>
-                      <span>{messages.length} 条消息</span>
-                    </div>
-                    <button type="button" onClick={() => openHistorySearch(activeChannel.id)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-sky-600 lg:h-8 lg:w-8 lg:rounded-lg" title="搜索当前频道历史" aria-label="搜索当前频道历史">
-                      <Search className="h-4 w-4" />
-                    </button>
-                    {activeChannel.can_manage && activeChannel.channel_type !== 'ai_private' && (
-                      <button type="button" onClick={openManageChannel} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-sky-600 lg:h-8 lg:w-8 lg:rounded-lg" title="管理频道" aria-label="管理频道">
-                        <Settings className="h-4 w-4" />
+                  {/* Clean WeChat Top Chat Header */}
+                  <div className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-3 border-b border-[#E5E5E5] bg-[#F5F5F5] px-4 pt-[env(safe-area-inset-top)] lg:h-[58px] lg:pt-0">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <button type="button" onClick={closeMobileChat} className="-ml-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-[#E7E7E7] lg:hidden" title="返回聊天列表" aria-label="返回聊天列表">
+                        <ChevronLeft className="h-5 w-5" />
                       </button>
-                    )}
+                      <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[6px] text-xs font-semibold text-white shadow-2xs ${activeChannel.channel_type === 'ai_private' ? 'bg-[#5B6B92]' : 'bg-[#3D8B68]'}`}>
+                        <WhatsAppAvatarImage src={activeChannel.avatar_url || whatsAppLink?.whatsapp_chat_avatar_url} alt={activeChannel.name} fallback={activeChannel.channel_type === 'ai_private' ? <Bot className="h-4 w-4" /> : <span>{initials(activeChannel.name)}</span>} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h1 className="truncate text-[15px] font-bold text-slate-900">{activeChannel.name}</h1>
+                          <span className="inline-flex h-5 shrink-0 items-center justify-center rounded bg-[#EAEAEA] px-1.5 text-[11px] font-semibold leading-none text-slate-600">
+                            {activeChannel.channel_type === 'ai_private' ? 'AI 助手' : `${activeChannel.member_count || 1} 人`}
+                          </span>
+                          {whatsAppLink && (
+                            <span className="hidden h-5 shrink-0 items-center gap-1 rounded bg-emerald-100 px-1.5 text-[11px] font-semibold leading-none text-emerald-800 sm:inline-flex">
+                              <MessageCircle className="h-3 w-3" />
+                              已连 WhatsApp
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                          {whatsAppLink ? `关联客户：${whatsAppLink.whatsapp_chat_name} · ${whatsAppLink.whatsapp_display_name || whatsAppLink.whatsapp_username}` : activeChannel.channel_type === 'ai_private' ? '专属智能助手对话，支持读取工作簿与 ERP 数据' : (activeChannel.description || `共 ${messages.length} 条聊天记录`)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button type="button" onClick={() => openHistorySearch(activeChannel.id)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="查找聊天记录" aria-label="查找聊天记录">
+                        <Search className="h-4 w-4" />
+                        <span className="hidden sm:inline leading-none">查找记录</span>
+                      </button>
+                      {activeChannel.can_manage && activeChannel.channel_type !== 'ai_private' && (
+                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="群聊设置与成员管理" aria-label="群聊设置">
+                          <Settings className="h-4 w-4" />
+                          <span className="hidden sm:inline leading-none">群设置</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div ref={messagesViewportRef} onScroll={handleMessagesScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-4 [scrollbar-gutter:stable] sm:px-3 sm:py-5 md:px-8">
+                  {/* WeChat Message Stream */}
+                  <div ref={messagesViewportRef} onScroll={handleMessagesScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#F5F5F5] px-3 py-4 [scrollbar-gutter:stable] sm:px-5 md:px-7">
                     {loadingMessages ? (
-                      <div className="text-center text-sm text-slate-400">正在加载消息...</div>
+                      <div className="flex h-full items-center justify-center text-xs text-slate-400">正在加载聊天记录...</div>
                     ) : messages.length === 0 ? (
                       <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-slate-400">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-white text-slate-300 shadow-sm">
-                          <MessageSquare className="h-5 w-5" />
+                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-[#07C160] shadow-xs">
+                          <MessageSquare className="h-6 w-6" />
                         </div>
-                        发送第一条消息开始交流
+                        <span className="font-medium text-slate-500">发送第一条消息，开始团队协作</span>
                       </div>
                     ) : (
-                      <div className="mx-auto max-w-4xl space-y-2">
-                        {messages.map((message) => {
+                      <div className="mx-auto max-w-4xl space-y-4">
+                        {messages.map((message, idx) => {
                           const isAI = message.sender_type === 'ai'
                           const isWhatsApp = message.sender_type === 'whatsapp'
                           const isMine = !isAI && !isWhatsApp && currentUserId === message.sender_id
                           const senderName = isAI ? (message.assistant_name || 'AI 助手') : isWhatsApp ? (message.external_sender_name || message.sender_name || 'WhatsApp 联系人') : (message.sender_name || `用户 #${message.sender_id}`)
+                          const prevMessage = idx > 0 ? messages[idx - 1] : null
+                          const showTimeDivider = !prevMessage || (new Date(message.created_at).getTime() - new Date(prevMessage.created_at).getTime()) > 5 * 60 * 1000
                           if (message.recalled_at) {
                             return (
                               <div data-message-id={message.id} key={message.id} className={`flex justify-center ${highlightMessageId === message.id ? 'outline outline-2 outline-offset-4 outline-sky-300' : ''}`}>
-                                <div className="inline-flex items-center gap-2 rounded-lg bg-slate-200/70 px-3 py-1.5 text-xs text-slate-500">
-                                  <Undo2 className="h-3.5 w-3.5" />
+                                <div className="inline-flex items-center gap-1.5 rounded-md bg-[#DADADA]/70 px-3 py-1 text-[11px] font-medium text-slate-600">
+                                  <Undo2 className="h-3 w-3" />
                                   {isMine ? '你' : senderName}撤回了一条消息
-                                  <span className="text-slate-400">{formatTime(message.recalled_at)}</span>
                                 </div>
                               </div>
                             )
                           }
                           return (
-                            <div data-message-id={message.id} key={message.id} {...messageLongPress.bind(message)} onContextMenu={(event) => openMessageContextMenu(event, message)} className={`group flex items-start gap-2 rounded-lg transition [-webkit-touch-callout:none] pointer-coarse:select-none sm:gap-3 ${isMine ? 'flex-row-reverse' : ''} ${highlightMessageId === message.id ? 'outline outline-2 outline-offset-4 outline-sky-300' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-sky-100/60' : ''}`}>
-                              <div className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-semibold sm:h-9 sm:w-9 ${isMine ? 'bg-[#008069] text-white' : isAI ? 'bg-emerald-600 text-white' : isWhatsApp ? 'bg-[#25d366] text-white' : 'bg-white text-slate-600 shadow-sm'}`}>
-                                {isAI ? <Bot className="h-4 w-4" /> : isWhatsApp && message.external_sender_avatar ? <img src={message.external_sender_avatar} alt="" className="h-full w-full object-cover" /> : isWhatsApp ? <MessageCircle className="h-4 w-4" /> : message.sender_avatar ? <img src={message.sender_avatar} alt="" className="h-full w-full object-cover" /> : initials(senderName)}
-                              </div>
-                              <div className={`flex min-w-0 max-w-[calc(100%-2.5rem)] flex-col sm:max-w-[min(78%,680px)] ${isMine ? 'items-end' : 'items-start'}`}>
-                                <div className={`mb-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400 ${isMine ? 'flex-row-reverse' : ''}`}>
-                                  <span className={`max-w-[12rem] truncate font-medium ${isAI ? 'text-emerald-700' : 'text-slate-500'}`}>{senderName}</span>
-                                  {isAI && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">AI</span>}
-                                  {isWhatsApp && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">WhatsApp</span>}
-                                  <span>{formatTime(message.created_at)}</span>
-                                  {message.edited_at && <span>已编辑</span>}
+                            <div key={message.id} className="space-y-3">
+                              {showTimeDivider && (
+                                <div className="flex justify-center">
+                                  <span className="inline-flex items-center justify-center rounded bg-[#DADADA]/65 px-2.5 py-0.5 text-[11px] font-medium leading-4 text-slate-600">
+                                    {formatTime(message.created_at)}
+                                  </span>
                                 </div>
-                                {message.forwarded_from_message_id && (
-                                  <div className="mb-1 text-[11px] text-sky-600">转发的消息</div>
-                                )}
-                                <div className={`flex max-w-full items-center gap-2 ${isMine ? 'flex-row-reverse' : ''}`}>
-                                  <div className={`min-w-0 space-y-2 ${(message.content || message.reply_to_message_id || message.reply_external_message_id) ? `rounded-lg px-3 py-2 shadow-sm ${isMine ? 'bg-[#d9fdd3] text-slate-900' : isAI ? 'bg-[#e7fce8] text-slate-800' : 'bg-white text-slate-800'}` : ''}`}>
-                                    {(message.reply_to_message_id || message.reply_external_message_id) && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (message.reply_to_message_id) {
-                                            setHighlightMessageId(message.reply_to_message_id)
-                                            const target = document.querySelector<HTMLElement>(`[data-message-id="${message.reply_to_message_id}"]`)
-                                            target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-                                          }
-                                        }}
-                                        className={`block w-full min-w-0 border-l-2 pl-2 text-left text-xs ${isMine ? 'border-[#008069] text-slate-600' : 'border-[#00a884] text-slate-500'}`}
-                                      >
-                                        <span className={`block truncate font-semibold ${isMine ? 'text-[#006d59]' : 'text-[#008069]'}`}>{message.reply_sender_name || message.reply_snapshot_sender || 'WhatsApp 联系人'}</span>
-                                        <span className="mt-0.5 block max-w-[min(28rem,70vw)] truncate">{message.reply_recalled_at ? '原消息已撤回' : (message.reply_content || message.reply_attachment_filename || message.reply_snapshot_content || '引用消息')}</span>
-                                      </button>
-                                    )}
-                                    {message.content && (isAI
-                                      ? <div className="text-sm"><AIMessageContent content={message.content} /></div>
-                                      : <div className="whitespace-pre-wrap break-words text-sm leading-6">{message.content}</div>)}
-                                    {message.translated_content && (
-                                      <div className="border-t border-slate-200/80 pt-2">
-                                        <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold text-sky-600"><Languages className="h-3 w-3" />AI 译文</div>
-                                        <div className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">{message.translated_content}</div>
-                                      </div>
-                                    )}
-                                    {translatingMessageId === message.id && (
-                                      <div className="flex items-center gap-1.5 border-t border-slate-200/80 pt-2 text-xs text-sky-600"><RefreshCw className="h-3.5 w-3.5 animate-spin" />AI 正在翻译...</div>
-                                    )}
+                              )}
+                              <div data-message-id={message.id} {...messageLongPress.bind(message)} onContextMenu={(event) => openMessageContextMenu(event, message)} className={`group flex items-start gap-2.5 rounded-lg transition [-webkit-touch-callout:none] pointer-coarse:select-none ${isMine ? 'flex-row-reverse' : ''} ${highlightMessageId === message.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-blue-50/70' : ''}`}>
+                                {/* Classic WeChat rounded-square avatar */}
+                                <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[6px] text-xs font-semibold shadow-2xs ${isMine ? 'bg-[#3D8B68] text-white' : isAI ? 'bg-[#5B6B92] text-white' : isWhatsApp ? 'bg-[#2E8574] text-white' : 'bg-[#4E6D8C] text-white'}`}>
+                                  {isAI ? <Bot className="h-4 w-4" /> : isWhatsApp && message.external_sender_avatar ? <img src={message.external_sender_avatar} alt="" className="h-full w-full object-cover" /> : isWhatsApp ? <MessageCircle className="h-4 w-4" /> : message.sender_avatar ? <img src={message.sender_avatar} alt="" className="h-full w-full object-cover" /> : initials(senderName)}
+                                </div>
+                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(76%,660px)] ${isMine ? 'items-end' : 'items-start'}`}>
+                                  <div className={`mb-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 ${isMine ? 'flex-row-reverse' : ''}`}>
+                                    {!isMine && <span className={`max-w-[12rem] truncate font-medium ${isAI ? 'text-violet-700' : 'text-slate-600'}`}>{senderName}</span>}
+                                    {isAI && <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-violet-700">AI</span>}
+                                    {isWhatsApp && <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-emerald-700">WhatsApp 客户</span>}
+                                    {message.edited_at && <span className="text-[10px] text-slate-400">已编辑</span>}
                                   </div>
-                                  <button type="button" onClick={() => startReply(message)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 opacity-60 transition hover:bg-white hover:text-sky-600 focus:opacity-100 pointer-coarse:hidden sm:opacity-0 sm:group-hover:opacity-100" title="回复消息">
-                                    <Reply className="h-4 w-4" />
-                                  </button>
-                                  <button type="button" onClick={() => openForwardDialog(message)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 opacity-60 transition hover:bg-white hover:text-sky-600 focus:opacity-100 pointer-coarse:hidden sm:opacity-0 sm:group-hover:opacity-100" title="转发消息">
-                                    <Share2 className="h-4 w-4" />
-                                  </button>
-                                </div>
+                                  {message.forwarded_from_message_id && (
+                                    <div className="mb-1 inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                                      <Share2 className="h-2.5 w-2.5" />
+                                      转发消息
+                                    </div>
+                                  )}
+                                  <div className={`flex max-w-full items-center gap-1.5 ${isMine ? 'flex-row-reverse' : ''}`}>
+                                    <div className={`relative min-w-0 space-y-2 ${(message.content || message.reply_to_message_id || message.reply_external_message_id) ? `rounded-[8px] px-3.5 py-2.5 text-[14px] leading-relaxed shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${isMine ? 'bg-[#CBEEC0] text-slate-900' : isAI ? 'border border-slate-200 bg-white text-slate-900' : 'border border-[#EBEBEB] bg-white text-slate-900'}` : ''}`}>
+                                      {(message.reply_to_message_id || message.reply_external_message_id) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (message.reply_to_message_id) {
+                                              setHighlightMessageId(message.reply_to_message_id)
+                                              const target = document.querySelector<HTMLElement>(`[data-message-id="${message.reply_to_message_id}"]`)
+                                              target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+                                            }
+                                          }}
+                                          className={`block w-full min-w-0 rounded-[5px] border-l-2 px-2 py-1 text-left text-xs ${isMine ? 'border-[#07C160] bg-black/5 text-slate-700' : 'border-slate-300 bg-slate-50 text-slate-600'}`}
+                                        >
+                                          <span className="block truncate font-semibold text-slate-800">{message.reply_sender_name || message.reply_snapshot_sender || 'WhatsApp 联系人'}</span>
+                                          <span className="mt-0.5 block max-w-[min(28rem,70vw)] truncate opacity-80">{message.reply_recalled_at ? '原消息已撤回' : (message.reply_content || message.reply_attachment_filename || message.reply_snapshot_content || '引用消息')}</span>
+                                        </button>
+                                      )}
+                                      {message.content && (isAI
+                                        ? <div className="text-sm"><AIMessageContent content={message.content} /></div>
+                                        : <div className="whitespace-pre-wrap break-words text-[14px] leading-6">{message.content}</div>)}
+                                      {message.translated_content && (
+                                        <div className={`border-t pt-2 ${isMine ? 'border-black/10' : 'border-slate-200/80'}`}>
+                                          <div className="mb-1 flex items-center gap-1 text-[10px] font-bold text-blue-700"><Languages className="h-3 w-3" />AI 译文</div>
+                                          <div className="whitespace-pre-wrap break-words text-[13px] leading-6 text-slate-800">{message.translated_content}</div>
+                                        </div>
+                                      )}
+                                      {translatingMessageId === message.id && (
+                                        <div className="flex items-center gap-1.5 border-t border-black/10 pt-2 text-xs text-blue-700"><RefreshCw className="h-3.5 w-3.5 animate-spin" />AI 正在翻译...</div>
+                                      )}
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition pointer-coarse:hidden sm:opacity-0 sm:group-hover:opacity-100">
+                                      <button type="button" onClick={() => startReply(message)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition hover:bg-white hover:text-blue-600 hover:shadow-2xs" title="引用回复">
+                                        <Reply className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button type="button" onClick={() => openForwardDialog(message)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition hover:bg-white hover:text-[#07C160] hover:shadow-2xs" title="转发到其他频道">
+                                        <Share2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
 
                                 {isImageMessage(message) && (
                                   <button
@@ -2930,6 +2976,7 @@ export default function ChannelsPage() {
                                 <MessageReadReceipts message={message} />
                               </div>
                             </div>
+                            </div>
                           )
                         })}
                         <div ref={messagesEndRef} />
@@ -2938,13 +2985,15 @@ export default function ChannelsPage() {
                   </div>
 
                   {showScrollToLatest && (
-                    <button type="button" onClick={scrollToLatestMessage} className="absolute bottom-24 right-3 z-20 sm:bottom-28 sm:right-4 inline-flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-lg transition hover:bg-slate-50 hover:text-[#00a884] md:right-6" title="回到最新消息">
-                      <ChevronDown className="h-5 w-5" />
+                    <button type="button" onClick={scrollToLatestMessage} className="absolute bottom-[188px] right-4 z-20 inline-flex h-8 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold leading-none text-[#07C160] shadow-md transition hover:bg-emerald-50 md:right-6" title="回到最新消息">
+                      <ChevronDown className="h-4 w-4" />
+                      <span>回到底部</span>
                     </button>
                   )}
 
-                  <div className="shrink-0 border-t border-slate-300 bg-[#f0f2f5] px-2 py-2 md:px-5 md:py-3">
-                    <div className="mx-auto max-w-4xl overflow-hidden rounded-2xl bg-white shadow-sm focus-within:ring-1 focus-within:ring-[#00a884]/30 md:rounded-lg">
+                  {/* Classic WeChat Desktop Bottom Composer (white split editor + top icon strip + emerald Send CTA) */}
+                  <div className="shrink-0 border-t border-[#E5E5E5] bg-white px-2 py-2 md:px-4 md:py-2.5">
+                    <div className="mx-auto max-w-4xl overflow-hidden">
                       {editingMessage && (
                         <div className="flex items-center gap-3 border-b border-amber-100 bg-amber-50 px-3 py-2">
                           <Pencil className="h-4 w-4 shrink-0 text-amber-600" />
@@ -3059,54 +3108,40 @@ export default function ChannelsPage() {
                         </div>
                       )}
 
-                      {/* Phones: one row like a native chat app, [+] text [camera] [send]. */}
-                      <div className="flex items-end gap-0.5 p-1 md:block md:p-0">
-                        <button type="button" onClick={() => setComposerSheetOpen(true)} disabled={sending || Boolean(editingMessage)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-100 disabled:opacity-40 md:hidden" title="添加图片、文件或表格" aria-label="添加图片、文件或表格">
-                          <Plus className="h-6 w-6" />
-                        </button>
-                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={handleComposerKeyDown} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-800 outline-none placeholder:text-slate-400 md:max-h-none md:min-h-20 md:px-3 md:py-3 md:text-sm md:leading-normal" />
-                        <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-100 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
-                          <Camera className="h-5 w-5" />
-                        </button>
-                        <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 md:hidden ${selectedAskAssistantId ? 'bg-emerald-600' : 'bg-[#00a884]'}`} title={editingMessage ? '保存修改' : '发送'} aria-label={editingMessage ? '保存修改' : '发送'}>
-                          {askingAI || sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                        </button>
-                      </div>
-                      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => { selectPendingFiles(Array.from(event.target.files || [])); event.target.value = '' }} />
-
-                      <div className="hidden min-h-11 items-end justify-between gap-2 border-t border-slate-100 px-2 py-1.5 sm:items-center sm:gap-3 md:flex">
+                      {/* WeChat Desktop Toolbar Above Editor */}
+                      <div className="hidden items-center justify-between gap-2 pb-1.5 md:flex">
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
+                          <input ref={fileInputRef} type="file" className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
+                          <input ref={imageInputRef} type="file" accept="image/*" multiple={!selectedAskAssistantId} className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
+                          <button type="button" onClick={() => imageInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-[#07C160] disabled:opacity-40" title={selectedAskAssistantId ? '添加图片给 AI' : '发送图片'}>
+                            <ImagePlus className="h-[18px] w-[18px]" />
+                          </button>
+                          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_files && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-blue-600 disabled:opacity-40" title={selectedAskAssistantId ? '添加文件给 AI' : '发送文件'}>
+                            <Paperclip className="h-[18px] w-[18px]" />
+                          </button>
+                          <button type="button" onClick={() => setIsTablePickerOpen(true)} disabled={sending || Boolean(editingMessage) || workbooks.length === 0} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-40" title={selectedAskAssistantId ? '选择工作簿或工作表给 AI' : '发送工作簿 / 表格'}>
+                            <Table2 className="h-[18px] w-[18px]" />
+                          </button>
+                          <button type="button" onClick={() => { setGalleryPickerMode('message'); setIsGalleryPickerOpen(true) }} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-teal-600 disabled:opacity-40" title="从图库素材发送图片">
+                            <Images className="h-[18px] w-[18px]" />
+                          </button>
                           {channelAIMembers.length > 0 && (
-                            <label className={`mr-1 flex h-8 max-w-52 items-center gap-1.5 rounded-lg border px-2 text-xs ${selectedAskAssistantId ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500'}`} title="选择频道机器人">
+                            <label className={`ml-1 flex h-7 max-w-52 items-center gap-1.5 rounded-[6px] border px-2 text-xs font-medium ${selectedAskAssistantId ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200 bg-slate-50 text-slate-600'}`} title="选择频道 AI 机器人">
                               <Bot className="h-3.5 w-3.5 shrink-0" />
                               <select value={selectedAskAssistantId || ''} onChange={(event) => handleAskAssistantSelection(event.target.value)} disabled={sending || Boolean(editingMessage) || activeChannel.channel_type === 'ai_private'} className="min-w-0 flex-1 bg-transparent outline-none disabled:opacity-100">
-                                {activeChannel.channel_type !== 'ai_private' && <option value="">普通消息</option>}
+                                {activeChannel.channel_type !== 'ai_private' && <option value="">普通群聊</option>}
                                 {channelAIMembers.map((assistant) => <option key={assistant.assistant_id} value={assistant.assistant_id}>@{assistant.name}</option>)}
                               </select>
                             </label>
                           )}
-                          <input ref={fileInputRef} type="file" className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
-                          <input ref={imageInputRef} type="file" accept="image/*" multiple={!selectedAskAssistantId} className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
-                          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_files && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-sky-600 disabled:opacity-40" title={selectedAskAssistantId ? '添加机器人可读取的图片或文件' : '发送文件'}>
-                            <Paperclip className="h-4 w-4" />
-                          </button>
-                          <button type="button" onClick={() => imageInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 disabled:opacity-40" title={selectedAskAssistantId ? '添加一张机器人可读取的图片' : '从手机相册选择多张图片'}>
-                            <ImagePlus className="h-4 w-4" />
-                          </button>
-                          <button type="button" onClick={() => setIsTablePickerOpen(true)} disabled={sending || Boolean(editingMessage) || workbooks.length === 0} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-sky-600 disabled:opacity-40" title={selectedAskAssistantId ? '选择机器人需要读取的工作簿或工作表' : '发送工作簿或工作表'}>
-                            <Table2 className="h-4 w-4" />
-                          </button>
-                          <button type="button" onClick={() => { setGalleryPickerMode('message'); setIsGalleryPickerOpen(true) }} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 disabled:opacity-40" title={selectedAskAssistantId ? '从图库选择机器人需要查看的图片' : '从图库选择图片'}>
-                            <Images className="h-4 w-4" />
-                          </button>
                           {pendingFiles.length > 0 && pendingFiles.every((file) => file.type.startsWith('image/')) && (
                             <>
-                              <button type="button" onClick={() => { setSavePendingImage((current) => !current); if (savePendingImage) setSelectedDirectoryId('') }} className={`ml-1 inline-flex h-10 sm:h-8 items-center gap-1.5 rounded-lg border px-2 text-xs transition ${savePendingImage ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="是否保存到图库">
+                              <button type="button" onClick={() => { setSavePendingImage((current) => !current); if (savePendingImage) setSelectedDirectoryId('') }} className={`ml-1 inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2 text-xs font-medium transition ${savePendingImage ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="是否保存到图库">
                                 {savePendingImage ? <Check className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                                 保存到图库
                               </button>
                               {savePendingImage && (
-                                <select value={selectedDirectoryId} onChange={(event) => setSelectedDirectoryId(event.target.value)} className="h-8 min-w-0 max-w-44 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-500 outline-none focus:border-sky-300" title="图片保存目录">
+                                <select value={selectedDirectoryId} onChange={(event) => setSelectedDirectoryId(event.target.value)} className="h-7 min-w-0 max-w-44 rounded-[6px] border border-slate-200 bg-white px-2 text-xs text-slate-600 outline-none focus:border-emerald-400" title="图片保存目录">
                                   <option value="">频道默认目录</option>
                                   {availableDirectories.map((directory) => <option key={directory.id} value={directory.id}>{directory.name}</option>)}
                                 </select>
@@ -3114,8 +3149,34 @@ export default function ChannelsPage() {
                             </>
                           )}
                         </div>
-                        <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 ${selectedAskAssistantId ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#00a884] hover:bg-[#008f72]'}`} title={editingMessage ? '保存修改' : askingAI ? 'AI 正在回答' : selectedAskAssistantId ? `发送给 ${selectedAskAssistantName}` : pendingFiles.length + pendingGalleryImages.length > 1 ? `发送 ${pendingFiles.length + pendingGalleryImages.length} 张图片` : '发送'}>
-                          {askingAI ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                        <span className="text-[11px] text-slate-400">Enter 发送 · Shift+Enter 换行</span>
+                      </div>
+
+                      {/* Phones: one row like a native chat app, [+] text [camera] [send]. */}
+                      <div className="flex items-end gap-1 rounded-xl bg-slate-50 p-1 md:block md:rounded-none md:bg-transparent md:p-0">
+                        <button type="button" onClick={() => setComposerSheetOpen(true)} disabled={sending || Boolean(editingMessage)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="添加图片、文件或表格" aria-label="添加图片、文件或表格">
+                          <Plus className="h-6 w-6" />
+                        </button>
+                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={handleComposerKeyDown} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-36 md:min-h-[76px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
+                        <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
+                          <Camera className="h-5 w-5" />
+                        </button>
+                        <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 md:hidden ${selectedAskAssistantId ? 'bg-violet-600' : 'bg-[#07C160]'}`} title={editingMessage ? '保存修改' : '发送'} aria-label={editingMessage ? '保存修改' : '发送'}>
+                          {askingAI || sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => { selectPendingFiles(Array.from(event.target.files || [])); event.target.value = '' }} />
+
+                      <div className="hidden items-center justify-end gap-2 pt-1.5 md:flex md:pr-28">
+                        <button
+                          type="button"
+                          onClick={() => void sendMessage()}
+                          disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)}
+                          className={`inline-flex h-8 min-w-[88px] items-center justify-center gap-1.5 rounded-[6px] px-4 text-xs font-semibold leading-none transition disabled:cursor-not-allowed disabled:bg-[#E9E9E9] disabled:text-slate-400 ${selectedAskAssistantId ? 'bg-[#5B6B92] text-white hover:bg-[#4B5A7E]' : 'bg-[#2F9E66] text-white hover:bg-[#278957]'}`}
+                          title={editingMessage ? '保存修改' : askingAI ? 'AI 正在回答' : selectedAskAssistantId ? `发送给 ${selectedAskAssistantName}` : '发送消息 (Enter)'}
+                        >
+                          {askingAI || sending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                          <span>{editingMessage ? '保存修改' : askingAI ? '思考中...' : '发送(S)'}</span>
                         </button>
                       </div>
                     </div>

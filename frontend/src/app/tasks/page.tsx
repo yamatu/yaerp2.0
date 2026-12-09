@@ -506,7 +506,7 @@ function TaskCenterContent() {
               <div className="flex min-w-0 items-center gap-2 md:gap-3">
                 <Link
                   href="/"
-                  className="ui-tooltip inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:h-9 md:w-9"
+                  className="ui-tooltip inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
                   title="返回工作台"
                   aria-label="返回工作台"
                 >
@@ -592,7 +592,7 @@ function TaskCenterContent() {
             </div>
           )}
 
-          <section className="px-3 md:overflow-hidden md:rounded-lg md:border md:border-slate-200 md:bg-white md:px-0 md:shadow-sm">
+          <section className="px-3 md:overflow-hidden md:rounded-xl md:border md:border-slate-200/80 md:bg-white md:px-0 md:shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             {(tab === "erpTasks" || tab === "notifications") &&
               notifications.some((item) => !item.read_at) && (
                 <div className="flex justify-end pb-1 md:border-b md:border-slate-100 md:px-4 md:py-2">

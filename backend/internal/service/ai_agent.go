@@ -83,8 +83,10 @@ func (s *AIService) buildToolRegistry() map[string]ToolFunc {
 	return map[string]ToolFunc{
 		"get_user_context":          s.toolGetUserContext,
 		"get_my_permissions":        s.toolGetMyPermissions,
-		"get_erp_context":           s.toolGetERPContext,
-		"search_erp_customers":      s.toolSearchERPCustomers,
+		"get_erp_context":            s.toolGetERPContext,
+		"get_erp_actionable_summary": s.toolGetERPActionableSummary,
+		"search_erp_quote_history":   s.toolSearchERPQuoteHistory,
+		"search_erp_customers":       s.toolSearchERPCustomers,
 		"search_erp_orders":         s.toolSearchERPOrders,
 		"get_erp_order":             s.toolGetERPOrder,
 		"search_erp_suppliers":      s.toolSearchERPSuppliers,
@@ -563,6 +565,20 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 			"type": "object",
 			"properties": map[string]any{
 				"limit": map[string]any{"type": "integer", "description": "Recent visible order limit, 1-30."},
+			},
+		}),
+		buildToolDefinition("get_erp_actionable_summary", "Analyze all visible ERP orders to summarize counts by workflow stage, Ordoro-linked order count, orders the current employee can immediately advance, and urgent/rework/incomplete orders needing priority attention.", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{"type": "integer", "description": "Max orders returned in actionable/attention lists, 1-30."},
+			},
+		}),
+		buildToolDefinition("search_erp_quote_history", "Search historical product quotes (both supplier quotes and customer quotes) by SKU, product name, or specification so the employee can compare past prices, margins, and suppliers.", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query":       map[string]any{"type": "string", "description": "SKU, product name, or specification keyword."},
+				"customer_id": map[string]any{"type": "integer", "description": "Optional customer ID to narrow historical quotes."},
+				"limit":       map[string]any{"type": "integer", "description": "Max quote history entries, 1-60."},
 			},
 		}),
 		buildToolDefinition("search_erp_customers", "Search customers visible to the current employee by name, company, code, phone, email, or WhatsApp identity.", map[string]any{

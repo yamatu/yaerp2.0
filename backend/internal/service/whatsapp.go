@@ -826,6 +826,208 @@ func (s *WhatsAppService) SendResource(userID int64, request *model.WhatsAppSend
 	return s.sendPayload(account.UserID, payload)
 }
 
+func (s *WhatsAppService) ListOwnChatMessages(userID int64, chatID string, limit int, includeMedia bool) ([]model.WhatsAppDirectMessage, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, fmt.Errorf("请选择 WhatsApp 会话")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	path := s.sessionPath(account.UserID) + "/chats/" + url.PathEscape(chatID) + "/messages?limit=" + strconv.Itoa(limit)
+	if includeMedia {
+		path += "&includeMedia=1"
+	}
+	var rawMessages []whatsAppIncomingMessage
+	if err := s.callSidecarWithTimeout(http.MethodGet, path, nil, &rawMessages, 30*time.Second); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(rawMessages, func(i, j int) bool { return rawMessages[i].Timestamp < rawMessages[j].Timestamp })
+	result := make([]model.WhatsAppDirectMessage, 0, len(rawMessages))
+	for _, item := range rawMessages {
+		msg := model.WhatsAppDirectMessage{
+			ID:                strings.TrimSpace(item.ID),
+			ChatID:            whatsAppFirstNonEmpty(item.ChatID, chatID),
+			FromMe:            item.FromMe,
+			Body:              strings.TrimSpace(item.Body),
+			Type:              strings.TrimSpace(item.Type),
+			Timestamp:         item.Timestamp,
+			HasMedia:          item.HasMedia,
+			Ack:               item.Ack,
+			SenderName:        whatsAppFirstNonEmpty(item.SenderName, item.Author, item.From),
+			SenderNumber:      strings.TrimSpace(item.SenderNumber),
+			QuotedMessageID:   strings.TrimSpace(item.QuotedMessageID),
+			QuotedMessageBody: strings.TrimSpace(item.QuotedMessageBody),
+			QuotedSenderName:  strings.TrimSpace(item.QuotedSenderName),
+		}
+		if item.Media != nil {
+			msg.MediaFilename = sanitizeWhatsAppFilename(item.Media.Filename)
+			msg.MediaMimetype = strings.TrimSpace(item.Media.Mimetype)
+			// Only inline reasonably sized image previews to keep direct chat loads snappy.
+			if strings.HasPrefix(strings.ToLower(msg.MediaMimetype), "image/") && len(item.Media.Data) > 0 && len(item.Media.Data) <= 2*1024*1024 {
+				msg.MediaDataURL = "data:" + msg.MediaMimetype + ";base64," + item.Media.Data
+			}
+		}
+		if msg.Body == "" && msg.HasMedia {
+			if msg.MediaFilename != "" {
+				msg.Body = msg.MediaFilename
+			} else {
+				msg.Body = whatsAppHistoryMediaLabel(msg.Type)
+			}
+		}
+		result = append(result, msg)
+	}
+	return result, nil
+}
+
+func (s *WhatsAppService) SendDirectChatMessage(userID int64, chatID string, req *model.WhatsAppDirectSendRequest) (*model.WhatsAppDirectMessage, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, fmt.Errorf("请选择 WhatsApp 会话")
+	}
+	if req == nil {
+		return nil, fmt.Errorf("消息内容不能为空")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return nil, err
+	}
+	payload := &whatsappSendPayload{
+		ChatID:          chatID,
+		Content:         strings.TrimSpace(req.Content),
+		QuotedMessageID: strings.TrimSpace(req.QuotedMessageID),
+	}
+	var filename, mimetype string
+	if req.AttachmentID != nil && *req.AttachmentID > 0 {
+		if err := s.attachStoredFile(userID, *req.AttachmentID, payload, false); err != nil {
+			return nil, err
+		}
+		if payload.Media != nil {
+			filename = payload.Media.Filename
+			mimetype = payload.Media.Mimetype
+		}
+	}
+	if payload.Content == "" && payload.Media == nil {
+		return nil, fmt.Errorf("请输入消息内容或选择附件")
+	}
+	sent, err := s.sendPayload(account.UserID, payload)
+	if err != nil {
+		return nil, err
+	}
+	ts := sent.Timestamp
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+	body := payload.Content
+	if body == "" && filename != "" {
+		body = filename
+	}
+	return &model.WhatsAppDirectMessage{
+		ID:            sent.ID,
+		ChatID:        whatsAppFirstNonEmpty(sent.ChatID, chatID),
+		FromMe:        true,
+		Body:          body,
+		Type:          "chat",
+		Timestamp:     ts,
+		HasMedia:      payload.Media != nil,
+		Ack:           sent.Ack,
+		SenderName:    whatsAppFirstNonEmpty(account.DisplayName, account.Username, "我"),
+		MediaFilename: filename,
+		MediaMimetype: mimetype,
+	}, nil
+}
+
+func FormatWhatsAppForwardContent(chatName string, items []model.WhatsAppForwardRecordItem, note string) string {
+	headerTitle := strings.TrimSpace(chatName)
+	if headerTitle == "" {
+		headerTitle = "WhatsApp 客户会话"
+	}
+	var b strings.Builder
+	b.WriteString("【转发自 WhatsApp 会话 · ")
+	b.WriteString(headerTitle)
+	b.WriteString("】\n")
+	for _, item := range items {
+		body := strings.TrimSpace(item.Body)
+		if body == "" {
+			body = "[媒体消息]"
+		}
+		sender := strings.TrimSpace(item.SenderName)
+		if item.FromMe {
+			if sender == "" {
+				sender = "我"
+			}
+		} else if sender == "" {
+			sender = headerTitle
+		}
+		timePrefix := ""
+		if item.Timestamp > 0 {
+			timePrefix = "[" + time.Unix(item.Timestamp, 0).Format("01-02 15:04") + "] "
+		}
+		b.WriteString(timePrefix)
+		b.WriteString(sender)
+		b.WriteString("：")
+		b.WriteString(body)
+		b.WriteString("\n")
+	}
+	if trimmedNote := strings.TrimSpace(note); trimmedNote != "" {
+		b.WriteString("———\n跟进说明：")
+		b.WriteString(trimmedNote)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (s *WhatsAppService) ForwardWhatsAppMessagesToChannel(userID int64, chatID string, req *model.WhatsAppForwardToChannelRequest) (*model.ChannelMessage, error) {
+	if req == nil || req.ChannelID <= 0 {
+		return nil, fmt.Errorf("请选择要转发的目标团队频道")
+	}
+	if len(req.Messages) == 0 {
+		return nil, fmt.Errorf("请至少选择一条要转发的 WhatsApp 消息")
+	}
+	if len(req.Messages) > 50 {
+		return nil, fmt.Errorf("单次最多转发 50 条 WhatsApp 聊天记录")
+	}
+	if err := s.requireChannelAccess(userID, req.ChannelID); err != nil {
+		return nil, err
+	}
+	chatName := strings.TrimSpace(req.ChatName)
+	if chatName == "" {
+		chatName = strings.TrimSpace(chatID)
+	}
+	content := FormatWhatsAppForwardContent(chatName, req.Messages, req.Note)
+	message := &model.ChannelMessage{
+		ChannelID:  req.ChannelID,
+		SenderID:   userID,
+		SenderType: "user",
+		Content:    content,
+	}
+	if err := s.channelRepo.CreateMessage(message); err != nil {
+		return nil, err
+	}
+	_ = s.repo.TouchChannel(req.ChannelID)
+	created, err := s.channelRepo.GetMessage(message.ID)
+	if err != nil {
+		created = message
+	}
+	s.attachChannelMessageURL(created)
+	if s.inboundHook != nil {
+		s.inboundHook(created)
+	}
+	return created, nil
+}
+
 func (s *WhatsAppService) HandleWebhook(body []byte) error {
 	var event whatsAppWebhookEvent
 	if err := json.Unmarshal(body, &event); err != nil {

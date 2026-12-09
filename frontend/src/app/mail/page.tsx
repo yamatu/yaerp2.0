@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
+  Columns2,
   Copy,
   Download,
   Eye,
@@ -21,9 +22,11 @@ import {
   Folder,
   FolderPlus,
   Forward,
+  History,
   ImagePlus,
   Inbox,
   Languages,
+  LayoutList,
   Loader2,
   ListChecks,
   ListFilter,
@@ -34,9 +37,11 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Reply,
   ReplyAll,
+  Rows2,
   Save,
   Search,
   Send,
@@ -72,8 +77,16 @@ import MailComposeEditor, {
   type MailComposeEditorHandle,
 } from "@/components/mail/MailComposeEditor";
 import MailSignatureEditor from "@/components/mail/MailSignatureEditor";
+import MailTemplatesPopover, {
+  type MailTemplateItem,
+} from "@/components/mail/MailTemplatesPopover";
+import MailQuickReplyBox from "@/components/mail/MailQuickReplyBox";
+import MailRecipientInput, {
+  type RecipientDirectoryItem,
+} from "@/components/mail/MailRecipientInput";
 import PullToRefresh from "@/components/mail/PullToRefresh";
 import SwipeableRow from "@/components/mail/SwipeableRow";
+import { URL_QUERY_CHANGED_EVENT } from "@/components/nav/appModules";
 import { FilePreviewModal, type FilePreviewItem } from "@/components/ui/FilePreviewModal";
 import api, { resolveApiPath, resolveMailPartLinks } from "@/lib/api";
 import {
@@ -310,7 +323,8 @@ interface MessageContextMenu {
   message: MailMessageSummary;
 }
 
-type MailFilterMode = "all" | "unread" | "attachment" | "contacts";
+type MailFilterMode = "all" | "unread" | "starred" | "attachment" | "contacts";
+type MailLayoutMode = "split-h" | "split-v" | "list";
 type MailSortMode = "date" | "size";
 type MailSortOrder = "asc" | "desc";
 type ContactSourceFilter = "all" | "erp" | "saved" | "alimail";
@@ -748,6 +762,9 @@ export default function MailPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState<"all" | "folder">("all");
   const [filterMode, setFilterMode] = useState<MailFilterMode>("all");
+  const [mailLayout, setMailLayout] = useState<MailLayoutMode>("split-h");
+  const [detailMetaExpanded, setDetailMetaExpanded] = useState(false);
+  const [quickReplying, setQuickReplying] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -1617,6 +1634,60 @@ export default function MailPage() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    try {
+      const savedLayout = window.localStorage.getItem("yaerp:mail:layout");
+      if (
+        savedLayout === "split-h" ||
+        savedLayout === "split-v" ||
+        savedLayout === "list"
+      ) {
+        setMailLayout(savedLayout);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const updateMailLayout = (next: MailLayoutMode) => {
+    setMailLayout(next);
+    try {
+      window.localStorage.setItem("yaerp:mail:layout", next);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Support deep links like /mail?action=compose&to=foo@bar.com&subject=Order
+  useEffect(() => {
+    if (!account || typeof window === "undefined") return;
+    const syncComposeQuery = () => {
+      const params = new URLSearchParams(window.location.search);
+      const action = params.get("action");
+      const toParam = params.get("to") || "";
+      const subjectParam = params.get("subject") || "";
+      if (action === "compose" || toParam) {
+        beginCompose({
+          ...emptyCompose,
+          to: toParam,
+          subject: subjectParam,
+        });
+        setComposeFiles([]);
+        setComposeView("edit");
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("action");
+        cleanUrl.searchParams.delete("to");
+        cleanUrl.searchParams.delete("subject");
+        window.history.replaceState({}, "", cleanUrl.toString());
+      }
+    };
+    syncComposeQuery();
+    window.addEventListener(URL_QUERY_CHANGED_EVENT, syncComposeQuery);
+    return () =>
+      window.removeEventListener(URL_QUERY_CHANGED_EVENT, syncComposeQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account?.id]);
+
   // Desktop keyboard shortcuts for rapid inbox triage (j/k navigate, c compose, r reply).
   useEffect(() => {
     if (isMobile) return;
@@ -1756,6 +1827,10 @@ export default function MailPage() {
   };
 
   const openMessage = async (message: MailMessageSummary) => {
+    if (!isMobile && mailLayout === "list") {
+      updateMailLayout("split-h");
+    }
+    setDetailMetaExpanded(false);
     setLoadingDetail(true);
     goMobilePane("detail");
     setTranslation(null);
@@ -2225,6 +2300,165 @@ export default function MailPage() {
     } finally {
       setSending(false);
     }
+  };
+
+  const recipientDirectory = useMemo<RecipientDirectoryItem[]>(
+    () =>
+      contacts.map((c) => ({
+        id: `${c.source}-${c.id}-${c.email}`,
+        name: c.name || "",
+        email: c.email || "",
+        company: c.company || "",
+        source: c.source,
+      })),
+    [contacts],
+  );
+
+  const applyTemplateToCompose = (tpl: MailTemplateItem) => {
+    setCompose((current) => {
+      if (!current) return current;
+      const nextSubject = current.subject.trim() ? current.subject : tpl.subject;
+      if (current.format === "html") {
+        const prefix = current.htmlBody.trim() ? `${current.htmlBody}<br/><br/>` : "";
+        return {
+          ...current,
+          subject: nextSubject,
+          htmlBody: `${prefix}${textToHTML(tpl.body)}`,
+        };
+      }
+      const nextText = current.textBody.trim()
+        ? `${current.textBody}\n\n${tpl.body}`
+        : tpl.body;
+      return {
+        ...current,
+        subject: nextSubject,
+        textBody: nextText,
+        textHTML: textToComposeHTML(nextText),
+      };
+    });
+    setNotice(`已套用模板「${tpl.name}」`);
+  };
+
+  const sendQuickReply = async (replyText: string, replyAll: boolean): Promise<boolean> => {
+    if (!selected || !account) return false;
+    const ownAddress = account.email_address.toLowerCase();
+    const replyTargets = selected.reply_to?.length ? selected.reply_to : selected.from;
+    const toList = splitAddresses(addressValues(replyTargets));
+    if (toList.length === 0) {
+      setError("原邮件缺少有效发件人地址。");
+      return false;
+    }
+    const ccTargets = replyAll
+      ? [...selected.to, ...(selected.cc || [])].filter(
+          (item) =>
+            item.address.toLowerCase() !== ownAddress &&
+            !replyTargets.some(
+              (target) => target.address.toLowerCase() === item.address.toLowerCase(),
+            ),
+        )
+      : [];
+    const ccList = splitAddresses(addressValues(ccTargets));
+    const baseSubject = selected.subject.replace(/^(re|fwd):\s*/i, "");
+    const quote = buildMailQuote(selected);
+    const defaultSig =
+      signatures.find((item) => item.apply_to_reply)?.html_content ||
+      account.signature_html ||
+      "";
+
+    setQuickReplying(true);
+    setError("");
+    try {
+      const outgoing = buildOutgoingMail({
+        format: "text",
+        textBody: replyText,
+        htmlBody: "",
+        plainText: replyText,
+        quote,
+        signatureHTML: defaultSig,
+      });
+      const form = new FormData();
+      form.append(
+        "payload",
+        JSON.stringify({
+          to: toList,
+          cc: ccList,
+          bcc: [],
+          subject: `Re: ${baseSubject}`,
+          text_body: outgoing.text,
+          html_body: outgoing.html,
+          in_reply_to: selected.message_id || "",
+          references: [...(selected.references || []), selected.message_id || ""].filter(Boolean),
+          save_to_sent: true,
+          priority: "normal",
+          request_read_receipt: false,
+          signature_html: outgoing.signatureHTML,
+        }),
+      );
+      const res = await api.form<{ message_id: string }>("/mail/send", form);
+      if (res.code !== 0) throw new Error(res.message || "快捷回复发送失败");
+      setNotice("快捷回复已发送。");
+      await loadFolders();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "快捷回复发送失败");
+      return false;
+    } finally {
+      setQuickReplying(false);
+    }
+  };
+
+  const expandQuickReplyToCompose = (draftText: string, replyAll: boolean) => {
+    if (!selected) return;
+    void composeFromDetail(selected, replyAll ? "replyAll" : "reply").then(() => {
+      if (!draftText.trim()) return;
+      setCompose((current) =>
+        current
+          ? {
+              ...current,
+              textBody: draftText,
+              textHTML: textToComposeHTML(draftText),
+            }
+          : current,
+      );
+    });
+  };
+
+  const printSelectedMail = () => {
+    if (!selected) return;
+    const win = window.open("", "_blank", "width=920,height=740");
+    if (!win) {
+      setError("浏览器拦截了打印窗口，请允许弹窗后重试。");
+      return;
+    }
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const bodyHtml = selected.html_body
+      ? selected.html_body
+      : `<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.6;">${esc(selected.text_body || "")}</pre>`;
+    win.document.open();
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>${esc(selected.subject)}</title>
+      <style>body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#0f172a;margin:28px;font-size:13px;}
+      .meta{border-bottom:1px solid #e2e8f0;padding-bottom:14px;margin-bottom:18px;font-size:12px;color:#475569;line-height:1.7;}
+      h1{font-size:18px;margin:0 0 10px;color:#0f172a;}</style></head><body>
+      <div class="meta"><h1>${esc(selected.subject)}</h1>
+      <div><strong>发件人：</strong>${esc(mailAddressLabel(selected.from))}</div>
+      <div><strong>收件人：</strong>${esc(mailAddressLabel(selected.to))}</div>
+      ${selected.cc?.length ? `<div><strong>抄送：</strong>${esc(mailAddressLabel(selected.cc))}</div>` : ""}
+      <div><strong>时间：</strong>${esc(formatDate(selected.date, true))}</div></div>
+      <div>${bodyHtml}</div>
+      <script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>
+      </body></html>`);
+    win.document.close();
+  };
+
+  const markVisibleUnreadRead = () => {
+    const unreadItems = pageData.messages.filter((m) => !m.read);
+    if (unreadItems.length === 0) return;
+    void performBatch(unreadItems, "read");
   };
 
   const cancelBulkJob = async (job: MailBulkJob) => {
@@ -2735,13 +2969,13 @@ export default function MailPage() {
   if (!account) {
     return (
       <AuthGuard>
-        <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8">
+        <main className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white pb-20 sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8 sm:pb-24">
           <div className="mx-auto max-w-3xl overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-slate-200/80 sm:shadow-sm">
             <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 pb-4 pt-[calc(env(safe-area-inset-top)+1rem)] sm:px-6 sm:pt-5">
               <button
                 type="button"
                 onClick={() => router.push("/")}
-                className="hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:flex"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
                 title="返回首页"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -2768,12 +3002,12 @@ export default function MailPage() {
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                 邮箱密码或应用密钥使用服务器密钥加密保存，管理员无法查看你的邮件和凭据。
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:flex">
+              <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex">
                 <button
                   type="button"
                   onClick={() => void testAccount()}
                   disabled={testingAccount}
-                  className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 disabled:opacity-50 sm:h-10"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 disabled:opacity-50 sm:h-10"
                 >
                   {testingAccount && (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -2784,7 +3018,7 @@ export default function MailPage() {
                   type="button"
                   onClick={() => void saveAccount()}
                   disabled={savingAccount}
-                  className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-10"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-10"
                 >
                   <Save className="h-4 w-4" />
                   {savingAccount ? "验证中..." : "验证并保存"}
@@ -2795,7 +3029,7 @@ export default function MailPage() {
               <StatusMessage error={error} notice={notice} />
             )}
           </div>
-        </div>
+        </main>
       </AuthGuard>
     );
   }
@@ -2806,136 +3040,11 @@ export default function MailPage() {
         className="notranslate flex h-[calc(100dvh-var(--mobile-tabbar-offset))] flex-col overflow-hidden bg-[#F8F9FB] text-slate-800 md:h-[calc(100dvh-var(--app-topbar-height))]"
         translate="no"
       >
-        <header className="hidden h-14 shrink-0 items-center gap-3 border-b border-slate-200/80 bg-white px-4 md:flex">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
-            <Mail className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 max-w-[300px]">
-            <label className="sr-only" htmlFor="active-mail-account">
-              当前邮箱账号
-            </label>
-            <select
-              id="active-mail-account"
-              value={account.id}
-              onChange={(event) => void activateAccount(Number(event.target.value))}
-              className="block h-5 max-w-full truncate bg-transparent pr-5 text-sm font-semibold text-slate-950 outline-none"
-              title="切换当前邮箱账号"
-            >
-              {accounts.map((item) => (
-                <option key={item.id} value={item.id} disabled={!item.enabled}>
-                  {item.display_name || item.email_address} · {item.provider_label}
-                  {!item.enabled ? "（已停用）" : ""}
-                </option>
-              ))}
-            </select>
-            <div className="truncate text-[11px] text-slate-400">
-              {account.email_address}
-              {summary ? ` · ${summary.unread} 封未读` : ""}
-            </div>
-          </div>
-          <div className="ml-auto flex items-center gap-1.5">
-            <span className="mr-2 hidden text-[11px] text-slate-400 xl:inline">
-              快捷键：J / K 切换 · C 写信 · R 回复
-            </span>
-            <button
-              type="button"
-              onClick={addAccount}
-              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              title="添加另一个邮箱"
-              aria-label="添加另一个邮箱"
-              data-tooltip="添加邮箱"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => startNewCompose()}
-              className="ui-tooltip inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-              title="新建邮件 (C)"
-              aria-label="新建邮件"
-              data-tooltip="新建邮件 (C)"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">写邮件</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!confirmReplaceCompose()) return;
-                beginCompose({ ...emptyCompose, bulk: true });
-                setComposeFiles([]);
-                setComposeView("edit");
-              }}
-              className="ui-tooltip hidden h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 sm:flex"
-              title="新建群发邮件"
-              aria-label="新建群发邮件"
-              data-tooltip="群发邮件"
-            >
-              <Users className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setBulkJobsOpen(true);
-                void loadBulkJobs();
-              }}
-              className="ui-tooltip relative flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              title="群发任务"
-              aria-label="群发任务"
-              data-tooltip="群发任务"
-            >
-              <ListChecks className="h-4 w-4" />
-              {hasActiveBulkJobs && (
-                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setContactSourceFilter("all");
-                setSelectedContactKeys(new Set());
-                setContactsOpen(true);
-              }}
-              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              title="邮箱通讯录"
-              aria-label="邮箱通讯录"
-              data-tooltip="通讯录"
-            >
-              <BookUser className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                void Promise.all([
-                  loadFolders(),
-                  loadMessages(),
-                  loadContacts(),
-                ])
-              }
-              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              title="刷新邮件"
-              aria-label="刷新邮件"
-              data-tooltip="刷新邮件"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${loadingMessages ? "animate-spin" : ""}`}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={() => editAccount(account)}
-              className="ui-tooltip flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-              title="邮箱设置"
-              aria-label="邮箱设置"
-              data-tooltip="邮箱设置"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-          </div>
+        <header className="hidden">
         </header>
 
         {(error || notice) && (
-          <div className="fixed left-1/2 top-[calc(env(safe-area-inset-top)+3.75rem)] z-[80] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[72px]">
+          <div className="fixed left-1/2 top-[calc(env(safe-area-inset-top)+3.75rem)] z-[80] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[60px]">
             <StatusMessage
               error={error}
               notice={notice}
@@ -2948,10 +3057,83 @@ export default function MailPage() {
           </div>
         )}
 
-        <main className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[220px_minmax(310px,375px)_minmax(0,1fr)]">
+        <main
+          className={`grid min-h-0 flex-1 grid-cols-1 ${
+            mailLayout === "list"
+              ? "md:grid-cols-[228px_minmax(0,1fr)]"
+              : mailLayout === "split-v"
+                ? "md:grid-cols-[228px_minmax(0,1fr)]"
+                : "md:grid-cols-[228px_minmax(310px,375px)_minmax(0,1fr)]"
+          }`}
+        >
           <aside
             className={`${mobilePane === "folders" ? "flex" : "hidden"} app-scroll min-h-0 flex-col overflow-y-auto border-r border-slate-200/80 bg-[#F8F9FB] pb-20 md:flex md:overflow-visible md:pb-0`}
           >
+            {/* Alimail Desktop Top Account Switcher + Primary Compose / Receive Bar */}
+            <div className="hidden shrink-0 border-b border-slate-200/80 bg-white p-3 md:block">
+              <div className="mb-2.5 flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <label className="sr-only" htmlFor="active-mail-account">
+                    当前邮箱账号
+                  </label>
+                  <select
+                    id="active-mail-account"
+                    value={account.id}
+                    onChange={(event) => void activateAccount(Number(event.target.value))}
+                    className="block h-6 w-full truncate rounded-md bg-transparent text-xs font-semibold text-slate-950 outline-none hover:bg-slate-50"
+                    title="切换当前邮箱账号"
+                  >
+                    {accounts.map((item) => (
+                      <option key={item.id} value={item.id} disabled={!item.enabled}>
+                        {item.display_name || item.email_address}
+                        {!item.enabled ? "（已停用）" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="truncate text-[10px] text-slate-400">
+                    {account.email_address}
+                    {summary ? ` · ${summary.unread} 未读` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={addAccount}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
+                  title="添加另一个邮箱账号"
+                  aria-label="添加另一个邮箱账号"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => startNewCompose()}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+                  title="新建邮件 (C)"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  写信
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void Promise.all([
+                      loadFolders(),
+                      loadMessages(),
+                      loadContacts(),
+                    ])
+                  }
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                  title="收取新邮件"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingMessages ? "animate-spin" : ""}`}
+                  />
+                  收信
+                </button>
+              </div>
+            </div>
             <div className="sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
               <div className="flex h-14 items-center gap-1 px-1.5">
                 <button
@@ -3036,17 +3218,39 @@ export default function MailPage() {
                   正在读取文件夹...
                 </div>
               ) : (
-                folders.map((folder) => {
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const inbox = folders.find((f) => f.role === "inbox") || folders[0];
+                      if (inbox) selectFolder(inbox);
+                      setFilterMode("starred");
+                    }}
+                    className={`mb-0.5 flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition md:h-8 md:text-[13px] ${
+                      !correspondenceContact && filterMode === "starred"
+                        ? "bg-amber-50 font-semibold text-amber-900 ring-1 ring-amber-200/80"
+                        : "text-slate-600 hover:bg-white/80 hover:text-slate-900"
+                    }`}
+                  >
+                    <Star className="h-4 w-4 shrink-0 text-amber-500" />
+                    <span className="min-w-0 flex-1 truncate">星标邮件</span>
+                  </button>
+                  {folders.map((folder) => {
                   const Icon = folderIcon(folder.role);
                   const active =
-                    !correspondenceContact && selectedFolder === folder.name;
+                    !correspondenceContact &&
+                    filterMode !== "starred" &&
+                    selectedFolder === folder.name;
                   return (
                     <button
                       key={folder.name}
                       type="button"
-                      onClick={() => selectFolder(folder)}
+                      onClick={() => {
+                        if (filterMode === "starred") setFilterMode("all");
+                        selectFolder(folder);
+                      }}
                       disabled={!folder.selectable}
-                      className={`mb-0.5 flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition md:h-9 md:text-[13px] ${active ? "bg-slate-900 font-semibold text-white md:bg-white md:text-slate-900 md:shadow-xs md:ring-1 md:ring-slate-200/80" : folder.selectable ? "text-slate-600 hover:bg-white/80 hover:text-slate-900 active:bg-slate-50" : "cursor-default text-slate-400"}`}
+                      className={`mb-0.5 flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] transition md:h-8 md:text-[13px] ${active ? "bg-slate-900 font-semibold text-white md:bg-white md:text-slate-900 md:shadow-xs md:ring-1 md:ring-slate-200/80" : folder.selectable ? "text-slate-600 hover:bg-white/80 hover:text-slate-900 active:bg-slate-50" : "cursor-default text-slate-400"}`}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">
@@ -3059,8 +3263,62 @@ export default function MailPage() {
                       )}
                     </button>
                   );
-                })
+                })}
+                </>
               )}
+            </div>
+            {/* Desktop Alimail Tools Strip */}
+            <div className="hidden shrink-0 grid-cols-4 gap-1 border-t border-slate-200/80 px-2 py-2 md:grid">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!confirmReplaceCompose()) return;
+                  beginCompose({ ...emptyCompose, bulk: true });
+                  setComposeFiles([]);
+                  setComposeView("edit");
+                }}
+                className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900"
+                title="新建逐封群发邮件"
+              >
+                <Users className="h-3.5 w-3.5 text-slate-500" />
+                群发
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkJobsOpen(true);
+                  void loadBulkJobs();
+                }}
+                className="relative flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900"
+                title="查看群发发送进度"
+              >
+                <ListChecks className="h-3.5 w-3.5 text-slate-500" />
+                任务
+                {hasActiveBulkJobs && (
+                  <span className="absolute right-2.5 top-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetSignatureEditor();
+                  setSignaturesOpen(true);
+                }}
+                className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900"
+                title="管理邮件落款签名"
+              >
+                <FileText className="h-3.5 w-3.5 text-slate-500" />
+                签名
+              </button>
+              <button
+                type="button"
+                onClick={() => editAccount(account)}
+                className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900"
+                title="邮箱账号与转发设置"
+              >
+                <Settings className="h-3.5 w-3.5 text-slate-500" />
+                设置
+              </button>
             </div>
             {selectedFolderMeta?.role === "folder" &&
               !correspondenceContact && (
@@ -3181,8 +3439,21 @@ export default function MailPage() {
             </div>
           </aside>
 
+          <div
+            className={`min-h-0 min-w-0 flex-1 ${
+              mailLayout === "split-v"
+                ? "flex flex-col md:grid md:grid-rows-[42%_58%]"
+                : "contents"
+            }`}
+          >
           <section
-            className={`${mobilePane === "messages" ? "flex" : "hidden"} min-h-0 flex-col border-r border-slate-200 bg-white md:flex`}
+            className={`${mobilePane === "messages" ? "flex" : "hidden"} min-h-0 flex-col border-slate-200 bg-white md:flex ${
+              mailLayout === "split-v"
+                ? "md:border-b md:border-r-0"
+                : mailLayout === "list"
+                  ? "md:border-r-0"
+                  : "md:border-r"
+            }`}
           >
             <div className="shrink-0 border-b border-slate-200 px-2 pb-2 pt-[env(safe-area-inset-top)] md:p-3">
               {mobileSelecting && (
@@ -3269,6 +3540,37 @@ export default function MailPage() {
                     <X className="h-3.5 w-3.5" />
                     退出往来
                   </button>
+                )}
+                {!correspondenceContact && (
+                  <div className="hidden items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 md:inline-flex" title="切换邮件阅读布局（阿里企业邮箱标准）">
+                    <button
+                      type="button"
+                      onClick={() => updateMailLayout("split-h")}
+                      className={`flex h-7 w-7 items-center justify-center rounded-md transition ${mailLayout === "split-h" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-400 hover:text-slate-700"}`}
+                      title="左右分栏阅读"
+                      aria-label="左右分栏阅读"
+                    >
+                      <Columns2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateMailLayout("split-v")}
+                      className={`flex h-7 w-7 items-center justify-center rounded-md transition ${mailLayout === "split-v" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-400 hover:text-slate-700"}`}
+                      title="上下分栏阅读"
+                      aria-label="上下分栏阅读"
+                    >
+                      <Rows2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateMailLayout("list")}
+                      className={`flex h-7 w-7 items-center justify-center rounded-md transition ${mailLayout === "list" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-400 hover:text-slate-700"}`}
+                      title="宽列表模式"
+                      aria-label="宽列表模式"
+                    >
+                      <LayoutList className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
                 {!correspondenceContact && (
                   <div ref={filterMenuRef} className="relative">
@@ -3492,6 +3794,7 @@ export default function MailPage() {
                     [
                       ["all", "全部"],
                       ["unread", "未读"],
+                      ["starred", "星标"],
                       ["attachment", "有附件"],
                       ["contacts", "联系人"],
                     ] as Array<[MailFilterMode, string]>
@@ -3509,6 +3812,17 @@ export default function MailPage() {
                       {label}
                     </button>
                   ))}
+                  {pageData.messages.some((m) => !m.read) && (
+                    <button
+                      type="button"
+                      onClick={markVisibleUnreadRead}
+                      className="ml-auto hidden h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-blue-700 transition hover:bg-blue-50 md:inline-flex"
+                      title="将本页所有未读邮件标为已读"
+                    >
+                      <MailOpen className="h-3 w-3" />
+                      本页全已读
+                    </button>
+                  )}
                   {(startDate || endDate) && (
                     <span className="shrink-0 truncate text-[11px] text-slate-500">
                       {startDate || "最早"}~{endDate || "今天"}
@@ -3859,7 +4173,13 @@ export default function MailPage() {
           </section>
 
           <section
-            className={`${mobilePane === "detail" ? "flex" : "hidden"} min-h-0 flex-col bg-white md:flex`}
+            className={`${
+              mobilePane === "detail"
+                ? "flex"
+                : mailLayout === "list"
+                  ? "hidden"
+                  : "hidden md:flex"
+            } min-h-0 flex-col bg-white`}
           >
             <div className="shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] md:hidden">
               <div className="flex h-14 items-center gap-0.5 px-1.5">
@@ -4042,6 +4362,29 @@ export default function MailPage() {
                     <Languages className="h-3.5 w-3.5 text-blue-600" />
                     AI 翻译
                   </button>
+                  {selectedSenderAddress && (
+                    <button
+                      type="button"
+                      onClick={() => viewAddressCorrespondence(selectedSenderAddress)}
+                      className="ui-tooltip inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      title="查看与发件人的全部往来邮件"
+                      aria-label="查看往来邮件"
+                      data-tooltip="往来邮件"
+                    >
+                      <History className="h-3.5 w-3.5 text-slate-500" />
+                      <span className="hidden xl:inline">往来</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={printSelectedMail}
+                    className="ui-tooltip flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                    title="打印邮件"
+                    aria-label="打印邮件"
+                    data-tooltip="打印邮件"
+                  >
+                    <Printer className="h-4 w-4" />
+                  </button>
                   <label
                     className="ui-tooltip ml-auto flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-slate-500 hover:bg-slate-100"
                     title="移动到文件夹"
@@ -4204,12 +4547,43 @@ export default function MailPage() {
                           </div>
                         </div>
                       )}
-                      <div className="mt-0.5 break-all text-xs text-slate-500">
-                        发给 {mailAddressLabel(selected.to)}
-                        {selected.cc?.length
-                          ? `，抄送 ${mailAddressLabel(selected.cc)}`
-                          : ""}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="break-all">
+                          发给 {mailAddressLabel(selected.to)}
+                          {selected.cc?.length
+                            ? `，抄送 ${mailAddressLabel(selected.cc)}`
+                            : ""}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDetailMetaExpanded((curr) => !curr)}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
+                        >
+                          {detailMetaExpanded ? "收起详情" : "详情"}
+                        </button>
                       </div>
+                      {detailMetaExpanded && (
+                        <div className="mt-2 space-y-1 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600">
+                          <div>
+                            <span className="inline-block w-14 text-slate-400">发件人</span>
+                            <span className="break-all text-slate-800">{mailAddressLabel(selected.from)}</span>
+                          </div>
+                          <div>
+                            <span className="inline-block w-14 text-slate-400">收件人</span>
+                            <span className="break-all text-slate-800">{mailAddressLabel(selected.to)}</span>
+                          </div>
+                          {selected.cc?.length ? (
+                            <div>
+                              <span className="inline-block w-14 text-slate-400">抄送</span>
+                              <span className="break-all text-slate-800">{mailAddressLabel(selected.cc)}</span>
+                            </div>
+                          ) : null}
+                          <div>
+                            <span className="inline-block w-14 text-slate-400">时间</span>
+                            <span>{formatDate(selected.date, true)} · {formatBytes(selected.size)}</span>
+                          </div>
+                        </div>
+                      )}
                       <div className="mt-0.5 text-xs text-slate-400 sm:hidden">
                         {formatDate(selected.date, true)}
                       </div>
@@ -4329,6 +4703,19 @@ export default function MailPage() {
                     />
                   </div>
                 </div>
+                <MailQuickReplyBox
+                  recipientLabel={
+                    selectedSenderAddress
+                      ? mailAddressLabel([selectedSenderAddress])
+                      : "发件人"
+                  }
+                  hasMultipleRecipients={
+                    selected.to.length + (selected.cc?.length || 0) > 1
+                  }
+                  sending={quickReplying}
+                  onSend={sendQuickReply}
+                  onExpandFullCompose={expandQuickReplyToCompose}
+                />
                 <div className="grid shrink-0 grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
                   <MobileActionButton
                     icon={Reply}
@@ -4380,6 +4767,7 @@ export default function MailPage() {
               </>
             )}
           </section>
+          </div>
         </main>
       </div>
 
@@ -5597,7 +5985,15 @@ export default function MailPage() {
             if (event.target === event.currentTarget) setComposeMinimized(true);
           }}
         >
-          <div className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[calc(100dvh-1rem)] sm:min-h-[360px] sm:min-w-[520px] sm:max-w-[calc(100vw-1rem)] sm:resize sm:rounded-lg sm:[width:min(56rem,calc(100vw-2rem))]">
+          <div
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !sending) {
+                event.preventDefault();
+                void sendMessage();
+              }
+            }}
+            className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[calc(100dvh-1rem)] sm:min-h-[360px] sm:min-w-[520px] sm:max-w-[calc(100vw-1rem)] sm:resize sm:rounded-xl sm:[width:min(56rem,calc(100vw-2rem))]"
+          >
             <div className="flex shrink-0 items-center justify-between bg-slate-900 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.25rem)] text-white sm:h-14 sm:px-4 sm:py-0">
               <button
                 type="button"
@@ -5709,100 +6105,87 @@ export default function MailPage() {
                   </option>
                 ))}
               </datalist>
-              <div className="space-y-2">
-                <div className="flex items-center border-b border-slate-200 focus-within:border-sky-500">
-                <span className="w-14 shrink-0 pl-2 text-xs text-slate-400 sm:hidden">
-                  收件人
-                </span>
-                <input
-                  list="mail-contact-options"
-                  type="text"
-                  inputMode="email"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
+              <div className="space-y-1">
+                <MailRecipientInput
+                  label="收件人"
                   value={compose.to}
-                  onChange={(event) =>
+                  onChange={(next) =>
                     setCompose((current) =>
-                      current
-                        ? { ...current, to: event.target.value }
-                        : current,
+                      current ? { ...current, to: next } : current,
                     )
                   }
+                  contacts={recipientDirectory}
                   placeholder={
                     compose.bulk
-                      ? "群发收件人，多人用分号分隔"
-                      : "收件人，可输入客户姓名搜索；多人用分号分隔"
+                      ? "输入邮箱或客户姓名，回车添加多位群发收件人"
+                      : "输入邮箱、客户姓名或公司，支持自动联想"
                   }
-                  className="h-11 min-w-0 flex-1 px-2 text-sm outline-none sm:h-10"
+                  rightSlot={
+                    !compose.bulk ? (
+                      <button
+                        type="button"
+                        onClick={() => setComposeCcOpen((curr) => !curr)}
+                        className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                          composeCcOpen
+                            ? "bg-slate-900 text-white"
+                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        }`}
+                      >
+                        {composeCcOpen ? "隐藏抄送/密送" : "抄送 / 密送"}
+                      </button>
+                    ) : undefined
+                  }
                 />
-                {!compose.bulk && !composeCcOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setComposeCcOpen(true)}
-                    className="h-10 shrink-0 px-2 text-xs text-sky-700 sm:hidden"
-                  >
-                    抄送/密送
-                  </button>
-                )}
-                </div>
                 {compose.bulk ? (
                   <div className="flex h-8 items-center justify-between border-b border-slate-100 px-2 text-xs text-slate-500">
-                    <span>每位收件人独立发送</span>
+                    <span>每位收件人独立发送（彼此不可见）</span>
                     <span>{splitAddresses(compose.to).length} 位收件人</span>
                   </div>
                 ) : (
-                  <div
-                    className={`${composeCcOpen ? "block" : "hidden"} space-y-2 sm:block`}
-                  >
-                    <input
-                      list="mail-contact-options"
-                      inputMode="email"
-                      autoCapitalize="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={compose.cc}
-                      onChange={(event) =>
-                        setCompose((current) =>
-                          current
-                            ? { ...current, cc: event.target.value }
-                            : current,
-                        )
-                      }
-                      placeholder="抄送"
-                      className="h-11 w-full border-b border-slate-200 px-2 text-sm outline-none focus:border-sky-500 sm:h-10"
-                    />
-                    <input
-                      list="mail-contact-options"
-                      inputMode="email"
-                      autoCapitalize="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={compose.bcc}
-                      onChange={(event) =>
-                        setCompose((current) =>
-                          current
-                            ? { ...current, bcc: event.target.value }
-                            : current,
-                        )
-                      }
-                      placeholder="密送"
-                      className="h-11 w-full border-b border-slate-200 px-2 text-sm outline-none focus:border-sky-500 sm:h-10"
-                    />
-                  </div>
+                  composeCcOpen && (
+                    <>
+                      <MailRecipientInput
+                        label="抄送"
+                        value={compose.cc}
+                        onChange={(next) =>
+                          setCompose((current) =>
+                            current ? { ...current, cc: next } : current,
+                          )
+                        }
+                        contacts={recipientDirectory}
+                        placeholder="输入抄送邮箱或联系人..."
+                      />
+                      <MailRecipientInput
+                        label="密送"
+                        value={compose.bcc}
+                        onChange={(next) =>
+                          setCompose((current) =>
+                            current ? { ...current, bcc: next } : current,
+                          )
+                        }
+                        contacts={recipientDirectory}
+                        placeholder="输入密送邮箱或联系人..."
+                      />
+                    </>
+                  )
                 )}
-                <input
-                  value={compose.subject}
-                  onChange={(event) =>
-                    setCompose((current) =>
-                      current
-                        ? { ...current, subject: event.target.value }
-                        : current,
-                    )
-                  }
-                  placeholder="主题"
-                  className="h-11 w-full border-b border-slate-200 px-2 text-sm font-medium outline-none focus:border-sky-500"
-                />
+                <div className="flex items-center border-b border-slate-200 focus-within:border-slate-900">
+                  <span className="w-12 shrink-0 pl-2 text-xs font-medium text-slate-400">
+                    主题
+                  </span>
+                  <input
+                    value={compose.subject}
+                    onChange={(event) =>
+                      setCompose((current) =>
+                        current
+                          ? { ...current, subject: event.target.value }
+                          : current,
+                      )
+                    }
+                    placeholder="输入邮件主题..."
+                    className="h-10 min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-slate-900 outline-none"
+                  />
+                </div>
               </div>
               <div className="-mx-3 mt-3 flex items-center gap-2 overflow-x-auto border-b border-slate-100 px-3 pb-3 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
                 <div className="inline-flex shrink-0 rounded-lg border border-slate-200 p-0.5">
@@ -5844,6 +6227,7 @@ export default function MailPage() {
                     HTML
                   </button>
                 </div>
+                <MailTemplatesPopover onSelect={applyTemplateToCompose} />
                 <button
                   type="button"
                   onClick={() =>

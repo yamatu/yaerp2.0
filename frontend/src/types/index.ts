@@ -686,6 +686,25 @@ export interface WhatsAppChat {
   searchAliases?: string[];
 }
 
+export interface WhatsAppDirectMessage {
+  id: string;
+  chatId: string;
+  fromMe: boolean;
+  body: string;
+  type: string;
+  timestamp: number;
+  hasMedia: boolean;
+  ack?: number;
+  senderName?: string;
+  senderNumber?: string;
+  quotedMessageId?: string;
+  quotedMessageBody?: string;
+  quotedMessageSenderName?: string;
+  mediaDataUrl?: string;
+  mediaFilename?: string;
+  mediaMimetype?: string;
+}
+
 export interface WhatsAppChannelLink {
   channel_id: number;
   whatsapp_account_id: number;

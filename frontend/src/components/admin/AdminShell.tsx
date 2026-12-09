@@ -117,9 +117,9 @@ export function AdminShell({ title, description, children, summary, help, action
       <AdminProviders>
         <>
           <div className="min-h-screen bg-[#F8F9FB] text-slate-900">
-            <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
-              <div className="mx-auto flex min-h-14 max-w-[1600px] items-center justify-between gap-3 px-3 py-2 md:px-6">
-                <div className="flex min-w-0 items-center gap-3">
+            <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
+              <div className="mx-auto flex min-h-12 max-w-[1600px] items-center justify-between gap-3 px-3 py-2 md:px-6">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Link
                     href="/"
                     className="ui-tooltip inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 md:hidden"
@@ -129,12 +129,12 @@ export function AdminShell({ title, description, children, summary, help, action
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </Link>
-                  <div className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
+                  <div className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex">
                     <TitleIcon className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <h1 className="truncate text-base font-semibold tracking-tight text-slate-900">{title}</h1>
-                    <p className="truncate text-xs text-slate-500">{description}</p>
+                    <h1 className="truncate text-sm font-semibold tracking-tight text-slate-900 md:text-base">{title}</h1>
+                    <p className="truncate text-[11px] text-slate-500">{description}</p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">

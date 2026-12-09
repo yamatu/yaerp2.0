@@ -77,6 +77,7 @@ import {
 import { getRealtimeClientId } from '@/lib/realtimeClient'
 import { subscribeDataChanged, subscribePrepareDataMutation } from '@/lib/dataEvents'
 import { columnIndexToLetter, parseSheetConfig } from '@/lib/spreadsheet'
+import { collectVisibleSearchHits } from '@/lib/spreadsheet-search'
 import SheetMobileControls, { mobileCellValue, type SheetSearchCell } from '@/components/spreadsheet/SheetMobileControls'
 import ImportXlsxButton, { ExcelPasswordDialog, ensureExcelDownloadFilename, EXCEL_IMPORT_FORMATS_LABEL, isExcelPasswordError, isSupportedExcelImportFile, uploadWorkbookXlsx } from '@/components/spreadsheet/ImportXlsxButton'
 import type { AuthUser, AutomationApprovalStep, AutomationRule, CellApprovalState, CellUpdate, CellUpdateResult, ColumnDef, Department, ProtectionInfo, ProtectionSnapshot, Row, Sheet, SheetPresenceEntry, User } from '@/types'
@@ -1045,6 +1046,7 @@ function revealSearchHit(
     const visible = worksheet.getVisibleRange?.()
     if (
       visible &&
+      visible.endRow - visible.startRow > 6 &&
       row > visible.startRow &&
       row < visible.endRow - 4 &&
       column >= visible.startColumn &&
@@ -1053,7 +1055,9 @@ function revealSearchHit(
   } catch {
     // Fall back to scrolling.
   }
-  worksheet.scrollToCell(Math.max(0, row - 3), Math.max(0, column - 1))
+  // Keep row 0 header above the target when jumping deep into large sheets.
+  const targetScrollRow = row >= 1 ? Math.max(1, row - 3) : 0
+  worksheet.scrollToCell(targetScrollRow, Math.max(0, column - 1))
 }
 
 // Cells written by the server (AI agent, cell API, older imports) may carry a
@@ -2228,26 +2232,26 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     const layer = searchMarkLayerRef.current
     if (!layer) return
     const { hits, current } = searchHighlightRef.current
+    if (hits.length === 0) {
+      layer.clear()
+      if (process.env.NODE_ENV !== 'production') {
+        (window as unknown as { __yaerpSearchHighlights?: number }).__yaerpSearchHighlights = 0
+      }
+      return
+    }
     let visible: { startRow: number; endRow: number; startColumn: number; endColumn: number } | null = null
     try {
       visible = univerApiRef.current?.univerAPI.getActiveWorkbook?.()?.getActiveSheet?.()?.getVisibleRange?.() ?? null
     } catch {
       visible = null
     }
-    const shapes: MarkShape[] = []
-    hits.forEach((hit, position) => {
-      const active = position === current
-      if (!active && (!visible ||
-        hit.row < visible.startRow - 20 || hit.row > visible.endRow + 20 ||
-        hit.column < visible.startColumn - 4 || hit.column > visible.endColumn + 4)) return
-      if (!active && shapes.length >= 400) return
-      shapes.push({
-        range: { startRow: hit.row, endRow: hit.row, startColumn: hit.column, endColumn: hit.column },
-        style: active
-          ? { stroke: '#d97706', strokeWidth: 2, fill: 'rgba(245, 158, 11, 0.35)' }
-          : { stroke: 'rgba(0,0,0,0)', strokeWidth: 0, fill: 'rgba(250, 204, 21, 0.28)' },
-      })
-    })
+    const visibleHits = collectVisibleSearchHits(hits, current, visible, { rowMargin: 20, colMargin: 4, maxShapes: 400 })
+    const shapes: MarkShape[] = visibleHits.map(({ hit, active }) => ({
+      range: { startRow: hit.row, endRow: hit.row, startColumn: hit.column, endColumn: hit.column },
+      style: active
+        ? { stroke: '#d97706', strokeWidth: 2, fill: 'rgba(245, 158, 11, 0.35)' }
+        : { stroke: 'rgba(0,0,0,0)', strokeWidth: 0, fill: 'rgba(250, 204, 21, 0.28)' },
+    }))
     layer.replace(shapes)
     if (process.env.NODE_ENV !== 'production') {
       (window as unknown as { __yaerpSearchHighlights?: number }).__yaerpSearchHighlights = shapes.length
@@ -5815,11 +5819,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           }
           // Background index refreshes must not commit a half-typed cell.
           await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+          if (generation !== searchReadGenerationRef.current) return null
           const workbook = univerApiRef.current?.univerAPI.getActiveWorkbook()
           const fWorksheet = workbook?.getActiveSheet()
           if (!workbook || !fWorksheet) return []
-          // Read the live model instead of saving a snapshot: no copy of the
-          // whole sheet and no range object per cell.
+          // Read the live model directly in sorted row order so large sheets
+          // (tens of thousands of rows) stay responsive and never drop deep rows.
           const model = fWorksheet.getSheet()
           const matrix = model.getCellMatrix().getMatrix() as Record<string, Record<string, ICellData | null | undefined> | undefined>
           const result: SheetSearchCell[] = []
@@ -5830,35 +5835,52 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           const columns = latestSheetRef.current.columns || []
           const currentPermissions = permissions
           if (!currentPermissions?.sheet.canView) return []
-          const maxRows = fWorksheet.getMaxRows()
-          const maxColumns = fWorksheet.getMaxColumns()
+          const sheetRowCount = typeof model.getRowCount === 'function' ? model.getRowCount() : 0
+          const maxRows = Math.max(fWorksheet.getMaxRows(), sheetRowCount)
+          const maxColumns = Math.max(fWorksheet.getMaxColumns(), columns.length)
+          // Precompute numeric sorted row indices so output is already row-ordered.
+          const rowIndices = Object.keys(matrix)
+            .map(Number)
+            .filter((row) => Number.isInteger(row) && row >= 1 && row < maxRows && !hiddenRows.has(row - 1))
+            .sort((a, b) => a - b)
+          // Cache column-level view visibility once instead of resolving per cell when unobstructed.
+          const columnDefs = columns.slice(0, maxColumns)
           let sliceStart = performance.now()
-          for (const rowKey of Object.keys(matrix)) {
-            const row = Number(rowKey)
-            const rowData = matrix[rowKey]
-            if (!Number.isInteger(row) || row < 1 || row >= maxRows || !rowData || hiddenRows.has(row - 1)) continue
-            for (const columnKey of Object.keys(rowData)) {
-              const column = Number(columnKey)
-              const raw = rowData[columnKey]
-              if (!Number.isInteger(column) || !raw || column >= maxColumns) continue
-              const definition = columns[column]
+          for (let r = 0; r < rowIndices.length; r += 1) {
+            const row = rowIndices[r]
+            const rowData = matrix[String(row)]
+            if (!rowData) continue
+            const colKeys = Object.keys(rowData)
+            const colIndices = colKeys.length > 1
+              ? colKeys.map(Number).filter((col) => Number.isInteger(col) && col >= 0 && col < maxColumns).sort((a, b) => a - b)
+              : colKeys.map(Number).filter((col) => Number.isInteger(col) && col >= 0 && col < maxColumns)
+            for (let c = 0; c < colIndices.length; c += 1) {
+              const column = colIndices[c]
+              const raw = rowData[String(column)]
+              if (!raw) continue
+              const definition = columnDefs[column]
               if (!definition || hiddenColumns.has(definition.key) || hiddenCells.has(`${row - 1}:${definition.key}`) || resolveCellPermission(currentPermissions, definition.key, row - 1) === 'none') continue
-              const displayed = getDisplayValueFromCell(model.getCell(row, column))
               const value = raw.v ?? raw.p?.body?.dataStream ?? ''
-              if (displayed === '••••' || value === '••••') continue
+              if (value === '••••') continue
+              // Fast path: plain scalar cells without style/rich-text/formula skip expensive model.getCell resolution.
+              let displayed: unknown = raw.v
+              if (raw.s || raw.p || raw.f || raw.v === undefined || raw.v === null) {
+                displayed = getDisplayValueFromCell(model.getCell(row, column))
+              }
+              if (displayed === '••••') continue
               const shown = displayed === null || displayed === undefined ? '' : String(displayed).replace(/\r?\n$/, '')
               const stored = value === null || value === undefined ? '' : String(value).replace(/\r?\n$/, '')
               const text = shown && stored && shown !== stored ? `${shown}\n${stored}` : shown || stored
               if (text) result.push({ row, column, text, lower: text.toLocaleLowerCase() })
             }
-            // Give the browser a frame every ~12ms so the page stays responsive.
+            // Give the browser a frame every ~12ms so large sheets stay responsive.
             if (performance.now() - sliceStart > 12) {
               await new Promise<void>((resolve) => setTimeout(resolve, 0))
-              if (generation !== searchReadGenerationRef.current) return []
+              if (generation !== searchReadGenerationRef.current) return null
               sliceStart = performance.now()
             }
           }
-          return result.sort((a, b) => a.row - b.row || a.column - b.column)
+          return result
         }}
         focusCell={(row, column) => {
           containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
@@ -5869,6 +5891,10 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           worksheet.getRange(row, column, 1, 1).activate()
           revealSearchHit(worksheet, row, column)
           syncSelectionState()
+          // Redraw search highlights after the deep scroll settles so surrounding
+          // matches in the new viewport appear immediately.
+          requestAnimationFrame(() => searchHighlightRendererRef.current())
+          window.setTimeout(() => searchHighlightRendererRef.current(), 90)
         }}
         moveCell={async (rowDelta, columnDelta) => {
           if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')

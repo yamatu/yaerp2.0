@@ -109,12 +109,7 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 		s.recordFailure(userID, err)
 		return nil, err
 	}
-	filter := strings.ToLower(strings.TrimSpace(options.Filter))
-	switch filter {
-	case "", "all", "unread", "attachment", "contacts":
-	default:
-		filter = "all"
-	}
+	filter := normalizeMailFilter(options.Filter)
 	sortBy := strings.ToLower(strings.TrimSpace(options.SortBy))
 	if sortBy != "size" {
 		sortBy = "date"
@@ -130,6 +125,9 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 	}
 	if options.UnreadOnly || filter == "unread" {
 		criteria.WithoutFlags = []string{imap.SeenFlag}
+	}
+	if filter == "starred" {
+		criteria.WithFlags = append(criteria.WithFlags, imap.FlaggedFlag)
 	}
 	if !options.StartDate.IsZero() {
 		criteria.Since = options.StartDate

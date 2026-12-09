@@ -338,6 +338,46 @@ type WhatsAppContact struct {
 	ProfilePicURL string `json:"profilePicUrl"`
 }
 
+type WhatsAppDirectMessage struct {
+	ID                string `json:"id"`
+	ChatID            string `json:"chatId"`
+	FromMe            bool   `json:"fromMe"`
+	Body              string `json:"body"`
+	Type              string `json:"type"`
+	Timestamp         int64  `json:"timestamp"`
+	HasMedia          bool   `json:"hasMedia"`
+	Ack               *int   `json:"ack,omitempty"`
+	SenderName        string `json:"senderName,omitempty"`
+	SenderNumber      string `json:"senderNumber,omitempty"`
+	QuotedMessageID   string `json:"quotedMessageId,omitempty"`
+	QuotedMessageBody string `json:"quotedMessageBody,omitempty"`
+	QuotedSenderName  string `json:"quotedMessageSenderName,omitempty"`
+	MediaDataURL      string `json:"mediaDataUrl,omitempty"`
+	MediaFilename     string `json:"mediaFilename,omitempty"`
+	MediaMimetype     string `json:"mediaMimetype,omitempty"`
+}
+
+type WhatsAppDirectSendRequest struct {
+	Content         string `json:"content"`
+	QuotedMessageID string `json:"quoted_message_id"`
+	AttachmentID    *int64 `json:"attachment_id"`
+}
+
+type WhatsAppForwardRecordItem struct {
+	ID         string `json:"id"`
+	SenderName string `json:"sender_name"`
+	FromMe     bool   `json:"from_me"`
+	Body       string `json:"body"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+type WhatsAppForwardToChannelRequest struct {
+	ChannelID int64                       `json:"channel_id" binding:"required"`
+	ChatName  string                      `json:"chat_name"`
+	Note      string                      `json:"note"`
+	Messages  []WhatsAppForwardRecordItem `json:"messages" binding:"required"`
+}
+
 type WhatsAppChannelLink struct {
 	ChannelID                int64     `json:"channel_id"`
 	WhatsAppAccountID        int64     `json:"whatsapp_account_id"`

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Eraser, Filter, FilterX, List, Move, Pencil, Redo2, Save, Scaling, Search, Undo2, X } from 'lucide-react'
 import { columnIndexToLetter } from '@/lib/spreadsheet'
+import { filterSearchCellsChunked } from '@/lib/spreadsheet-search'
 
 export interface SheetSearchCell { row: number; column: number; text: string; /** text lowercased once when indexed */ lower: string }
 export interface SheetEditCell { row: number; column: number; value: string }
@@ -27,7 +28,8 @@ interface Props {
   selectionEditable: boolean
   selectionLabel: string
   changeToken: string
-  readCells: (commitEditor?: boolean) => Promise<SheetSearchCell[]>
+  /** Returns null when a newer read superseded this one so earlier cells stay intact. */
+  readCells: (commitEditor?: boolean) => Promise<SheetSearchCell[] | null>
   focusCell: (row: number, column: number) => void
   /** Draws the matches on the sheet; current is the index of the selected one. */
   highlightHits?: (hits: SheetSearchCell[], current: number) => void
@@ -117,6 +119,7 @@ export default function SheetMobileControls(props: Props) {
   const [remembered] = useState(() => readSearchMemory(props.sheetId))
   const [searchOpen, setSearchOpen] = useState(Boolean(remembered?.open))
   const [query, setQuery] = useState(remembered?.query ?? '')
+  const [exactMatch, setExactMatch] = useState(false)
   const [cells, setCells] = useState<SheetSearchCell[]>([])
   const [hits, setHits] = useState<SheetSearchCell[]>([])
   const [index, setIndex] = useState(-1)
@@ -213,7 +216,9 @@ export default function SheetMobileControls(props: Props) {
     wasSearchOpen.current = true
     // Earlier results stay in place while the data is read again.
     setSearching(true)
-    latest.current.readCells(commitEditor).then((result) => { if (!cancelled) setCells(result) })
+    latest.current.readCells(commitEditor).then((result) => {
+      if (!cancelled && result !== null) setCells(result)
+    })
       .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : '读取表格失败') })
       .finally(() => { if (!cancelled) setSearching(false) })
     return () => { cancelled = true }
@@ -221,36 +226,39 @@ export default function SheetMobileControls(props: Props) {
 
   useEffect(() => {
     if (!searchOpen) return
+    let cancelled = false
     const timer = window.setTimeout(() => {
-      const needle = query.trim().toLocaleLowerCase()
-      const result = needle ? cells.filter((cell) => cell.lower.includes(needle)) : []
-      const jump = jumpToFirstRef.current
-      if (cells.length) jumpToFirstRef.current = false
-      const anchor = anchorRef.current
-      let next = result.length ? 0 : -1
-      if (jump) {
-        if (result[0]) latest.current.focusCell(result[0].row, result[0].column)
-        if (cells.length) anchorRef.current = result[0] ? { row: result[0].row, column: result[0].column } : null
-        visitedRef.current = Boolean(result[0])
-      } else if (anchor && result.length) {
-        // A refresh (save, collaborator edit, reopening the sheet) keeps the
-        // position and leaves the selection where the user put it.
-        const kept = result.findIndex((cell) => cell.row > anchor.row || (cell.row === anchor.row && cell.column >= anchor.column))
-        next = kept >= 0 ? kept : 0
-        visitedRef.current = visitedRef.current && sameCell(result[next], anchor)
-      } else {
-        visitedRef.current = false
-      }
-      setHits(result); setIndex(next)
-      if (jump && cells.length) writeSearchMemory(memorySheetRef.current, { open: true, query, row: anchorRef.current?.row, column: anchorRef.current?.column })
+      void filterSearchCellsChunked(cells, query, exactMatch, () => cancelled).then((result) => {
+        if (cancelled || result === null) return
+        const jump = jumpToFirstRef.current
+        if (cells.length) jumpToFirstRef.current = false
+        const anchor = anchorRef.current
+        let next = result.length ? 0 : -1
+        if (jump) {
+          if (result[0]) latest.current.focusCell(result[0].row, result[0].column)
+          if (cells.length) anchorRef.current = result[0] ? { row: result[0].row, column: result[0].column } : null
+          visitedRef.current = Boolean(result[0])
+        } else if (anchor && result.length) {
+          // A refresh (save, collaborator edit, reopening the sheet) keeps the
+          // position and leaves the selection where the user put it.
+          const kept = result.findIndex((cell) => cell.row > anchor.row || (cell.row === anchor.row && cell.column >= anchor.column))
+          next = kept >= 0 ? kept : 0
+          visitedRef.current = visitedRef.current && sameCell(result[next], anchor)
+        } else {
+          visitedRef.current = false
+        }
+        setHits(result); setIndex(next)
+        if (jump && cells.length) writeSearchMemory(memorySheetRef.current, { open: true, query, row: anchorRef.current?.row, column: anchorRef.current?.column })
+      })
     }, 180)
-    return () => window.clearTimeout(timer)
-  }, [query, cells, searchOpen])
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [query, exactMatch, cells, searchOpen])
 
+  const safeIndex = hits.length > 0 ? Math.min(Math.max(0, index), hits.length - 1) : -1
   const highlighted = searchOpen && query.trim() ? hits : NO_HITS
   useEffect(() => {
-    latest.current.highlightHits?.(highlighted, highlighted.length ? index : -1)
-  }, [highlighted, index])
+    latest.current.highlightHits?.(highlighted, highlighted.length ? safeIndex : -1)
+  }, [highlighted, safeIndex])
   useEffect(() => () => latest.current.highlightHits?.(NO_HITS, -1), [])
 
   const goToHit = (next: number) => {
@@ -266,7 +274,8 @@ export default function SheetMobileControls(props: Props) {
   const navigate = (delta: number) => {
     if (!hits.length) return
     // A restored result is selected first instead of being skipped.
-    const next = visitedRef.current ? (index + delta + hits.length) % hits.length : Math.max(0, index)
+    const base = safeIndex >= 0 ? safeIndex : 0
+    const next = visitedRef.current ? (base + delta + hits.length) % hits.length : base
     setIndex(next)
     anchorRef.current = { row: hits[next].row, column: hits[next].column }
     visitedRef.current = true
@@ -321,9 +330,10 @@ export default function SheetMobileControls(props: Props) {
   const buttonClass = 'flex h-11 min-w-11 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm active:bg-sky-100 disabled:opacity-40'
   const visibleHits = useMemo(() => {
     const limit = 300
-    const start = hits.length <= limit ? 0 : Math.max(0, Math.min(index - limit / 2, hits.length - limit))
+    const center = safeIndex >= 0 ? safeIndex : 0
+    const start = hits.length <= limit ? 0 : Math.max(0, Math.min(center - Math.floor(limit / 2), hits.length - limit))
     return hits.slice(start, start + limit).map((hit, offset) => ({ hit, position: start + offset }))
-  }, [hits, index])
+  }, [hits, safeIndex])
   const searchButtonClass = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 active:bg-sky-100 disabled:opacity-30 md:h-8 md:w-8'
   const canEditSelection = props.ready && props.selectionEditable && !busy
   // Sits above the global quick-nav button (fixed in the bottom-left corner)
@@ -364,8 +374,17 @@ export default function SheetMobileControls(props: Props) {
           <Search className="pointer-events-none absolute left-2.5 h-4 w-4 text-slate-400" />
           <input ref={inputRef} type="search" value={query} onChange={(event) => { jumpToFirstRef.current = true; setListOpen(true); setQuery(event.target.value); remember(true, event.target.value) }} placeholder="搜索当前表（仅你可见的数据）" className="h-10 w-full min-w-0 rounded-lg bg-slate-50 pl-8 pr-2 text-base text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-sky-200 md:h-8 md:text-sm [&::-webkit-search-cancel-button]:hidden" onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); navigate(event.shiftKey ? -1 : 1) } }} />
         </label>
-        <span className={`shrink-0 px-1 text-xs tabular-nums ${query.trim() && !searching && !hits.length ? 'text-rose-500' : 'text-slate-500'}`} aria-live="polite">
-          {searching && !cells.length ? '读取中…' : !query.trim() ? '' : hits.length ? `${index + 1}/${hits.length}` : '无结果'}
+        <button
+          type="button"
+          onClick={() => { jumpToFirstRef.current = true; setExactMatch((v) => !v) }}
+          aria-pressed={exactMatch}
+          title="切换精确匹配（适合大数据表查单号/SKU）"
+          className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md border px-2 text-[11px] font-semibold leading-none transition ${exactMatch ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+        >
+          精确
+        </button>
+        <span className={`shrink-0 px-1 text-xs font-medium tabular-nums ${query.trim() && !searching && !hits.length ? 'text-rose-600' : 'text-slate-600'}`} aria-live="polite">
+          {searching && !cells.length ? '索引中…' : !query.trim() ? '' : hits.length ? `${safeIndex + 1}/${hits.length}` : '无结果'}
         </span>
         <button type="button" className={searchButtonClass} disabled={!hits.length} aria-label="上一个搜索结果" title="上一个（Shift+Enter）" onClick={() => navigate(-1)}><ChevronUp className="h-4 w-4" /></button>
         <button type="button" className={searchButtonClass} disabled={!hits.length} aria-label="下一个搜索结果" title="下一个（Enter）" onClick={() => navigate(1)}><ChevronDown className="h-4 w-4" /></button>
@@ -374,7 +393,7 @@ export default function SheetMobileControls(props: Props) {
       </div>
       {listOpen && query.trim() && hits.length > 0 && <div ref={listRef} className="app-scroll min-h-0 flex-1 overflow-y-auto py-1" role="listbox" aria-label="搜索结果">
         {visibleHits.map(({ hit, position }) => {
-          const active = position === index
+          const active = position === safeIndex
           const label = rowLabels.get(hit.row)
           return <button key={`${hit.row}:${hit.column}`} type="button" role="option" aria-selected={active} data-active={active} onClick={() => goToHit(position)} className={`flex w-full items-start gap-2 px-2.5 py-1.5 text-left text-xs transition ${active ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
             <span className={`mt-0.5 w-12 shrink-0 rounded px-1 py-0.5 text-center font-mono text-[11px] font-semibold ${active ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}`}>{columnIndexToLetter(hit.column)}{hit.row + 1}</span>

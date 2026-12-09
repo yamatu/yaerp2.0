@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import Link from 'next/link'
-import { BarChart3, Bot, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Download, ExternalLink, FileSpreadsheet, FolderOpen, Loader2, Maximize2, Minimize2, Plus, RefreshCw, RotateCcw, Search, Send, Sparkles, Square, Table2, Trash2, Wand2, Workflow, X } from 'lucide-react'
+import { BarChart3, Bot, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Download, ExternalLink, FileSpreadsheet, FolderOpen, Loader2, Maximize2, Minimize2, Plus, RefreshCw, RotateCcw, Search, Send, Sparkles, Square, Table2, Trash2, Wand2, Workflow, X } from 'lucide-react'
 import AIMessageContent from '@/components/ai/AIMessageContent'
 import { useFloatingDrag, computeTopLeftResize } from '@/hooks/useFloatingDrag'
 import { useWorkbooks } from '@/hooks/useSheet'
@@ -91,6 +91,8 @@ type ToolTraceRenderItem =
 
 const ERP_READ_TOOL_NAMES = new Set([
   'get_erp_context',
+  'get_erp_actionable_summary',
+  'search_erp_quote_history',
   'search_erp_customers',
   'search_erp_orders',
   'get_erp_order',
@@ -143,10 +145,10 @@ function groupToolTraces(traces: AIChatToolTrace[]): ToolTraceRenderItem[] {
 }
 
 function ideaIcon(icon: AIIdeaIcon) {
-  if (icon === 'table') return <Table2 className="h-3 w-3" />
-  if (icon === 'chart') return <BarChart3 className="h-3 w-3" />
-  if (icon === 'wand') return <Wand2 className="h-3 w-3" />
-  return <Sparkles className="h-3 w-3" />
+  if (icon === 'table') return <Table2 className="h-3.5 w-3.5 text-emerald-600" />
+  if (icon === 'chart') return <BarChart3 className="h-3.5 w-3.5 text-blue-600" />
+  if (icon === 'wand') return <Wand2 className="h-3.5 w-3.5 text-amber-600" />
+  return <Sparkles className="h-3.5 w-3.5 text-violet-600" />
 }
 
 function getThinkingProgress(elapsedSeconds: number) {
@@ -184,6 +186,8 @@ const TOOL_TITLES: Record<string, string> = {
   get_my_permissions: '核对我的权限',
   get_open_workbook_context: '识别当前工作簿',
   get_erp_context: 'ERP 权限与任务',
+  get_erp_actionable_summary: '分析待处理与异常订单',
+  search_erp_quote_history: '检索产品历史报价库',
   search_erp_customers: '搜索 ERP 客户',
   search_erp_orders: '搜索 ERP 业务单',
   get_erp_order: '读取 ERP 业务单',
@@ -521,6 +525,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   const { messages, loading } = cloud
   const [sendError, setSendError] = useState('')
   const [inputValue, setInputValue] = useState('')
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [thinkingElapsed, setThinkingElapsed] = useState(0)
   // Live activity of the running agent turn. It is derived from the SSE event
   // stream so the panel can show what the agent is doing right now instead of
@@ -1077,16 +1082,19 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
       )}
       <div
         {...(isDesktopViewport ? panelDrag.handleProps : {})}
-        className={`flex shrink-0 items-center justify-between bg-slate-900 px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
+        className={`flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-[#2C3E50] px-3 pb-2.5 pt-[calc(0.6rem+env(safe-area-inset-top))] text-white md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
       >
-        <div className="flex min-w-0 items-center gap-3 md:pl-6">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white">
-            <Bot className="h-5 w-5" />
+        <div className="flex min-w-0 items-center gap-2.5 md:pl-5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/12 text-sky-200">
+            <Sparkles className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-white" title="按住标题栏可拖动对话框">AI 工作助手</h2>
-            <select value={assistantId ?? ''} onChange={(event) => setAssistantId(Number(event.target.value) || null)} aria-label="选择 AI 助手" className="mt-0.5 max-w-[180px] bg-transparent text-[11px] text-slate-300 outline-none sm:max-w-[220px]">
-              {assistants.length === 0 && <option value="">默认助手</option>}
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold leading-none text-white" title="按住标题栏可拖动对话框">YaERP AI 智能体</h2>
+              <span className="inline-flex h-4 items-center rounded bg-white/15 px-1.5 text-[10px] font-medium leading-none text-slate-200">Copilot</span>
+            </div>
+            <select value={assistantId ?? ''} onChange={(event) => setAssistantId(Number(event.target.value) || null)} aria-label="选择 AI 助手" className="mt-1 max-w-[180px] rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-slate-200 outline-none hover:bg-white/15 sm:max-w-[230px]">
+              {assistants.length === 0 && <option value="" className="text-slate-900">默认智能体</option>}
               {assistants.map((assistant) => <option key={assistant.id} value={assistant.id} className="text-slate-900">{assistant.name} · {assistant.model}</option>)}
             </select>
           </div>
@@ -1096,18 +1104,18 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={() => setAgentMode(!agentMode)}
             aria-pressed={agentMode}
-            className={`mr-1 hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition md:inline-flex ${
-              agentMode ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            className={`mr-1 hidden h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium leading-none transition md:inline-flex ${
+              agentMode ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-inset ring-emerald-300/30 hover:bg-emerald-400/30' : 'bg-white/10 text-slate-300 hover:bg-white/20 hover:text-white'
             }`}
             title={agentMode ? '智能体模式：确认方案后自动继续执行后续步骤' : '智能体模式已关闭：每次都需要手动发起下一步'}
           >
-            <Workflow className="h-3.5 w-3.5" />
-            {agentMode ? '智能体已开启' : '智能体已关闭'}
+            <Workflow className="h-3.5 w-3.5 shrink-0" />
+            <span>{agentMode ? 'Agent 自动连贯' : '单步模式'}</span>
           </button>
           <button
             type="button"
             onClick={resetPanelSize}
-            className="hidden rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white md:inline-flex"
+            className="hidden h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white md:inline-flex"
             aria-label="恢复默认对话框大小"
             title="恢复默认大小"
           >
@@ -1117,7 +1125,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={() => setAgentMode(!agentMode)}
             aria-pressed={agentMode}
-            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg transition md:hidden ${agentMode ? 'text-emerald-300' : 'text-slate-500'}`}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition md:hidden ${agentMode ? 'bg-emerald-400 text-slate-950' : 'text-blue-100 hover:bg-white/15'}`}
             aria-label={agentMode ? '关闭智能体模式' : '开启智能体模式'}
             title={agentMode ? '智能体模式已开启' : '智能体模式已关闭'}
           >
@@ -1126,16 +1134,18 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
           <button
             type="button"
             onClick={handleClearHistory}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white md:h-auto md:w-auto md:p-2"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white"
             aria-label="删除当前对话"
+            title="删除当前对话"
           >
             <Trash2 className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white md:h-auto md:w-auto md:p-2 md:text-slate-400"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-blue-100 transition hover:bg-white/15 hover:text-white"
             aria-label="关闭"
+            title="关闭 AI 面板"
           >
             <ChevronDown className="h-5 w-5 md:hidden" />
             <X className="hidden h-4 w-4 md:block" />
@@ -1143,26 +1153,53 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2" title="对话已云端同步：手机和电脑可以接着聊，关闭页面不会停止后台任务">
-        <select aria-label="选择历史对话" value={cloud.conversationId || ''} onChange={(event) => { setSendError(''); setInputValue(''); void cloud.select(Number(event.target.value)).catch((error) => setSendError(error.message)) }} className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700 outline-none focus:border-slate-400 md:h-9">
-          {!cloud.ready && <option value="">正在同步对话…</option>}
+      <div className="flex shrink-0 items-center gap-2 border-b border-slate-200/80 bg-slate-50/80 px-3 py-2" title="对话已云端同步：手机和电脑可以接着聊，关闭页面不会停止后台任务">
+        <select aria-label="选择历史对话" value={cloud.conversationId || ''} onChange={(event) => { setSendError(''); setInputValue(''); void cloud.select(Number(event.target.value)).catch((error) => setSendError(error.message)) }} className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-slate-400">
+          {!cloud.ready && <option value="">正在同步历史对话…</option>}
           {cloud.conversations.map((conversation) => <option key={conversation.id} value={conversation.id}>{conversation.title}</option>)}
         </select>
-        <button type="button" disabled={!cloud.ready} onClick={() => { setSendError(''); setInputValue(''); void cloud.create(assistantId).catch((error) => setSendError(error.message)) }} className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 disabled:opacity-50 md:h-9"><Plus className="h-4 w-4" />新对话</button>
+        <button type="button" disabled={!cloud.ready} onClick={() => { setSendError(''); setInputValue(''); void cloud.create(assistantId).catch((error) => setSendError(error.message)) }} className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold leading-none text-slate-700 shadow-2xs transition hover:bg-slate-100 disabled:opacity-50"><Plus className="h-3.5 w-3.5 text-[#2F567E]" /><span>新对话</span></button>
       </div>
-      {(sendError || cloud.error) && <div role="alert" className="shrink-0 bg-rose-50 px-3 py-2 text-xs text-rose-700">{sendError || cloud.error}</div>}
-      <div ref={messagesScrollRef} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-4 md:px-4">
+      {(sendError || cloud.error) && <div role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{sendError || cloud.error}</div>}
+      <div ref={messagesScrollRef} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/40 px-3 py-4 md:px-4">
         {messages.length === 0 && (
-          <div className="mx-auto mt-6 max-w-md px-1 text-center">
-            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-slate-900 text-white">
-              <Sparkles className="h-5 w-5" />
+          <div className="mx-auto mt-3 max-w-lg px-1">
+            <div className="rounded-xl border border-slate-200/80 bg-white p-4 text-center shadow-2xs">
+              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-[#2F567E]">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {contextWorkbook ? `已挂载「${contextWorkbook.name}」` : '外贸 ERP 与在线表格智能体'}
+              </div>
+              <div className="mt-1 text-xs leading-5 text-slate-500">
+                可直接查单催办、检索历史报价库、操作表格公式与生成待确认 ERP 方案
+              </div>
             </div>
-            <div className="text-sm font-semibold text-slate-900">{contextWorkbook ? `已连接「${contextWorkbook.name}」，可以直接这样说` : '你可以直接这样说'}</div>
-            <div className="mt-1 text-xs text-slate-500">点击示例填入输入框，修改后发送</div>
-            <div className="mt-4 grid gap-2 text-left">
-              {(contextWorkbook ? EMPTY_PROMPTS_WITH_SHEET : EMPTY_PROMPTS).map((prompt) => (
-                <button key={prompt} type="button" onClick={() => { setInputValue(prompt); textareaRef.current?.focus() }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-[13px] leading-5 text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900">
-                  {prompt}
+
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(contextWorkbook
+                ? [
+                    { title: '全表汇总与异常核查', desc: '自动识别异常值、空值与汇总指标', prompt: EMPTY_PROMPTS_WITH_SHEET[0], tone: 'border-slate-200/85 bg-white hover:border-sky-200 hover:bg-sky-50/30', badge: '表格分析', badgeTone: 'bg-sky-50 text-sky-700' },
+                    { title: '筛选待处理记录', desc: '按条件快速提取重点数据行', prompt: EMPTY_PROMPTS_WITH_SHEET[1], tone: 'border-slate-200/85 bg-white hover:border-amber-200 hover:bg-amber-50/30', badge: '数据筛选', badgeTone: 'bg-amber-50 text-amber-700' },
+                    { title: '追加行并继承公式', desc: '安全生成待确认表格修改方案', prompt: EMPTY_PROMPTS_WITH_SHEET[2], tone: 'border-slate-200/85 bg-white hover:border-emerald-200 hover:bg-emerald-50/30', badge: '智能写入', badgeTone: 'bg-emerald-50 text-emerald-700' },
+                    { title: '美化表头样式', desc: '一键设置主题底色、加粗与列宽', prompt: EMPTY_PROMPTS_WITH_SHEET[3], tone: 'border-slate-200/85 bg-white hover:border-violet-200 hover:bg-violet-50/30', badge: '自动排版', badgeTone: 'bg-violet-50 text-violet-700' },
+                  ]
+                : [
+                    { title: '今日待办与异常订单排查', desc: '统计各阶段单量、卡单、缺资料与 Ordoro 状态', prompt: '帮我分析今天最需要优先处理的外贸订单，列出可推进、异常重购或缺失资料的业务单及下一步建议', tone: 'border-slate-200/85 bg-white hover:border-indigo-200 hover:bg-indigo-50/30', badge: '外贸 ERP', badgeTone: 'bg-indigo-50 text-indigo-700' },
+                    { title: '查历史报价与供应商比价', desc: '从产品报价库按 SKU/品名检索历史最低成本与对客报价', prompt: '帮我检索产品历史报价库中最近的报价记录，并汇总常见产品的供应商成本区间', tone: 'border-slate-200/85 bg-white hover:border-emerald-200 hover:bg-emerald-50/30', badge: '报价核价', badgeTone: 'bg-emerald-50 text-emerald-700' },
+                    { title: '智能创建客户询价', desc: '匹配客户与产品，生成可一键确认写入的 ERP 方案', prompt: '根据客户、询价主题和 SKU 准备一条 ERP 询价（先生成预备数据让我核对确认）', tone: 'border-slate-200/85 bg-white hover:border-sky-200 hover:bg-sky-50/30', badge: '快速建单', badgeTone: 'bg-sky-50 text-sky-700' },
+                    { title: '核查账号与表格权限', desc: '查看我可编辑的工作簿、外贸岗位与数据范围', prompt: '我有哪些系统权限？可以查看和编辑哪些外贸环节和业务工作簿？', tone: 'border-slate-200/85 bg-white hover:border-amber-200 hover:bg-amber-50/30', badge: '权限自查', badgeTone: 'bg-amber-50 text-amber-700' },
+                  ]
+              ).map((card) => (
+                <button
+                  key={card.title}
+                  type="button"
+                  onClick={() => { setInputValue(card.prompt); textareaRef.current?.focus() }}
+                  className={`flex flex-col items-start rounded-xl border p-3 text-left shadow-2xs transition ${card.tone}`}
+                >
+                  <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${card.badgeTone}`}>{card.badge}</span>
+                  <span className="mt-1.5 text-xs font-semibold text-slate-800">{card.title}</span>
+                  <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-slate-500">{card.desc}</span>
                 </button>
               ))}
             </div>
@@ -1171,13 +1208,13 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
 
         {messages.map((message) => (
           <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[94%] ${message.role === 'user' ? 'items-end' : 'items-start'} flex flex-col gap-3`}>
+            <div className={`max-w-[94%] ${message.role === 'user' ? 'items-end' : 'items-start'} flex flex-col gap-2.5`}>
               {message.role === 'assistant' && (message.toolTraces?.length ?? 0) > 0 && (
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                  <Bot className="h-3.5 w-3.5" />
-                  智能体执行了 {message.toolTraces?.length} 个动作
-                  {message.pendingOperations && message.pendingOperations.length > 0 ? ' · 等待你确认表格修改' : ''}
-                  {message.pendingERPPlan ? ' · 等待你确认 ERP 步骤' : ''}
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-100 bg-indigo-50/80 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>智能体执行了 {message.toolTraces?.length} 个动作</span>
+                  {message.pendingOperations && message.pendingOperations.length > 0 ? ' · 待确认表格写入' : ''}
+                  {message.pendingERPPlan ? ' · 待确认 ERP 写入' : ''}
                 </div>
               )}
 
@@ -1193,15 +1230,32 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
               )}
 
               <div
-                className={`min-w-0 max-w-full rounded-2xl text-sm leading-6 ${
+                className={`group/msg relative min-w-0 max-w-full rounded-2xl text-sm leading-6 shadow-2xs ${
                   message.role === 'user'
-                    ? 'whitespace-pre-wrap rounded-br-md bg-slate-900 px-3.5 py-2.5 text-white'
-                    : 'rounded-bl-md border border-slate-200 bg-white px-4 py-3 text-slate-800'
+                    ? 'whitespace-pre-wrap rounded-br-sm bg-[#2F567E] px-3.5 py-2.5 text-white'
+                    : 'rounded-bl-sm border border-slate-200/90 bg-white px-4 py-3 text-slate-800'
                 }`}
               >
                 {message.role === 'assistant'
                   ? <AIMessageContent content={message.content} />
                   : message.content}
+                {message.role === 'assistant' && message.content && (
+                  <div className="mt-2 flex items-center justify-end gap-2 border-t border-slate-100 pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(message.content)
+                        setCopiedMessageId(message.id)
+                        window.setTimeout(() => setCopiedMessageId((cur) => (cur === message.id ? null : cur)), 1600)
+                      }}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-700"
+                      title="复制回复内容"
+                    >
+                      {copiedMessageId === message.id ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedMessageId === message.id ? '已复制' : '复制'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {message.role === 'assistant' && Array.isArray(message.pendingOperations) && message.pendingOperations.length > 0 && (
@@ -1484,7 +1538,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
             type="button"
             onClick={loading ? handleStop : () => void handleSend()}
             disabled={!loading && !inputValue.trim()}
-            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-white transition disabled:cursor-not-allowed ${loading ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800 disabled:opacity-40'}`}
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-2xs transition disabled:cursor-not-allowed ${loading ? 'bg-rose-600/90 hover:bg-rose-700' : 'bg-[#2F567E] hover:bg-[#254668] disabled:opacity-40'}`}
             aria-label={loading ? '停止生成' : '发送'}
             title={loading ? '停止生成（已生成的内容会保留）' : '发送'}
           >

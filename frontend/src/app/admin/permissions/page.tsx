@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { DelegationsTab } from '@/components/admin/DelegationsTab'
 import { TradePermissionsTab } from '@/components/admin/TradePermissionsTab'
+import { URL_QUERY_CHANGED_EVENT } from '@/components/nav/appModules'
 import { permissionsHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
 import { useConfirm, useToast } from '@/components/admin/feedback'
@@ -236,9 +237,20 @@ export default function PermissionsPage() {
   const [activeTab, setActiveTab] = useState<PermissionCenterTab>('sheets')
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const tabParam = new URLSearchParams(window.location.search).get('tab')
-    if (tabParam === 'trade' || tabParam === 'delegations' || tabParam === 'sheets') {
-      setActiveTab(tabParam)
+    const syncFromUrl = () => {
+      const tabParam = new URLSearchParams(window.location.search).get('tab')
+      if (tabParam === 'trade' || tabParam === 'delegations' || tabParam === 'sheets') {
+        setActiveTab(tabParam)
+      } else {
+        setActiveTab('sheets')
+      }
+    }
+    syncFromUrl()
+    window.addEventListener('popstate', syncFromUrl)
+    window.addEventListener(URL_QUERY_CHANGED_EVENT, syncFromUrl)
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl)
+      window.removeEventListener(URL_QUERY_CHANGED_EVENT, syncFromUrl)
     }
   }, [])
   const switchTab = (tab: PermissionCenterTab) => {
@@ -248,6 +260,7 @@ export default function PermissionsPage() {
       if (tab === 'sheets') url.searchParams.delete('tab')
       else url.searchParams.set('tab', tab)
       window.history.replaceState({}, '', url.toString())
+      window.dispatchEvent(new Event(URL_QUERY_CHANGED_EVENT))
     }
   }
 

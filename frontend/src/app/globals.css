@@ -186,7 +186,7 @@
   border-top: 1px solid #cbd5e1;
 }
 
-/* Univer CSS â€?imported AFTER tailwind so Univer's own styles win */
+/* Univer CSS ï¿½?imported AFTER tailwind so Univer's own styles win */
 @import "@univerjs/preset-sheets-core/lib/index.css";
 @import "@univerjs/preset-sheets-sort/lib/index.css";
 @import "@univerjs/preset-sheets-hyper-link/lib/index.css";
@@ -278,8 +278,8 @@ video {
  * container div. Tailwind's preflight resets (border-box, margin: 0, etc.)
  * don't cause problems, but two things CAN break rendering:
  *
- *  a) The container having 0 height â€?Univer reads offsetHeight at mount.
- *  b) An ancestor with `overflow: hidden` + `border-radius` â€?this clips
+ *  a) The container having 0 height ï¿½?Univer reads offsetHeight at mount.
+ *  b) An ancestor with `overflow: hidden` + `border-radius` ï¿½?this clips
  *     Univer's dropdowns and context-menu which are portalled INTO the
  *     container, not into document.body.
  *
@@ -376,6 +376,7 @@ body.ai-panel-open .sheet-floating-stack {
 :root {
   --mobile-tabbar-offset: 0px;
   --app-topbar-height: 0px;
+  --app-sidebar-width: 0px;
   /*
    * Visible viewport, kept in sync by components/nav/ViewportMetrics. Full
    * screen sheets use these instead of 100vh so the on-screen keyboard never
@@ -403,10 +404,36 @@ body.has-sheet-tabbar {
 
 @media (min-width: 768px) {
   body.has-app-topbar {
-    --app-topbar-height: 52px;
+    --app-topbar-height: 48px;
+    --app-sidebar-width: 224px;
+  }
+  body.has-app-topbar.has-sidebar-collapsed {
+    --app-sidebar-width: 64px;
   }
   body.has-app-topbar.has-impersonation-banner {
-    --app-topbar-height: 88px;
+    --app-topbar-height: 84px;
+  }
+  body.has-app-topbar > .app-shell-main {
+    padding-left: var(--app-sidebar-width);
+    transition: padding-left 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+/* Crisp thin enterprise scrollbars */
+@media (pointer: fine) {
+  .app-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .app-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .app-scroll::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.4);
+    border-radius: 9999px;
+  }
+  .app-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.65);
   }
 }
 
@@ -423,6 +450,7 @@ body.has-sheet-tabbar {
   body.has-mobile-tabbar.mobile-tabbar-suppressed {
     --mobile-tabbar-offset: 0px;
   --app-topbar-height: 0px;
+  --app-sidebar-width: 0px;
   }
 
   body.mobile-tabbar-suppressed .mobile-tabbar,
@@ -483,4 +511,28 @@ body.dialog-moving,
 body.dialog-moving * {
   user-select: none !important;
   cursor: move !important;
+}
+
+/* Clean single-arrow custom select (suppresses Chromium native picker icon overlap). */
+.ui-select {
+  display: inline-flex;
+  align-items: center;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+}
+.ui-select::picker-icon {
+  display: none;
+}
+
+/* Global typography & vertical alignment polish outside Univer canvas internals */
+:where(button, a.inline-flex):not([data-u-comp] *):not(.univer-theme *) {
+  vertical-align: middle;
+}
+
+/* Subtle WhatsApp Web wallpaper pattern */
+.wa-chat-canvas {
+  background-color: #efeae2;
+  background-image: radial-gradient(rgba(17, 27, 33, 0.055) 1px, transparent 0);
+  background-size: 20px 20px;
 }

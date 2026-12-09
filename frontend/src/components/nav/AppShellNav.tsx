@@ -4,13 +4,19 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   ArrowLeftRight,
+  Bell,
   ChevronDown,
+  ChevronRight,
   Command,
+  Home,
   LogOut,
+  Mail,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
-  Shield,
   UserCheck,
   UserRound,
   X,
@@ -28,13 +34,25 @@ import {
   setActAsUser,
 } from '@/lib/auth'
 import type { AuthUser, ImpersonationTarget } from '@/types'
-import { BUSINESS_MODULES } from './appModules'
+import {
+  ENTERPRISE_NAV_GROUPS,
+  URL_QUERY_CHANGED_EVENT,
+  isEnterpriseNavItemActive,
+  resolveEnterpriseBreadcrumb,
+  type EnterpriseNavItem,
+} from './appModules'
 
 const HIDDEN_PREFIXES = ['/login', '/sheets/', '/trade/labels/']
-const PRIMARY_IDS = new Set(['workbench', 'trade', 'mail', 'channels', 'tasks'])
+const SIDEBAR_STORAGE_KEY = 'yaerp:sidebar-collapsed'
 
 export function isAppTopBarHidden(pathname: string) {
   return HIDDEN_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+}
+
+interface ShellBadges {
+  tasks: number
+  mail: number
+  channels: number
 }
 
 export default function AppShellNav() {
@@ -61,12 +79,64 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const [targetsLoaded, setTargetsLoaded] = useState(false)
   const [impersonateOpen, setImpersonateOpen] = useState(false)
   const [targetSearch, setTargetSearch] = useState('')
-  const [moreOpen, setMoreOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [badges, setBadges] = useState<ShellBadges>({ tasks: 0, mail: 0, channels: 0 })
 
   const impersonateRef = useRef<HTMLDivElement>(null)
-  const moreRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    try {
+      setCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1')
+    } catch {
+      setCollapsed(false)
+    }
+  }, [])
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
+
+  // Keep query string in sync for active sidebar highlight & breadcrumb
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const syncSearch = () => setSearchQuery(window.location.search || '')
+    syncSearch()
+    window.addEventListener('popstate', syncSearch)
+    window.addEventListener(URL_QUERY_CHANGED_EVENT, syncSearch)
+    return () => {
+      window.removeEventListener('popstate', syncSearch)
+      window.removeEventListener(URL_QUERY_CHANGED_EVENT, syncSearch)
+    }
+  }, [pathname])
+
+  const loadBadges = useCallback(async () => {
+    const [taskRes, mailRes] = await Promise.allSettled([
+      api.get<{ pending_approvals?: number; unread_notifications?: number; erp_tasks?: number }>('/tasks/summary'),
+      api.get<{ unread?: number }>('/mail/summary'),
+    ])
+    setBadges((prev) => {
+      const next = { ...prev }
+      if (taskRes.status === 'fulfilled' && taskRes.value.code === 0 && taskRes.value.data) {
+        const d = taskRes.value.data
+        next.tasks = Number(d.pending_approvals || 0) + Number(d.unread_notifications || 0) + Number(d.erp_tasks || 0)
+      }
+      if (mailRes.status === 'fulfilled' && mailRes.value.code === 0 && mailRes.value.data) {
+        next.mail = Number(mailRes.value.data.unread || 0)
+      }
+      return next
+    })
+  }, [])
 
   const refreshShellState = useCallback(async () => {
     setActAs(getActAsUser())
@@ -86,35 +156,43 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     } finally {
       setTargetsLoaded(true)
     }
-  }, [])
+    void loadBadges()
+  }, [loadBadges])
 
   useEffect(() => {
     void refreshShellState()
     const onActAsChanged = () => {
       setActAs(getActAsUser())
       void fetchCurrentUser().then((u) => u && setUser(u)).catch(() => undefined)
+      void loadBadges()
     }
+    const onFocus = () => void loadBadges()
     window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
-    return () => window.removeEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
-  }, [refreshShellState])
+    window.addEventListener('focus', onFocus)
+    const timer = window.setInterval(() => void loadBadges(), 90000)
+    return () => {
+      window.removeEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
+      window.removeEventListener('focus', onFocus)
+      window.clearInterval(timer)
+    }
+  }, [loadBadges, refreshShellState])
 
   useEffect(() => {
     document.body.classList.add('has-app-topbar')
     document.body.classList.toggle('has-impersonation-banner', Boolean(actAs))
+    document.body.classList.toggle('has-sidebar-collapsed', collapsed)
     return () => {
       document.body.classList.remove('has-app-topbar')
       document.body.classList.remove('has-impersonation-banner')
+      document.body.classList.remove('has-sidebar-collapsed')
     }
-  }, [actAs])
+  }, [actAs, collapsed])
 
   useEffect(() => {
     const closeOnOutside = (event: PointerEvent) => {
       const target = event.target as Node
       if (impersonateRef.current && !impersonateRef.current.contains(target)) {
         setImpersonateOpen(false)
-      }
-      if (moreRef.current && !moreRef.current.contains(target)) {
-        setMoreOpen(false)
       }
       if (profileRef.current && !profileRef.current.contains(target)) {
         setProfileOpen(false)
@@ -127,13 +205,18 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const admin = isRealAdmin(user)
   const canImpersonate = admin || targets.length > 0 || Boolean(actAs)
 
-  const primaryModules = useMemo(
-    () => BUSINESS_MODULES.filter((m) => PRIMARY_IDS.has(m.id)),
-    [],
+  const navGroups = useMemo(
+    () =>
+      ENTERPRISE_NAV_GROUPS.filter((g) => !g.adminOnly || admin).map((g) => ({
+        ...g,
+        items: g.items.filter((i) => !i.adminOnly || admin),
+      })),
+    [admin],
   )
-  const moreModules = useMemo(
-    () => BUSINESS_MODULES.filter((m) => !PRIMARY_IDS.has(m.id) && m.id !== 'settings'),
-    [],
+
+  const breadcrumb = useMemo(
+    () => resolveEnterpriseBreadcrumb(pathname, searchQuery),
+    [pathname, searchQuery],
   )
 
   const filteredTargets = useMemo(() => {
@@ -149,7 +232,6 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     setTargetSearch('')
     setActAsUser(target)
     router.refresh()
-    // Full reload ensures all in-page stateful caches (trade/mail/workbench) re-fetch cleanly under the new identity.
     window.location.reload()
   }
 
@@ -165,301 +247,412 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     }
   }
 
+  const handleHrefClick = (event: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    const [targetPath, targetQuery] = href.split('?')
+    if (pathname === targetPath) {
+      event.preventDefault()
+      const nextUrl = targetQuery ? `${targetPath}?${targetQuery}` : targetPath
+      window.history.replaceState({}, '', nextUrl)
+      setSearchQuery(targetQuery ? `?${targetQuery}` : '')
+      window.dispatchEvent(new Event(URL_QUERY_CHANGED_EVENT))
+    }
+  }
+
+  const handleNavClick = (event: React.MouseEvent<HTMLAnchorElement>, item: EnterpriseNavItem) => {
+    handleHrefClick(event, item.href)
+  }
+
   const realDisplayName = user?.real_user?.username || user?.username || '账号'
 
   return (
-    <div className="sticky top-0 z-50 hidden flex-col md:flex">
-      <div className="h-[52px] border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-4 px-5">
-          {/* Left: Brand + Primary Navigation */}
-          <div className="flex min-w-0 items-center gap-4">
-            <Link href="/" className="group flex shrink-0 items-center gap-2 whitespace-nowrap">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold tracking-tight text-white shadow-sm transition group-hover:bg-slate-800">
-                YA
-              </span>
-              <span className="text-sm font-semibold tracking-tight text-slate-900">
+    <>
+      {/* Desktop Collapsible Enterprise Left Navigation Sidebar */}
+      <aside
+        aria-label="企业模块导航"
+        className={`fixed bottom-0 left-0 top-0 z-40 hidden flex-col border-r border-slate-200/80 bg-white transition-[width] duration-200 md:flex ${
+          collapsed ? 'w-[64px]' : 'w-[224px]'
+        }`}
+      >
+        {/* Brand Header */}
+        <div className={`flex h-[48px] shrink-0 items-center border-b border-slate-200/80 ${collapsed ? 'justify-center px-2' : 'justify-between px-3.5'}`}>
+          <Link href="/" className="group flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2F4863] text-[11px] font-bold leading-none tracking-tight text-white shadow-2xs transition group-hover:bg-[#24394F]">
+              YA
+            </span>
+            {!collapsed && (
+              <span className="flex items-center truncate text-sm font-bold tracking-tight text-slate-900">
                 YaERP
-                <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                <span className="ml-1.5 inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-slate-600">
                   2.0
                 </span>
               </span>
-            </Link>
-
-            <nav aria-label="主导航" className="flex items-center gap-1">
-              {primaryModules.map((mod) => {
-                const Icon = mod.icon
-                const active = mod.href === '/' ? pathname === '/' : pathname.startsWith(mod.href)
-                return (
-                  <Link
-                    key={mod.id}
-                    href={mod.href}
-                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium transition ${
-                      active
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className={`h-3.5 w-3.5 ${active ? 'text-white' : 'text-slate-400'}`} />
-                    {mod.id === 'workbench' ? '工作台' : mod.id === 'trade' ? '外贸业务' : mod.label}
-                  </Link>
-                )
-              })}
-
-              <div ref={moreRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setMoreOpen((open) => !open)}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium transition ${
-                    moreModules.some((m) => pathname.startsWith(m.href))
-                      ? 'bg-slate-100 text-slate-900'
-                      : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-                  }`}
-                >
-                  更多模块
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                </button>
-                {moreOpen && (
-                  <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/5">
-                    {moreModules.map((mod) => {
-                      const Icon = mod.icon
-                      const active = pathname.startsWith(mod.href)
-                      return (
-                        <Link
-                          key={mod.id}
-                          href={mod.href}
-                          onClick={() => setMoreOpen(false)}
-                          className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition ${
-                            active ? 'bg-slate-100 font-semibold text-slate-900' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                          }`}
-                        >
-                          <Icon className="h-4 w-4 shrink-0 text-slate-400" />
-                          <span className="min-w-0 flex-1 truncate">{mod.label}</span>
-                        </Link>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {admin && (
-                <Link
-                  href="/admin"
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition ${
-                    pathname.startsWith('/admin') || pathname.startsWith('/proxy')
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-                  }`}
-                >
-                  <Shield className={`h-3.5 w-3.5 ${pathname.startsWith('/admin') ? 'text-white' : 'text-slate-400'}`} />
-                  管理后台
-                </Link>
-              )}
-            </nav>
-          </div>
-
-          {/* Right: Command Palette + Impersonation Switcher + User */}
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event('yaerp:open-command-palette'))}
-              className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-slate-50/70 px-2.5 text-xs text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800"
-              title="全局搜索与快捷跳转 (Ctrl/⌘ + K)"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">快速搜索</span>
-              <kbd className="hidden rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-medium text-slate-400 xl:inline">
-                <Command className="inline h-2.5 w-2.5" />K
-              </kbd>
-            </button>
-
-            {canImpersonate && targetsLoaded && (
-              <div ref={impersonateRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setImpersonateOpen((open) => !open)}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition ${
-                    actAs
-                      ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                      : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-                  }`}
-                  title="附着操控业务员账号"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                  <span>{actAs ? `附着：${actAs.username}` : '附着业务员'}</span>
-                  <ChevronDown className="h-3 w-3 opacity-60" />
-                </button>
-
-                {impersonateOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 w-80 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
-                    <div className="border-b border-slate-100 px-3 py-2.5">
-                      <div className="text-xs font-semibold text-slate-900">附着业务员视角</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
-                        切换后将直接以对方身份查看与编辑订单、客户、Ordoro 与邮件
-                      </div>
-                      <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                        <Search className="h-3.5 w-3.5 text-slate-400" />
-                        <input
-                          value={targetSearch}
-                          onChange={(event) => setTargetSearch(event.target.value)}
-                          placeholder="搜索业务员姓名或岗位..."
-                          className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="max-h-72 overflow-y-auto p-1.5">
-                      {actAs && (
-                        <button
-                          type="button"
-                          onClick={() => switchToTarget(null)}
-                          className="mb-1 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
-                        >
-                          <UserCheck className="h-4 w-4 text-emerald-600" />
-                          <span>切回本人账号（{realDisplayName}）</span>
-                        </button>
-                      )}
-
-                      {filteredTargets.length === 0 ? (
-                        <div className="px-3 py-6 text-center text-xs text-slate-400">
-                          {targets.length === 0 ? '暂无可附着的业务员账号' : '没有匹配的业务员'}
-                        </div>
-                      ) : (
-                        filteredTargets.map((target) => {
-                          const selected = actAs?.id === target.id
-                          return (
-                            <button
-                              key={target.id}
-                              type="button"
-                              onClick={() => switchToTarget(target)}
-                              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
-                                selected ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <span
-                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
-                                  selected ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
-                                }`}
-                              >
-                                {target.username.slice(0, 1).toUpperCase()}
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                <span className="flex items-center gap-1.5 truncate text-xs font-semibold">
-                                  {target.username}
-                                  {target.ordoro_configured && (
-                                    <span
-                                      className={`rounded px-1 py-0.2 text-[10px] font-medium ${
-                                        selected ? 'bg-white/20 text-white' : 'bg-violet-50 text-violet-700'
-                                      }`}
-                                    >
-                                      Ordoro
-                                    </span>
-                                  )}
-                                </span>
-                                <span
-                                  className={`block truncate text-[11px] ${
-                                    selected ? 'text-slate-300' : 'text-slate-400'
-                                  }`}
-                                >
-                                  {target.trade_positions.length > 0
-                                    ? target.trade_positions.join('、')
-                                    : target.email}
-                                </span>
-                              </span>
-                            </button>
-                          )
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
             )}
+          </Link>
+        </div>
 
-            <div ref={profileRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setProfileOpen((open) => !open)}
-                className="inline-flex h-8 items-center gap-2 rounded-lg border border-slate-200/90 bg-white pl-1.5 pr-2.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
-              >
-                <span className="flex h-5 w-5 items-center justify-center rounded bg-slate-900 text-[11px] font-semibold text-white">
-                  {(realDisplayName || 'U').slice(0, 1).toUpperCase()}
-                </span>
-                <span className="max-w-24 truncate">{realDisplayName}</span>
-                <ChevronDown className="h-3 w-3 text-slate-400" />
-              </button>
-
-              {profileOpen && (
-                <div className="absolute right-0 top-full mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
-                  <div className="border-b border-slate-100 px-2.5 py-2">
-                    <div className="truncate text-xs font-semibold text-slate-900">{realDisplayName}</div>
-                    <div className="truncate text-[11px] text-slate-400">
-                      {user?.real_user?.email || user?.email || (admin ? '系统管理员' : '成员账号')}
-                    </div>
+        {/* Modular Domain Groups */}
+        <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
+          <div className="space-y-4">
+            {navGroups.map((group) => (
+              <div key={group.id}>
+                {!collapsed ? (
+                  <div className="mb-1.5 flex items-center gap-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-slate-500">
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${group.dotColor || 'bg-slate-400'}`} />
+                    <span className="truncate leading-none">{group.label}</span>
                   </div>
-                  <Link
-                    href="/settings"
-                    onClick={() => setProfileOpen(false)}
-                    className="mt-1 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
-                  >
-                    <UserRound className="h-3.5 w-3.5 text-slate-400" />
-                    个人设置与我的权限
-                  </Link>
-                  {admin && (
-                    <Link
-                      href="/admin/permissions"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
-                    >
-                      <Settings className="h-3.5 w-3.5 text-slate-400" />
-                      订单与附着权限配置
-                    </Link>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleLogout()}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-600 hover:bg-rose-50"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    退出登录
-                  </button>
+                ) : (
+                  <div className="mx-2 my-1.5 h-px bg-slate-100" />
+                )}
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = item.icon
+                    const active = isEnterpriseNavItemActive(item, pathname, searchQuery)
+                    const badgeCount = item.badgeKey ? badges[item.badgeKey] : 0
+                    return (
+                      <Link
+                        key={item.id}
+                        href={item.href}
+                        onClick={(e) => handleNavClick(e, item)}
+                        title={collapsed ? item.label : undefined}
+                        aria-current={active ? 'page' : undefined}
+                        className={`group relative flex h-8.5 items-center rounded-lg text-[13px] transition ${
+                          collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+                        } ${
+                          active
+                            ? `${item.activeClass || 'bg-slate-100 text-slate-900'} font-semibold`
+                            : 'font-medium text-slate-600 hover:bg-slate-100/70 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className={`h-4 w-4 shrink-0 transition ${item.iconColor || 'text-slate-500'} ${active ? 'opacity-100' : 'opacity-80 group-hover:opacity-100'}`} />
+                        {!collapsed && <span className="min-w-0 flex-1 truncate leading-none">{item.label}</span>}
+                        {badgeCount > 0 && !collapsed && (
+                          <span
+                            className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums leading-none ${
+                              active ? 'bg-slate-900/10 text-slate-800' : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {badgeCount > 99 ? '99+' : badgeCount}
+                          </span>
+                        )}
+                        {badgeCount > 0 && collapsed && (
+                          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-rose-400 ring-2 ring-white" />
+                        )}
+                      </Link>
+                    )
+                  })}
                 </div>
-              )}
-            </div>
+              </div>
+            ))}
           </div>
         </div>
-      </div>
 
-      {/* Impersonation Status Banner */}
-      {actAs && (
-        <div className="h-9 border-b border-amber-300/80 bg-amber-50/95 px-5 text-xs text-amber-950 backdrop-blur">
-          <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-              <span className="truncate">
-                正在附着操控业务员 <strong className="font-semibold">{actAs.username}</strong> 的账号 ·
-                当前订单、客户、Ordoro 与邮箱操作均直接作用于该账号
-              </span>
+        {/* Bottom Sidebar Footer */}
+        <div className="shrink-0 border-t border-slate-200/80 p-2">
+          <Link
+            href="/settings"
+            title={collapsed ? '个人设置与权限' : undefined}
+            className={`flex h-8 items-center rounded-lg text-xs font-medium transition ${
+              collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+            } ${
+              pathname.startsWith('/settings')
+                ? 'bg-slate-100 font-semibold text-slate-950'
+                : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Settings className="h-4 w-4 shrink-0 text-slate-400" />
+            {!collapsed && <span className="truncate">个人设置与我的权限</span>}
+          </Link>
+        </div>
+      </aside>
+
+      {/* Desktop Top Utility Bar + Impersonation Banner */}
+      <div className="sticky top-0 z-30 hidden flex-col md:flex md:pl-[var(--app-sidebar-width)]">
+        <div className="h-[48px] border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
+          <div className="flex h-full items-center justify-between gap-3 px-4">
+            {/* Left: Collapse Toggle + Enterprise Breadcrumb */}
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+                title={collapsed ? '展开左侧导航栏' : '收起左侧导航栏'}
+                aria-label={collapsed ? '展开左侧导航栏' : '收起左侧导航栏'}
+              >
+                {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+              </button>
+              <div className="h-4 w-px bg-slate-200" />
+              <nav aria-label="当前位置" className="flex min-w-0 items-center gap-1 text-xs">
+                {pathname !== '/' && (
+                  <>
+                    <Link
+                      href="/"
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+                      title="返回经营工作台主页"
+                    >
+                      <Home className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      <span className="hidden leading-none lg:inline">主页</span>
+                    </Link>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                  </>
+                )}
+                <Link
+                  href={breadcrumb.domainHref}
+                  onClick={(e) => handleHrefClick(e, breadcrumb.domainHref)}
+                  title={breadcrumb.backLabel}
+                  className="hidden h-7 items-center gap-1 truncate rounded-md px-2 font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 md:inline-flex"
+                >
+                  <span className="truncate leading-none">{breadcrumb.domain}</span>
+                </Link>
+                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 md:inline" />
+                <span className="inline-flex h-7 items-center truncate rounded-md bg-slate-100/75 px-2.5 font-semibold leading-none text-slate-800">
+                  {breadcrumb.page}
+                </span>
+                {pathname !== '/' && (
+                  <Link
+                    href={breadcrumb.backHref}
+                    onClick={(e) => handleHrefClick(e, breadcrumb.backHref)}
+                    className="ml-1 hidden h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 xl:inline-flex"
+                    title={breadcrumb.backLabel}
+                  >
+                    <ArrowLeft className="h-3 w-3 shrink-0" />
+                    <span className="leading-none">上一级</span>
+                  </Link>
+                )}
+              </nav>
             </div>
+
+            {/* Right: Command Palette + Live Badges + Impersonation Switcher + User */}
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setImpersonateOpen(true)}
-                className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                onClick={() => window.dispatchEvent(new Event('yaerp:open-command-palette'))}
+                className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-slate-50/70 px-2.5 text-xs text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800"
+                title="全局搜索与模块跳转 (Ctrl/⌘ + K)"
               >
-                切换业务员
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">搜索模块 / 订单 / 工作簿</span>
+                <kbd className="hidden rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-medium text-slate-400 xl:inline">
+                  <Command className="inline h-2.5 w-2.5" />K
+                </kbd>
               </button>
-              <button
-                type="button"
-                onClick={() => switchToTarget(null)}
-                className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-700"
+
+              <Link
+                href="/tasks"
+                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
+                title="任务与待审批中心"
+                aria-label="任务与待审批中心"
               >
-                <X className="h-3 w-3" />
-                退出附着
-              </button>
+                <Bell className="h-3.5 w-3.5" />
+                {badges.tasks > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
+                    {badges.tasks > 99 ? '99+' : badges.tasks}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                href="/mail"
+                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
+                title="企业邮箱"
+                aria-label="企业邮箱"
+              >
+                <Mail className="h-3.5 w-3.5" />
+                {badges.mail > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[9px] font-bold text-white">
+                    {badges.mail > 99 ? '99+' : badges.mail}
+                  </span>
+                )}
+              </Link>
+
+              {canImpersonate && targetsLoaded && (
+                <div ref={impersonateRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setImpersonateOpen((open) => !open)}
+                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition ${
+                      actAs
+                        ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                        : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                    title="附着操控业务员账号"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span>{actAs ? `附着：${actAs.username}` : '附着业务员'}</span>
+                    <ChevronDown className="h-3 w-3 opacity-60" />
+                  </button>
+
+                  {impersonateOpen && (
+                    <div className="absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
+                      <div className="border-b border-slate-100 px-3 py-2.5">
+                        <div className="text-xs font-semibold text-slate-900">附着业务员视角</div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">
+                          切换后将直接以对方身份查看与编辑订单、客户、Ordoro 与邮件
+                        </div>
+                        <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                          <Search className="h-3.5 w-3.5 text-slate-400" />
+                          <input
+                            value={targetSearch}
+                            onChange={(event) => setTargetSearch(event.target.value)}
+                            placeholder="搜索业务员姓名或岗位..."
+                            className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="app-scroll max-h-72 overflow-y-auto p-1.5">
+                        {actAs && (
+                          <button
+                            type="button"
+                            onClick={() => switchToTarget(null)}
+                            className="mb-1 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                          >
+                            <UserCheck className="h-4 w-4 text-emerald-600" />
+                            <span>切回本人账号（{realDisplayName}）</span>
+                          </button>
+                        )}
+
+                        {filteredTargets.length === 0 ? (
+                          <div className="px-3 py-6 text-center text-xs text-slate-400">
+                            {targets.length === 0 ? '暂无可附着的业务员账号' : '没有匹配的业务员'}
+                          </div>
+                        ) : (
+                          filteredTargets.map((target) => {
+                            const selected = actAs?.id === target.id
+                            return (
+                              <button
+                                key={target.id}
+                                type="button"
+                                onClick={() => switchToTarget(target)}
+                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                                  selected ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span
+                                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
+                                    selected ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {target.username.slice(0, 1).toUpperCase()}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center gap-1.5 truncate text-xs font-semibold">
+                                    {target.username}
+                                    {target.ordoro_configured && (
+                                      <span
+                                        className={`rounded px-1 py-0.2 text-[10px] font-medium ${
+                                          selected ? 'bg-white/20 text-white' : 'bg-violet-50 text-violet-700'
+                                        }`}
+                                      >
+                                        Ordoro
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`block truncate text-[11px] ${
+                                      selected ? 'text-slate-300' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {target.trade_positions.length > 0
+                                      ? target.trade_positions.join('、')
+                                      : target.email}
+                                  </span>
+                                </span>
+                              </button>
+                            )
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div ref={profileRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen((open) => !open)}
+                  className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white pl-1.5 pr-2.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+                >
+                  <span className="flex h-5 w-5 items-center justify-center rounded bg-slate-900 text-[11px] font-semibold text-white">
+                    {(realDisplayName || 'U').slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="max-w-24 truncate">{realDisplayName}</span>
+                  <ChevronDown className="h-3 w-3 text-slate-400" />
+                </button>
+
+                {profileOpen && (
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                    <div className="border-b border-slate-100 px-2.5 py-2">
+                      <div className="truncate text-xs font-semibold text-slate-900">{realDisplayName}</div>
+                      <div className="truncate text-[11px] text-slate-400">
+                        {user?.real_user?.email || user?.email || (admin ? '系统管理员' : '成员账号')}
+                      </div>
+                    </div>
+                    <Link
+                      href="/settings"
+                      onClick={() => setProfileOpen(false)}
+                      className="mt-1 flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                    >
+                      <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                      个人设置与我的权限
+                    </Link>
+                    {admin && (
+                      <Link
+                        href="/admin/permissions?tab=trade"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                      >
+                        <Settings className="h-3.5 w-3.5 text-slate-400" />
+                        订单与附着权限配置
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleLogout()}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-rose-600 hover:bg-rose-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      退出登录
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
-      )}
-    </div>
+
+        {/* Impersonation Status Banner */}
+        {actAs && (
+          <div className="h-9 border-b border-amber-300/80 bg-amber-50/95 px-4 text-xs text-amber-950 backdrop-blur">
+            <div className="flex h-full items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                <span className="truncate">
+                  正在附着操控业务员 <strong className="font-semibold">{actAs.username}</strong> 的账号 ·
+                  当前订单、客户、Ordoro 与邮箱操作均直接作用于该账号
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImpersonateOpen(true)}
+                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  切换业务员
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchToTarget(null)}
+                  className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-700"
+                >
+                  <X className="h-3 w-3" />
+                  退出附着
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </>
   )
 }

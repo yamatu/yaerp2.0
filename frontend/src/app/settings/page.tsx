@@ -200,7 +200,7 @@ export default function SettingsPage() {
           <div className="mx-auto flex h-14 max-w-5xl items-center gap-3 px-3 md:h-16 md:px-5">
             <Link
               href="/"
-              className="hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:inline-flex"
+              className="hidden"
               title="返回首页"
               aria-label="返回首页"
             >

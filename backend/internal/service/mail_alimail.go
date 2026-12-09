@@ -859,12 +859,19 @@ func (s *MailService) aliMailListMessages(account *model.MailAccount, folder str
 		}
 	}
 	result := &model.MailMessagePage{Folder: folder, Page: page, PageSize: pageSize, Total: total, HasMore: hasMore, Messages: make([]model.MailMessageSummary, 0, len(messages))}
+	wantStarred := normalizeMailFilter(options.Filter) == "starred"
 	for _, message := range messages {
 		summary, err := s.aliMailMessageSummary(account, folder, message)
 		if err != nil {
 			return nil, err
 		}
+		if wantStarred && !summary.Starred {
+			continue
+		}
 		result.Messages = append(result.Messages, summary)
+	}
+	if wantStarred {
+		result.Total = len(result.Messages)
 	}
 	if strings.EqualFold(options.SortBy, "size") {
 		sortMailSummaries(result.Messages, "size", options.SortOrder)

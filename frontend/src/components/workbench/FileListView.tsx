@@ -44,7 +44,7 @@ interface FileListViewProps {
 }
 
 const ROW_GRID =
-  "md:grid md:grid-cols-[32px_minmax(0,1fr)_112px_132px] lg:grid-cols-[32px_minmax(0,1fr)_minmax(150px,240px)_150px_132px] xl:grid-cols-[32px_minmax(0,1fr)_minmax(160px,260px)_150px_110px_132px]";
+  "md:grid md:grid-cols-[32px_minmax(200px,1fr)_128px_108px] lg:grid-cols-[32px_minmax(220px,1fr)_148px_134px_110px] 2xl:grid-cols-[32px_minmax(260px,1fr)_172px_142px_96px_114px]";
 
 /** "列表" view: compact table on desktop, tappable rows on phones. */
 export function FileListView({
@@ -76,7 +76,7 @@ export function FileListView({
       key={sortKey}
       type="button"
       onClick={() => onSort(sortKey)}
-      className={`inline-flex items-center gap-1 text-left transition hover:text-slate-900 ${sortBy === sortKey ? "text-slate-800" : ""} ${className}`}
+      className={`inline-flex items-center gap-1 whitespace-nowrap text-left transition hover:text-slate-900 ${sortBy === sortKey ? "text-slate-800" : ""} ${className}`}
     >
       {label}
       {sortBy === sortKey &&
@@ -87,9 +87,9 @@ export function FileListView({
   let previousGroup: string | undefined;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
       <div
-        className={`hidden h-9 items-center gap-3 border-b border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-500 ${ROW_GRID}`}
+        className={`hidden h-9 items-center gap-2.5 border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-600 ${ROW_GRID}`}
       >
         <button
           type="button"
@@ -111,10 +111,10 @@ export function FileListView({
           </span>
         </button>
         {sortHeader("名称", "name")}
-        <div className="hidden lg:block">所有者 / 状态</div>
+        <div className="hidden whitespace-nowrap lg:block">所有者 / 状态</div>
         {sortHeader("修改时间", "updated_at")}
-        {sortHeader("创建时间", "created_at", "hidden xl:inline-flex")}
-        <div className="text-right">操作</div>
+        <div className="hidden 2xl:block">{sortHeader("创建时间", "created_at")}</div>
+        <div className="whitespace-nowrap text-right">操作</div>
       </div>
 
       <div {...containerProps} aria-label="工作簿与文件夹列表" className="divide-y divide-slate-100 outline-none">
@@ -143,7 +143,7 @@ export function FileListView({
               )}
               <div
                 {...getItemProps(item, index)}
-                className={`group relative flex min-h-[60px] cursor-default select-none items-center gap-3 px-3 py-2 outline-none transition [-webkit-touch-callout:none] focus-visible:bg-sky-50/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 md:min-h-12 ${ROW_GRID} ${
+                className={`group relative flex min-h-[60px] cursor-default select-none items-center gap-2.5 px-3 py-2 outline-none transition [-webkit-touch-callout:none] focus-visible:bg-sky-50/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 md:min-h-12 ${ROW_GRID} ${
                   dropActive
                     ? "bg-sky-100 ring-2 ring-inset ring-sky-300"
                     : selected
@@ -242,7 +242,7 @@ export function FileListView({
                 <div className="hidden text-xs tabular-nums text-slate-500 md:block">
                   {formatDateTime(item.updatedAt)}
                 </div>
-                <div className="hidden text-xs tabular-nums text-slate-500 xl:block">
+                <div className="hidden text-xs tabular-nums text-slate-500 2xl:block">
                   {item.createdAt ? new Date(item.createdAt).toLocaleDateString("zh-CN") : "-"}
                 </div>
 
