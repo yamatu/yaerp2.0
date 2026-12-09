@@ -139,6 +139,7 @@ func main() {
 		permService, userRepo, automationRepo,
 	)
 	tradeService.SetOrdoroSecretKey(cfg.JWT.Secret)
+	tradeService.SetSheetService(sheetService)
 	sheetService.SetCellChangeHook(func(userID int64, changes []model.CellUpdate, source string) {
 		automationService.HandleCellChanges(userID, changes, source)
 	})
@@ -294,16 +295,27 @@ func main() {
 	// Router
 	gin.SetMode(cfg.Server.Mode)
 	r := gin.Default()
+	// Trust only loopback and RFC1918 container proxy networks so external
+	// clients cannot spoof X-Forwarded-For to bypass IP rate limiting.
+	_ = r.SetTrustedProxies([]string{
+		"127.0.0.1",
+		"::1",
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+	})
 
 	// Middleware
+	r.Use(middleware.SecurityHeadersMiddleware())
 	r.Use(middleware.CORSMiddleware(cfg.Server.AllowedOrigins))
 	r.Use(middleware.RequestBodyLimit(cfg.Debug.MaxRequestBytes))
 	r.Use(middleware.DecompressRequestBody(cfg.Debug.MaxRequestBytes))
-	r.Use(middleware.RateLimitMiddleware(100))
+	r.Use(middleware.RateLimitMiddleware(300))
 	diagnostics.Register(r, cfg.Debug.PprofEnabled, cfg.Debug.PprofToken, db.Stats, hub.ClientCount, hub.DroppedBroadcastCount, hub.SlowClientCount)
 
-	// Public routes
+	// Public routes (strict anti-brute-force rate limit on authentication endpoints)
 	auth := r.Group("/api/auth")
+	auth.Use(middleware.RateLimitMiddleware(20))
 	{
 		auth.POST("/login", authHandler.Login)
 		if cfg.Auth.AllowPublicRegistration {
@@ -372,6 +384,7 @@ func main() {
 		api.GET("/trade/access", tradeHandler.AccessProfile)
 		api.GET("/trade/dashboard", tradeHandler.Dashboard)
 		api.GET("/trade/boss-report", tradeHandler.BossReport)
+		api.POST("/trade/export-to-sheet", tradeHandler.ExportERPToSheet)
 		api.GET("/trade/customers", tradeHandler.ListCustomers)
 		api.POST("/trade/customers", tradeHandler.CreateCustomer)
 		api.PUT("/trade/customers/:id", tradeHandler.UpdateCustomer)
@@ -398,6 +411,7 @@ func main() {
 		api.POST("/trade/order-sheet-import/preview", tradeHandler.PreviewOrderSheetImport)
 		api.POST("/trade/order-sheet-import/apply", tradeHandler.ApplyOrderSheetImport)
 		api.GET("/trade/ordoro/status", tradeHandler.OrdoroStatus)
+		api.GET("/trade/ordoro/search", tradeHandler.SearchOrdoroOrders)
 		api.GET("/trade/ordoro/accounts", tradeHandler.ListOrdoroAccounts)
 		api.PUT("/trade/ordoro/accounts/:userId", tradeHandler.SaveOrdoroAccount)
 		api.DELETE("/trade/ordoro/accounts/:userId", tradeHandler.DeleteOrdoroAccount)

@@ -158,15 +158,37 @@ type TradeOrdoroOrderInfo struct {
 	OrdoroAccountUserID *int64            `json:"ordoro_account_user_id,omitempty"`
 	Status              string            `json:"status,omitempty"`
 	SalesChannel        string            `json:"sales_channel,omitempty"`
+	Country             string            `json:"country,omitempty"`
 	ShipToName          string            `json:"ship_to_name,omitempty"`
 	ShipToCompany       string            `json:"ship_to_company,omitempty"`
 	ShippingAddress     string            `json:"shipping_address,omitempty"`
 	Carrier             string            `json:"carrier,omitempty"`
+	ShippingMethod      string            `json:"shipping_method,omitempty"`
 	TrackingNumber      string            `json:"tracking_number,omitempty"`
+	TrackingURL         string            `json:"tracking_url,omitempty"`
 	ShipDate            string            `json:"ship_date,omitempty"`
+	Barcode             string            `json:"barcode,omitempty"`
+	HasOrdoroLabel      bool              `json:"has_ordoro_label"`
+	HasAdditionalDocs   bool              `json:"has_additional_docs"`
+	LabelSource         string            `json:"label_source,omitempty"`
+	SiblingOrderNumbers []string          `json:"sibling_order_numbers,omitempty"`
 	Lines               []TradeOrdoroLine `json:"lines"`
 	HasOrdoroAccount    bool              `json:"has_ordoro_account"`
 	Warning             string            `json:"warning,omitempty"`
+}
+
+type TradeOrdoroSearchHit struct {
+	OrderNumber    string            `json:"order_number"`
+	CartOrderID    string            `json:"cart_order_id,omitempty"`
+	Status         string            `json:"status"`
+	PlacedDate     string            `json:"placed_date,omitempty"`
+	ShipToName     string            `json:"ship_to_name,omitempty"`
+	ShipToCompany  string            `json:"ship_to_company,omitempty"`
+	Country        string            `json:"country,omitempty"`
+	Carrier        string            `json:"carrier,omitempty"`
+	TrackingNumber string            `json:"tracking_number,omitempty"`
+	HasLabel       bool              `json:"has_label"`
+	Lines          []TradeOrdoroLine `json:"lines"`
 }
 
 type LinkTradeOrdoroRequest struct {

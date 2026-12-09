@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
+  BarChart3,
+  BriefcaseBusiness,
   CheckCircle2,
   Eye,
   Languages,
@@ -29,10 +31,20 @@ interface QuickAction {
   label: string
   prompt: string
   editOnly?: boolean
-  icon: 'lang' | 'wand' | 'formula' | 'style' | 'analyze'
+  icon: 'lang' | 'wand' | 'formula' | 'style' | 'analyze' | 'profit' | 'erp'
 }
 
 const QUICK_ACTIONS: QuickAction[] = [
+  {
+    label: '核算表格利润',
+    prompt: '请结合当前工作表（优先核查选中区域）的交易金额、成本、运费与汇率，按业务员、客户和产品型号核算利润，并标注哪些订单已存在于 ERP 中。',
+    icon: 'profit',
+  },
+  {
+    label: 'AI 导入已完成订单',
+    prompt: '请识别当前工作表中交易成功的订单，按客户、成交日期与型号智能防重（过滤已导入订单，保留不同客户与不同日期的订单），生成批量导入 ERP 并自动标记「已完成」与「AI 自动导入」的待确认方案。',
+    icon: 'erp',
+  },
   {
     label: '翻译为英文',
     prompt: '请将当前选区内的文本精准翻译为专业商务英文（保留数字、型号/SKU与原有格式），直接修改对应单元格。',
@@ -77,6 +89,10 @@ const QUICK_ACTIONS: QuickAction[] = [
 
 function actionIcon(kind: QuickAction['icon']) {
   switch (kind) {
+    case 'profit':
+      return <BarChart3 className="h-3 w-3 text-emerald-700" />
+    case 'erp':
+      return <BriefcaseBusiness className="h-3 w-3 text-[#2F567E]" />
     case 'lang':
       return <Languages className="h-3 w-3 text-[#2F567E]" />
     case 'formula':

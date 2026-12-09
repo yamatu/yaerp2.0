@@ -1,23 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Barcode as BarcodeIcon,
   Check,
   Download,
   ExternalLink,
+  FileCheck2,
   Link2,
   Loader2,
   PackageCheck,
   Printer,
   RefreshCw,
+  Search,
+  Sparkles,
   Tag,
+  Truck,
   X,
 } from "lucide-react";
 import api from "@/lib/api";
 import { encodeCode128B } from "@/lib/code128";
-import type { TradeOrder, TradeOrdoroOrderInfo } from "@/types";
+import type { TradeOrder, TradeOrdoroOrderInfo, TradeOrdoroSearchHit } from "@/types";
+
+type LabelFormat = "single_page" | "multi_page" | "combined" | "additional_docs";
 
 function escapeHtml(text: string): string {
   return text
@@ -47,9 +54,10 @@ export function OrdoroLabelModal({
   onOrderUpdated?: (order: TradeOrder) => void;
   onOpenSKULabels?: (orderId: number) => void;
 }) {
+  const router = useRouter();
   const [info, setInfo] = useState<TradeOrdoroOrderInfo | null>(null);
   const [infoLoading, setInfoLoading] = useState(true);
-  const [pdfType, setPdfType] = useState<"single_page" | "multi_page">("single_page");
+  const [pdfType, setPdfType] = useState<LabelFormat>("single_page");
   const [ordoroNoInput, setOrdoroNoInput] = useState(
     order.ordoro_order_number || (order.import_key || "").replace(/^ordoro:/, ""),
   );
@@ -58,7 +66,13 @@ export function OrdoroLabelModal({
   const [pdfUrl, setPdfUrl] = useState<string>("");
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState("");
+  const [labelSource, setLabelSource] = useState<"" | "ordoro" | "smart_generated">("");
   const [selectedLines, setSelectedLines] = useState<Record<number, boolean>>({});
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<TradeOrdoroSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pdfUrlRef = useRef("");
 
@@ -96,30 +110,23 @@ export function OrdoroLabelModal({
         setSelectedLines(initial);
       }
     } catch {
-      // ignore; user can still link manually
+      // ignore; user can still link manually or print smart label
     } finally {
       setInfoLoading(false);
     }
   }, [order.id]);
 
   const loadLabelPdf = useCallback(
-    async (numberOverride?: string, format: "single_page" | "multi_page" = pdfType) => {
+    async (numberOverride?: string, format: LabelFormat = pdfType) => {
       const targetNo = (numberOverride ?? ordoroNoInput).trim();
-      if (!targetNo) {
-        revokePdf();
-        setPdfError("当前订单尚未关联 Ordoro 单号，请在左侧填写并关联后再加载面单。");
-        return;
-      }
       setPdfLoading(true);
       setPdfError("");
       try {
-        const params = new URLSearchParams({
-          type: format,
-          order_number: targetNo,
-        });
+        const params = new URLSearchParams({ type: format });
+        if (targetNo) params.set("order_number", targetNo);
         const response = await api.download(`/trade/orders/${order.id}/ordoro-label?${params.toString()}`);
         if (!response.ok) {
-          let message = "读取 Ordoro 面单失败";
+          let message = "读取面单 PDF 失败";
           try {
             const payload = (await response.json()) as { message?: string };
             if (payload.message) message = payload.message;
@@ -128,6 +135,8 @@ export function OrdoroLabelModal({
           }
           throw new Error(message);
         }
+        const srcHeader = response.headers.get("X-Label-Source");
+        setLabelSource(srcHeader === "ordoro" ? "ordoro" : "smart_generated");
         const blob = await response.blob();
         revokePdf();
         const url = window.URL.createObjectURL(blob);
@@ -135,7 +144,8 @@ export function OrdoroLabelModal({
         setPdfUrl(url);
       } catch (err) {
         revokePdf();
-        setPdfError(err instanceof Error ? err.message : "读取 Ordoro 面单失败");
+        setLabelSource("");
+        setPdfError(err instanceof Error ? err.message : "读取面单 PDF 失败");
       } finally {
         setPdfLoading(false);
       }
@@ -149,37 +159,49 @@ export function OrdoroLabelModal({
 
   useEffect(() => {
     const initialNo = order.ordoro_order_number || (order.import_key || "").replace(/^ordoro:/, "");
-    if (initialNo) {
-      void loadLabelPdf(initialNo, pdfType);
-    } else {
-      setPdfError("当前订单尚未关联 Ordoro 单号，请填写 Ordoro 订单号并点击关联。");
-    }
+    void loadLabelPdf(initialNo, pdfType);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.id, pdfType]);
 
-  const saveLink = async () => {
+  const saveLink = async (overrideNumber?: string) => {
+    const targetNo = (overrideNumber ?? ordoroNoInput).trim();
+    if (overrideNumber !== undefined) setOrdoroNoInput(targetNo);
     setLinking(true);
     setLinkNotice("");
     setPdfError("");
     try {
       const res = await api.put<TradeOrder>(`/trade/orders/${order.id}/ordoro-link`, {
-        ordoro_order_number: ordoroNoInput.trim(),
+        ordoro_order_number: targetNo,
       });
       if (res.code !== 0 || !res.data) {
         throw new Error(res.message || "关联失败");
       }
       onOrderUpdated?.(res.data);
-      setLinkNotice(ordoroNoInput.trim() ? "Ordoro 单号已关联" : "已解除 Ordoro 单号关联");
+      setLinkNotice(targetNo ? `已关联 Ordoro 单号 ${targetNo}` : "已解除 Ordoro 单号关联");
+      setSearchOpen(false);
       await loadInfo();
-      if (ordoroNoInput.trim()) {
-        await loadLabelPdf(ordoroNoInput.trim(), pdfType);
-      } else {
-        revokePdf();
-      }
+      await loadLabelPdf(targetNo, pdfType);
     } catch (err) {
       setPdfError(err instanceof Error ? err.message : "关联失败");
     } finally {
       setLinking(false);
+    }
+  };
+
+  const runOrdoroSearch = async (queryText?: string) => {
+    setSearching(true);
+    setSearchError("");
+    try {
+      const q = (queryText ?? searchQuery).trim();
+      const res = await api.get<TradeOrdoroSearchHit[]>(
+        `/trade/ordoro/search${q ? `?q=${encodeURIComponent(q)}` : ""}`,
+      );
+      if (res.code !== 0) throw new Error(res.message || "搜索 Ordoro 订单失败");
+      setSearchHits(res.data || []);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "搜索 Ordoro 订单失败");
+    } finally {
+      setSearching(false);
     }
   };
 
@@ -216,10 +238,19 @@ export function OrdoroLabelModal({
     if (!pdfUrl) return;
     const anchor = document.createElement("a");
     anchor.href = pdfUrl;
-    anchor.download = `ordoro-label-${ordoroNoInput.trim() || order.order_no}.pdf`;
+    anchor.download = `label-${ordoroNoInput.trim() || order.order_no}-${pdfType}.pdf`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+  };
+
+  const openCustomBoxLabelEditor = () => {
+    if (onOpenSKULabels) {
+      onOpenSKULabels(order.id);
+      return;
+    }
+    onClose();
+    router.push(`/trade/labels/${order.id}`);
   };
 
   const printPickingSlip = () => {
@@ -227,6 +258,7 @@ export function OrdoroLabelModal({
       .map((line, index) => {
         const sku = line.sku || line.product_name || `ITEM-${index + 1}`;
         return `<tr>
+          <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:center;font-weight:700">${index + 1}</td>
           <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-weight:700;font-size:13px">${escapeHtml(sku)}</td>
           <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0">${barcodeSvgHtml(sku)}</td>
           <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#334155">${escapeHtml(line.product_name || "-")}</td>
@@ -249,7 +281,7 @@ export function OrdoroLabelModal({
     </div>
     <div style="text-align:right;font-size:12px">
       ${info?.tracking_number ? `<div><strong>运单号：</strong><span style="font-family:monospace">${escapeHtml(info.tracking_number)}</span></div>` : ""}
-      ${info?.carrier ? `<div><strong>承运商：</strong>${escapeHtml(info.carrier)}</div>` : ""}
+      ${info?.carrier ? `<div><strong>承运商：</strong>${escapeHtml(info.carrier)}${info.shipping_method ? ` · ${escapeHtml(info.shipping_method)}` : ""}</div>` : ""}
     </div>
   </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;font-size:12px">
@@ -259,10 +291,11 @@ export function OrdoroLabelModal({
   <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1">
     <thead>
       <tr style="background:#f1f5f9;text-align:left;font-size:11px;color:#475569">
-        <th style="padding:8px 10px">SKU</th>
+        <th style="padding:8px 10px;text-align:center">No.</th>
+        <th style="padding:8px 10px">Part number / SKU</th>
         <th style="padding:8px 10px">条码</th>
         <th style="padding:8px 10px">产品名称</th>
-        <th style="padding:8px 10px;text-align:right">数量</th>
+        <th style="padding:8px 10px;text-align:right">QTY</th>
         <th style="padding:8px 10px;text-align:center">核对</th>
       </tr>
     </thead>
@@ -286,13 +319,25 @@ export function OrdoroLabelModal({
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-base font-semibold text-slate-950">
-                Ordoro 对应产品与面单打印
+                Ordoro 对应产品与面单打印中心
               </h2>
               <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
                 {order.order_no}
               </span>
+              {labelSource === "ordoro" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  <FileCheck2 className="h-3 w-3" />
+                  Ordoro 官方承运商面单
+                </span>
+              )}
+              {labelSource === "smart_generated" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#2F567E]">
+                  <Sparkles className="h-3 w-3" />
+                  智能面单 · 含运单条码与对应产品
+                </span>
+              )}
             </div>
             <p className="mt-0.5 truncate text-xs text-slate-500">
               {order.customer_name} · {order.title}
@@ -310,18 +355,39 @@ export function OrdoroLabelModal({
 
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[440px_minmax(0,1fr)] lg:overflow-hidden">
           {/* Left: Product Verification & Ordoro Binding */}
-          <div className="flex min-h-0 flex-col gap-4 border-b border-slate-200/80 bg-[#F8F9FB] p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+          <div className="flex min-h-0 flex-col gap-3.5 border-b border-slate-200/80 bg-[#F8F9FB] p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r">
             <div className="rounded-xl border border-slate-200/90 bg-white p-3.5">
-              <div className="text-xs font-semibold text-slate-800">Ordoro 订单号绑定</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800">Ordoro 订单号绑定</div>
+                {info?.has_ordoro_account && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOpen = !searchOpen;
+                      setSearchOpen(nextOpen);
+                      if (nextOpen && searchHits.length === 0) {
+                        void runOrdoroSearch(ordoroNoInput || "");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2F567E] hover:underline"
+                  >
+                    <Search className="h-3 w-3" />
+                    {searchOpen ? "收起搜索" : "从 Ordoro 实时选单"}
+                  </button>
+                )}
+              </div>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                支持拆分单（如 1-1-32332-1）或手动/Excel 订单绑定后直接打印对应物流面单
+                支持拆分单（如 1-1-32332-1）关联后拉取运单与产品；即使 Ordoro 未购买电子面单也能自动生成 4×6/A4 条码面单
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <input
                   value={ordoroNoInput}
                   onChange={(e) => setOrdoroNoInput(e.target.value)}
-                  placeholder="输入 Ordoro 单号，如 1-1-32597"
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-900 outline-none focus:border-slate-900 focus:bg-white"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveLink();
+                  }}
+                  placeholder="输入 Ordoro 单号，如 1-1-32443"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs text-slate-900 outline-none focus:border-[#2F567E] focus:bg-white"
                 />
                 <button
                   type="button"
@@ -339,6 +405,80 @@ export function OrdoroLabelModal({
                   {linkNotice}
                 </div>
               )}
+
+              {info?.sibling_order_numbers && info.sibling_order_numbers.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                  <span>拆分关联单：</span>
+                  {info.sibling_order_numbers.map((sib) => (
+                    <button
+                      key={sib}
+                      type="button"
+                      onClick={() => {
+                        setOrdoroNoInput(sib);
+                        void loadLabelPdf(sib, pdfType);
+                      }}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#2F567E] hover:bg-sky-50"
+                    >
+                      {sib}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {searchOpen && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void runOrdoroSearch();
+                      }}
+                      placeholder="按单号 / SKU / 收件人 / 运单号搜索…"
+                      className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void runOrdoroSearch()}
+                      disabled={searching}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-[#2F567E] px-2.5 text-xs font-medium text-white hover:bg-[#254566] disabled:opacity-50"
+                    >
+                      {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                      搜单
+                    </button>
+                  </div>
+                  {searchError && <div className="mt-2 text-xs text-rose-600">{searchError}</div>}
+                  <div className="mt-2 max-h-44 space-y-1 overflow-y-auto">
+                    {!searching && searchHits.length === 0 ? (
+                      <div className="py-3 text-center text-[11px] text-slate-400">暂无匹配的 Ordoro 订单</div>
+                    ) : (
+                      searchHits.map((hit) => (
+                        <button
+                          key={hit.order_number}
+                          type="button"
+                          onClick={() => void saveLink(hit.order_number)}
+                          className="w-full rounded-md border border-slate-200/80 bg-white px-2.5 py-2 text-left transition hover:border-[#2F567E]/40 hover:bg-sky-50/40"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-semibold text-[#2F567E]">{hit.order_number}</span>
+                            <span className="text-[10.5px] text-slate-500">
+                              {hit.status} {hit.has_label ? "· 官方面单" : "· 手动运单"}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-600">
+                            {hit.ship_to_company || hit.ship_to_name || "-"} {hit.country ? `(${hit.country})` : ""}
+                          </div>
+                          {hit.lines.length > 0 && (
+                            <div className="mt-0.5 truncate font-mono text-[10.5px] text-slate-400">
+                              {hit.lines.map((l) => `${l.sku || l.product_name}×${l.quantity}`).join(" · ")}
+                            </div>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {info?.warning && (
@@ -350,19 +490,51 @@ export function OrdoroLabelModal({
 
             <div className="rounded-xl border border-slate-200/90 bg-white p-3.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800">物流与收件信息</span>
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <Truck className="h-3.5 w-3.5 text-[#2F567E]" />
+                  物流与收件信息
+                </span>
                 {infoLoading && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />}
               </div>
               <dl className="mt-2.5 space-y-1.5 text-xs">
                 <div className="flex justify-between gap-2">
                   <dt className="text-slate-400">承运商 / 运单</dt>
-                  <dd className="font-mono font-medium text-slate-800">
-                    {info?.tracking_number ? `${info.carrier || ""} ${info.tracking_number}`.trim() : "待生成运单"}
+                  <dd className="text-right font-mono font-medium text-slate-800">
+                    {info?.tracking_number ? (
+                      info.tracking_url ? (
+                        <a
+                          href={info.tracking_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[#2F567E] hover:underline"
+                        >
+                          {`${info.carrier || ""} ${info.tracking_number}`.trim()}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        `${info.carrier || ""} ${info.tracking_number}`.trim()
+                      )
+                    ) : (
+                      "待生成运单"
+                    )}
                   </dd>
                 </div>
+                {info?.shipping_method && (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-400">运输方式</dt>
+                    <dd className="font-medium text-slate-700">{info.shipping_method}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-400">Ordoro 状态</dt>
-                  <dd className="font-medium text-slate-700">{info?.status || "-"}</dd>
+                  <dt className="text-slate-400">Ordoro 状态 / 电子面单</dt>
+                  <dd className="font-medium text-slate-700">
+                    {info?.status || "-"}
+                    {info?.ordoro_order_number && (
+                      <span className="ml-1.5 text-[11px] text-slate-400">
+                        ({info.has_ordoro_label ? "已购电子面单" : "手动运单·已启用智能面单"})
+                      </span>
+                    )}
+                  </dd>
                 </div>
                 {(info?.shipping_address || order.shipping_address) && (
                   <div className="pt-1">
@@ -378,12 +550,12 @@ export function OrdoroLabelModal({
             <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200/90 bg-white">
               <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <PackageCheck className="h-4 w-4 text-slate-500" />
+                  <PackageCheck className="h-4 w-4 text-[#2F567E]" />
                   对应打包产品（{lines.length} 项）
                 </div>
                 <span className="text-[11px] text-slate-400">可勾选本次打包产品</span>
               </div>
-              <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto">
+              <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto">
                 {lines.map((line, idx) => {
                   const checked = selectedLines[idx] !== false;
                   return (
@@ -397,7 +569,7 @@ export function OrdoroLabelModal({
                         onChange={(e) =>
                           setSelectedLines((prev) => ({ ...prev, [idx]: e.target.checked }))
                         }
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-slate-900"
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#2F567E]"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
@@ -423,44 +595,43 @@ export function OrdoroLabelModal({
                   className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   <BarcodeIcon className="h-3.5 w-3.5" />
-                  打印产品配货单
+                  配货核对单
                 </button>
-                {onOpenSKULabels && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSKULabels(order.id)}
-                    className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Tag className="h-3.5 w-3.5" />
-                    SKU 箱唛标签
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={openCustomBoxLabelEditor}
+                  className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-[#2F567E] hover:bg-sky-100/80"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  自定义箱贴/装箱单
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Right: Ordoro Shipping Label PDF Preview */}
+          {/* Right: Shipping Label PDF Preview */}
           <div className="flex min-h-[460px] flex-col bg-white p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setPdfType("single_page")}
-                  className={`rounded-md px-3 py-1 font-medium transition ${
-                    pdfType === "single_page" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  热敏单联 (4×6)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPdfType("multi_page")}
-                  className={`rounded-md px-3 py-1 font-medium transition ${
-                    pdfType === "multi_page" ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  A4 多联排版
-                </button>
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                {(
+                  [
+                    ["single_page", "热敏单联 (4×6)"],
+                    ["multi_page", "A4 排版"],
+                    ["combined", "面单 + 装箱单合打"],
+                    ...(info?.has_additional_docs ? [["additional_docs", "报关单据"] as const] : []),
+                  ] as ReadonlyArray<readonly [LabelFormat, string]>
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setPdfType(val)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      pdfType === val ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -496,10 +667,10 @@ export function OrdoroLabelModal({
                   type="button"
                   onClick={printLabelPdf}
                   disabled={!pdfUrl}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold text-white hover:bg-[#254566] disabled:opacity-40"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  打印物流面单
+                  打印面单
                 </button>
               </div>
             </div>
@@ -507,15 +678,15 @@ export function OrdoroLabelModal({
             <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100/70">
               {pdfLoading ? (
                 <div className="flex flex-col items-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="h-6 w-6 animate-spin text-slate-700" />
-                  正在从 Ordoro 获取面单 PDF...
+                  <Loader2 className="h-6 w-6 animate-spin text-[#2F567E]" />
+                  正在准备高精度面单 PDF...
                 </div>
               ) : pdfError ? (
                 <div className="max-w-md px-6 text-center">
                   <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-rose-50 text-rose-600">
                     <AlertTriangle className="h-5 w-5" />
                   </div>
-                  <div className="text-sm font-medium text-slate-800">暂无可预览的 Ordoro 面单</div>
+                  <div className="text-sm font-medium text-slate-800">面单生成遇到问题</div>
                   <p className="mt-1 text-xs leading-5 text-slate-500">{pdfError}</p>
                 </div>
               ) : pdfUrl ? (

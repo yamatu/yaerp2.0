@@ -1,24 +1,35 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowDownRight,
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Layers,
   Loader2,
+  Package,
   RefreshCw,
+  Search,
+  Sparkles,
+  Users,
   X,
 } from "lucide-react";
 
 import api from "@/lib/api";
 import type {
   TradeBossBreakdown,
+  TradeBossOrderItemSummary,
   TradeBossOrderSummary,
   TradeBossPeriod,
   TradeBossPeriodSummary,
   TradeBossReport,
+  TradeBossSalespersonSummary,
   TradeBossTrendPoint,
 } from "@/types";
 
@@ -63,6 +74,61 @@ function profitTone(value: number) {
   return value < 0 ? "text-rose-600" : "text-emerald-700";
 }
 
+function sourceLabel(source?: string) {
+  switch (source) {
+    case "ai_import":
+      return "AI 自动导入";
+    case "excel_import":
+      return "表格导入";
+    case "ordoro":
+      return "Ordoro";
+    default:
+      return "手工录入";
+  }
+}
+
+function formatQty(value: number, unit?: string) {
+  const formatted = Number(value || 0).toLocaleString("zh-CN", {
+    maximumFractionDigits: 2,
+  });
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
+function OrderSourceBadge({
+  source,
+  note,
+}: {
+  source?: string;
+  note?: string;
+}) {
+  if (source === "ai_import") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded border border-sky-200/90 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#2F567E]"
+        title={note || "由 AI 智能体自动识别防重导入并标记完成"}
+      >
+        <Sparkles className="h-2.5 w-2.5 shrink-0" />
+        AI 自动导入
+      </span>
+    );
+  }
+  if (source === "excel_import") {
+    return (
+      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600">
+        表格导入
+      </span>
+    );
+  }
+  if (source === "ordoro") {
+    return (
+      <span className="inline-flex items-center rounded border border-indigo-200/80 bg-indigo-50/70 px-1.5 py-0.5 text-[10px] font-medium leading-none text-indigo-700">
+        Ordoro
+      </span>
+    );
+  }
+  return null;
+}
+
 type Delta = { text: string; up: boolean; good: boolean } | null;
 
 function relativeDelta(current: number, previous: number, higherIsBetter = true): Delta {
@@ -82,21 +148,25 @@ function pointDelta(current: number, previous: number): Delta {
 const MONTHS = Array.from({ length: 12 }, (_, index) => index + 1);
 
 export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number) => void }) {
+  const router = useRouter();
   const today = new Date();
   const [period, setPeriod] = useState<TradeBossPeriod>("month");
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth() + 1);
   const [report, setReport] = useState<TradeBossReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [syncingSheet, setSyncingSheet] = useState(false);
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedOwner, setSelectedOwner] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
     setSelectedKey(null);
+    setSelectedOwner(null);
     const query = new URLSearchParams({ period, year: String(year) });
     if (period === "month") query.set("month", String(month));
     api
@@ -153,6 +223,41 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
     setMonth(monthNumber);
   };
 
+  const syncBossReportToOnlineSheet = async () => {
+    if (!report || syncingSheet) return;
+    setSyncingSheet(true);
+    setError("");
+    try {
+      const res = await api.post<{ workbook_id: number; sheet_id: number; url: string }>(
+        "/trade/export-to-sheet",
+        {
+          kind: "boss_profit",
+          period,
+          year,
+          month: period === "month" ? month : 0,
+          title: `老板经营利润表-${report.label}`,
+        },
+      );
+      if (res.code !== 0 || !res.data?.sheet_id) {
+        throw new Error(res.message || "同步到在线表格失败");
+      }
+      router.push(`/sheets/${res.data.workbook_id}/${res.data.sheet_id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "同步到在线表格失败");
+    } finally {
+      setSyncingSheet(false);
+    }
+  };
+
+  const askAIAnalyzeBossProfit = () => {
+    if (!report || typeof window === "undefined") return;
+    const prompt =
+      period === "year"
+        ? `请调用老板经营利润报表工具读取 ${year} 年全年经营数据，对比各位业务员的利润、毛利率与 AI 自动导入占比，列出高毛利和低毛利型号明细，并给出改进建议。`
+        : `请调用老板经营利润报表工具读取 ${year} 年 ${month} 月的经营数据，分析每位业务员本月利润情况和订单型号毛利详情，指出待核算订单和重点盈利产品。`;
+    window.dispatchEvent(new CustomEvent("yaerp:ai-compose", { detail: { prompt, autoSend: false } }));
+  };
+
   const exportExcel = async () => {
     if (!report) return;
     const XLSX = await import("xlsx");
@@ -200,12 +305,39 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
     XLSX.utils.book_append_sheet(
       workbook,
       XLSX.utils.json_to_sheet(
+        (report.salespersons || []).map((sp) => ({
+          业务员: sp.owner_name,
+          成交单数: sp.sales_orders,
+          完成订单: sp.completed_orders,
+          已核算订单: sp.finalized_orders,
+          待核算订单: sp.incomplete_orders,
+          "AI 自动导入订单": sp.ai_imported_orders,
+          涉及型号数: sp.distinct_skus,
+          总数量: sp.total_quantity,
+          "销售额 CNY": sp.revenue_cny,
+          "产品成本 CNY": sp.product_cost_cny,
+          "实际运费 CNY": sp.freight_cost_cny,
+          "总成本 CNY": sp.total_cost_cny,
+          "利润 CNY": sp.profit_amount_cny,
+          "利润率 %": sp.profit_margin,
+          "利润占比 %": sp.profit_share_pct,
+        })),
+      ),
+      "业务员利润汇总",
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
         report.orders.map((order) => ({
-          成交日期: formatDate(order.completed_at),
+          成交日期: order.deal_date || formatDate(order.completed_at),
           订单号: order.order_no,
+          来源: sourceLabel(order.source),
           标题: order.title,
           客户: order.customer_name,
           业务员: order.owner_name,
+          型号摘要: (order.items || [])
+            .map((item) => `${item.sku || item.product_name}×${item.quantity}`)
+            .join(" / "),
           币种: order.currency,
           销售额: order.revenue,
           总成本: order.total_cost,
@@ -213,11 +345,42 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
           "利润率 %": order.profit_margin,
           "销售额 CNY": order.finalized ? order.revenue_cny : "",
           "利润 CNY": order.finalized ? order.profit_amount_cny : "",
-          状态: order.finalized ? "已核算" : `待核算：${order.warnings.join("；")}`,
+          状态: order.finalized ? "已完成·已核算" : `已完成·待核算：${order.warnings.join("；")}`,
+          备注: order.ai_import_note || "",
         })),
       ),
       "订单明细",
     );
+    const modelExportRows = report.orders.flatMap((order) =>
+      (order.items || []).map((item) => ({
+        成交日期: order.deal_date || formatDate(order.completed_at),
+        订单号: order.order_no,
+        来源: sourceLabel(order.source),
+        业务员: order.owner_name,
+        客户: order.customer_name,
+        "型号(SKU)": item.sku || "-",
+        产品名称: item.product_name,
+        规格: item.specification || "",
+        数量: item.quantity,
+        单位: item.unit,
+        销售币种: order.currency,
+        销售单价: item.sales_unit_price,
+        "行销售额 CNY": item.revenue_cny,
+        供应商: item.supplier_name || "",
+        采购币种: item.purchase_currency || "",
+        采购单价: item.purchase_unit_price,
+        "行成本 CNY": item.purchase_cost_cny,
+        "行毛利 CNY": item.profit_cny,
+        "毛利率 %": item.profit_margin,
+      })),
+    );
+    if (modelExportRows.length > 0) {
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(modelExportRows),
+        "订单型号明细",
+      );
+    }
     const breakdownSheet = (rows: TradeBossBreakdown[], name: string, withQuantity = false) =>
       XLSX.utils.book_append_sheet(
         workbook,
@@ -328,7 +491,7 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
           >
             {period === "year" ? "今年" : "本月"}
           </button>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             {loading && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
             <button
               type="button"
@@ -337,6 +500,25 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
             >
               <RefreshCw className="h-3.5 w-3.5" />
               刷新
+            </button>
+            <button
+              type="button"
+              onClick={askAIAnalyzeBossProfit}
+              disabled={!report}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3 text-sm font-medium text-[#2F567E] hover:bg-sky-100/80 disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              AI 利润分析
+            </button>
+            <button
+              type="button"
+              onClick={() => void syncBossReportToOnlineSheet()}
+              disabled={!report || syncingSheet}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/80 px-3 text-sm font-medium text-emerald-800 hover:bg-emerald-100/80 disabled:opacity-50"
+              title="将业务员利润汇总与订单型号明细同步生成为带实时公式的在线表格工作簿"
+            >
+              {syncingSheet ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}
+              同步到在线表格
             </button>
             <button
               type="button"
@@ -380,6 +562,21 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
       ) : (
         <div className={`space-y-4 transition-opacity ${loading ? "opacity-60" : ""}`}>
           <KpiCards report={report} />
+          <SalespersonProfitTable
+            report={report}
+            selectedOwner={selectedOwner}
+            onSelectOwner={(owner) => {
+              setSelectedOwner((current) => (current === owner ? null : owner));
+              if (owner) {
+                window.setTimeout(() => {
+                  document.getElementById("boss-orders-section")?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                }, 40);
+              }
+            }}
+          />
           <TrendSection
             report={report}
             selectedKey={selectedKey}
@@ -392,12 +589,25 @@ export function TradeBossPanel({ onOpenOrder }: { onOpenOrder: (orderID: number)
             <CompositionSection summary={report.summary} />
             <OrderStatusSection report={report} />
           </div>
-          <RankingSection report={report} />
+          <RankingSection
+            report={report}
+            onSelectOwner={(owner) => {
+              setSelectedOwner((current) => (current === owner ? null : owner));
+              if (owner) {
+                document.getElementById("boss-orders-section")?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                });
+              }
+            }}
+          />
           {report.period === "year" && <YearTable report={report} onOpenMonth={openMonth} />}
           <CurrencySection report={report} />
           <OrdersSection
             report={report}
             selectedKey={selectedKey}
+            selectedOwner={selectedOwner}
+            onSelectOwner={setSelectedOwner}
             onClearSelected={() => setSelectedKey(null)}
             onOpenOrder={onOpenOrder}
           />
@@ -475,6 +685,254 @@ function KpiCards({ report }: { report: TradeBossReport }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SalespersonProfitTable({
+  report,
+  selectedOwner,
+  onSelectOwner,
+}: {
+  report: TradeBossReport;
+  selectedOwner: string | null;
+  onSelectOwner: (owner: string | null) => void;
+}) {
+  const rows: TradeBossSalespersonSummary[] = report.salespersons || [];
+  const maxAbsProfit = Math.max(1, ...rows.map((row) => Math.abs(row.profit_amount_cny)));
+  const totals = useMemo(() => {
+    return rows.reduce(
+      (acc, row) => ({
+        sales_orders: acc.sales_orders + row.sales_orders,
+        completed_orders: acc.completed_orders + row.completed_orders,
+        finalized_orders: acc.finalized_orders + row.finalized_orders,
+        incomplete_orders: acc.incomplete_orders + row.incomplete_orders,
+        ai_imported_orders: acc.ai_imported_orders + row.ai_imported_orders,
+        total_quantity: acc.total_quantity + row.total_quantity,
+        revenue_cny: acc.revenue_cny + row.revenue_cny,
+        product_cost_cny: acc.product_cost_cny + row.product_cost_cny,
+        freight_cost_cny: acc.freight_cost_cny + row.freight_cost_cny,
+        total_cost_cny: acc.total_cost_cny + row.total_cost_cny,
+        profit_amount_cny: acc.profit_amount_cny + row.profit_amount_cny,
+      }),
+      {
+        sales_orders: 0,
+        completed_orders: 0,
+        finalized_orders: 0,
+        incomplete_orders: 0,
+        ai_imported_orders: 0,
+        total_quantity: 0,
+        revenue_cny: 0,
+        product_cost_cny: 0,
+        freight_cost_cny: 0,
+        total_cost_cny: 0,
+        profit_amount_cny: 0,
+      },
+    );
+  }, [rows]);
+  const totalMargin =
+    totals.revenue_cny > 0 ? (totals.profit_amount_cny / totals.revenue_cny) * 100 : 0;
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+        <div className="flex items-start gap-2.5">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E]">
+            <Users className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {report.label} 业务员利润汇总表
+              </h3>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                共 {rows.length} 位业务员
+              </span>
+              {totals.ai_imported_orders > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#2F567E]">
+                  <Sparkles className="h-3 w-3" />
+                  含 AI 自动导入 {totals.ai_imported_orders} 单
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              自动汇总每位业务员在 {report.label} 的成交单量、完成与已核算利润、涉及型号数及利润占比；点击任意业务员行即可筛选下方订单与型号明细。
+            </p>
+          </div>
+        </div>
+        {selectedOwner && (
+          <button
+            type="button"
+            onClick={() => onSelectOwner(null)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 text-xs font-medium text-[#2F567E] hover:bg-sky-100"
+          >
+            正在查看：{selectedOwner}
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="px-4 py-10 text-center text-xs text-slate-400">
+          {report.label} 暂无业务员成交记录。已完成订单及 AI 自动导入的成交订单会自动按业务员汇总显示在此处。
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1080px] text-sm">
+            <thead className="bg-slate-50/90 text-left text-xs text-slate-500">
+              <tr className="whitespace-nowrap">
+                <th className="px-4 py-2.5">业务员</th>
+                <th className="px-3 py-2.5 text-right">成交单数</th>
+                <th className="px-3 py-2.5 text-right">完成 / 已核算</th>
+                <th className="px-3 py-2.5 text-center">AI 导入</th>
+                <th className="px-3 py-2.5 text-right">型号 / 件数</th>
+                <th className="px-3 py-2.5 text-right">销售额 (CNY)</th>
+                <th className="px-3 py-2.5 text-right">总成本 (CNY)</th>
+                <th className="w-[210px] px-3 py-2.5">
+                  {report.period === "year" ? "年度利润 (CNY)" : "本月利润 (CNY)"}
+                </th>
+                <th className="px-3 py-2.5 text-right">利润率</th>
+                <th className="px-3 py-2.5 text-right">利润占比</th>
+                <th className="px-4 py-2.5 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const isSelected = selectedOwner === row.owner_name;
+                const initial = (row.owner_name || "未").slice(0, 1).toUpperCase();
+                return (
+                  <tr
+                    key={`${row.owner_id}-${row.owner_name}`}
+                    onClick={() => onSelectOwner(row.owner_name)}
+                    className={`cursor-pointer border-t border-slate-100 transition ${
+                      isSelected ? "bg-sky-50/70" : "hover:bg-slate-50/80"
+                    }`}
+                  >
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                            isSelected
+                              ? "bg-[#2F567E] text-white"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {initial}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                            <span className="truncate">{row.owner_name}</span>
+                            {isSelected && (
+                              <span className="rounded bg-[#2F567E] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                已筛选
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-medium tabular-nums text-slate-700">
+                      {row.sales_orders}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      <span className="font-medium text-slate-800">{row.completed_orders}</span>
+                      <span className="text-slate-400"> / {row.finalized_orders}</span>
+                      {row.incomplete_orders > 0 && (
+                        <div className="text-[10px] font-medium text-amber-600">
+                          待核算 {row.incomplete_orders} 单
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-center">
+                      {row.ai_imported_orders > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded border border-sky-200/80 bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#2F567E]">
+                          <Sparkles className="h-3 w-3" />
+                          {row.ai_imported_orders}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-300">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs tabular-nums text-slate-600">
+                      <div className="font-medium text-slate-800">{row.distinct_skus} 种</div>
+                      <div className="text-[11px] text-slate-400">{formatQty(row.total_quantity)} 件</div>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-slate-800">
+                      {cny(row.revenue_cny)}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-600"
+                      title={`产品成本 ${cny(row.product_cost_cny)} · 实际运费 ${cny(row.freight_cost_cny)}`}
+                    >
+                      {cny(row.total_cost_cny)}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            className={`h-full rounded-full ${row.profit_amount_cny < 0 ? "bg-rose-400" : "bg-emerald-500"}`}
+                            style={{
+                              width: `${Math.min(100, (Math.abs(row.profit_amount_cny) / maxAbsProfit) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                        <span
+                          className={`w-28 text-right text-xs font-semibold tabular-nums ${profitTone(row.profit_amount_cny)}`}
+                        >
+                          {cny(row.profit_amount_cny)}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-medium tabular-nums text-slate-700">
+                      {percent(row.profit_margin)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-slate-500">
+                      {percent(row.profit_share_pct)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelectOwner(row.owner_name);
+                        }}
+                        className={`inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition ${
+                          isSelected
+                            ? "border border-[#2F567E]/30 bg-white text-[#2F567E] hover:bg-slate-50"
+                            : "border border-slate-200 bg-white text-slate-700 hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                        }`}
+                      >
+                        {isSelected ? "取消筛选" : "看订单型号"}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr className="border-t-2 border-slate-200 bg-slate-50/90 text-xs font-semibold text-slate-900">
+                <td className="px-4 py-2.5">团队合计</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">{totals.sales_orders}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {totals.completed_orders} / {totals.finalized_orders}
+                </td>
+                <td className="px-3 py-2.5 text-center tabular-nums text-[#2F567E]">
+                  {totals.ai_imported_orders > 0 ? totals.ai_imported_orders : "—"}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
+                  {formatQty(totals.total_quantity)} 件
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">{cny(totals.revenue_cny)}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">{cny(totals.total_cost_cny)}</td>
+                <td className={`px-3 py-2.5 text-right tabular-nums ${profitTone(totals.profit_amount_cny)}`}>
+                  {cny(totals.profit_amount_cny)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">{percent(totalMargin)}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">100%</td>
+                <td className="px-4 py-2.5" />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -915,7 +1373,13 @@ function OrderStatusSection({ report }: { report: TradeBossReport }) {
 
 type RankTab = "customers" | "owners" | "products";
 
-function RankingSection({ report }: { report: TradeBossReport }) {
+function RankingSection({
+  report,
+  onSelectOwner,
+}: {
+  report: TradeBossReport;
+  onSelectOwner?: (owner: string) => void;
+}) {
   const [tab, setTab] = useState<RankTab>("customers");
   const rows = report[tab];
   const maxProfit = Math.max(1, ...rows.map((row) => Math.abs(row.profit_amount_cny)));
@@ -964,7 +1428,13 @@ function RankingSection({ report }: { report: TradeBossReport }) {
             </thead>
             <tbody>
               {rows.map((row, index) => (
-                <tr key={row.key} className="border-t border-slate-100">
+                <tr
+                  key={row.key}
+                  onClick={() => {
+                    if (tab === "owners" && onSelectOwner) onSelectOwner(row.label);
+                  }}
+                  className={`border-t border-slate-100 ${tab === "owners" && onSelectOwner ? "cursor-pointer hover:bg-sky-50/50" : ""}`}
+                >
                   <td className="px-4 py-2.5 text-xs text-slate-400">{index + 1}</td>
                   <td className="max-w-64 truncate px-4 py-2.5 font-medium" title={row.label}>
                     {row.label}
@@ -1117,7 +1587,9 @@ function CurrencySection({ report }: { report: TradeBossReport }) {
 }
 
 type OrderFilter = "all" | "profit" | "loss" | "pending";
+type OrderSourceFilter = "all" | "ai_import" | "manual" | "excel_import" | "ordoro";
 type OrderSort = "date" | "profit_desc" | "profit_asc" | "margin";
+type OrderViewMode = "orders" | "models";
 
 function matchesOrderFilter(order: TradeBossOrderSummary, filter: OrderFilter) {
   switch (filter) {
@@ -1130,6 +1602,32 @@ function matchesOrderFilter(order: TradeBossOrderSummary, filter: OrderFilter) {
     default:
       return true;
   }
+}
+
+function matchesSourceFilter(order: TradeBossOrderSummary, source: OrderSourceFilter) {
+  if (source === "all") return true;
+  const normalized = order.source || "manual";
+  return normalized === source;
+}
+
+function matchesOrderSearch(order: TradeBossOrderSummary, query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (
+    order.order_no.toLowerCase().includes(q) ||
+    order.title.toLowerCase().includes(q) ||
+    order.customer_name.toLowerCase().includes(q) ||
+    order.owner_name.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+  return (order.items || []).some(
+    (item) =>
+      (item.sku || "").toLowerCase().includes(q) ||
+      (item.product_name || "").toLowerCase().includes(q) ||
+      (item.specification || "").toLowerCase().includes(q) ||
+      (item.supplier_name || "").toLowerCase().includes(q),
+  );
 }
 
 function sortOrders(orders: TradeBossOrderSummary[], sort: OrderSort) {
@@ -1151,127 +1649,621 @@ function sortOrders(orders: TradeBossOrderSummary[], sort: OrderSort) {
 function OrdersSection({
   report,
   selectedKey,
+  selectedOwner,
+  onSelectOwner,
   onClearSelected,
   onOpenOrder,
 }: {
   report: TradeBossReport;
   selectedKey: string | null;
+  selectedOwner: string | null;
+  onSelectOwner: (owner: string | null) => void;
   onClearSelected: () => void;
   onOpenOrder: (orderID: number) => void;
 }) {
   const [filter, setFilter] = useState<OrderFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<OrderSourceFilter>("all");
   const [sort, setSort] = useState<OrderSort>("date");
+  const [viewMode, setViewMode] = useState<OrderViewMode>("orders");
+  const [search, setSearch] = useState("");
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<number, boolean>>({});
+
+  const ownerOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const sp of report.salespersons || []) {
+      if (sp.owner_name) names.add(sp.owner_name);
+    }
+    for (const order of report.orders) {
+      if (order.owner_name) names.add(order.owner_name);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  }, [report.salespersons, report.orders]);
+
   const inScope = useMemo(
     () =>
-      report.orders.filter(
-        (order) => !selectedKey || (order.trend_key || formatDate(order.completed_at)) === selectedKey,
-      ),
-    [report.orders, selectedKey],
+      report.orders.filter((order) => {
+        if (selectedKey && (order.trend_key || formatDate(order.completed_at)) !== selectedKey) {
+          return false;
+        }
+        if (selectedOwner && order.owner_name !== selectedOwner) {
+          return false;
+        }
+        if (!matchesSourceFilter(order, sourceFilter)) {
+          return false;
+        }
+        if (!matchesOrderSearch(order, search)) {
+          return false;
+        }
+        return true;
+      }),
+    [report.orders, selectedKey, selectedOwner, sourceFilter, search],
   );
+
   const rows = useMemo(
     () => sortOrders(inScope.filter((order) => matchesOrderFilter(order, filter)), sort),
     [inScope, filter, sort],
   );
+
+  const flatModelRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list: Array<{ order: TradeBossOrderSummary; item: TradeBossOrderItemSummary }> = [];
+    for (const order of rows) {
+      const items = order.items || [];
+      const orderMatchesDirect =
+        !q ||
+        order.order_no.toLowerCase().includes(q) ||
+        order.title.toLowerCase().includes(q) ||
+        order.customer_name.toLowerCase().includes(q) ||
+        order.owner_name.toLowerCase().includes(q);
+      for (const item of items) {
+        if (
+          orderMatchesDirect ||
+          (item.sku || "").toLowerCase().includes(q) ||
+          (item.product_name || "").toLowerCase().includes(q) ||
+          (item.specification || "").toLowerCase().includes(q) ||
+          (item.supplier_name || "").toLowerCase().includes(q)
+        ) {
+          list.push({ order, item });
+        }
+      }
+    }
+    return list;
+  }, [rows, search]);
+
+  const modelTotals = useMemo(
+    () =>
+      flatModelRows.reduce(
+        (acc, { item }) => ({
+          quantity: acc.quantity + item.quantity,
+          revenue_cny: acc.revenue_cny + item.revenue_cny,
+          cost_cny: acc.cost_cny + item.purchase_cost_cny,
+          profit_cny: acc.profit_cny + item.profit_cny,
+        }),
+        { quantity: 0, revenue_cny: 0, cost_cny: 0, profit_cny: 0 },
+      ),
+    [flatModelRows],
+  );
+
+  const expandableIds = useMemo(
+    () => rows.filter((order) => (order.items?.length || 0) > 0).map((order) => order.id),
+    [rows],
+  );
+  const allExpanded =
+    expandableIds.length > 0 && expandableIds.every((id) => Boolean(expandedOrderIds[id]));
+
+  const toggleOrderExpand = (orderID: number) => {
+    setExpandedOrderIds((prev) => ({ ...prev, [orderID]: !prev[orderID] }));
+  };
+
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      setExpandedOrderIds({});
+    } else {
+      const next: Record<number, boolean> = {};
+      for (const id of expandableIds) next[id] = true;
+      setExpandedOrderIds(next);
+    }
+  };
+
   const filters: Array<[OrderFilter, string]> = [
     ["all", "全部"],
     ["profit", "盈利"],
     ["loss", "亏损"],
     ["pending", "待核算"],
   ];
+
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
-        <div>
-          <h3 className="text-sm font-semibold">{report.label} 完成订单明细</h3>
-          <p className="mt-0.5 text-xs text-slate-400">待核算订单缺少成本或汇率，补全后自动计入利润。点击订单查看详情。</p>
+    <section id="boss-orders-section" className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+      <div className="space-y-2.5 border-b border-slate-200 px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {report.label} 完成订单与型号利润明细
+              </h3>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                {rows.length} 单 · {flatModelRows.length} 条型号明细
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              点击订单行可展开查看各 SKU 型号售价、采购成本与单品毛利，或切换「产品型号明细表」平铺浏览；点击订单号打开详情抽屉。
+            </p>
+          </div>
+          <div className="inline-flex rounded-md bg-slate-100 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("orders")}
+              className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium ${
+                viewMode === "orders" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              按订单展开
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("models")}
+              className={`inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium ${
+                viewMode === "models" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Package className="h-3.5 w-3.5" />
+              产品型号明细表
+            </button>
+          </div>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[210px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="搜索订单号 / 客户 / 业务员 / 型号 SKU…"
+              className="h-7 w-full rounded-md border border-slate-200 bg-white pl-8 pr-7 text-xs text-slate-700 outline-none placeholder:text-slate-400 focus:border-[#2F567E]"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600"
+                aria-label="清除搜索"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={selectedOwner || ""}
+            onChange={(event) => onSelectOwner(event.target.value || null)}
+            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+            aria-label="按业务员筛选"
+          >
+            <option value="">全部业务员</option>
+            {ownerOptions.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={sourceFilter}
+            onChange={(event) => setSourceFilter(event.target.value as OrderSourceFilter)}
+            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+            aria-label="按来源筛选"
+          >
+            <option value="all">全部来源</option>
+            <option value="ai_import">AI 自动导入</option>
+            <option value="manual">手工录入</option>
+            <option value="excel_import">表格导入</option>
+            <option value="ordoro">Ordoro</option>
+          </select>
+
           {selectedKey && (
             <button
               type="button"
               onClick={onClearSelected}
-              className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-50 px-2 text-xs font-medium text-sky-700 hover:bg-sky-100"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-50 px-2 text-xs font-medium text-[#2F567E] hover:bg-sky-100"
             >
               仅 {selectedKey}
               <X className="h-3 w-3" />
             </button>
           )}
+
           <div className="inline-flex rounded-md bg-slate-100 p-0.5">
             {filters.map(([value, label]) => (
               <button
                 key={value}
                 type="button"
                 onClick={() => setFilter(value)}
-                className={`h-7 rounded px-2.5 text-xs font-medium ${filter === value ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+                className={`h-6 rounded px-2 text-xs font-medium ${filter === value ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
               >
                 {label} {inScope.filter((order) => matchesOrderFilter(order, value)).length}
               </button>
             ))}
           </div>
+
           <select
             value={sort}
             onChange={(event) => setSort(event.target.value as OrderSort)}
-            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs"
+            className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
           >
             <option value="date">按完成时间</option>
             <option value="profit_desc">利润从高到低</option>
             <option value="profit_asc">利润从低到高</option>
             <option value="margin">利润率从高到低</option>
           </select>
+
+          {viewMode === "orders" && expandableIds.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleExpandAll}
+              className="ml-auto inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+            >
+              {allExpanded ? "收起全部型号" : "展开全部型号"}
+            </button>
+          )}
         </div>
       </div>
-      {rows.length === 0 ? (
+
+      {viewMode === "models" ? (
+        flatModelRows.length === 0 ? (
+          <div className="px-4 py-10 text-center text-xs text-slate-400">没有符合条件的订单型号明细</div>
+        ) : (
+          <div className="max-h-[620px] overflow-auto">
+            <table className="w-full min-w-[1220px] text-xs">
+              <thead className="sticky top-0 z-[1] bg-slate-50 text-left text-slate-500">
+                <tr className="whitespace-nowrap">
+                  <th className="px-3 py-2.5">成交日期</th>
+                  <th className="px-3 py-2.5">订单号 / 来源</th>
+                  <th className="px-3 py-2.5">业务员 / 客户</th>
+                  <th className="px-3 py-2.5">型号 (SKU)</th>
+                  <th className="px-3 py-2.5">品名 / 规格</th>
+                  <th className="px-3 py-2.5 text-right">数量</th>
+                  <th className="px-3 py-2.5 text-right">销售单价</th>
+                  <th className="px-3 py-2.5 text-right">采购单价 / 供应商</th>
+                  <th className="px-3 py-2.5 text-right">行销售额 (CNY)</th>
+                  <th className="px-3 py-2.5 text-right">行成本 (CNY)</th>
+                  <th className="px-3 py-2.5 text-right">行毛利 (CNY)</th>
+                  <th className="px-3 py-2.5 text-right">毛利率</th>
+                </tr>
+              </thead>
+              <tbody>
+                {flatModelRows.map(({ order, item }) => (
+                  <tr
+                    key={`${order.id}-${item.order_item_id || item.line_no}`}
+                    onClick={() => onOpenOrder(order.id)}
+                    className="cursor-pointer border-t border-slate-100 hover:bg-sky-50/40"
+                  >
+                    <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-500">
+                      {order.deal_date || formatDate(order.completed_at)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="whitespace-nowrap font-semibold text-[#2F567E]">{order.order_no}</span>
+                        <OrderSourceBadge source={order.source} note={order.ai_import_note} />
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-slate-800">{order.owner_name}</div>
+                      <div className="max-w-36 truncate text-[11px] text-slate-400">{order.customer_name}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className="inline-flex rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+                        {item.sku || "未填型号"}
+                      </span>
+                    </td>
+                    <td className="max-w-52 px-3 py-2">
+                      <div className="truncate font-medium text-slate-800" title={item.product_name}>
+                        {item.product_name || "—"}
+                      </div>
+                      {item.specification && (
+                        <div className="truncate text-[11px] text-slate-400" title={item.specification}>
+                          {item.specification}
+                        </div>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums text-slate-700">
+                      {formatQty(item.quantity, item.unit)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">
+                      {money(order.currency, item.sales_unit_price)}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="whitespace-nowrap tabular-nums text-slate-700">
+                        {item.purchase_unit_price > 0
+                          ? money(item.purchase_currency || "CNY", item.purchase_unit_price)
+                          : "—"}
+                      </div>
+                      {item.supplier_name && (
+                        <div className="truncate text-[11px] text-slate-400">{item.supplier_name}</div>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-800">
+                      {cny(item.revenue_cny)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600">
+                      {cny(item.purchase_cost_cny)}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">
+                      {item.cost_complete ? (
+                        <span className={profitTone(item.profit_cny)}>{cny(item.profit_cny)}</span>
+                      ) : (
+                        <span className="text-amber-600">待补成本</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">
+                      {item.cost_complete ? percent(item.profit_margin) : "—"}
+                    </td>
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-900">
+                  <td colSpan={5} className="px-3 py-2.5">
+                    型号明细合计（{flatModelRows.length} 条）
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">{formatQty(modelTotals.quantity)}</td>
+                  <td colSpan={2} className="px-3 py-2.5" />
+                  <td className="px-3 py-2.5 text-right tabular-nums">{cny(modelTotals.revenue_cny)}</td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">{cny(modelTotals.cost_cny)}</td>
+                  <td className={`px-3 py-2.5 text-right tabular-nums ${profitTone(modelTotals.profit_cny)}`}>
+                    {cny(modelTotals.profit_cny)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">
+                    {modelTotals.revenue_cny > 0
+                      ? percent((modelTotals.profit_cny / modelTotals.revenue_cny) * 100)
+                      : "0%"}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : rows.length === 0 ? (
         <div className="px-4 py-10 text-center text-xs text-slate-400">没有符合条件的订单</div>
       ) : (
-        <div className="max-h-[560px] overflow-auto">
-          <table className="w-full min-w-[1080px] text-sm">
+        <div className="max-h-[620px] overflow-auto">
+          <table className="w-full min-w-[1140px] text-sm">
             <thead className="sticky top-0 z-[1] bg-slate-50 text-left text-xs text-slate-500">
-              <tr>
-                <th className="px-4 py-2.5">成交日期</th>
-                <th className="px-4 py-2.5">订单</th>
-                <th className="px-4 py-2.5">客户 / 业务员</th>
-                <th className="px-4 py-2.5 text-right">销售额</th>
-                <th className="px-4 py-2.5 text-right">总成本</th>
-                <th className="px-4 py-2.5 text-right">利润（原币）</th>
-                <th className="px-4 py-2.5 text-right">人民币利润</th>
-                <th className="px-4 py-2.5 text-right">利润率</th>
+              <tr className="whitespace-nowrap">
+                <th className="w-9 px-2 py-2.5" />
+                <th className="px-3 py-2.5">成交日期</th>
+                <th className="px-3 py-2.5">订单与型号概览</th>
+                <th className="px-3 py-2.5">客户 / 业务员</th>
+                <th className="px-3 py-2.5 text-right">销售额</th>
+                <th className="px-3 py-2.5 text-right">总成本</th>
+                <th className="px-3 py-2.5 text-right">利润（原币）</th>
+                <th className="px-3 py-2.5 text-right">人民币利润</th>
+                <th className="px-3 py-2.5 text-right">利润率</th>
+                <th className="w-16 px-3 py-2.5 text-right">详情</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((order) => (
-                <tr
-                  key={order.id}
-                  className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
-                  onClick={() => onOpenOrder(order.id)}
-                >
-                  <td className="whitespace-nowrap px-4 py-2.5 text-xs tabular-nums text-slate-500">
-                    {formatDate(order.completed_at)}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <div className="font-semibold text-slate-900">{order.order_no}</div>
-                    <div className="mt-0.5 max-w-64 truncate text-xs text-slate-400">{order.title}</div>
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <div>{order.customer_name}</div>
-                    <div className="mt-0.5 text-xs text-slate-400">{order.owner_name}</div>
-                  </td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{money(order.currency, order.revenue)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{money(order.currency, order.total_cost)}</td>
-                  <td className={`px-4 py-2.5 text-right font-semibold tabular-nums ${profitTone(order.profit_amount)}`}>
-                    {money(order.currency, order.profit_amount)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
-                    {order.finalized ? (
-                      <span className={profitTone(order.profit_amount_cny)}>{cny(order.profit_amount_cny)}</span>
-                    ) : (
-                      <span className="text-amber-600" title={order.warnings.join("\n")}>
-                        待核算
-                      </span>
+              {rows.map((order) => {
+                const items = order.items || [];
+                const isExpanded = Boolean(expandedOrderIds[order.id]);
+                const hasItems = items.length > 0;
+                return (
+                  <Fragment key={order.id}>
+                    <tr
+                      className={`border-t border-slate-100 transition ${
+                        isExpanded ? "bg-sky-50/40" : "hover:bg-slate-50/80"
+                      } ${hasItems ? "cursor-pointer" : ""}`}
+                      onClick={() => {
+                        if (hasItems) toggleOrderExpand(order.id);
+                        else onOpenOrder(order.id);
+                      }}
+                    >
+                      <td className="px-2 py-2.5 text-center">
+                        {hasItems ? (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleOrderExpand(order.id);
+                            }}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            aria-label={isExpanded ? "收起型号明细" : "展开型号明细"}
+                            title={isExpanded ? "收起型号明细" : "展开型号明细"}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-4 w-4 text-[#2F567E]" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="text-slate-300">·</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-xs tabular-nums text-slate-500">
+                        {order.deal_date || formatDate(order.completed_at)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onOpenOrder(order.id);
+                            }}
+                            className="font-semibold text-[#2F567E] hover:underline"
+                          >
+                            {order.order_no}
+                          </button>
+                          <OrderSourceBadge source={order.source} note={order.ai_import_note} />
+                          <span className="inline-flex items-center rounded border border-emerald-200/70 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
+                            已完成
+                          </span>
+                        </div>
+                        {order.title && (
+                          <div className="mt-0.5 max-w-80 truncate text-xs text-slate-500" title={order.title}>
+                            {order.title}
+                          </div>
+                        )}
+                        {hasItems && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {items.slice(0, 3).map((item) => (
+                              <span
+                                key={`${order.id}-chip-${item.order_item_id || item.line_no}`}
+                                className="inline-flex items-center gap-1 rounded border border-slate-200/90 bg-slate-50 px-1.5 py-0.5 text-[10.5px] text-slate-700"
+                                title={`${item.sku || item.product_name} ${item.specification || ""} × ${item.quantity}`}
+                              >
+                                <span className="font-mono font-semibold text-slate-800">
+                                  {item.sku || item.product_name}
+                                </span>
+                                <span className="text-slate-400">×{formatQty(item.quantity)}</span>
+                              </span>
+                            ))}
+                            {items.length > 3 && (
+                              <span className="text-[10.5px] font-medium text-[#2F567E]">
+                                +{items.length - 3} 个型号
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-800">{order.customer_name}</div>
+                        <div className="mt-0.5 text-xs text-slate-400">{order.owner_name}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                        {money(order.currency, order.revenue)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                        {money(order.currency, order.total_cost)}
+                      </td>
+                      <td
+                        className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${profitTone(order.profit_amount)}`}
+                      >
+                        {money(order.currency, order.profit_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums">
+                        {order.finalized ? (
+                          <span className={profitTone(order.profit_amount_cny)}>{cny(order.profit_amount_cny)}</span>
+                        ) : (
+                          <span className="text-amber-600" title={order.warnings.join("\n")}>
+                            待核算
+                          </span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                        {percent(order.profit_margin)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenOrder(order.id);
+                          }}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                          title="打开订单详情"
+                        >
+                          查看
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      </td>
+                    </tr>
+                    {isExpanded && hasItems && (
+                      <tr className="border-t border-slate-100 bg-slate-50/70">
+                        <td colSpan={10} className="px-6 py-3">
+                          <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
+                                <Package className="h-3.5 w-3.5 text-[#2F567E]" />
+                                <span>订单型号利润明细（共 {items.length} 个型号）</span>
+                                {order.ai_import_note && (
+                                  <span className="inline-flex items-center gap-1 rounded border border-sky-200/80 bg-sky-50 px-2 py-0.5 text-[11px] font-normal text-[#2F567E]">
+                                    <Sparkles className="h-3 w-3 shrink-0" />
+                                    {order.ai_import_note}
+                                  </span>
+                                )}
+                              </div>
+                              {order.warnings.length > 0 && (
+                                <span className="text-[11px] text-amber-600">
+                                  提示：{order.warnings.join("；")}
+                                </span>
+                              )}
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full min-w-[820px] text-xs">
+                                <thead className="bg-white text-left text-[11px] text-slate-400">
+                                  <tr className="border-b border-slate-100">
+                                    <th className="px-3 py-2">型号 (SKU)</th>
+                                    <th className="px-3 py-2">品名 / 规格</th>
+                                    <th className="px-3 py-2 text-right">数量</th>
+                                    <th className="px-3 py-2 text-right">销售单价</th>
+                                    <th className="px-3 py-2 text-right">采购单价 / 供应商</th>
+                                    <th className="px-3 py-2 text-right">行销售额 (CNY)</th>
+                                    <th className="px-3 py-2 text-right">行成本 (CNY)</th>
+                                    <th className="px-3 py-2 text-right">行毛利 (CNY)</th>
+                                    <th className="px-3 py-2 text-right">毛利率</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {items.map((item) => (
+                                    <tr
+                                      key={`${order.id}-item-${item.order_item_id || item.line_no}`}
+                                      className="border-t border-slate-100 hover:bg-slate-50/50"
+                                    >
+                                      <td className="px-3 py-2">
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-800">
+                                          {item.sku || "未填型号"}
+                                        </span>
+                                      </td>
+                                      <td className="px-3 py-2">
+                                        <div className="font-medium text-slate-800">{item.product_name || "—"}</div>
+                                        {item.specification && (
+                                          <div className="text-[11px] text-slate-400">{item.specification}</div>
+                                        )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">
+                                        {formatQty(item.quantity, item.unit)}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">
+                                        {money(order.currency, item.sales_unit_price)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right">
+                                        <div className="whitespace-nowrap tabular-nums text-slate-700">
+                                          {item.purchase_unit_price > 0
+                                            ? money(item.purchase_currency || "CNY", item.purchase_unit_price)
+                                            : "—"}
+                                        </div>
+                                        {item.supplier_name && (
+                                          <div className="text-[11px] text-slate-400">{item.supplier_name}</div>
+                                        )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-800">
+                                        {cny(item.revenue_cny)}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600">
+                                        {cny(item.purchase_cost_cny)}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">
+                                        {item.cost_complete ? (
+                                          <span className={profitTone(item.profit_cny)}>{cny(item.profit_cny)}</span>
+                                        ) : (
+                                          <span className="text-amber-600">待补成本</span>
+                                        )}
+                                      </td>
+                                      <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-700">
+                                        {item.cost_complete ? percent(item.profit_margin) : "—"}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{percent(order.profit_margin)}</td>
-                </tr>
-              ))}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

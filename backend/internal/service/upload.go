@@ -51,12 +51,42 @@ func NewUploadService(minioClient *miniopkg.Client, attachmentRepo *repo.Attachm
 	}
 }
 
+func sanitizeUploadFilename(name string) string {
+	clean := filepath.Base(strings.TrimSpace(strings.ReplaceAll(name, "\\", "/")))
+	clean = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, clean)
+	if clean == "" || clean == "." || clean == "/" {
+		return "file"
+	}
+	return clean
+}
+
 func (s *UploadService) Upload(file multipart.File, header *multipart.FileHeader, userID int64) (*model.Attachment, error) {
-	ext := filepath.Ext(header.Filename)
+	safeName := sanitizeUploadFilename(header.Filename)
+	ext := strings.ToLower(filepath.Ext(safeName))
+	if len(ext) > 16 {
+		ext = ""
+	}
 	objectKey := fmt.Sprintf("uploads/%d/%d%s", userID, time.Now().UnixNano(), ext)
-	contentType := header.Header.Get("Content-Type")
+	// Sniff the first 512 bytes so client-supplied Content-Type cannot disguise
+	// active HTML/SVG payloads as safe binary/image types.
+	var head [512]byte
+	n, readErr := io.ReadFull(file, head[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("failed to inspect uploaded file: %w", readErr)
+	}
+	sniffed := http.DetectContentType(head[:n])
+	contentType := strings.TrimSpace(header.Header.Get("Content-Type"))
+	if contentType == "" || contentType == "application/octet-stream" || strings.HasPrefix(strings.ToLower(sniffed), "text/html") {
+		contentType = sniffed
+	}
+	combined := io.MultiReader(bytes.NewReader(head[:n]), file)
 	hasher := sha256.New()
-	reader := io.TeeReader(file, hasher)
+	reader := io.TeeReader(combined, hasher)
 
 	ctx := context.Background()
 	if err := s.minioClient.Upload(ctx, objectKey, reader, header.Size, contentType); err != nil {
@@ -64,7 +94,7 @@ func (s *UploadService) Upload(file multipart.File, header *multipart.FileHeader
 	}
 
 	attachment := &model.Attachment{
-		Filename:    header.Filename,
+		Filename:    safeName,
 		MimeType:    contentType,
 		Size:        header.Size,
 		Bucket:      "yaerp",

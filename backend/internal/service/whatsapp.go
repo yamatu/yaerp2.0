@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -1107,7 +1108,10 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 }
 
 func (s *WhatsAppService) ValidateInternalSecret(value string) bool {
-	return s.internalSecret != "" && value == s.internalSecret
+	if s.internalSecret == "" || len(value) != len(s.internalSecret) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(value), []byte(s.internalSecret)) == 1
 }
 
 func (s *WhatsAppService) handleIncomingMessage(account *model.WhatsAppAccount, incoming *whatsAppIncomingMessage) error {

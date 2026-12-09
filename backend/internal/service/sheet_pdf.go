@@ -192,6 +192,12 @@ func renderSheetPDFWithChromium(htmlDoc string, layout sheetPDFLayout) ([]byte, 
 		chromedp.DisableGPU,
 		chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.Flag("disable-software-rasterizer", true),
+		chromedp.Flag("disable-extensions", true),
+		chromedp.Flag("disable-background-networking", true),
+		chromedp.Flag("block-new-web-contents", true),
+		// Block all outbound DNS/network fetches during HTML-to-PDF rendering
+		// so untrusted cell/PI/label text can never trigger headless-Chrome SSRF.
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE localhost"),
 		chromedp.Flag("font-render-hinting", "medium"),
 		chromedp.Flag("force-color-profile", "srgb"),
 	)

@@ -591,6 +591,22 @@ func extractRestoreSQL(filename string, payload []byte) ([]byte, error) {
 	}
 }
 
+const maxRestoreDecompressedBytes int64 = 512 << 20 // 512 MiB cap against gzip/tar bombs
+
+func readBoundedRestoreStream(reader io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = maxRestoreDecompressedBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("restore SQL exceeds maximum decompressed size (%d bytes)", limit)
+	}
+	return data, nil
+}
+
 func gunzipBytes(payload []byte) ([]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(payload))
 	if err != nil {
@@ -598,7 +614,7 @@ func gunzipBytes(payload []byte) ([]byte, error) {
 	}
 	defer reader.Close()
 
-	data, err := io.ReadAll(reader)
+	data, err := readBoundedRestoreStream(reader, maxRestoreDecompressedBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read gzip content: %w", err)
 	}
@@ -625,10 +641,14 @@ func extractSQLFromTarGz(payload []byte) ([]byte, error) {
 		if header == nil || header.Typeflag != tar.TypeReg {
 			continue
 		}
+		cleaned := filepath.Clean(strings.ReplaceAll(header.Name, "\\", "/"))
+		if strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+			return nil, fmt.Errorf("invalid archive entry path: %s", header.Name)
+		}
 
-		name := strings.ToLower(header.Name)
+		name := strings.ToLower(cleaned)
 		if name == "database.sql" || strings.HasSuffix(name, ".sql") {
-			data, err := io.ReadAll(tarReader)
+			data, err := readBoundedRestoreStream(tarReader, maxRestoreDecompressedBytes)
 			if err != nil {
 				return nil, fmt.Errorf("read sql from backup archive: %w", err)
 			}

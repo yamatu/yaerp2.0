@@ -77,3 +77,46 @@ func rawExcelStyleColors(file *excelize.File, styleID int) (fill, font string) {
 	}
 	return fill, font
 }
+
+type rawExcelBorderSideColors struct {
+	Top    string
+	Right  string
+	Bottom string
+	Left   string
+}
+
+// rawExcelBorderColors resolves border colors directly from styles.xml because
+// excelize.GetStyle leaves theme and indexed border colors blank in workbooks
+// without a full theme part (common in WPS and exported spreadsheets).
+func rawExcelBorderColors(file *excelize.File, styleID int) rawExcelBorderSideColors {
+	var out rawExcelBorderSideColors
+	styles := file.Styles
+	if styles == nil || styles.CellXfs == nil || styles.Borders == nil || styleID < 0 || styleID >= len(styles.CellXfs.Xf) {
+		return out
+	}
+	xf := styles.CellXfs.Xf[styleID]
+	if xf.BorderID == nil || *xf.BorderID < 0 || *xf.BorderID >= len(styles.Borders.Border) {
+		return out
+	}
+	border := styles.Borders.Border[*xf.BorderID]
+	if border == nil {
+		return out
+	}
+	if border.Top.Color != nil {
+		c := border.Top.Color
+		out.Top = resolveExcelColor(file, c.Auto, c.RGB, c.Indexed, c.Theme, c.Tint)
+	}
+	if border.Right.Color != nil {
+		c := border.Right.Color
+		out.Right = resolveExcelColor(file, c.Auto, c.RGB, c.Indexed, c.Theme, c.Tint)
+	}
+	if border.Bottom.Color != nil {
+		c := border.Bottom.Color
+		out.Bottom = resolveExcelColor(file, c.Auto, c.RGB, c.Indexed, c.Theme, c.Tint)
+	}
+	if border.Left.Color != nil {
+		c := border.Left.Color
+		out.Left = resolveExcelColor(file, c.Auto, c.RGB, c.Indexed, c.Theme, c.Tint)
+	}
+	return out
+}

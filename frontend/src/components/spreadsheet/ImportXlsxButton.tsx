@@ -10,6 +10,7 @@ export interface ImportResponse {
   sheet: Sheet
   sheet_id: number
   imported_rows: number
+  imported_images?: number
   attachment_id?: number
   attachment_url?: string
 }
@@ -19,6 +20,7 @@ export interface WorkbookImportResponse {
   first_sheet_id: number
   imported_rows: number
   imported_sheets: number
+  imported_images?: number
   attachment_id?: number
   attachment_url?: string
 }
@@ -417,7 +419,7 @@ export default function ImportXlsxButton({ workbookId, canImport, onImported, on
             onClick={() => inputRef.current?.click()}
             disabled={!canImport || uploading || downloadingTemplate}
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
-            title="导入 Excel 工作表"
+            title="导入 Excel 工作表（支持单元格图片与完整样式）"
             aria-label="导入 Excel 工作表"
           >
             <Upload className="h-4 w-4 shrink-0" />

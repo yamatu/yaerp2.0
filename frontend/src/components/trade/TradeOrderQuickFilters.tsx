@@ -2,12 +2,15 @@
 
 import {
   Download,
+  FileSpreadsheet,
   Filter,
   Kanban,
   List as ListIcon,
+  Loader2,
   RotateCcw,
   Rows2,
   Rows3,
+  Sparkles,
 } from "lucide-react";
 
 export type OrderQuickFilter =
@@ -41,6 +44,9 @@ interface TradeOrderQuickFiltersProps {
   onViewModeChange: (next: OrdersViewMode) => void;
   filteredCount: number;
   onExportCsv: () => void;
+  onSyncToSheet?: () => void;
+  syncingSheet?: boolean;
+  onAskAI?: () => void;
 }
 
 export default function TradeOrderQuickFilters({
@@ -55,6 +61,9 @@ export default function TradeOrderQuickFilters({
   onViewModeChange,
   filteredCount,
   onExportCsv,
+  onSyncToSheet,
+  syncingSheet,
+  onAskAI,
 }: TradeOrderQuickFiltersProps) {
   const pills: Array<{
     id: OrderQuickFilter;
@@ -224,6 +233,33 @@ export default function TradeOrderQuickFilters({
           </div>
         )}
 
+        {onAskAI && (
+          <button
+            type="button"
+            onClick={onAskAI}
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-medium leading-none text-[#2F567E] transition hover:bg-sky-100/80"
+            title="唤起 AI 智能体分析当前 ERP 订单、Ordoro 面单或联动表格"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>AI 分析</span>
+          </button>
+        )}
+        {onSyncToSheet && (
+          <button
+            type="button"
+            onClick={onSyncToSheet}
+            disabled={filteredCount === 0 || syncingSheet}
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 text-xs font-medium leading-none text-emerald-800 transition hover:bg-emerald-100/80 disabled:opacity-40"
+            title="将当前筛选的 ERP 订单一键同步生成在线电子表格（含汇总公式）"
+          >
+            {syncingSheet ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+            )}
+            <span>同步到在线表格</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onExportCsv}

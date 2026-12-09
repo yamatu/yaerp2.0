@@ -69,6 +69,23 @@ func TestTradeBossMonthReport(t *testing.T) {
 	if len(report.Owners) != 1 || report.Owners[0].Orders != 2 || !closeTo(report.Owners[0].ProfitAmountCNY, 680) {
 		t.Fatalf("unexpected owner breakdown: %#v", report.Owners)
 	}
+	if len(report.Salespersons) < 1 || report.Salespersons[0].OwnerName != "Lily" ||
+		report.Salespersons[0].FinalizedOrders != 2 || report.Salespersons[0].DistinctSKUs != 2 ||
+		!closeTo(report.Salespersons[0].ProfitAmountCNY, 680) || !closeTo(report.Salespersons[0].ProfitSharePct, 100) {
+		t.Fatalf("unexpected salesperson monthly profit summary: %#v", report.Salespersons)
+	}
+	foundItems := false
+	for _, ord := range report.Orders {
+		if ord.OrderNo == "CNY-COMPLETE" {
+			if len(ord.Items) != 2 || ord.Items[0].SKU != "B" || !closeTo(ord.Items[0].ProfitCNY, 200) {
+				t.Fatalf("expected 2 model lines with CNY profit on CNY-COMPLETE, got %#v", ord.Items)
+			}
+			foundItems = true
+		}
+	}
+	if !foundItems {
+		t.Fatalf("expected CNY-COMPLETE order in boss report")
+	}
 	if len(report.Currencies) != 2 || report.Currencies[0].Currency != "CNY" || report.Currencies[1].Currency != "USD" {
 		t.Fatalf("currency summaries must only contain finalized orders: %#v", report.Currencies)
 	}

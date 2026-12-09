@@ -379,7 +379,7 @@ func (h *TradeHandler) OrdoroLabel(c *gin.Context) {
 		response.BadRequest(c, "无效的业务单编号")
 		return
 	}
-	data, filename, err := h.service.OrdoroLabel(
+	data, filename, source, err := h.service.OrdoroLabel(
 		c.GetInt64("user_id"), orderID, c.Query("type"), c.Query("order_number"),
 	)
 	if err != nil {
@@ -391,6 +391,7 @@ func (h *TradeHandler) OrdoroLabel(c *gin.Context) {
 		disposition = "attachment"
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filename))
+	c.Header("X-Label-Source", source)
 	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "application/pdf", data)
 }
@@ -401,14 +402,38 @@ func (h *TradeHandler) OrdoroBatchLabels(c *gin.Context) {
 		response.BadRequest(c, "请选择需要打印面单的订单")
 		return
 	}
-	data, filename, err := h.service.OrdoroBatchLabels(c.GetInt64("user_id"), &request)
+	data, filename, source, err := h.service.OrdoroBatchLabels(c.GetInt64("user_id"), &request)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
+	c.Header("X-Label-Source", source)
 	c.Header("Cache-Control", "no-store")
 	c.Data(http.StatusOK, "application/pdf", data)
+}
+
+func (h *TradeHandler) SearchOrdoroOrders(c *gin.Context) {
+	hits, err := h.service.SearchOrdoroOrders(c.GetInt64("user_id"), c.Query("q"))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, hits)
+}
+
+func (h *TradeHandler) ExportERPToSheet(c *gin.Context) {
+	var req service.ExportERPToSheetRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "导出参数格式无效")
+		return
+	}
+	res, err := h.service.ExportERPToSheet(c.GetInt64("user_id"), &req)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, res)
 }
 
 func (h *TradeHandler) GetOrderOrdoroInfo(c *gin.Context) {

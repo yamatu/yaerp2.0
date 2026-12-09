@@ -87,8 +87,16 @@ func (s *AuthService) Login(req *model.LoginRequest) (*model.TokenResponse, erro
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
 		return nil, errors.New("invalid username or password")
 	}
-	if err := s.rdb.Del(context.Background(), jwtpkg.UserRevokedBeforeKey(user.ID)).Err(); err != nil {
-		return nil, fmt.Errorf("reset account session state: %w", err)
+	// Preserve UserRevokedBeforeKey so tokens issued before a password reset or
+	// forced logout can NEVER be resurrected by a subsequent login. If a login
+	// occurs in the exact same second as a revocation, wait briefly so the new
+	// token's IssuedAt is strictly greater than revokedBefore.
+	if s.rdb != nil {
+		if revokedBefore, revErr := s.rdb.Get(context.Background(), jwtpkg.UserRevokedBeforeKey(user.ID)).Int64(); revErr == nil {
+			if nowUnix := time.Now().Unix(); revokedBefore >= nowUnix {
+				time.Sleep(time.Duration(revokedBefore-nowUnix+1) * time.Second)
+			}
+		}
 	}
 
 	accessToken, err := s.jwt.GenerateToken(user.ID, user.Username)
@@ -283,6 +291,9 @@ func (s *AuthService) ChangePassword(userID int64, currentPassword, newPassword 
 	if err := s.userRepo.UpdatePassword(userID, string(hashedPassword)); err != nil {
 		return err
 	}
+	if s.rdb != nil {
+		_ = s.RevokeUserSessions(userID)
+	}
 
 	return nil
 }
@@ -293,7 +304,13 @@ func (s *AuthService) ResetPassword(userID int64, newPassword string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	return s.userRepo.UpdatePassword(userID, string(hashedPassword))
+	if err := s.userRepo.UpdatePassword(userID, string(hashedPassword)); err != nil {
+		return err
+	}
+	if s.rdb != nil {
+		_ = s.RevokeUserSessions(userID)
+	}
+	return nil
 }
 
 func (s *AuthService) RevokeUserSessions(userID int64) error {

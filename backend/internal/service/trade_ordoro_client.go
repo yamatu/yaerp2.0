@@ -56,21 +56,33 @@ type ordoroLine struct {
 	CartOrderID string  `json:"cart_order_id"`
 }
 
+var errOrdoroNoLabelData = errors.New("Ordoro 中这单还没有生成面单（无电子面单 PDF）")
+
 type ordoroOrder struct {
-	OrderNumber       string        `json:"order_number"`
-	OrderPlacedDate   string        `json:"order_placed_date"`
-	Status            string        `json:"status"`
-	ShippingAddress   ordoroAddress `json:"shipping_address"`
-	Lines             []ordoroLine  `json:"lines"`
-	NotesFromCustomer string        `json:"notes_from_customer"`
-	InternalNotes     string        `json:"internal_notes"`
-	SalesChannel      *struct {
+	OrderNumber             string        `json:"order_number"`
+	Barcode                 string        `json:"barcode"`
+	OrderPlacedDate         string        `json:"order_placed_date"`
+	Status                  string        `json:"status"`
+	RequestedShippingMethod string        `json:"requested_shipping_method"`
+	ParentOrderNumber       string        `json:"parent_order_number"`
+	SiblingOrderNumbers     []string      `json:"sibling_order_numbers"`
+	ShippingAddress         ordoroAddress `json:"shipping_address"`
+	Lines                   []ordoroLine  `json:"lines"`
+	NotesFromCustomer       string        `json:"notes_from_customer"`
+	InternalNotes           string        `json:"internal_notes"`
+	SalesChannel            *struct {
 		ID int64 `json:"id"`
 	} `json:"sales_channel"`
 	ShippingInfo struct {
-		TrackingNumber string `json:"tracking_number"`
-		CarrierName    string `json:"carrier_name"`
-		ShipDate       string `json:"ship_date"`
+		TrackingNumber        string `json:"tracking_number"`
+		TrackingURL           string `json:"tracking_url"`
+		CarrierName           string `json:"carrier_name"`
+		ShippingMethod        string `json:"shipping_method"`
+		DisplayShippingMethod string `json:"display_shipping_method"`
+		ShipDate              string `json:"ship_date"`
+		HasLabel              bool   `json:"has_label"`
+		HasAdditionalDocs     bool   `json:"has_additional_docs"`
+		LabelImageLink        string `json:"label_image_link"`
 	} `json:"shipping_info"`
 }
 
@@ -91,6 +103,10 @@ func (e *ordoroError) Error() string {
 }
 
 func (c *ordoroClient) do(ctx context.Context, path string, query url.Values) ([]byte, string, error) {
+	return c.doWithAccept(ctx, path, query, "application/json")
+}
+
+func (c *ordoroClient) doWithAccept(ctx context.Context, path string, query url.Values, accept string) ([]byte, string, error) {
 	target := c.baseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -98,6 +114,9 @@ func (c *ordoroClient) do(ctx context.Context, path string, query url.Values) ([
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, "", err
+	}
+	if strings.TrimSpace(accept) != "" {
+		request.Header.Set("Accept", accept)
 	}
 	request.SetBasicAuth(c.key, c.secret)
 	response, err := c.http.Do(request)
@@ -204,15 +223,51 @@ func (c *ordoroClient) getOrder(ctx context.Context, orderNumber string) (*ordor
 	return &order, nil
 }
 
+// searchOrders queries Ordoro orders by keyword (order number, SKU, recipient,
+// or tracking number) or returns the latest orders when keyword is empty.
+func (c *ordoroClient) searchOrders(ctx context.Context, keyword string, limit int) ([]ordoroOrder, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	query := url.Values{
+		"limit":  {strconv.Itoa(limit)},
+		"offset": {"0"},
+		"sort":   {"-order_placed_date"},
+	}
+	trimmed := strings.TrimSpace(keyword)
+	if trimmed != "" {
+		query.Set("search", trimmed)
+	}
+	var page struct {
+		Count int           `json:"count"`
+		Order []ordoroOrder `json:"order"`
+	}
+	if err := c.get(ctx, "/v3/order", query, &page); err != nil {
+		return nil, err
+	}
+	if len(page.Order) > 0 || trimmed == "" {
+		return page.Order, nil
+	}
+	// Fallback: direct order_number lookup when Ordoro's search index misses a split suffix.
+	if exact, err := c.getOrder(ctx, trimmed); err == nil && exact != nil {
+		return []ordoroOrder{*exact}, nil
+	}
+	return []ordoroOrder{}, nil
+}
+
 // label downloads the shipping label PDF Ordoro holds for an order;
-// pdfType is single_page (one label per page) or multi_page.
+// pdfType is single_page (4x6 thermal), multi_page (desktop A4), or additional_docs.
 func (c *ordoroClient) label(ctx context.Context, orderNumber, pdfType string) ([]byte, error) {
 	return c.labelsBatch(ctx, []string{orderNumber}, pdfType)
 }
 
 // labelsBatch downloads one merged shipping label PDF for one or more Ordoro orders.
 func (c *ordoroClient) labelsBatch(ctx context.Context, orderNumbers []string, pdfType string) ([]byte, error) {
-	query := url.Values{"pdf_type": {pdfType}}
+	size := "thermal"
+	if pdfType == "multi_page" || pdfType == "additional_docs" {
+		size = "desktop"
+	}
+	query := url.Values{"pdf_type": {pdfType}, "size": {size}}
 	for _, number := range orderNumbers {
 		trimmed := strings.TrimSpace(number)
 		if trimmed != "" {
@@ -222,15 +277,21 @@ func (c *ordoroClient) labelsBatch(ctx context.Context, orderNumbers []string, p
 	if len(query["o"]) == 0 {
 		return nil, fmt.Errorf("请至少提供一个 Ordoro 订单号")
 	}
-	body, contentType, err := c.do(ctx, "/v3/label", query)
+	body, contentType, err := c.doWithAccept(ctx, "/v3/label", query, "application/pdf")
 	if err != nil {
 		var apiErr *ordoroError
-		if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.message), "no label data") {
-			return nil, fmt.Errorf("Ordoro 中这单还没有生成面单，请先在 Ordoro 里创建面单后再打印")
+		if errors.As(err, &apiErr) {
+			lowerMsg := strings.ToLower(apiErr.message)
+			if strings.Contains(lowerMsg, "no label data") ||
+				strings.Contains(lowerMsg, "not found") ||
+				apiErr.status == http.StatusNotFound ||
+				apiErr.status == http.StatusInternalServerError {
+				return nil, fmt.Errorf("%w（%s）", errOrdoroNoLabelData, firstNonEmptyTrade(apiErr.message, fmt.Sprintf("HTTP %d", apiErr.status)))
+			}
 		}
 		return nil, err
 	}
-	if !bytes.HasPrefix(body, []byte("%PDF")) && !strings.Contains(contentType, "pdf") {
+	if !bytes.HasPrefix(body, []byte("%PDF")) && !strings.Contains(strings.ToLower(contentType), "pdf") {
 		return nil, fmt.Errorf("Ordoro 返回的面单不是 PDF（%s）", firstNonEmptyTrade(contentType, "未知格式"))
 	}
 	return body, nil
