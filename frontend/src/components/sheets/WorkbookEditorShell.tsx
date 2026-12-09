@@ -38,7 +38,7 @@ import { usePermission } from "@/hooks/usePermission";
 import { useSheetWebSocket } from "@/hooks/useSheetWebSocket";
 import { getStoredUser, isAdmin } from "@/lib/auth";
 import api from "@/lib/api";
-import { prepareDataMutation, publishActiveSheet } from "@/lib/dataEvents";
+import { prepareDataMutation, publishActiveSelection, publishActiveSheet } from "@/lib/dataEvents";
 import { consumeReturnTarget } from "@/lib/returnNavigation";
 import type { AuthUser, Sheet } from "@/types";
 
@@ -263,7 +263,7 @@ export default function WorkbookEditorShell({
     setHistoryPanelOpen(false);
   }, [activeSheet?.id]);
 
-  const { loading: permissionLoading, refreshPermissions } = usePermission(
+  const { permissions: activeSheetPermissions, loading: permissionLoading, refreshPermissions } = usePermission(
     activeSheet?.id ?? 0,
   );
 
@@ -330,10 +330,37 @@ export default function WorkbookEditorShell({
 
   useEffect(() => {
     if (!activeSheet?.id) return;
-    publishActiveSheet({ workbookId: Number(workbookId), sheetId: activeSheet.id });
+    const canEditSheet =
+      Boolean(activeSheetPermissions?.sheet.canEdit) &&
+      !activeSheet.is_locked &&
+      !activeSheet.is_archived &&
+      !workbook?.is_locked;
+    publishActiveSheet({
+      workbookId: Number(workbookId),
+      sheetId: activeSheet.id,
+      workbookName: workbook?.name,
+      sheetName: activeSheet.name,
+      canEdit: activeSheetPermissions ? canEditSheet : undefined,
+    });
+  }, [
+    activeSheet?.id,
+    activeSheet?.is_archived,
+    activeSheet?.is_locked,
+    activeSheet?.name,
+    activeSheetPermissions,
+    workbook?.is_locked,
+    workbook?.name,
+    workbookId,
+  ]);
+
+  useEffect(() => {
+    publishActiveSelection(null);
   }, [activeSheet?.id, workbookId]);
 
-  useEffect(() => () => publishActiveSheet(null), []);
+  useEffect(() => () => {
+    publishActiveSheet(null);
+    publishActiveSelection(null);
+  }, []);
 
   useEffect(() => {
     if (!activeSheet || optimisticEditableSheetId === null) return;

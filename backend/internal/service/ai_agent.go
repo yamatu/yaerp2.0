@@ -167,6 +167,9 @@ func (s *AIService) buildAgentConversation(userID int64, assistant *activeAIAssi
 			previews = append(previews, preview)
 		}
 		content := fmt.Sprintf("用户当前打开的工作簿为「%s」，已授权的表结构如下：\n%s", workbook.Name, payload)
+		if permSummary := s.buildOpenWorkbookPermissionSummary(userID, workbook, sheetIDs); permSummary != "" {
+			content += "\n\n" + permSummary
+		}
 		if len(previews) > 0 {
 			content += "\n\n当前工作表的数据预览（TSV，第一列 row 是 0-based 数据行号，可直接用作写入工具的 row；界面行号 = row+2）。预览标明“全部数据”时无需再读取即可回答或修改：\n\n" + strings.Join(previews, "\n\n")
 		} else {
@@ -192,18 +195,43 @@ func (s *AIService) buildAgentConversation(userID int64, assistant *activeAIAssi
 		}
 		rowText := "全部数据行"
 		if selection.StartRow != nil && selection.EndRow != nil {
-			rowText = fmt.Sprintf("数据行 %d-%d（0-based）", *selection.StartRow, *selection.EndRow)
+			rowText = fmt.Sprintf("数据行 %d-%d（0-based，界面第 %d-%d 行）", *selection.StartRow, *selection.EndRow, *selection.StartRow+2, *selection.EndRow+2)
 		}
 		columnText := "未提供"
 		if len(selection.ColumnKeys) > 0 {
 			columnText = strings.Join(selection.ColumnKeys, ", ")
 		}
+		rangeDisplay := strings.TrimSpace(selection.RangeLabel)
+		if a1 := strings.TrimSpace(selection.A1Range); a1 != "" && !strings.Contains(rangeDisplay, a1) {
+			if rangeDisplay != "" {
+				rangeDisplay = fmt.Sprintf("%s（%s）", a1, rangeDisplay)
+			} else {
+				rangeDisplay = a1
+			}
+		}
+		var selectionBuilder strings.Builder
+		fmt.Fprintf(
+			&selectionBuilder,
+			"用户已在工作表 ID %d 中框选范围「%s」：%s，列 key 为 [%s]。当用户说“这里”“选中的”“这些行/列”时，必须严格限定在该精确坐标范围内操作，不得擅自扩大到整张表；批量修改优先一步调用 batch_update_cells、run_sheet_formulas 或 format_cell_range。",
+			selection.SheetID, rangeDisplay, rowText, columnText,
+		)
+		if selectedText := strings.TrimSpace(selection.SelectedText); selectedText != "" {
+			if len([]rune(selectedText)) > 800 {
+				selectedText = string([]rune(selectedText)[:800]) + "…"
+			}
+			fmt.Fprintf(&selectionBuilder, "\n用户划词/聚焦文本：%q", selectedText)
+		}
+		if preview, permNote, previewErr := s.buildSelectionRangePreview(userID, selection); previewErr == nil {
+			if permNote != "" {
+				selectionBuilder.WriteString("\n选区实时权限：" + permNote)
+			}
+			if preview != "" {
+				selectionBuilder.WriteString("\n\n" + preview)
+			}
+		}
 		selectionMessage := map[string]any{
-			"role": "system",
-			"content": fmt.Sprintf(
-				"用户已在工作表 ID %d 中明确框选范围“%s”：%s，列 key 为 [%s]。这正是界面高亮的区域：当用户说“这里”“选中的”“这些行”时，一律指该范围，必须使用这些精确坐标，不得擅自扩大到整张表。批量写入优先使用 batch_update_cells 或 run_sheet_formulas，一次覆盖整个选区的数据行。",
-				selection.SheetID, strings.TrimSpace(selection.RangeLabel), rowText, columnText,
-			),
+			"role":    "system",
+			"content": selectionBuilder.String(),
 		}
 		conversation = append(append([]map[string]any{}, conversation[:1]...), append([]map[string]any{selectionMessage}, conversation[1:]...)...)
 	}

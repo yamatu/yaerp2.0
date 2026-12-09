@@ -75,10 +75,11 @@ import {
   type WorksheetRect,
 } from '@/lib/univer-protection-guard'
 import { getRealtimeClientId } from '@/lib/realtimeClient'
-import { subscribeDataChanged, subscribePrepareDataMutation } from '@/lib/dataEvents'
+import { publishActiveSelection, subscribeDataChanged, subscribePrepareDataMutation, type ActiveSelectionDetail } from '@/lib/dataEvents'
 import { columnIndexToLetter, parseSheetConfig } from '@/lib/spreadsheet'
 import { collectVisibleSearchHits } from '@/lib/spreadsheet-search'
 import SheetMobileControls, { mobileCellValue, type SheetSearchCell } from '@/components/spreadsheet/SheetMobileControls'
+import SheetAISelectionBar from '@/components/spreadsheet/SheetAISelectionBar'
 import ImportXlsxButton, { ExcelPasswordDialog, ensureExcelDownloadFilename, EXCEL_IMPORT_FORMATS_LABEL, isExcelPasswordError, isSupportedExcelImportFile, uploadWorkbookXlsx } from '@/components/spreadsheet/ImportXlsxButton'
 import type { AuthUser, AutomationApprovalStep, AutomationRule, CellApprovalState, CellUpdate, CellUpdateResult, ColumnDef, Department, ProtectionInfo, ProtectionSnapshot, Row, Sheet, SheetPresenceEntry, User } from '@/types'
 
@@ -302,6 +303,8 @@ interface SelectionState {
   endRowIndex: number
   endDisplayRowIndex: number
   endColumnKey: string
+  startColumnIndex?: number
+  endColumnIndex?: number
   rangeLabel: string
   includesHeaderRow: boolean
   isEntireColumnSelection: boolean
@@ -343,6 +346,8 @@ function selectionStatesEqual(left: SelectionState | null, right: SelectionState
     && left.endRowIndex === right.endRowIndex
     && left.endDisplayRowIndex === right.endDisplayRowIndex
     && left.endColumnKey === right.endColumnKey
+    && left.startColumnIndex === right.startColumnIndex
+    && left.endColumnIndex === right.endColumnIndex
     && left.rangeLabel === right.rangeLabel
     && left.includesHeaderRow === right.includesHeaderRow
     && left.isEntireColumnSelection === right.isEntireColumnSelection
@@ -1785,6 +1790,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const refreshPlainTextBadgesRef = useRef<(options?: { scan?: boolean; notify?: boolean; immediate?: boolean }) => void>(() => {})
   const convertPlainTextSelectionRef = useRef<() => void>(() => {})
   const openNumberFormatPanelRef = useRef<() => void>(() => {})
+  const openAISelectionBarRef = useRef<() => void>(() => {})
   const toggleFilterRef = useRef<() => Promise<void>>(async () => undefined)
   const pendingPlainTextScanRef = useRef(false)
   const pendingPlainTextNotifyRef = useRef(false)
@@ -1876,6 +1882,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const [optionPickerSearch, setOptionPickerSearch] = useState('')
   const [showAllProtections, setShowAllProtections] = useState(false)
   const [selectionState, setSelectionState] = useState<SelectionState | null>(null)
+  const [aiSelectionBarOpen, setAiSelectionBarOpen] = useState(false)
   const [protectionSnapshot, setProtectionSnapshot] = useState<ProtectionSnapshot>({ rows: [], columns: [], cells: [] })
   // Derived once per snapshot: every selection change re-renders this component.
   const allProtectionItems = useMemo(
@@ -2069,21 +2076,22 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       const range = worksheet?.getActiveRange?.() || worksheet?.getSelection?.()?.getActiveRange?.()
       const columns = latestSheetRef.current.columns || []
 
-      if (!range || columns.length === 0) {
+      if (!range) {
         setSelectionState((current) => current === null ? current : null)
         return null
       }
 
-      const maxColumnIndex = Math.max(columns.length - 1, 0)
-      const rawStartColumn = range.getColumn()
-      const rawEndColumn = range.getLastColumn()
-      const startColumnIndex = Math.min(maxColumnIndex, Math.max(0, rawStartColumn))
-      const endColumnIndex = Math.min(maxColumnIndex, Math.max(0, rawEndColumn))
-      const column = columns[startColumnIndex]
-      const endColumn = columns[endColumnIndex] || column
-      if (!column) {
-        setSelectionState((current) => current === null ? current : null)
-        return null
+      const rawStartColumn = Math.max(0, range.getColumn())
+      const rawEndColumn = Math.max(0, range.getLastColumn())
+      const startColumnIndex = Math.min(rawStartColumn, rawEndColumn)
+      const endColumnIndex = Math.max(rawStartColumn, rawEndColumn)
+      const column = columns[startColumnIndex] || {
+        key: `col_${startColumnIndex + 1}`,
+        name: columnIndexToLetter(startColumnIndex),
+      }
+      const endColumn = columns[endColumnIndex] || {
+        key: `col_${endColumnIndex + 1}`,
+        name: columnIndexToLetter(endColumnIndex),
       }
 
       const rawStartRow = Math.max(range.getRow(), 0)
@@ -2110,6 +2118,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         endRowIndex: endRow,
         endDisplayRowIndex: displayEndRow,
         endColumnKey: endColumn?.key || column.key,
+        startColumnIndex,
+        endColumnIndex,
         rangeLabel,
         includesHeaderRow,
         isEntireColumnSelection,
@@ -4367,6 +4377,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           convertPlainTextSelectionRef.current()
         })
         const contextMenuShortcuts = registerSpreadsheetContextMenuShortcuts(univerResult.univer, {
+          onOpenAISelectionEdit: () => {
+            openAISelectionBarRef.current()
+          },
           onOpenNumberFormat: () => {
             openNumberFormatPanelRef.current()
           },
@@ -5573,6 +5586,167 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     setSelectedProtectionViewHiddenDepartmentIds(activeProtection?.view_hidden_department_ids || [])
   }, [protectionIndex, selectionState])
 
+  const liveActiveSelectionDetail = useMemo<ActiveSelectionDetail | null>(() => {
+    if (!selectionState || !sheetId) return null
+    const columns = latestSheetRef.current.columns || []
+    const foundStart = columns.findIndex((column) => column.key === selectionState.columnKey)
+    const foundEnd = columns.findIndex((column) => column.key === selectionState.endColumnKey)
+    const startColIdx = typeof selectionState.startColumnIndex === 'number' ? selectionState.startColumnIndex : foundStart
+    const endColIdx = typeof selectionState.endColumnIndex === 'number' ? selectionState.endColumnIndex : foundEnd
+    if (startColIdx < 0 || endColIdx < 0) return null
+
+    const minCol = Math.min(startColIdx, endColIdx)
+    const maxCol = Math.max(startColIdx, endColIdx)
+    const selectedCols: Array<{ key: string; name: string }> = []
+    for (let idx = minCol; idx <= maxCol; idx += 1) {
+      const col = columns[idx]
+      selectedCols.push({
+        key: col?.key || `col_${idx + 1}`,
+        name: col?.name || columnIndexToLetter(idx),
+      })
+    }
+    const columnKeys = selectedCols.map((column) => column.key)
+    const columnLabels = selectedCols.map((column) => column.name || column.key)
+
+    const allRows = selectionState.isEntireColumnSelection || (selectionState.includesHeaderRow && selectionState.endRowIndex < 0)
+    const startRow = allRows ? undefined : Math.max(0, Math.min(selectionState.rowIndex, selectionState.endRowIndex))
+    const endRow = allRows ? undefined : Math.max(0, Math.max(selectionState.rowIndex, selectionState.endRowIndex))
+    const rowCount = Math.max(1, Math.abs(selectionState.endDisplayRowIndex - selectionState.displayRowIndex) + 1)
+    const colCount = Math.max(1, selectedCols.length)
+
+    const startLetter = columnIndexToLetter(minCol)
+    const endLetter = columnIndexToLetter(maxCol)
+    const a1Range =
+      selectionState.isEntireColumnSelection
+        ? (startLetter === endLetter ? `${startLetter}:${endLetter}` : `${startLetter}:${endLetter}`)
+        : minCol === maxCol && selectionState.displayRowIndex === selectionState.endDisplayRowIndex
+          ? `${startLetter}${selectionState.displayRowIndex}`
+          : `${startLetter}${Math.min(selectionState.displayRowIndex, selectionState.endDisplayRowIndex)}:${endLetter}${Math.max(selectionState.displayRowIndex, selectionState.endDisplayRowIndex)}`
+
+    const rowProt = protectionIndex.rows.get(selectionState.rowIndex) || null
+    const colProt = protectionIndex.columns.get(selectionState.columnKey) || null
+    const cellProt = protectionIndex.cells.get(`${selectionState.rowIndex}:${selectionState.columnKey}`) || null
+    const protItems = [rowProt, colProt, cellProt].filter((item): item is ProtectionInfo => Boolean(item))
+    const isMasked = protItems.some((item) => item.masked_for_current_user)
+    const isProtLocked = protItems.some((item) => !item.can_edit)
+
+    const sampleRow = startRow ?? 0
+    const anyEditableCol = !permissions || columnKeys.some((key) => canEditCell(key, sampleRow))
+    const canEdit = !editLocked && !isMasked && !isProtLocked && anyEditableCol
+    const readOnlyReason = editLocked
+      ? '当前工作表为仅查看或已锁定状态'
+      : isMasked
+        ? '所选单元格内容已遮罩保护'
+        : isProtLocked
+          ? '所选单元格受保护锁定，无法修改'
+          : !anyEditableCol
+            ? '当前员工对所选列仅有查看权限'
+            : undefined
+
+    let selectedText = ''
+    if (!isMasked) {
+      try {
+        const ws = univerApiRef.current?.univerAPI.getActiveWorkbook?.()?.getActiveSheet?.()
+        const model = ws?.getSheet?.()
+        const matrix = model?.getCellMatrix?.()
+        if (matrix) {
+          const snippets: string[] = []
+          const rawStart = Math.max(0, Math.min(selectionState.displayRowIndex, selectionState.endDisplayRowIndex) - 1)
+          const rawEnd = Math.min(rawStart + 3, Math.max(selectionState.displayRowIndex, selectionState.endDisplayRowIndex) - 1)
+          for (let r = rawStart; r <= rawEnd && snippets.length < 6; r += 1) {
+            const dataRow = r - 1
+            for (let c = minCol; c <= Math.min(maxCol, minCol + 4) && snippets.length < 6; c += 1) {
+              const colKey = columns[c]?.key
+              if (colKey && permissions && dataRow >= 0 && resolveCellPermission(permissions, colKey, dataRow) === 'none') {
+                continue
+              }
+              const cell = matrix.getValue(r, c)
+              const val = cell ? String(getDisplayValueFromCell(cell) ?? '').trim() : ''
+              if (val) snippets.push(val.slice(0, 40))
+            }
+          }
+          selectedText = snippets.join(' · ').slice(0, 220)
+        }
+      } catch {
+        selectedText = ''
+      }
+    }
+
+    return {
+      workbookId: Number(workbookId),
+      sheetId,
+      startRow,
+      endRow,
+      columnKeys,
+      columnLabels,
+      rangeLabel: selectionState.rangeLabel,
+      a1Range,
+      selectedText: selectedText || undefined,
+      rowCount,
+      colCount,
+      canEdit,
+      readOnlyReason,
+    }
+  }, [canEditCell, editLocked, permissions, protectionIndex, selectionState, sheetId, workbookId])
+
+  useEffect(() => {
+    publishActiveSelection(liveActiveSelectionDetail)
+  }, [liveActiveSelectionDetail])
+
+  useEffect(() => () => publishActiveSelection(null), [])
+
+  const openAISelectionBar = useCallback(() => {
+    syncSelectionState()
+    setToolbarExpanded(false)
+    setAiSelectionBarOpen(true)
+  }, [syncSelectionState])
+  openAISelectionBarRef.current = openAISelectionBar
+
+  const submitAISelectionPrompt = useCallback(
+    (promptText: string, options: { autoSend: boolean }) => {
+      const detail = liveActiveSelectionDetail
+      if (!detail) return
+      window.dispatchEvent(
+        new CustomEvent('yaerp:ai-compose', {
+          detail: {
+            prompt: promptText,
+            workbookId: detail.workbookId,
+            sheetId: detail.sheetId,
+            autoSend: options.autoSend,
+            selection: {
+              sheet_id: detail.sheetId,
+              start_row: detail.startRow,
+              end_row: detail.endRow,
+              column_keys: detail.columnKeys,
+              range_label: detail.rangeLabel,
+              a1_range: detail.a1Range,
+              selected_text: detail.selectedText,
+              can_edit: detail.canEdit,
+            },
+          },
+        }),
+      )
+    },
+    [liveActiveSelectionDetail],
+  )
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'k') return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      const insideOwnBar = Boolean(target?.closest?.('[data-sheet-ai-selection-bar="true"]'))
+      if (!insideOwnBar && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')) return
+      if (showImagePicker || showNumberFormatPanel || showApprovalPanel || showFieldControlPanel || showProtectionPanel) return
+      event.preventDefault()
+      syncSelectionState()
+      setToolbarExpanded(false)
+      setAiSelectionBarOpen((current) => !current)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showApprovalPanel, showFieldControlPanel, showImagePicker, showNumberFormatPanel, showProtectionPanel, syncSelectionState])
+
   if (error) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-center">
@@ -6005,6 +6179,13 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         }}
         onRepaired={() => schedulePersistRef.current?.()}
       />
+      <SheetAISelectionBar
+        selection={liveActiveSelectionDetail}
+        open={aiSelectionBarOpen}
+        visible={showFabs && !loading && !error && canViewSheet}
+        onOpenChange={setAiSelectionBarOpen}
+        onSubmitPrompt={submitAISelectionPrompt}
+      />
       {clipboardNotice && (
         <div className="pointer-events-none absolute bottom-16 left-1/2 z-[70] max-w-[min(26rem,calc(100%-1rem))] -translate-x-1/2 rounded-lg bg-slate-900/90 px-3 py-2 text-center text-xs text-white shadow-lg" role="status">
           {clipboardNotice}
@@ -6251,12 +6432,24 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                     </button>
                     <button
                       type="button"
+                      onClick={openAISelectionBar}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#2F567E] transition hover:bg-sky-50"
+                      aria-label="AI 编辑 / 分析所选单元格"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Sparkles className="h-4 w-4 shrink-0" />
+                        <span>AI 编辑 / 分析选区</span>
+                      </span>
+                      <kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[9.5px] text-slate-400">Alt+K</kbd>
+                    </button>
+                    <button
+                      type="button"
                       onClick={openAISummaryForSelection}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-violet-700 transition hover:bg-violet-50"
                       aria-label="AI 分析所选区域"
                     >
                       <Sparkles className="h-4 w-4 shrink-0" />
-                      <span>AI 分析所选区域</span>
+                      <span>生成 AI 总结报告页</span>
                     </button>
                   </div>
                 </div>

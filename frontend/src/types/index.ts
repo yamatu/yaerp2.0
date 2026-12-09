@@ -761,8 +761,12 @@ export interface AIChatMessage {
 }
 
 export interface AIChatToolTrace {
+  id?: string;
   name: string;
-  status: "success" | "error";
+  label?: string;
+  status: "running" | "success" | "error";
+  args_preview?: string;
+  duration_ms?: number;
   summary?: string;
   data?: unknown;
   touched_sheet_ids?: number[];
@@ -799,6 +803,8 @@ export interface AIAgentToolEvent {
   name: string;
   label?: string;
   status?: "running" | "success" | "error";
+  args_preview?: string;
+  duration_ms?: number;
   summary?: string;
   data?: unknown;
   touched_sheet_ids?: number[];

@@ -592,6 +592,8 @@ func (s *AIConversationService) execute(ctx context.Context, cancel context.Canc
 		}
 	}
 	lastSave := time.Time{}
+	currentTurn := 1
+	needTurnBreak := false
 	var eventMu sync.Mutex
 	runner := s.runAgent
 	if runner == nil {
@@ -603,24 +605,63 @@ func (s *AIConversationService) execute(ctx context.Context, cancel context.Canc
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		activity := "智能体正在分析"
+		activity := "智能体正在思考"
+		if event.Type == AgentEventTurnStart {
+			if event.Turn > currentTurn && strings.TrimSpace(msg.Content) != "" {
+				needTurnBreak = true
+			}
+			if event.Turn > 0 {
+				currentTurn = event.Turn
+			}
+			activity = fmt.Sprintf("第 %d 轮推理规划中", currentTurn)
+		}
 		if event.Delta != "" {
+			if needTurnBreak {
+				msg.Content = strings.TrimRight(msg.Content, "\n") + "\n\n"
+				needTurnBreak = false
+			}
 			msg.Content += event.Delta
 		}
 		if event.Tool != nil {
-			activity = "正在" + event.Tool.Label
-			if event.Type == AgentEventToolEnd {
-				activity = "已完成" + event.Tool.Label
-				msg.ToolTraces = append(msg.ToolTraces, ChatToolTrace{Name: event.Tool.Name, Status: event.Tool.Status, Summary: event.Tool.Summary, Data: event.Tool.Data, TouchedSheetIDs: event.Tool.TouchedSheetIDs})
+			label := event.Tool.Label
+			if label == "" {
+				label = toolDisplayLabel(event.Tool.Name)
+			}
+			if event.Type == AgentEventToolStart {
+				activity = "正在" + label
+				if event.Tool.ArgsPreview != "" {
+					activity += " · " + event.Tool.ArgsPreview
+				}
+				msg.ToolTraces = upsertChatToolTrace(msg.ToolTraces, ChatToolTrace{
+					ID:          event.Tool.ID,
+					Name:        event.Tool.Name,
+					Label:       label,
+					Status:      "running",
+					ArgsPreview: event.Tool.ArgsPreview,
+					Summary:     "正在执行…",
+				})
+			} else if event.Type == AgentEventToolEnd {
+				activity = "已完成" + label
+				msg.ToolTraces = upsertChatToolTrace(msg.ToolTraces, ChatToolTrace{
+					ID:              event.Tool.ID,
+					Name:            event.Tool.Name,
+					Label:           label,
+					Status:          event.Tool.Status,
+					ArgsPreview:     event.Tool.ArgsPreview,
+					DurationMs:      event.Tool.DurationMs,
+					Summary:         event.Tool.Summary,
+					Data:            event.Tool.Data,
+					TouchedSheetIDs: event.Tool.TouchedSheetIDs,
+				})
 				if len(event.Tool.ChangedSheetIDs) > 0 && s.sheetsChanged != nil {
 					s.sheetsChanged(userID, event.Tool.ChangedSheetIDs)
 				}
 			}
 		}
 		if event.Type == AgentEventDelta {
-			activity = "正在生成回答"
+			activity = "正在实时生成回答"
 		}
-		if time.Since(lastSave) < time.Second && event.Type == AgentEventDelta {
+		if time.Since(lastSave) < 180*time.Millisecond && event.Type == AgentEventDelta {
 			return nil
 		}
 		lastSave = time.Now()
@@ -780,4 +821,25 @@ func (s *AIConversationService) PatchActionState(userID, conversationID int64, m
 		return ErrConversationBusy
 	}
 	return tx.Commit()
+}
+
+// upsertChatToolTrace merges a live tool execution update into the persisted trace list.
+// When a matching call ID exists (e.g. transitioning running -> success/error), it updates
+// that trace in place instead of appending a duplicate card.
+func upsertChatToolTrace(traces []ChatToolTrace, next ChatToolTrace) []ChatToolTrace {
+	if next.ID != "" {
+		for idx := range traces {
+			if traces[idx].ID == next.ID {
+				if next.Label == "" {
+					next.Label = traces[idx].Label
+				}
+				if next.ArgsPreview == "" {
+					next.ArgsPreview = traces[idx].ArgsPreview
+				}
+				traces[idx] = next
+				return traces
+			}
+		}
+	}
+	return append(traces, next)
 }

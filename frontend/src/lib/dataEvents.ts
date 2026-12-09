@@ -27,6 +27,9 @@ export const ACTIVE_SHEET_EVENT = 'yaerp:active-sheet'
 export interface ActiveSheetDetail {
   workbookId: number
   sheetId: number
+  workbookName?: string
+  sheetName?: string
+  canEdit?: boolean
 }
 
 // The sheet the employee is looking at, so the AI panel can default its
@@ -39,7 +42,15 @@ export function getActiveSheet() {
 
 export function publishActiveSheet(detail: ActiveSheetDetail | null) {
   if (typeof window === 'undefined') return
-  if (activeSheet?.workbookId === detail?.workbookId && activeSheet?.sheetId === detail?.sheetId) return
+  if (
+    activeSheet?.workbookId === detail?.workbookId &&
+    activeSheet?.sheetId === detail?.sheetId &&
+    activeSheet?.workbookName === detail?.workbookName &&
+    activeSheet?.sheetName === detail?.sheetName &&
+    activeSheet?.canEdit === detail?.canEdit
+  ) {
+    return
+  }
   activeSheet = detail
   window.dispatchEvent(new CustomEvent<ActiveSheetDetail | null>(ACTIVE_SHEET_EVENT, { detail }))
 }
@@ -49,6 +60,75 @@ export function subscribeActiveSheet(listener: (detail: ActiveSheetDetail | null
   const handler = (event: Event) => listener((event as CustomEvent<ActiveSheetDetail | null>).detail)
   window.addEventListener(ACTIVE_SHEET_EVENT, handler)
   return () => window.removeEventListener(ACTIVE_SHEET_EVENT, handler)
+}
+
+export const ACTIVE_SELECTION_EVENT = 'yaerp:active-selection'
+
+export interface ActiveSelectionDetail {
+  workbookId: number
+  sheetId: number
+  startRow?: number
+  endRow?: number
+  columnKeys: string[]
+  columnLabels?: string[]
+  rangeLabel: string
+  a1Range?: string
+  selectedText?: string
+  rowCount: number
+  colCount: number
+  canEdit: boolean
+  readOnlyReason?: string
+}
+
+let activeSelection: ActiveSelectionDetail | null = null
+
+export function getActiveSelection() {
+  return activeSelection
+}
+
+export function publishActiveSelection(detail: ActiveSelectionDetail | null) {
+  if (typeof window === 'undefined') return
+  const same =
+    activeSelection?.workbookId === detail?.workbookId &&
+    activeSelection?.sheetId === detail?.sheetId &&
+    activeSelection?.startRow === detail?.startRow &&
+    activeSelection?.endRow === detail?.endRow &&
+    activeSelection?.rangeLabel === detail?.rangeLabel &&
+    activeSelection?.a1Range === detail?.a1Range &&
+    activeSelection?.canEdit === detail?.canEdit &&
+    activeSelection?.selectedText === detail?.selectedText &&
+    (activeSelection?.columnKeys.join(',') || '') === (detail?.columnKeys.join(',') || '')
+  if (same) return
+  activeSelection = detail
+  window.dispatchEvent(new CustomEvent<ActiveSelectionDetail | null>(ACTIVE_SELECTION_EVENT, { detail }))
+}
+
+export function subscribeActiveSelection(listener: (detail: ActiveSelectionDetail | null) => void) {
+  if (typeof window === 'undefined') return () => undefined
+  const handler = (event: Event) => listener((event as CustomEvent<ActiveSelectionDetail | null>).detail)
+  window.addEventListener(ACTIVE_SELECTION_EVENT, handler)
+  return () => window.removeEventListener(ACTIVE_SELECTION_EVENT, handler)
+}
+
+export const AI_PANEL_OPEN_EVENT = 'yaerp:ai-panel-open'
+let aiPanelOpenState = false
+
+export function getAIPanelOpen() {
+  return aiPanelOpenState
+}
+
+export function publishAIPanelOpen(open: boolean) {
+  if (typeof window === 'undefined') return
+  if (aiPanelOpenState === open) return
+  aiPanelOpenState = open
+  window.dispatchEvent(new CustomEvent<boolean>(AI_PANEL_OPEN_EVENT, { detail: open }))
+}
+
+export function subscribeAIPanelOpen(listener: (open: boolean) => void) {
+  if (typeof window === 'undefined') return () => undefined
+  const handler = (event: Event) => listener(Boolean((event as CustomEvent<boolean>).detail))
+  window.addEventListener(AI_PANEL_OPEN_EVENT, handler)
+  return () => window.removeEventListener(AI_PANEL_OPEN_EVENT, handler)
 }
 
 export const DATA_CHANGED_EVENT = 'yaerp:data-changed'
