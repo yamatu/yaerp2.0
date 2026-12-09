@@ -147,6 +147,7 @@ func buildTradeBossReport(
 		Trend:          tradeBossTrendBuckets(period, current),
 		Customers:      []model.TradeBossBreakdown{},
 		Owners:         []model.TradeBossBreakdown{},
+		Salespersons:   []model.TradeBossSalespersonSummary{},
 		Products:       []model.TradeBossBreakdown{},
 		Currencies:     []model.TradeBossCurrencySummary{},
 		Orders:         []model.TradeBossOrderSummary{},
@@ -159,8 +160,25 @@ func buildTradeBossReport(
 	years := map[int]bool{now.Year(): true}
 	customers := map[string]*model.TradeBossBreakdown{}
 	owners := map[string]*model.TradeBossBreakdown{}
+	salespersons := map[string]*model.TradeBossSalespersonSummary{}
+	salespersonSKUs := map[string]map[string]bool{}
 	products := map[string]*model.TradeBossBreakdown{}
 	currencies := map[string]*model.TradeBossCurrencySummary{}
+
+	getSalesperson := func(ownerID int64, ownerName string) (string, *model.TradeBossSalespersonSummary) {
+		label := firstNonEmptyTrade(strings.TrimSpace(ownerName), "未分配")
+		key := strings.ToUpper(label)
+		if ownerID > 0 {
+			key = fmt.Sprintf("ID:%d", ownerID)
+		}
+		entry := salespersons[key]
+		if entry == nil {
+			entry = &model.TradeBossSalespersonSummary{OwnerID: ownerID, OwnerName: label}
+			salespersons[key] = entry
+			salespersonSKUs[key] = map[string]bool{}
+		}
+		return key, entry
+	}
 
 	for index := range orders {
 		order := &orders[index]
@@ -195,6 +213,8 @@ func buildTradeBossReport(
 		}
 		bucket := &report.Trend[tradeBossTrendIndex(period, current, settlementMonth, periodDate, len(report.Trend))]
 		addTradeBossSale(&report.Summary, profit)
+		spKey, sp := getSalesperson(order.OwnerID, order.OwnerName)
+		sp.SalesOrders++
 		bucket.SalesOrders++
 		if profit.ExchangeRateCNY > 0 {
 			bucket.SalesRevenueCNY += profit.RevenueCNY
@@ -203,16 +223,34 @@ func buildTradeBossReport(
 			continue
 		}
 		addTradeBossOrder(&report.Summary, profit)
+		sp.CompletedOrders++
+		if order.Source == "ai_import" {
+			sp.AIImportedOrders++
+		}
 		bucket.CompletedOrders++
 		currency := strings.ToUpper(firstNonEmptyTrade(profit.Currency, "未设置"))
+		orderItems := itemsByOrder[order.ID]
+		for _, item := range orderItems {
+			sp.TotalQuantity += item.Quantity
+			if skuKey := strings.ToUpper(strings.TrimSpace(firstNonEmptyTrade(item.SKU, item.ProductName))); skuKey != "" {
+				salespersonSKUs[spKey][skuKey] = true
+			}
+		}
 		if len(report.Orders) < tradeBossOrderLimit {
-			summary := tradeBossOrderSummary(order, profit, currency, periodDate)
+			summary := tradeBossOrderSummary(order, orderItems, profit, currency, periodDate, settlementMonth)
 			summary.TrendKey = bucket.Key
 			report.Orders = append(report.Orders, summary)
 		}
 		if !profit.Finalized {
+			sp.IncompleteOrders++
 			continue
 		}
+		sp.FinalizedOrders++
+		sp.RevenueCNY += profit.RevenueCNY
+		sp.ProductCostCNY += profit.ProductCost * profit.ExchangeRateCNY
+		sp.FreightCostCNY += profit.FreightCostCNY
+		sp.TotalCostCNY += profit.TotalCostCNY
+		sp.ProfitAmountCNY += profit.ProfitAmountCNY
 		bucket.FinalizedOrders++
 		bucket.RevenueCNY += profit.RevenueCNY
 		bucket.TotalCostCNY += profit.TotalCostCNY
@@ -261,6 +299,7 @@ func buildTradeBossReport(
 	}
 	report.Customers = rankTradeBossBreakdown(customers)
 	report.Owners = rankTradeBossBreakdown(owners)
+	report.Salespersons = buildTradeBossSalespersons(salespersons, salespersonSKUs, report.Summary.ProfitAmountCNY)
 	report.Products = rankTradeBossBreakdown(products)
 	for _, summary := range currencies {
 		if summary.Revenue != 0 {
@@ -390,10 +429,106 @@ func rankTradeBossBreakdown(entries map[string]*model.TradeBossBreakdown) []mode
 	return result
 }
 
-func tradeBossOrderSummary(order *model.TradeOrder, profit *model.TradeProfitSummary, currency string, completedAt time.Time) model.TradeBossOrderSummary {
+func buildTradeBossSalespersons(
+	entries map[string]*model.TradeBossSalespersonSummary,
+	skus map[string]map[string]bool,
+	totalProfitCNY float64,
+) []model.TradeBossSalespersonSummary {
+	result := make([]model.TradeBossSalespersonSummary, 0, len(entries))
+	for key, entry := range entries {
+		entry.DistinctSKUs = int64(len(skus[key]))
+		if entry.RevenueCNY != 0 {
+			entry.ProfitMargin = entry.ProfitAmountCNY / entry.RevenueCNY * 100
+		}
+		if totalProfitCNY > 0 && entry.ProfitAmountCNY > 0 {
+			entry.ProfitSharePct = entry.ProfitAmountCNY / totalProfitCNY * 100
+		}
+		result = append(result, *entry)
+	}
+	sort.Slice(result, func(a, b int) bool {
+		if result[a].ProfitAmountCNY != result[b].ProfitAmountCNY {
+			return result[a].ProfitAmountCNY > result[b].ProfitAmountCNY
+		}
+		if result[a].RevenueCNY != result[b].RevenueCNY {
+			return result[a].RevenueCNY > result[b].RevenueCNY
+		}
+		if result[a].CompletedOrders != result[b].CompletedOrders {
+			return result[a].CompletedOrders > result[b].CompletedOrders
+		}
+		return result[a].OwnerName < result[b].OwnerName
+	})
+	return result
+}
+
+func tradeBossOrderSummary(
+	order *model.TradeOrder,
+	rawItems []model.TradeOrderItem,
+	profit *model.TradeProfitSummary,
+	currency string,
+	completedAt time.Time,
+	settlementMonth string,
+) model.TradeBossOrderSummary {
+	itemMetaByID := make(map[int64]model.TradeOrderItem, len(rawItems))
+	itemMetaByLine := make(map[int]model.TradeOrderItem, len(rawItems))
+	for _, raw := range rawItems {
+		if raw.ID > 0 {
+			itemMetaByID[raw.ID] = raw
+		}
+		if raw.LineNo > 0 {
+			itemMetaByLine[raw.LineNo] = raw
+		}
+	}
+	rate := profit.ExchangeRateCNY
+	itemSummaries := make([]model.TradeBossOrderItemSummary, 0, len(profit.Lines))
+	for _, line := range profit.Lines {
+		meta := itemMetaByID[line.OrderItemID]
+		if meta.ID == 0 && line.LineNo > 0 {
+			meta = itemMetaByLine[line.LineNo]
+		}
+		revCNY := 0.0
+		costCNY := 0.0
+		profitCNY := 0.0
+		if rate > 0 {
+			revCNY = line.Revenue * rate
+			costCNY = line.PurchaseCost * rate
+			profitCNY = revCNY - costCNY
+		}
+		itemSummaries = append(itemSummaries, model.TradeBossOrderItemSummary{
+			ID:                line.OrderItemID,
+			LineNo:            line.LineNo,
+			SKU:               line.SKU,
+			ProductName:       line.ProductName,
+			Specification:     meta.Specification,
+			Quantity:          line.Quantity,
+			Unit:              firstNonEmptyTrade(meta.Unit, "件"),
+			SalesUnitPrice:    line.SalesUnitPrice,
+			Revenue:           line.Revenue,
+			RevenueCNY:        revCNY,
+			SupplierName:      meta.SupplierName,
+			PurchaseCurrency:  line.PurchaseCurrency,
+			PurchaseUnitPrice: line.PurchaseUnitPrice,
+			PurchaseCostCNY:   costCNY,
+			ProfitCNY:         profitCNY,
+			ProfitMargin:      line.ProfitMargin,
+			CostComplete:      line.CostComplete,
+		})
+	}
+	dealDate := ""
+	if order.DealDate != nil {
+		dealDate = order.DealDate.Format("2006-01-02")
+	}
+	aiNote := ""
+	if order.Source == "ai_import" {
+		aiNote = firstNonEmptyTrade(strings.TrimSpace(order.Notes), "AI 自动导入已完成订单")
+		if len([]rune(aiNote)) > 160 {
+			aiNote = string([]rune(aiNote)[:160]) + "…"
+		}
+	}
 	return model.TradeBossOrderSummary{
 		ID: order.ID, OrderNo: order.OrderNo, Title: order.Title,
-		CustomerName: order.CustomerName, OwnerName: order.OwnerName, Stage: order.Stage,
+		CustomerName: order.CustomerName, OwnerID: order.OwnerID, OwnerName: order.OwnerName,
+		Stage: order.Stage, Source: order.Source, AIImportID: order.AIImportID, AIImportNote: aiNote,
+		DealDate: dealDate, SettlementMonth: settlementMonth,
 		Currency: currency, Revenue: profit.Revenue, GoodsRevenue: profit.GoodsRevenue,
 		FreightRevenue: profit.FreightRevenue, TotalCost: profit.TotalCost,
 		ActualFreightCost: profit.ActualFreightCost, FreightProfit: profit.FreightProfit,
@@ -401,7 +536,7 @@ func tradeBossOrderSummary(order *model.TradeOrder, profit *model.TradeProfitSum
 		RevenueCNY: profit.RevenueCNY, TotalCostCNY: profit.TotalCostCNY,
 		ProfitAmountCNY: profit.ProfitAmountCNY, FreightProfitCNY: profit.FreightProfitCNY,
 		CostComplete: profit.CostComplete, CNYComplete: profit.CNYComplete,
-		Finalized: profit.Finalized, Warnings: profit.Warnings,
+		Finalized: profit.Finalized, Warnings: profit.Warnings, Items: itemSummaries,
 		CompletedAt: completedAt, UpdatedAt: order.UpdatedAt,
 	}
 }

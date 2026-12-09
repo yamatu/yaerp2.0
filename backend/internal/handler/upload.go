@@ -5,7 +5,9 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"yaerp/internal/service"
@@ -13,6 +15,27 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// isSafeInlineAttachment restricts inline browser rendering to non-scriptable
+// media types so uploaded HTML/SVG/XML/JS files can never execute scripts in
+// the YaERP origin (Stored XSS mitigation).
+func isSafeInlineAttachment(mimeType, filename string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filename)))
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".shtml", ".svg", ".svgz", ".xml", ".xsl", ".js", ".mjs", ".cjs", ".css", ".swf":
+		return false
+	}
+	base := strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
+	switch base {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/avif", "image/x-icon",
+		"application/pdf", "text/plain",
+		"audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4", "audio/webm",
+		"video/mp4", "video/webm", "video/ogg":
+		return true
+	default:
+		return false
+	}
+}
 
 type UploadHandler struct {
 	uploadService               *service.UploadService
@@ -97,15 +120,24 @@ func (h *UploadHandler) ServeFile(c *gin.Context) {
 	defer reader.Close()
 
 	disposition := "inline"
-	if c.Query("download") == "1" || c.Query("download") == "true" {
+	safeInline := isSafeInlineAttachment(attachment.MimeType, attachment.Filename)
+	if c.Query("download") == "1" || c.Query("download") == "true" || !safeInline {
 		disposition = "attachment"
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	if !safeInline {
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 	}
 	c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": attachment.Filename}))
 	if c.Query("v") != "" {
 		c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	}
-	if attachment.MimeType != "" {
-		c.Header("Content-Type", attachment.MimeType)
+	contentType := attachment.MimeType
+	if !safeInline && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "text/html") {
+		contentType = "application/octet-stream"
+	}
+	if contentType != "" {
+		c.Header("Content-Type", contentType)
 	}
 	// Object storage supports seeking, so serve the file through ServeContent:
 	// that enables HTTP range requests and lets PDF viewers (and large images)
@@ -114,7 +146,7 @@ func (h *UploadHandler) ServeFile(c *gin.Context) {
 		http.ServeContent(c.Writer, c.Request, attachment.Filename, time.Time{}, seeker)
 		return
 	}
-	c.DataFromReader(http.StatusOK, attachment.Size, attachment.MimeType, reader, nil)
+	c.DataFromReader(http.StatusOK, attachment.Size, contentType, reader, nil)
 }
 
 func (h *UploadHandler) ServeThumbnail(c *gin.Context) {
@@ -134,6 +166,7 @@ func (h *UploadHandler) ServeThumbnail(c *gin.Context) {
 		}
 		return
 	}
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
 	c.Data(http.StatusOK, contentType, data)
 }

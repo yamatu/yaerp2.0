@@ -1824,13 +1824,58 @@ export interface TradeBossCurrencySummary {
   profit_margin: number;
 }
 
+export interface TradeBossOrderItemSummary {
+  order_item_id: number;
+  line_no: number;
+  sku: string;
+  product_name: string;
+  specification?: string;
+  quantity: number;
+  unit: string;
+  sales_unit_price: number;
+  revenue: number;
+  revenue_cny: number;
+  supplier_name?: string;
+  purchase_currency?: string;
+  purchase_unit_price: number;
+  purchase_cost_cny: number;
+  profit_cny: number;
+  profit_margin: number;
+  cost_complete: boolean;
+}
+
+export interface TradeBossSalespersonSummary {
+  owner_id: number;
+  owner_name: string;
+  sales_orders: number;
+  completed_orders: number;
+  finalized_orders: number;
+  incomplete_orders: number;
+  ai_imported_orders: number;
+  distinct_skus: number;
+  total_quantity: number;
+  revenue_cny: number;
+  product_cost_cny: number;
+  freight_cost_cny: number;
+  total_cost_cny: number;
+  profit_amount_cny: number;
+  profit_margin: number;
+  profit_share_pct: number;
+}
+
 export interface TradeBossOrderSummary {
   id: number;
   order_no: string;
   title: string;
   customer_name: string;
+  owner_id?: number;
   owner_name: string;
   stage: TradeStage;
+  source?: string;
+  ai_import_id?: string;
+  ai_import_note?: string;
+  deal_date?: string;
+  settlement_month?: string;
   currency: string;
   revenue: number;
   goods_revenue: number;
@@ -1848,6 +1893,7 @@ export interface TradeBossOrderSummary {
   cny_complete: boolean;
   finalized: boolean;
   warnings: string[];
+  items?: TradeBossOrderItemSummary[];
   completed_at: string;
   updated_at: string;
   trend_key?: string;
@@ -1914,6 +1960,7 @@ export interface TradeBossReport {
   trend: TradeBossTrendPoint[];
   customers: TradeBossBreakdown[];
   owners: TradeBossBreakdown[];
+  salespersons?: TradeBossSalespersonSummary[];
   products: TradeBossBreakdown[];
   currencies: TradeBossCurrencySummary[];
   orders: TradeBossOrderSummary[];
@@ -2208,15 +2255,37 @@ export interface TradeOrdoroOrderInfo {
   ordoro_account_user_id?: number;
   status?: string;
   sales_channel?: string;
+  country?: string;
   ship_to_name?: string;
   ship_to_company?: string;
   shipping_address?: string;
   carrier?: string;
+  shipping_method?: string;
   tracking_number?: string;
+  tracking_url?: string;
   ship_date?: string;
+  barcode?: string;
+  has_ordoro_label?: boolean;
+  has_additional_docs?: boolean;
+  label_source?: "ordoro" | "smart_generated" | string;
+  sibling_order_numbers?: string[];
   lines: { sku: string; product_name: string; quantity: number }[];
   has_ordoro_account: boolean;
   warning?: string;
+}
+
+export interface TradeOrdoroSearchHit {
+  order_number: string;
+  cart_order_id?: string;
+  status: string;
+  placed_date?: string;
+  ship_to_name?: string;
+  ship_to_company?: string;
+  country?: string;
+  carrier?: string;
+  tracking_number?: string;
+  has_label: boolean;
+  lines: { sku: string; product_name: string; quantity: number }[];
 }
 
 export interface TradeOrdoroPreview {

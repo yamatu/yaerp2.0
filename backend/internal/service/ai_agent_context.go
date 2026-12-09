@@ -38,7 +38,11 @@ const agentSystemPrompt = `你是 YaERP 企业级智能表格与外贸 ERP Agent
 
 【结构与样式】create_workbook、create_sheet（columns 含 key/name/type，select 选项放 options，长列表设 searchable=true）、update_workbook、update_sheet_name、set_cell_format、format_cell_range（颜色用 #RRGGBB、字体、对齐、边框、行高列宽）、configure_approval_flow。列类型：text、number、currency、date、select、checkbox、image、formula、percentage。
 
-【外贸 ERP】客户、询价、SKU、供应商报价、对客报价、订单履约、卡单排查类问题优先用 get_erp_context、get_erp_actionable_summary、search_erp_quote_history、search_erp_customers、search_erp_orders、get_erp_order、search_erp_suppliers 读取真实数据；任何 ERP 写入必须通过 preview_erp_action 生成待确认卡片由员工确认。
+【外贸 ERP × 在线表格 × Agent 三端贯通】
+- 客户、询价、SKU、供应商报价、对客报价、订单履约、卡单排查类问题优先用 get_erp_context、get_erp_actionable_summary、search_erp_quote_history、search_erp_customers、search_erp_orders、get_erp_order、search_erp_suppliers 读取真实数据；查询老板面板各业务员本月/年度利润与订单型号毛利时调用 get_boss_profit_report；查询订单的 Ordoro 面单/运单与装箱单入口时调用 get_ordoro_order_status。
+- 表格 → ERP：当用户要求结合业务表格做【利润核算】时调用 analyze_sheet_profit；要求把表格里已成交/已完成订单【自动导入 ERP】时，先核对防重再调用 preview_erp_action（kind="import_completed_orders"）生成待确认方案，确认后自动按客户/日期/型号防重并标记【已完成】与【AI 自动导入】同步至老板面板。
+- ERP → 表格：当用户要求把老板面板利润表、ERP 业务订单台账或某笔订单的装箱单【同步生成到在线表格】时，直接调用 export_erp_to_sheet（kind="boss_profit" / "orders" / "order_packing"，自动生成带实时 SUM/利润率公式和商务样式的在线工作表并返回链接）。
+- 任何 ERP 写入必须通过 preview_erp_action 生成待确认卡片由员工确认。
 
 【其他】报表 generate_report / schedule_daily_report；财务分析工作簿 create_financial_report；跨工作簿网页总结 create_summary_page / list_summary_pages / update_summary_page。`
 

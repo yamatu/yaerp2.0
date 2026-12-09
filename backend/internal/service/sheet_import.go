@@ -25,10 +25,11 @@ type SheetImportService struct {
 }
 
 type SheetImportResult struct {
-	Sheet         *model.Sheet `json:"sheet"`
-	ImportedRows  int          `json:"imported_rows"`
-	AttachmentID  *int64       `json:"attachment_id,omitempty"`
-	AttachmentURL string       `json:"attachment_url,omitempty"`
+	Sheet          *model.Sheet `json:"sheet"`
+	ImportedRows   int          `json:"imported_rows"`
+	ImportedImages int          `json:"imported_images,omitempty"`
+	AttachmentID   *int64       `json:"attachment_id,omitempty"`
+	AttachmentURL  string       `json:"attachment_url,omitempty"`
 }
 
 type SheetImportError struct {
@@ -75,9 +76,13 @@ func (s *SheetImportService) ImportXLSXWithPassword(userID, workbookID int64, fi
 	}
 
 	// Import the sheet the way the workbook import does: cells, formulas, fills,
-	// fonts, borders, number formats, column widths, row heights and merges, so
-	// it looks like it did in Excel instead of a plain list of values.
-	snapshot, err := buildWorkbookImportSheetSnapshot(xlsx, firstSheetName, 0)
+	// fonts, borders, number formats, column widths, row heights, merges and
+	// embedded/floating images, so it looks like it did in Excel.
+	snapshot, err := buildWorkbookImportSheetSnapshotWithOptions(xlsx, firstSheetName, 0, workbookImportOptions{
+		RawData:   data,
+		UserID:    userID,
+		UploadSvc: s.uploadSvc,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -107,15 +112,20 @@ func (s *SheetImportService) ImportXLSXWithPassword(userID, workbookID int64, fi
 	if err := s.sheetService.CreateSheetForUserWithSource(userID, sheet, "import", "导入 Excel 工作表"); err != nil {
 		return nil, err
 	}
-	if _, err := s.sheetService.CaptureCurrentVersion(userID, sheet.ID, "import", fmt.Sprintf("导入 Excel，共 %d 行", snapshot.RowCount), false); err != nil {
+	versionNote := fmt.Sprintf("导入 Excel，共 %d 行", snapshot.RowCount)
+	if snapshot.ImportedImages > 0 {
+		versionNote = fmt.Sprintf("导入 Excel，共 %d 行、%d 张图片", snapshot.RowCount, snapshot.ImportedImages)
+	}
+	if _, err := s.sheetService.CaptureCurrentVersion(userID, sheet.ID, "import", versionNote, false); err != nil {
 		return nil, err
 	}
 
 	return &SheetImportResult{
-		Sheet:         sheet,
-		ImportedRows:  snapshot.RowCount,
-		AttachmentID:  attachmentID,
-		AttachmentURL: attachmentURL,
+		Sheet:          sheet,
+		ImportedRows:   snapshot.RowCount,
+		ImportedImages: snapshot.ImportedImages,
+		AttachmentID:   attachmentID,
+		AttachmentURL:  attachmentURL,
 	}, nil
 }
 

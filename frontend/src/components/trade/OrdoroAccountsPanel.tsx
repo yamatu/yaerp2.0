@@ -35,12 +35,22 @@ export function OrdoroKeyForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const cleanOrdoroInput = (raw: string) => {
+    const trimmed = raw.trim();
+    // Ordoro's API Keys UI renders a "Copy" button inline; strip accidental trailing "Copy".
+    return trimmed.length > 24 && trimmed.endsWith("Copy")
+      ? trimmed.slice(0, -4).trim()
+      : trimmed;
+  };
+
   const save = async () => {
-    if (!configured && (!apiKey.trim() || !apiSecret.trim())) {
+    const cleanedKey = cleanOrdoroInput(apiKey);
+    const cleanedSecret = cleanOrdoroInput(apiSecret);
+    if (!configured && (!cleanedKey || !cleanedSecret)) {
       setError("请填写 API Key 和密钥");
       return;
     }
-    if (apiKey.trim() && !apiSecret.trim()) {
+    if (cleanedKey && !cleanedSecret) {
       setError("更换 API Key 时请同时填写密钥");
       return;
     }
@@ -48,8 +58,8 @@ export function OrdoroKeyForm({
     setError("");
     try {
       const response = await api.put<TradeOrdoroAccount>(`/trade/ordoro/accounts/${userId}`, {
-        api_key: apiKey.trim(),
-        api_secret: apiSecret.trim(),
+        api_key: cleanedKey,
+        api_secret: cleanedSecret,
         enabled: adminMode ? enabled : true,
       });
       if (response.code !== 0 || !response.data) throw new Error(response.message || "保存失败");

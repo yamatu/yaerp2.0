@@ -6,6 +6,7 @@ import {
   Building2,
   Package,
   Printer,
+  Sparkles,
   UserRound,
 } from "lucide-react";
 import type { TradeOrder, TradeStage } from "@/types";
@@ -131,6 +132,15 @@ export default function TradeKanbanBoard({
                             {order.order_no}
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
+                            {order.source === "ai_import" && (
+                              <span
+                                className="inline-flex h-4 items-center gap-0.5 rounded border border-sky-200/90 bg-sky-50 px-1.5 text-[10px] font-semibold leading-none text-[#2F567E]"
+                                title={order.notes || "由 AI 智能体自动导入"}
+                              >
+                                <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                                AI 导入
+                              </span>
+                            )}
                             {order.can_operate_stage && (
                               <span className="inline-flex h-4 items-center rounded bg-emerald-100 px-1.5 text-[10px] font-bold leading-none text-emerald-700">
                                 待我处理

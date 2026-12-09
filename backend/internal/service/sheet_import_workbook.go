@@ -25,6 +25,7 @@ type WorkbookImportResult struct {
 	FirstSheetID   int64           `json:"first_sheet_id"`
 	ImportedRows   int             `json:"imported_rows"`
 	ImportedSheets int             `json:"imported_sheets"`
+	ImportedImages int             `json:"imported_images,omitempty"`
 	AttachmentID   *int64          `json:"attachment_id,omitempty"`
 	AttachmentURL  string          `json:"attachment_url,omitempty"`
 }
@@ -68,12 +69,19 @@ type workbookImportWorksheet struct {
 }
 
 type workbookImportSheetSnapshot struct {
-	Name        string
-	Columns     []sheetColumnPayload
-	Worksheet   workbookImportWorksheet
-	Styles      map[string]univerStyleData
-	RowCount    int
-	ColumnCount int
+	Name           string
+	Columns        []sheetColumnPayload
+	Worksheet      workbookImportWorksheet
+	Styles         map[string]univerStyleData
+	RowCount       int
+	ColumnCount    int
+	ImportedImages int
+}
+
+type workbookImportOptions struct {
+	RawData   []byte
+	UserID    int64
+	UploadSvc *UploadService
 }
 
 func (s *SheetImportService) ImportWorkbookXLSX(userID int64, file multipart.File, filename, requestedWorkbookName string, folderID *int64, source *SpreadsheetImportSource) (*WorkbookImportResult, error) {
@@ -166,8 +174,13 @@ func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, i
 	var firstSheetID int64
 	importedRows := 0
 	importedSheets := 0
+	importedImages := 0
 	for index, sheetName := range sheetNames {
-		snapshot, err := buildWorkbookImportSheetSnapshot(xlsx, sheetName, index)
+		snapshot, err := buildWorkbookImportSheetSnapshotWithOptions(xlsx, sheetName, index, workbookImportOptions{
+			RawData:   data,
+			UserID:    userID,
+			UploadSvc: s.uploadSvc,
+		})
 		if err != nil {
 			_ = s.sheetRepo.DeleteWorkbook(workbook.ID)
 			return nil, err
@@ -200,6 +213,7 @@ func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, i
 		}
 		importedRows += snapshot.RowCount
 		importedSheets += 1
+		importedImages += snapshot.ImportedImages
 	}
 
 	workbook.Sheets, _ = s.sheetRepo.GetSheetsByWorkbook(workbook.ID)
@@ -208,6 +222,7 @@ func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, i
 		FirstSheetID:   firstSheetID,
 		ImportedRows:   importedRows,
 		ImportedSheets: importedSheets,
+		ImportedImages: importedImages,
 		AttachmentID:   attachmentID,
 		AttachmentURL:  attachmentURL,
 	}, nil
@@ -364,13 +379,29 @@ func marshalWorkbookImportSheetConfig(filename, importedAt string, attachmentID 
 }
 
 func buildWorkbookImportSheetSnapshot(file *excelize.File, sheetName string, sheetIndex int) (*workbookImportSheetSnapshot, error) {
+	return buildWorkbookImportSheetSnapshotWithOptions(file, sheetName, sheetIndex, workbookImportOptions{})
+}
+
+func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName string, sheetIndex int, opts workbookImportOptions) (*workbookImportSheetSnapshot, error) {
 	dimension, err := file.GetSheetDimension(sheetName)
 	if err != nil {
 		return nil, fmt.Errorf("读取工作表 %s 范围失败: %w", sheetName, err)
 	}
+	sheetImages := extractSheetImportImages(opts.RawData, file, sheetName)
+
 	startCol, startRow, endCol, endRow := parseExcelDimension(dimension)
 	startCol, startRow, endCol, endRow = expandExcelDimensionFromRows(file, sheetName, startCol, startRow, endCol, endRow)
 	startCol, startRow, endCol, endRow = expandExcelDimensionFromMerges(file, sheetName, startCol, startRow, endCol, endRow)
+	for coord := range sheetImages {
+		if coord.Col >= 1 {
+			startCol = minInt(startCol, coord.Col)
+			endCol = maxInt(endCol, coord.Col)
+		}
+		if coord.Row >= 1 {
+			startRow = minInt(startRow, coord.Row)
+			endRow = maxInt(endRow, coord.Row)
+		}
+	}
 	if endRow < startRow {
 		endRow = startRow
 	}
@@ -393,7 +424,8 @@ func buildWorkbookImportSheetSnapshot(file *excelize.File, sheetName string, she
 		for col := startCol; col <= endCol; col++ {
 			targetCol := col - startCol
 			axis, _ := excelize.CoordinatesToCellName(col, row)
-			cell, ok, err := buildWorkbookImportCell(file, sheetName, axis, styles, styleIDs)
+			hasImportedImg := len(sheetImages[sheetImageCoord{Row: row, Col: col}]) > 0
+			cell, ok, err := buildWorkbookImportCell(file, sheetName, axis, hasImportedImg, styles, styleIDs)
 			if err != nil {
 				return nil, err
 			}
@@ -412,15 +444,82 @@ func buildWorkbookImportSheetSnapshot(file *excelize.File, sheetName string, she
 		return nil, err
 	}
 	rowData := buildWorkbookImportRowData(file, sheetName, startRow, endRow)
+
+	importedImages := 0
+	if len(sheetImages) > 0 {
+		coords := make([]sheetImageCoord, 0, len(sheetImages))
+		for coord := range sheetImages {
+			coords = append(coords, coord)
+		}
+		// Sort deterministically by row then col.
+		for i := 0; i < len(coords); i++ {
+			for j := i + 1; j < len(coords); j++ {
+				if coords[j].Row < coords[i].Row || (coords[j].Row == coords[i].Row && coords[j].Col < coords[i].Col) {
+					coords[i], coords[j] = coords[j], coords[i]
+				}
+			}
+		}
+		for _, coord := range coords {
+			if coord.Row < startRow || coord.Row > endRow || coord.Col < startCol || coord.Col > endCol {
+				continue
+			}
+			targetRow := coord.Row - startRow
+			targetCol := coord.Col - startCol
+			rowKey := strconv.Itoa(targetRow)
+			colKey := strconv.Itoa(targetCol)
+
+			colWidth := float64(sheetImportDefaultColumnWidth)
+			if colMeta, ok := columnData[colKey]; ok && colMeta.Width > 0 {
+				colWidth = colMeta.Width
+			}
+			rowMeta := rowData[rowKey]
+			if rowMeta.Height < sheetImportMinImageRowHeight {
+				rowMeta.Height = sheetImportMinImageRowHeight
+				rowData[rowKey] = rowMeta
+			}
+
+			seed := fmt.Sprintf("s%d_r%d_c%d", sheetIndex+1, targetRow, targetCol)
+			prepared := prepareSheetCellImages(opts.UploadSvc, opts.UserID, sheetImages[coord], colWidth, rowMeta.Height, seed)
+			if len(prepared) == 0 {
+				continue
+			}
+			if _, exists := cellData[rowKey]; !exists {
+				cellData[rowKey] = make(map[string]univerExportCell)
+			}
+			cell := cellData[rowKey][colKey]
+			trailingText := ""
+			if cell.Value != nil {
+				if text := strings.TrimSpace(fmt.Sprint(cell.Value)); text != "" && !isDispImgFormula(text) {
+					trailingText = text
+				}
+			}
+			cell.P = buildUniverCellImageDocument(prepared, trailingText)
+			cell.T = intPtr(1)
+			cell.Value = nil
+			cell.Formula = ""
+			cellData[rowKey][colKey] = cell
+			importedImages += len(prepared)
+		}
+	}
+
 	mergeData := buildWorkbookImportMergeData(file, sheetName, startCol, startRow, endCol, endRow)
 	freeze := buildWorkbookImportFreeze(file, sheetName)
 	columns := buildWorkbookImportColumns(columnCount, columnData, cellData, styles)
 	worksheetID := fmt.Sprintf("import-sheet-%d", sheetIndex+1)
 
+	tabColor := ""
+	if props, propErr := file.GetSheetProps(sheetName); propErr == nil && props.TabColorRGB != nil {
+		tabColor = normalizeExcelColor(*props.TabColorRGB)
+	}
+	showGridlines := 1
+	if view, viewErr := file.GetSheetView(sheetName, 0); viewErr == nil && view.ShowGridLines != nil && !*view.ShowGridLines {
+		showGridlines = 0
+	}
+
 	worksheet := workbookImportWorksheet{
 		ID:                 worksheetID,
 		Name:               normalizeImportedExcelSheetName(sheetName, sheetIndex),
-		TabColor:           "",
+		TabColor:           tabColor,
 		Hidden:             0,
 		Freeze:             freeze,
 		RowCount:           maxInt(rowCount+25, 200),
@@ -436,17 +535,18 @@ func buildWorkbookImportSheetSnapshot(file *excelize.File, sheetName string, she
 		ColumnData:         columnData,
 		RowHeader:          map[string]float64{"width": 46},
 		ColumnHeader:       map[string]float64{"height": 30},
-		ShowGridlines:      1,
+		ShowGridlines:      showGridlines,
 		RightToLeft:        0,
 	}
 
 	return &workbookImportSheetSnapshot{
-		Name:        worksheet.Name,
-		Columns:     columns,
-		Worksheet:   worksheet,
-		Styles:      styles,
-		RowCount:    rowCount,
-		ColumnCount: columnCount,
+		Name:           worksheet.Name,
+		Columns:        columns,
+		Worksheet:      worksheet,
+		Styles:         styles,
+		RowCount:       rowCount,
+		ColumnCount:    columnCount,
+		ImportedImages: importedImages,
 	}, nil
 }
 
@@ -509,7 +609,7 @@ func expandExcelDimensionFromMerges(file *excelize.File, sheetName string, start
 	return startCol, startRow, endCol, endRow
 }
 
-func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
+func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImportedImage bool, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
 	formula, err := file.GetCellFormula(sheetName, axis)
 	if err != nil {
 		return univerExportCell{}, false, fmt.Errorf("读取 %s!%s 公式失败: %w", sheetName, axis, err)
@@ -532,16 +632,27 @@ func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, styles
 	}
 
 	cell := univerExportCell{}
-	if value, ok := normalizeWorkbookImportCellValue(cellType, rawValue, displayValue); ok {
-		cell.Value = value
-	}
-	if strings.TrimSpace(formula) != "" {
-		cell.Formula = normalizeUniverFormula(formula)
+	isWPSDispImg := isDispImgFormula(formula) || isDispImgFormula(rawValue) || isDispImgFormula(displayValue)
+	if !isWPSDispImg {
+		if value, ok := normalizeWorkbookImportCellValue(cellType, rawValue, displayValue); ok {
+			cell.Value = value
+		}
+		if strings.TrimSpace(formula) != "" {
+			cell.Formula = normalizeUniverFormula(formula)
+		} else if !hasImportedImage {
+			if richRuns, rtErr := file.GetCellRichText(sheetName, axis); rtErr == nil && len(richRuns) > 1 {
+				if rtDoc := buildUniverRichTextDocument(richRuns, strings.ToLower(axis)); rtDoc != nil {
+					cell.P = rtDoc
+					cell.T = intPtr(1)
+					cell.Value = nil
+				}
+			}
+		}
 	}
 	if styleRef != "" {
 		cell.Style = styleRef
 	}
-	if cell.Value == nil && cell.Formula == "" && cell.Style == nil {
+	if cell.Value == nil && cell.Formula == "" && cell.Style == nil && cell.P == nil {
 		return cell, false, nil
 	}
 	return cell, true, nil
@@ -611,6 +722,21 @@ func workbookImportStyleRef(file *excelize.File, styleID int, styles map[string]
 	if univerStyle.Cl == nil && fontColor != "" {
 		univerStyle.Cl = &univerColorStyle{RGB: stringPtr(fontColor)}
 	}
+	if univerStyle.Bd != nil {
+		borderColors := rawExcelBorderColors(file, styleID)
+		if univerStyle.Bd.T != nil && univerStyle.Bd.T.CL == nil && borderColors.Top != "" {
+			univerStyle.Bd.T.CL = &univerColorStyle{RGB: stringPtr(borderColors.Top)}
+		}
+		if univerStyle.Bd.R != nil && univerStyle.Bd.R.CL == nil && borderColors.Right != "" {
+			univerStyle.Bd.R.CL = &univerColorStyle{RGB: stringPtr(borderColors.Right)}
+		}
+		if univerStyle.Bd.B != nil && univerStyle.Bd.B.CL == nil && borderColors.Bottom != "" {
+			univerStyle.Bd.B.CL = &univerColorStyle{RGB: stringPtr(borderColors.Bottom)}
+		}
+		if univerStyle.Bd.L != nil && univerStyle.Bd.L.CL == nil && borderColors.Left != "" {
+			univerStyle.Bd.L.CL = &univerColorStyle{RGB: stringPtr(borderColors.Left)}
+		}
+	}
 	if !isMeaningfulUniverStyle(&univerStyle) {
 		styleIDs[styleID] = ""
 		return "", nil
@@ -642,7 +768,10 @@ func buildWorkbookImportColumnData(file *excelize.File, sheetName string, startC
 		if styleRef != "" {
 			column.Style = styleRef
 		}
-		if column.Width > 0 || column.Style != nil {
+		if visible, visErr := file.GetColVisible(sheetName, colName); visErr == nil && !visible {
+			column.Hidden = 1
+		}
+		if column.Width > 0 || column.Style != nil || column.Hidden == 1 {
 			columnData[strconv.Itoa(targetCol)] = column
 		}
 	}
@@ -653,11 +782,17 @@ func buildWorkbookImportRowData(file *excelize.File, sheetName string, startRow,
 	rowData := make(map[string]univerExportRow)
 	for row := startRow; row <= endRow; row++ {
 		targetRow := row - startRow
+		entry := univerExportRow{}
 		height, err := file.GetRowHeight(sheetName, row)
-		if err != nil || height <= 0 {
-			continue
+		if err == nil && height > 0 {
+			entry.Height = excelRowHeightToUniver(height)
 		}
-		rowData[strconv.Itoa(targetRow)] = univerExportRow{Height: excelRowHeightToUniver(height)}
+		if visible, visErr := file.GetRowVisible(sheetName, row); visErr == nil && !visible {
+			entry.Hidden = 1
+		}
+		if entry.Height > 0 || entry.Hidden == 1 {
+			rowData[strconv.Itoa(targetRow)] = entry
+		}
 	}
 	return rowData
 }
@@ -984,15 +1119,17 @@ func convertExcelAlignmentToUniver(alignment *excelize.Alignment) *univerStyleDa
 	}
 	result := univerStyleData{}
 	switch strings.ToLower(strings.TrimSpace(alignment.Horizontal)) {
-	case "center":
+	case "center", "centercontinuous":
 		result.Ht = intPtr(2)
 	case "right":
 		result.Ht = intPtr(3)
-	case "left":
+	case "left", "fill":
 		result.Ht = intPtr(1)
+	case "justify", "distributed":
+		result.Ht = intPtr(4)
 	}
 	switch strings.ToLower(strings.TrimSpace(alignment.Vertical)) {
-	case "center":
+	case "center", "justify", "distributed":
 		result.Vt = intPtr(2)
 	case "bottom":
 		result.Vt = intPtr(3)
@@ -1001,6 +1138,8 @@ func convertExcelAlignmentToUniver(alignment *excelize.Alignment) *univerStyleDa
 	}
 	if alignment.WrapText {
 		result.Tb = intPtr(3)
+	} else if alignment.ShrinkToFit {
+		result.Tb = intPtr(1)
 	}
 	if alignment.TextRotation != 0 {
 		if alignment.TextRotation == 255 {

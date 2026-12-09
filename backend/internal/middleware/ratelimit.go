@@ -1,10 +1,7 @@
 package middleware
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,14 +17,13 @@ type ipCounter struct {
 	expiresAt time.Time
 }
 
-// RateLimitMiddleware returns a Gin middleware that enforces a simple
-// token-bucket-style rate limit per client IP address. Each IP is
-// allowed requestsPerMinute requests in a rolling one-minute window.
-// A background goroutine periodically purges expired entries from the
-// in-memory map to prevent unbounded growth.
+// RateLimitMiddleware enforces a per-IP fixed-window rate limit.
+// Security note: unverified Authorization headers are intentionally NEVER used
+// as bucket keys before authentication, preventing rate-limit bypass and
+// memory-exhaustion DoS via randomized Bearer tokens.
 func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
 	if requestsPerMinute <= 0 {
-		requestsPerMinute = 100
+		requestsPerMinute = 300
 	}
 
 	var mu sync.Mutex
@@ -55,17 +51,11 @@ func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
 			return
 		}
 
-		ip := c.ClientIP()
-		limit := requestsPerMinute
-		key := ip
-
-		authHeader := c.GetHeader("Authorization")
-		if token, ok := strings.CutPrefix(authHeader, "Bearer "); ok && strings.TrimSpace(token) != "" {
-			digest := sha256.Sum256([]byte(strings.TrimSpace(token)))
-			key = "token:" + hex.EncodeToString(digest[:])
-			limit = requestsPerMinute * 10
+		key := c.ClientIP()
+		if key == "" {
+			key = "unknown"
 		}
-
+		limit := requestsPerMinute
 		now := time.Now()
 
 		mu.Lock()
@@ -77,13 +67,22 @@ func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
 						delete(counters, oldKey)
 					}
 				}
+				// If still full under a distributed flood, evict the soonest-expiring
+				// bucket instead of blocking every legitimate user globally.
 				if len(counters) >= maxRateLimitEntries {
-					mu.Unlock()
-					c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "rate limiter is busy, please try again later"})
-					return
+					var oldestKey string
+					var oldestExpiry time.Time
+					for candidateKey, counter := range counters {
+						if oldestKey == "" || counter.expiresAt.Before(oldestExpiry) {
+							oldestKey = candidateKey
+							oldestExpiry = counter.expiresAt
+						}
+					}
+					if oldestKey != "" {
+						delete(counters, oldestKey)
+					}
 				}
 			}
-			// First request or window expired – start a new window.
 			counters[key] = &ipCounter{
 				count:     1,
 				expiresAt: now.Add(1 * time.Minute),
@@ -104,6 +103,18 @@ func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
 		entry.count++
 		mu.Unlock()
 
+		c.Next()
+	}
+}
+
+// SecurityHeadersMiddleware adds baseline HTTP hardening headers to every
+// backend response.
+func SecurityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		c.Next()
 	}
 }

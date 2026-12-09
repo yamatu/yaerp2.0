@@ -52,6 +52,7 @@ type TradeService struct {
 	channelSvc       *ChannelService
 	whatsAppSvc      *WhatsAppService
 	uploadSvc        *UploadService
+	sheetSvc         *SheetService
 	permSvc          *PermissionService
 	userRepo         *repo.UserRepo
 	automationRepo   *repo.AutomationRepo
@@ -763,6 +764,8 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 			order.OrdoroOrderNumber = strings.TrimSpace(ordoroNo)
 			uid := userID
 			order.OrdoroAccountUserID = &uid
+		} else if strings.HasPrefix(key, aiSheetImportPrefix) {
+			order.Source = "ai_import"
 		}
 		order.ImportKey = key
 	}
@@ -781,7 +784,8 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		return nil, err
 	}
 	if request.Confirmed && !isAIImport {
-		return s.finishConfirmedOrder(userID, order, request, access.profile.CanViewAllOrders)
+		withCost := access.profile.CanViewAllOrders || access.profile.CanManageSuppliers
+		return s.finishConfirmedOrder(userID, order, request, withCost)
 	}
 	// Imported records notify nobody, like imported deal orders.
 	quiet := isAIImport || order.ImportKey != ""

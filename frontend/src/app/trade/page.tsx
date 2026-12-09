@@ -960,6 +960,7 @@ export default function TradeWorkspacePage() {
   const [sheetImportOpen, setSheetImportOpen] = useState(false);
   const [ordoroConfigured, setOrdoroConfigured] = useState(false);
   const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
+  const [syncingOrdersSheet, setSyncingOrdersSheet] = useState(false);
   const [ordoroLabelOrder, setOrdoroLabelOrder] = useState<TradeOrder | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
   const [batchPrintingLabels, setBatchPrintingLabels] = useState(false);
@@ -4543,6 +4544,35 @@ export default function TradeWorkspacePage() {
                   onViewModeChange={updateOrdersViewMode}
                   filteredCount={filteredOrders.length}
                   onExportCsv={() => exportOrdersCsv(filteredOrders, `trade-orders-${orderMonth}`)}
+                  syncingSheet={syncingOrdersSheet}
+                  onSyncToSheet={async () => {
+                    if (syncingOrdersSheet) return;
+                    setSyncingOrdersSheet(true);
+                    try {
+                      const res = await api.post<{ workbook_id: number; sheet_id: number }>(
+                        "/trade/export-to-sheet",
+                        {
+                          kind: "orders",
+                          settlement_month: orderMonth === "all" ? "" : orderMonth,
+                          stage: stageFilter === "all" ? "" : stageFilter,
+                          search: search.trim(),
+                        },
+                      );
+                      if (res.code !== 0 || !res.data?.sheet_id) {
+                        throw new Error(res.message || "同步到在线表格失败");
+                      }
+                      router.push(`/sheets/${res.data.workbook_id}/${res.data.sheet_id}`);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "同步到在线表格失败");
+                    } finally {
+                      setSyncingOrdersSheet(false);
+                    }
+                  }}
+                  onAskAI={() => {
+                    const monthDesc = orderMonth === "all" ? "全部账期" : formatSettlementMonth(orderMonth);
+                    const prompt = `请读取外贸 ERP ${monthDesc} 的订单与待处理汇总，帮我排查卡单、缺汇率或未关联 Ordoro 面单的订单；如果需要我可以把结果同步生成到在线表格。`;
+                    window.dispatchEvent(new CustomEvent("yaerp:ai-compose", { detail: { prompt, autoSend: false } }));
+                  }}
                 />
                 {orderMonth !== "all" && (
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
@@ -4804,10 +4834,19 @@ export default function TradeWorkspacePage() {
                                     onClick={() => void openOrderDetail(order)}
                                     className="min-w-0 text-left"
                                   >
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="font-semibold text-slate-900">
                                         {order.order_no}
                                       </span>
+                                      {order.source === "ai_import" && (
+                                        <span
+                                          className="inline-flex items-center gap-0.5 rounded border border-sky-200/90 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#2F567E]"
+                                          title={order.notes || "由 AI 智能体自动识别并防重导入"}
+                                        >
+                                          <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                                          AI 自动导入
+                                        </span>
+                                      )}
                                       <span
                                         className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${priorityClass(order.priority)}`}
                                       >
@@ -7765,6 +7804,30 @@ export default function TradeWorkspacePage() {
                               )}
                               确认已补齐
                             </button>
+                          )}
+                        </div>
+                      )}
+                    {detailOrder.source === "ai_import" &&
+                      detailOrder.data_status === "ready" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/80 bg-sky-50/70 px-4 py-2.5 text-xs text-[#2F567E]">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Sparkles className="h-4 w-4 shrink-0" />
+                            <div className="min-w-0">
+                              <span className="font-semibold">
+                                {detailOrder.stage === "completed"
+                                  ? "AI 自动导入 · 已完成订单"
+                                  : "AI 自动导入订单"}
+                              </span>
+                              <span className="ml-2 text-slate-600">
+                                {detailOrder.notes ||
+                                  "由 AI 智能体从表格自动识别、按客户与成交日期防重校验后导入并标记完成，已同步计入老板面板。"}
+                              </span>
+                            </div>
+                          </div>
+                          {detailOrder.ai_import_id && (
+                            <span className="shrink-0 rounded bg-white/80 px-2 py-0.5 font-mono text-[10px] text-slate-500">
+                              批次 {detailOrder.ai_import_id}
+                            </span>
                           )}
                         </div>
                       )}

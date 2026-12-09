@@ -122,7 +122,7 @@ func NewProxyService(cfg *config.Config, proxyRepo *repo.ProxyRepo) *ProxyServic
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 15 * time.Second,
 	}
-	return &ProxyService{
+	svc := &ProxyService{
 		cfg:         cfg,
 		repo:        proxyRepo,
 		coreClient:  &http.Client{Timeout: proxyCoreTimeout, Transport: newCoreTransport()},
@@ -132,6 +132,18 @@ func NewProxyService(cfg *config.Config, proxyRepo *repo.ProxyRepo) *ProxyServic
 			Transport: fetchTransport,
 		},
 	}
+	// Re-validate every HTTP redirect target against the SSRF private-host guard
+	// so a public URL redirecting to 127.0.0.1 / 169.254.169.254 / internal hosts is blocked.
+	svc.fetchClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("订阅链接重定向次数过多")
+		}
+		if _, err := svc.validateSubscriptionURL(req.URL.String()); err != nil {
+			return fmt.Errorf("订阅重定向目标不安全：%w", err)
+		}
+		return nil
+	}
+	return svc
 }
 
 // SetWhatsAppHook installs the callback that reconfigures the WhatsApp

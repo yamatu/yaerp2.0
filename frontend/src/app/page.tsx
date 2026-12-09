@@ -1368,6 +1368,7 @@ export default function HomePage() {
         );
       }
 
+      let totalImportedImages = 0;
       for (let index = 0; index < entries.length; index += 1) {
         const entry = entries[index];
         const directoryPath = entry.directoryParts.join("/");
@@ -1379,7 +1380,7 @@ export default function HomePage() {
         setWorkbookFolderImportStatus(
           `正在导入 ${index + 1}/${entries.length}：${entry.parts.join("/")}`,
         );
-        await uploadNewWorkbookXlsx(entry.file, {
+        const imported = await uploadNewWorkbookXlsx(entry.file, {
           folderId: folderID ?? null,
           onProgress: (fileProgress) => {
             const completedUnits =
@@ -1392,11 +1393,12 @@ export default function HomePage() {
             );
           },
         });
+        totalImportedImages += imported.imported_images || 0;
       }
 
       setWorkbookImportProgress(100);
       setWorkbookFolderImportStatus(
-        `已按原目录结构导入 ${entries.length} 个 Excel 工作簿`,
+        `已按原目录结构导入 ${entries.length} 个 Excel 工作簿${totalImportedImages > 0 ? `（含 ${totalImportedImages} 张图片与样式）` : ""}`,
       );
       await Promise.all([refresh(), refreshFolder()]);
       setWorkbookPage(1);

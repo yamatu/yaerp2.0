@@ -35,6 +35,13 @@ func (c *repoImpersonationChecker) ResolveImpersonation(operatorID, targetID int
 	if c.userRepo == nil || operatorID <= 0 || targetID <= 0 || operatorID == targetID {
 		return nil, false, nil
 	}
+	operator, err := c.userRepo.GetByID(operatorID)
+	if err != nil {
+		return nil, false, err
+	}
+	if operator == nil || operator.Status != 1 {
+		return nil, false, nil
+	}
 	target, err := c.userRepo.GetByID(targetID)
 	if err != nil {
 		return nil, false, err
@@ -49,6 +56,17 @@ func (c *repoImpersonationChecker) ResolveImpersonation(operatorID, targetID int
 	for _, role := range roles {
 		if role.Code == "admin" {
 			return target, true, nil
+		}
+	}
+	// Prevent vertical privilege escalation: a non-admin operator may never
+	// impersonate an admin account even if a delegation row exists.
+	targetRoles, err := c.userRepo.GetUserRoles(targetID)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, role := range targetRoles {
+		if role.Code == "admin" {
+			return nil, false, nil
 		}
 	}
 	if c.delegationRepo == nil {

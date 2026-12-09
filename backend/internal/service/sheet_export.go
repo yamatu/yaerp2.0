@@ -32,9 +32,11 @@ type sheetExportContext struct {
 }
 
 type univerExportCell struct {
-	Value   any    `json:"v"`
-	Formula string `json:"f"`
+	Value   any    `json:"v,omitempty"`
+	Formula string `json:"f,omitempty"`
 	Style   any    `json:"s,omitempty"`
+	P       any    `json:"p,omitempty"`
+	T       *int   `json:"t,omitempty"`
 }
 
 type univerExportColumn struct {

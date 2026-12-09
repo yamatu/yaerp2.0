@@ -363,6 +363,8 @@ func (s *AIService) prepareERPAction(userID int64, raw map[string]any) (*storedE
 		return s.prepareERPUpdateStageData(userID, raw)
 	case "advance_order":
 		return s.prepareERPAdvanceOrder(userID, raw)
+	case "import_completed_orders":
+		return s.prepareERPImportCompletedOrders(userID, raw)
 	default:
 		return nil, nil, fmt.Errorf("暂不支持 ERP 操作 %s", kind)
 	}
@@ -990,6 +992,12 @@ func (s *AIService) executeERPAction(userID int64, action *storedERPAction) (*ER
 			return nil, err
 		}
 		return erpApplyOrderResult(action.Kind, "已更新 ERP 流程", order), nil
+	case "import_completed_orders":
+		var payload erpBatchCompletedOrdersPayload
+		if err := json.Unmarshal(action.Payload, &payload); err != nil {
+			return nil, err
+		}
+		return s.executeERPImportCompletedOrders(userID, payload)
 	default:
 		return nil, fmt.Errorf("暂不支持执行 ERP 操作 %s", action.Kind)
 	}
@@ -1468,7 +1476,55 @@ func erpActionToolSchema() map[string]any {
 	actionProperties := map[string]any{
 		"kind": map[string]any{
 			"type": "string",
-			"enum": []string{"create_customer", "update_customer", "create_supplier", "create_inquiry", "add_inquiry_items", "record_supplier_quotes", "create_customer_quote", "update_stage_data", "advance_order"},
+			"enum": []string{"create_customer", "update_customer", "create_supplier", "create_inquiry", "add_inquiry_items", "record_supplier_quotes", "create_customer_quote", "update_stage_data", "advance_order", "import_completed_orders"},
+		},
+		"sheet_id":          map[string]any{"type": "integer", "description": "Optional spreadsheet ID for import_completed_orders to parse and deduplicate completed deals directly from the sheet."},
+		"start_row":         map[string]any{"type": "integer", "description": "Optional 0-based start row for import_completed_orders."},
+		"end_row":           map[string]any{"type": "integer", "description": "Optional 0-based end row for import_completed_orders."},
+		"source_sheet_name": map[string]any{"type": "string", "description": "Human-readable source sheet name recorded in AI import note."},
+		"currency":          map[string]any{"type": "string", "description": "Default currency (e.g. USD/CNY) for import_completed_orders."},
+		"exchange_rate_cny": map[string]any{"type": "number", "description": "Exchange rate to CNY (e.g. 7.2) for profit accounting in import_completed_orders."},
+		"settlement_month":  map[string]any{"type": "string", "description": "Optional YYYY-MM settlement month for import_completed_orders."},
+		"orders": map[string]any{
+			"type":        "array",
+			"description": "Structured completed orders extracted from a spreadsheet or text for import_completed_orders (automatically deduplicated by customer + deal_date + ref/items/tracking, marked completed & ai_import).",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"customer_name":      map[string]any{"type": "string"},
+					"country":            map[string]any{"type": "string"},
+					"owner_name":         map[string]any{"type": "string"},
+					"order_ref":          map[string]any{"type": "string"},
+					"title":              map[string]any{"type": "string"},
+					"deal_date":          map[string]any{"type": "string", "description": "YYYY-MM-DD deal/order date."},
+					"settlement_month":   map[string]any{"type": "string", "description": "Optional YYYY-MM cycle."},
+					"currency":           map[string]any{"type": "string"},
+					"exchange_rate_cny":  map[string]any{"type": "number"},
+					"payment_fee_amount": map[string]any{"type": "number"},
+					"actual_freight_cny": map[string]any{"type": "number"},
+					"tracking_numbers":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"shipping_address":   map[string]any{"type": "string"},
+					"notes":              map[string]any{"type": "string"},
+					"items": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"sku":                 map[string]any{"type": "string"},
+								"product_name":        map[string]any{"type": "string"},
+								"specification":       map[string]any{"type": "string"},
+								"quantity":            map[string]any{"type": "number"},
+								"unit":                map[string]any{"type": "string"},
+								"sales_unit_price":    map[string]any{"type": "number"},
+								"freight_amount":      map[string]any{"type": "number"},
+								"supplier_name":       map[string]any{"type": "string"},
+								"purchase_currency":   map[string]any{"type": "string"},
+								"purchase_unit_price": map[string]any{"type": "number"},
+							},
+						},
+					},
+				},
+			},
 		},
 		"customer_id":    map[string]any{"type": "integer"},
 		"customer_query": map[string]any{"type": "string"},

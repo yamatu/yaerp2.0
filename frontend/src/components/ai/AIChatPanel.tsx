@@ -135,6 +135,10 @@ interface AIIdea {
 }
 
 const AI_IDEA_BANK: AIIdea[] = [
+  { label: '表格利润核算', icon: 'chart', buildPrompt: (target) => `请对「${target}」自动核算每笔交易、每位业务员和各产品型号的销售额、成本与利润，并核查哪些订单已在 ERP 中导入（避免重复）` },
+  { label: 'AI 导入已完成订单', icon: 'wand', buildPrompt: (target) => `请读取「${target}」中交易成功的订单，按客户、成交日期和产品型号自动去重（避免重复导入，同时保留不同客户与不同日期的订单），生成批量导入 ERP 并标记为「已完成」和「AI 自动导入」的待确认方案` },
+  { label: 'ERP 同步到在线表格', icon: 'table', buildPrompt: () => '请把外贸 ERP 本月老板面板的业务员利润汇总与订单型号明细直接同步生成一个新的在线工作簿（带实时 SUM 与利润率公式），并给我打开链接' },
+  { label: '老板利润 AI 分析', icon: 'chart', buildPrompt: () => '请读取老板面板本月经营利润报表，按业务员和产品型号总结盈利与亏损原因，并指出还缺成本的待核算订单' },
   { label: '异常检查', icon: 'sparkles', buildPrompt: (target) => `检查「${target}」中的异常值、重复记录和缺失字段，并按影响程度给出处理建议` },
   { label: '跨表核对', icon: 'table', buildPrompt: (target) => `核对「${target}」与相关工作表中的金额、数量和名称，列出不一致的记录` },
   { label: '趋势洞察', icon: 'chart', buildPrompt: (target) => `分析「${target}」的时间趋势、环比变化和主要波动原因，并给出结论` },
@@ -160,6 +164,9 @@ type ToolTraceRenderItem =
 const ERP_READ_TOOL_NAMES = new Set([
   'get_erp_context',
   'get_erp_actionable_summary',
+  'analyze_sheet_profit',
+  'get_boss_profit_report',
+  'get_ordoro_order_status',
   'search_erp_quote_history',
   'search_erp_customers',
   'search_erp_orders',
@@ -247,9 +254,9 @@ const EMPTY_PROMPTS = [
 ]
 
 const EMPTY_PROMPTS_WITH_SHEET = [
+  '结合当前表格数据自动核算利润（按业务员和型号汇总），并检查 ERP 防重情况',
+  '把这张表里交易成功的订单智能去重后批量导入 ERP，自动标记完成并显示 AI 自动导入标记',
   '汇总这张表的关键数据，列出异常值',
-  '把状态为“待处理”的记录筛出来',
-  '在最后追加一行，并沿用上一行的公式',
   '把表头设成浅蓝底色并加粗',
 ]
 
@@ -259,6 +266,10 @@ const TOOL_TITLES: Record<string, string> = {
   get_open_workbook_context: '识别当前工作簿',
   get_erp_context: 'ERP 权限与任务',
   get_erp_actionable_summary: '分析待处理与异常订单',
+  analyze_sheet_profit: '核算表格利润与防重',
+  get_boss_profit_report: '读取老板利润报表',
+  export_erp_to_sheet: 'ERP 同步到在线表格',
+  get_ordoro_order_status: '查询 Ordoro 面单状态',
   search_erp_quote_history: '检索产品历史报价库',
   search_erp_customers: '搜索 ERP 客户',
   search_erp_orders: '搜索 ERP 业务单',
@@ -1668,6 +1679,17 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
                           className="inline-flex items-center gap-1 font-semibold text-sky-700 underline decoration-sky-300 underline-offset-2 hover:text-sky-900"
                         >
                           打开 ERP 核对
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      )}
+                      {message.pendingERPPlan.action.kind === 'import_completed_orders' && (
+                        <Link
+                          href="/trade?view=boss"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#2F567E] underline decoration-sky-300 underline-offset-2 hover:text-slate-900"
+                        >
+                          查看老板利润面板
                           <ExternalLink className="h-3 w-3" />
                         </Link>
                       )}

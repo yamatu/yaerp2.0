@@ -25,7 +25,7 @@ func CORSMiddleware(allowedOrigins []string) gin.HandlerFunc {
 			"X-Client-Id",
 			"X-Act-As-User-Id",
 		},
-		ExposeHeaders:    []string{"Content-Length", "Content-Type"},
+		ExposeHeaders:    []string{"Content-Length", "Content-Type", "X-Label-Source"},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour,
 	}

@@ -60,6 +60,19 @@ func (h *DelegationHandler) ListAll(c *gin.Context) {
 	response.OK(c, items)
 }
 
+func (h *DelegationHandler) isAdminUser(userID int64) (bool, error) {
+	roles, err := h.userRepo.GetUserRoles(userID)
+	if err != nil {
+		return false, err
+	}
+	for _, role := range roles {
+		if role.Code == "admin" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *DelegationHandler) CreateOrUpdate(c *gin.Context) {
 	var req model.CreateDelegationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -78,6 +91,20 @@ func (h *DelegationHandler) CreateOrUpdate(c *gin.Context) {
 	target, err := h.userRepo.GetByID(req.TargetUserID)
 	if err != nil || target == nil {
 		response.BadRequest(c, "目标业务员账号不存在")
+		return
+	}
+	opAdmin, err := h.isAdminUser(req.OperatorID)
+	if err != nil {
+		response.ServerError(c, "读取操作人角色失败")
+		return
+	}
+	targetAdmin, err := h.isAdminUser(req.TargetUserID)
+	if err != nil {
+		response.ServerError(c, "读取目标角色失败")
+		return
+	}
+	if !opAdmin && targetAdmin {
+		response.Forbidden(c, "普通账号不允许获得管理员账号的附着操控权限")
 		return
 	}
 	item, err := h.delegationRepo.Upsert(req.OperatorID, req.TargetUserID, realOperatorID(c), canEdit, req.Note)
@@ -107,6 +134,24 @@ func (h *DelegationHandler) ReplaceForOperator(c *gin.Context) {
 	canEdit := true
 	if req.CanEdit != nil {
 		canEdit = *req.CanEdit
+	}
+	opAdmin, err := h.isAdminUser(operatorID)
+	if err != nil {
+		response.ServerError(c, "读取操作人角色失败")
+		return
+	}
+	if !opAdmin {
+		for _, targetID := range req.TargetUserIDs {
+			targetAdmin, roleErr := h.isAdminUser(targetID)
+			if roleErr != nil {
+				response.ServerError(c, "读取目标角色失败")
+				return
+			}
+			if targetAdmin {
+				response.Forbidden(c, "普通账号不允许获得管理员账号的附着操控权限")
+				return
+			}
+		}
 	}
 	if err := h.delegationRepo.ReplaceForOperator(operatorID, realOperatorID(c), req.TargetUserIDs, canEdit, req.Note); err != nil {
 		response.BadRequest(c, err.Error())

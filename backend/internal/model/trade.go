@@ -755,32 +755,78 @@ type TradeBossCurrencySummary struct {
 	ProfitMargin      float64 `json:"profit_margin"`
 }
 
+type TradeBossOrderItemSummary struct {
+	ID                int64   `json:"id"`
+	LineNo            int     `json:"line_no"`
+	SKU               string  `json:"sku"`
+	ProductName       string  `json:"product_name"`
+	Specification     string  `json:"specification,omitempty"`
+	Quantity          float64 `json:"quantity"`
+	Unit              string  `json:"unit"`
+	SalesUnitPrice    float64 `json:"sales_unit_price"`
+	Revenue           float64 `json:"revenue"`
+	RevenueCNY        float64 `json:"revenue_cny"`
+	SupplierName      string  `json:"supplier_name,omitempty"`
+	PurchaseCurrency  string  `json:"purchase_currency,omitempty"`
+	PurchaseUnitPrice float64 `json:"purchase_unit_price"`
+	PurchaseCostCNY   float64 `json:"purchase_cost_cny"`
+	ProfitCNY         float64 `json:"profit_cny"`
+	ProfitMargin      float64 `json:"profit_margin"`
+	CostComplete      bool    `json:"cost_complete"`
+}
+
+type TradeBossSalespersonSummary struct {
+	OwnerID          int64   `json:"owner_id"`
+	OwnerName        string  `json:"owner_name"`
+	SalesOrders      int64   `json:"sales_orders"`
+	CompletedOrders  int64   `json:"completed_orders"`
+	FinalizedOrders  int64   `json:"finalized_orders"`
+	IncompleteOrders int64   `json:"incomplete_orders"`
+	AIImportedOrders int64   `json:"ai_imported_orders"`
+	DistinctSKUs     int64   `json:"distinct_skus"`
+	TotalQuantity    float64 `json:"total_quantity"`
+	RevenueCNY       float64 `json:"revenue_cny"`
+	ProductCostCNY   float64 `json:"product_cost_cny"`
+	FreightCostCNY   float64 `json:"freight_cost_cny"`
+	TotalCostCNY     float64 `json:"total_cost_cny"`
+	ProfitAmountCNY  float64 `json:"profit_amount_cny"`
+	ProfitMargin     float64 `json:"profit_margin"`
+	ProfitSharePct   float64 `json:"profit_share_pct"`
+}
+
 type TradeBossOrderSummary struct {
-	ID                int64     `json:"id"`
-	OrderNo           string    `json:"order_no"`
-	Title             string    `json:"title"`
-	CustomerName      string    `json:"customer_name"`
-	OwnerName         string    `json:"owner_name"`
-	Stage             string    `json:"stage"`
-	Currency          string    `json:"currency"`
-	Revenue           float64   `json:"revenue"`
-	GoodsRevenue      float64   `json:"goods_revenue"`
-	FreightRevenue    float64   `json:"freight_revenue"`
-	TotalCost         float64   `json:"total_cost"`
-	ActualFreightCost float64   `json:"actual_freight_cost"`
-	FreightProfit     float64   `json:"freight_profit"`
-	ProfitAmount      float64   `json:"profit_amount"`
-	ProfitMargin      float64   `json:"profit_margin"`
-	RevenueCNY        float64   `json:"revenue_cny"`
-	TotalCostCNY      float64   `json:"total_cost_cny"`
-	ProfitAmountCNY   float64   `json:"profit_amount_cny"`
-	FreightProfitCNY  float64   `json:"freight_profit_cny"`
-	CostComplete      bool      `json:"cost_complete"`
-	CNYComplete       bool      `json:"cny_complete"`
-	Finalized         bool      `json:"finalized"`
-	Warnings          []string  `json:"warnings"`
-	CompletedAt       time.Time `json:"completed_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                int64                       `json:"id"`
+	OrderNo           string                      `json:"order_no"`
+	Title             string                      `json:"title"`
+	CustomerName      string                      `json:"customer_name"`
+	OwnerID           int64                       `json:"owner_id,omitempty"`
+	OwnerName         string                      `json:"owner_name"`
+	Stage             string                      `json:"stage"`
+	Source            string                      `json:"source,omitempty"`
+	AIImportID        string                      `json:"ai_import_id,omitempty"`
+	AIImportNote      string                      `json:"ai_import_note,omitempty"`
+	DealDate          string                      `json:"deal_date,omitempty"`
+	SettlementMonth   string                      `json:"settlement_month,omitempty"`
+	Currency          string                      `json:"currency"`
+	Revenue           float64                     `json:"revenue"`
+	GoodsRevenue      float64                     `json:"goods_revenue"`
+	FreightRevenue    float64                     `json:"freight_revenue"`
+	TotalCost         float64                     `json:"total_cost"`
+	ActualFreightCost float64                     `json:"actual_freight_cost"`
+	FreightProfit     float64                     `json:"freight_profit"`
+	ProfitAmount      float64                     `json:"profit_amount"`
+	ProfitMargin      float64                     `json:"profit_margin"`
+	RevenueCNY        float64                     `json:"revenue_cny"`
+	TotalCostCNY      float64                     `json:"total_cost_cny"`
+	ProfitAmountCNY   float64                     `json:"profit_amount_cny"`
+	FreightProfitCNY  float64                     `json:"freight_profit_cny"`
+	CostComplete      bool                        `json:"cost_complete"`
+	CNYComplete       bool                        `json:"cny_complete"`
+	Finalized         bool                        `json:"finalized"`
+	Warnings          []string                    `json:"warnings"`
+	Items             []TradeBossOrderItemSummary `json:"items"`
+	CompletedAt       time.Time                   `json:"completed_at"`
+	UpdatedAt         time.Time                   `json:"updated_at"`
 	// Trend slot the order is counted in; differs from its date when the
 	// order was moved into this cycle by hand.
 	TrendKey string `json:"trend_key"`
@@ -851,9 +897,10 @@ type TradeBossReport struct {
 	Summary          TradeBossPeriodSummary     `json:"summary"`
 	Previous         TradeBossPeriodSummary     `json:"previous"`
 	Trend            []TradeBossTrendPoint      `json:"trend"`
-	Customers        []TradeBossBreakdown       `json:"customers"`
-	Owners           []TradeBossBreakdown       `json:"owners"`
-	Products         []TradeBossBreakdown       `json:"products"`
+	Customers        []TradeBossBreakdown          `json:"customers"`
+	Owners           []TradeBossBreakdown          `json:"owners"`
+	Salespersons     []TradeBossSalespersonSummary `json:"salespersons"`
+	Products         []TradeBossBreakdown          `json:"products"`
 	Currencies       []TradeBossCurrencySummary `json:"currencies"`
 	Orders           []TradeBossOrderSummary    `json:"orders"`
 	ActiveOrders     int64                      `json:"active_orders"`
