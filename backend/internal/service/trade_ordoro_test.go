@@ -83,7 +83,7 @@ func TestBuildOrdoroRowReadsNoteAmountAndShipping(t *testing.T) {
 	}
 
 	multi := buildOrdoroRow(orders[3], channels)
-	if len(multi.Lines) != 2 || len(multi.Problems) != 1 || !strings.Contains(multi.Problems[0], "平均分摊") {
+	if len(multi.Lines) != 2 || len(multi.Problems) != 1 || !strings.Contains(multi.Problems[0], "整单核算模板") {
 		t.Fatalf("multi-line row = %+v", multi)
 	}
 

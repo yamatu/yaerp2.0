@@ -62,6 +62,7 @@ import {
 import { registerInsertFunctionRefPicking } from '@/lib/univer-insert-function-ref'
 import { registerSpreadsheetContextMenuShortcuts } from '@/lib/univer-context-menu'
 import { deepEqualSnapshotValue, diffRealtimeCellChanges, extractCellHyperlinkUrl, extractCellRichTextDisplay, getPatchCellValue, hasSharedFormulaMembers, isSamePatchCell } from '@/lib/univer-snapshot-perf'
+import { installLongUrlSpreadsheetPerf } from '@/lib/univer-long-url-perf'
 import { wsClient } from '@/lib/ws'
 import { createMarkLayer, watchMarkShapeWipes, type MarkLayer, type MarkShape } from '@/lib/univer-mark-layer'
 import {
@@ -4388,6 +4389,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     let disposed = false
     let cleanup: (() => void) | null = null
 	let createdUniver: ReturnType<typeof createUniver> | null = null
+	let longUrlPerf: { dispose: () => void } | null = null
 	let cancelHeightWait: (() => void) | null = null
 	// Each Univer instance renders into its own host element. Univer unmounts
 	// its React UI asynchronously after dispose(); clearing a shared container
@@ -4403,8 +4405,10 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 	const disposeCreatedUniver = () => {
 	  const instance = createdUniver
 	  const host = mountHost
+	  const perf = longUrlPerf
 	  createdUniver = null
 	  mountHost = null
+	  longUrlPerf = null
 	  if (host) host.style.display = 'none'
 	  window.setTimeout(() => {
 		if (instance) {
@@ -4414,6 +4418,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 			console.error('Failed to dispose Univer instance:', disposeError)
 		  }
 		}
+		perf?.dispose()
 		host?.remove()
 	  }, 0)
 	}
@@ -4559,6 +4564,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         // component once, then anchor one per marked cell.
         univerAPI.registerComponent(PLAIN_TEXT_BADGE_COMPONENT_KEY, PlainTextBadgeComponent)
         univerApiRef.current = univerResult
+        longUrlPerf = installLongUrlSpreadsheetPerf()
 
         const workbookApi = univerAPI.createWorkbook(workbookData)
         if (process.env.NODE_ENV !== 'production') {
@@ -6676,7 +6682,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
               if (linkUrl && !text.includes(linkUrl)) {
                 text = text ? `${text}\n${linkUrl}` : linkUrl
               }
-              if (text) result.push({ row, column, text, lower: text.toLocaleLowerCase() })
+              if (text) result.push({ row, column, text, lower: text.toLowerCase() })
             }
             // Give the browser a frame every ~12ms so large sheets stay responsive.
             if (performance.now() - sliceStart > 12) {

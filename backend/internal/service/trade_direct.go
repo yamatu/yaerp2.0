@@ -292,6 +292,22 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	if err := s.repo.UpdateOrderPricingHeader(orderID, currency, normalizeTradeOrderRate(currency, rate), nonNegativeTradeValue(fee), paymentMethod); err != nil {
 		return nil, err
 	}
+	if request.PricingMode != nil || request.OrdoroGrossAmount != nil {
+		nextMode := order.PricingMode
+		if request.PricingMode != nil {
+			nextMode = strings.TrimSpace(*request.PricingMode)
+		}
+		if nextMode != model.TradePricingModeOrdoroBundled {
+			nextMode = model.TradePricingModeItemized
+		}
+		nextGross := order.OrdoroGrossAmount
+		if request.OrdoroGrossAmount != nil {
+			nextGross = nonNegativeTradeValue(*request.OrdoroGrossAmount)
+		}
+		if err := s.repo.UpdateOrderPricingMode(orderID, nextMode, nextGross); err != nil {
+			return nil, err
+		}
+	}
 	if withCost && request.ActualFreightAmount != nil {
 		notes := ""
 		if request.ActualFreightNotes != nil {

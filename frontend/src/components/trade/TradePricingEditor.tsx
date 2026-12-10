@@ -12,6 +12,7 @@ import type {
   TradeCustomer,
   TradeCustomerCreditLedger,
   TradeOrder,
+  TradePricingMode,
   TradeShortageSettlement,
   TradeSupplier,
 } from "@/types";
@@ -43,8 +44,6 @@ interface GridColumn {
   width: string;
 }
 
-// Header words recognised when a pasted block starts with a title row. More
-// specific words come first: "采购单价" must not count as the selling "单价".
 const HEADER_ALIASES: Array<[ColumnKey, string[]]> = [
   ["purchase_price", ["采购单价", "采购价", "成本", "进价", "进货价", "cost"]],
   ["supplier_name", ["供应商", "厂家", "工厂", "supplier", "vendor"]],
@@ -158,20 +157,41 @@ function headerKey(cell: string): ColumnKey | null {
 
 const PAYPAL_FEE_PERCENT = 5;
 
-/** Payment fee: a plain amount, or a percentage of effective goods + freight. */
-function feeAmount(text: string, base: number) {
+/** For itemized mode: fee on top of (goods + freight), supports "5%" or exact amount. */
+function itemizedFeeAmount(text: string, base: number) {
   const trimmed = text.trim();
   if (trimmed.endsWith("%")) return Math.round(base * amountValue(trimmed.slice(0, -1))) / 100;
   return amountValue(trimmed);
 }
 
-// A saved fee that is a round percentage of goods + freight (PayPal's 5%)
-// opens as that percentage, so it follows later price or freight changes.
-function initialFeeText(fee: number, base: number) {
+/** For ordoro_bundled mode: fee extracted from gross total = gross - gross / (1 + pct/100), or exact amount. */
+function ordoroFeeAmount(text: string, gross: number) {
+  const trimmed = text.trim();
+  if (trimmed.endsWith("%")) {
+    const pct = amountValue(trimmed.slice(0, -1));
+    if (pct <= 0 || gross <= 0) return 0;
+    const net = Math.round((gross / (1 + pct / 100)) * 100) / 100;
+    return Math.max(0, Math.round((gross - net) * 100) / 100);
+  }
+  return Math.min(gross, amountValue(trimmed));
+}
+
+function initialItemizedFeeText(fee: number, base: number) {
   if (!(fee > 0)) return "";
   if (base > 0) {
     const percent = Math.round(((fee / base) * 100) * 10) / 10;
     if (percent > 0 && percent <= 20 && Math.abs(Math.round(base * percent) / 100 - fee) < 0.006)
+      return `${percent}%`;
+  }
+  return String(fee);
+}
+
+function initialOrdoroFeeText(fee: number, gross: number) {
+  if (!(fee > 0)) return gross > 0 ? "" : `${PAYPAL_FEE_PERCENT}%`;
+  if (gross > fee) {
+    const net = gross - fee;
+    const percent = Math.round(((fee / net) * 100) * 10) / 10;
+    if (percent > 0 && percent <= 20 && Math.abs(ordoroFeeAmount(`${percent}%`, gross) - fee) < 0.015)
       return `${percent}%`;
   }
   return String(fee);
@@ -228,306 +248,132 @@ function useCustomerCreditBalance(customerID: number, currency: string, existing
   const currentCurrencyBalance = useMemo(() => {
     const code = currency.trim().toUpperCase();
     const raw = ledger?.balances?.find((b) => b.currency.toUpperCase() === code)?.balance || 0;
-    // When editing an existing order that already applied credit, the total
-    // pool available to this order is (current remaining balance + already applied on this order).
     return Math.max(0, Math.round((raw + Math.max(0, existingAppliedOnThisOrder)) * 100) / 100);
   }, [ledger, currency, existingAppliedOnThisOrder]);
 
   return { ledger, loading, availableForOrder: currentCurrencyBalance };
 }
 
-function looksLikePayPalGross(amount: number, feePercent = 5) {
-  if (!(amount > 0) || !(feePercent > 0)) return false;
-  const net = Math.round((amount / (1 + feePercent / 100)) * 100) / 100;
-  const reconstructed = Math.round(net * (1 + feePercent / 100) * 100) / 100;
-  return Math.abs(reconstructed - amount) < 0.015;
-}
+const fieldClass =
+  "h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/15";
 
-function OrdoroGrossReverseBar({
-  currency,
-  lines,
-  defaultExpanded,
-  initialGross,
-  initialFreight,
-  doubleFeeSuspected,
-  onApply,
+function PricingModeSwitcher({
+  mode,
+  onChange,
 }: {
-  currency: string;
-  lines: PricingLine[];
-  defaultExpanded: boolean;
-  initialGross: number;
-  initialFreight: number;
-  doubleFeeSuspected: boolean;
-  onApply: (result: {
-    lines: PricingLine[];
-    feeText: string;
-    paymentMethod?: string;
-  }) => void;
+  mode: TradePricingMode;
+  onChange: (next: TradePricingMode) => void;
 }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const [grossText, setGrossText] = useState(() => (initialGross > 0 ? String(Math.round(initialGross * 100) / 100) : ""));
-  const [feeIncluded, setFeeIncluded] = useState(true);
-  const [feePctText, setFeePctText] = useState("5");
-  const [freightText, setFreightText] = useState(() => (initialFreight > 0 ? String(Math.round(initialFreight * 100) / 100) : ""));
-  const [appliedMsg, setAppliedMsg] = useState("");
-
-  const activeLines = useMemo(
-    () => lines.filter((l) => lineUsed(l) && effectiveQtyOf(l) > 0),
-    [lines],
-  );
-  const totalEffQty = useMemo(
-    () => activeLines.reduce((sum, l) => sum + effectiveQtyOf(l), 0),
-    [activeLines],
-  );
-
-  const preview = useMemo(() => {
-    const gross = amountValue(grossText);
-    const pct = feeIncluded ? amountValue(feePctText) : 0;
-    const net = pct > 0 ? Math.round((gross / (1 + pct / 100)) * 100) / 100 : Math.round(gross * 100) / 100;
-    const fee = Math.max(0, Math.round((gross - net) * 100) / 100);
-    const freight = Math.round(amountValue(freightText) * 100) / 100;
-    const invalidFreight = freight > net + 0.005;
-    const goods = Math.max(0, Math.round((net - Math.min(freight, net)) * 100) / 100);
-    const avgUnit = totalEffQty > 0 ? Math.round((goods / totalEffQty) * 10000) / 10000 : 0;
-    return { gross, pct, net, fee, freight, goods, avgUnit, invalidFreight };
-  }, [grossText, feeIncluded, feePctText, freightText, totalEffQty]);
-
-  const handleApply = () => {
-    if (preview.gross <= 0 || preview.invalidFreight || activeLines.length === 0) return;
-
-    const currentGoodsWeightSum = activeLines.reduce(
-      (sum, l) => sum + effectiveQtyOf(l) * amountValue(l.sales_price),
-      0,
-    );
-    // Preserve relative price ratios across multi-SKU lines when they already
-    // have different unit prices; otherwise distribute evenly by quantity.
-    const distinctPrices = new Set(activeLines.map((l) => amountValue(l.sales_price)).filter((p) => p > 0));
-    const preserveRatio = activeLines.length > 1 && distinctPrices.size > 1 && currentGoodsWeightSum > 0;
-
-    let remainingFreight = preview.freight;
-    const activeKeys = activeLines.map((l) => l.key);
-    const lastActiveKey = activeKeys[activeKeys.length - 1];
-
-    const updatedLines = lines.map((line) => {
-      if (!activeKeys.includes(line.key)) return line;
-      const qty = effectiveQtyOf(line);
-      let lineGoods = 0;
-      if (preserveRatio) {
-        const lineWeight = qty * amountValue(line.sales_price);
-        lineGoods = preview.goods * (lineWeight / currentGoodsWeightSum);
-      } else {
-        lineGoods = totalEffQty > 0 ? preview.goods * (qty / totalEffQty) : 0;
-      }
-      const unitPrice = qty > 0 ? Math.round((lineGoods / qty) * 10000) / 10000 : 0;
-
-      let lineFreight = 0;
-      if (preview.freight > 0 && totalEffQty > 0) {
-        if (line.key === lastActiveKey) {
-          lineFreight = Math.max(0, Math.round(remainingFreight * 100) / 100);
-        } else {
-          lineFreight = Math.round(preview.freight * (qty / totalEffQty) * 100) / 100;
-          remainingFreight = Math.max(0, Math.round((remainingFreight - lineFreight) * 100) / 100);
-        }
-      }
-
-      return {
-        ...line,
-        sales_price: unitPrice > 0 ? String(unitPrice) : "0",
-        freight_amount: lineFreight > 0 ? String(lineFreight) : "",
-      };
-    });
-
-    onApply({
-      lines: updatedLines,
-      feeText: preview.fee > 0 && preview.pct > 0 ? `${preview.pct}%` : "",
-      paymentMethod: preview.fee > 0 ? "PayPal" : undefined,
-    });
-    setAppliedMsg(
-      `已按客户总付 ${money(preview.gross, currency)} 反推：货款 ${money(preview.goods, currency)}` +
-        (preview.freight > 0 ? ` + 运费 ${money(preview.freight, currency)}` : "") +
-        (preview.fee > 0 ? ` + PayPal 手续费 ${money(preview.fee, currency)}（不计利润）` : "") +
-        `，请确认后点右下角「保存核算」。`,
-    );
-  };
-
-  if (!expanded) {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[#2F567E]/30 bg-[#2F567E]/[0.03] px-3 py-2 text-xs">
-        <span className="text-slate-600">
-          手头只有 <strong>Ordoro 备注总价 / 客户实付总和</strong>（如含 5% PayPal 手续费和运费的 $667.80）？
-        </span>
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 font-semibold text-[#2F567E] ring-1 ring-[#2F567E]/30 hover:bg-[#2F567E]/10"
-        >
-          <Calculator className="h-3.5 w-3.5" />
-          展开总价一键反推 / 拆运费
-        </button>
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-2.5 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.04] p-3.5 text-xs" data-ordoro-reverse-calc>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-          <Calculator className="h-4 w-4 text-[#2F567E]" />
-          Ordoro / 客户打款总和一键反推（自动剥离 PayPal 手续费 &amp; 拆分客户付运费）
-        </div>
-        <button
-          type="button"
-          onClick={() => setExpanded(false)}
-          className="text-slate-500 hover:text-slate-800"
+    <div className="grid gap-2 sm:grid-cols-2" data-pricing-mode-switcher>
+      <button
+        type="button"
+        onClick={() => onChange("ordoro_bundled")}
+        className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+          mode === "ordoro_bundled"
+            ? "border-[#2F567E] bg-[#2F567E]/[0.06] ring-1 ring-[#2F567E]/30"
+            : "border-slate-200 bg-white hover:border-slate-300"
+        }`}
+      >
+        <span
+          className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+            mode === "ordoro_bundled" ? "bg-[#2F567E] text-white" : "bg-slate-100 text-slate-500"
+          }`}
         >
-          收起
-        </button>
-      </div>
-
-      {doubleFeeSuspected && (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-          <strong>防重复计费提示：</strong>当前产品金额本身已疑似是含 PayPal 5% 手续费的客户打款总和，已为您默认填入该总和以便一次性剥离手续费。
-        </div>
-      )}
-
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="block">
-          <span className="mb-1 block font-medium text-slate-600">客户实际打款总和（{currency}）</span>
-          <input
-            value={grossText}
-            inputMode="decimal"
-            placeholder="例如 Ordoro 备注 667.80"
-            onChange={(e) => {
-              const clean = sanitizeTypedNumber(e.target.value);
-              if (clean !== null) setGrossText(clean);
-            }}
-            className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm tabular-nums outline-none focus:border-[#2F567E]"
-          />
-        </label>
-
-        <div className="block">
-          <span className="mb-1 block font-medium text-slate-600">是否已含 PayPal 手续费</span>
-          <div className="flex h-8 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-800">
-              <input
-                type="checkbox"
-                checked={feeIncluded}
-                onChange={(e) => setFeeIncluded(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              已含手续费
-            </label>
-            <input
-              value={feePctText}
-              disabled={!feeIncluded}
-              inputMode="decimal"
-              onChange={(e) => {
-                const clean = sanitizeTypedNumber(e.target.value);
-                if (clean !== null) setFeePctText(clean);
-              }}
-              className="h-6 w-12 rounded border border-slate-200 px-1 text-right text-xs tabular-nums disabled:bg-slate-50"
-            />
-            <span className="text-slate-500">%</span>
+          <Calculator className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-slate-900">Ordoro 整单核算模板（推荐 Ordoro 订单）</div>
+          <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
+            不强行拆成假单价！直接按 <strong>(Ordoro 导入金额 − 5% PayPal) × 汇率 − 采购成本 − 货代运费</strong> 算真实利润。
           </div>
         </div>
+      </button>
 
-        <label className="block">
-          <span className="mb-1 block font-medium text-slate-600">其中客户付运费（{currency}，选填）</span>
-          <input
-            value={freightText}
-            inputMode="decimal"
-            placeholder="如 PI 运费 276（留空不拆）"
-            onChange={(e) => {
-              const clean = sanitizeTypedNumber(e.target.value);
-              if (clean !== null) setFreightText(clean);
-            }}
-            className={`h-8 w-full rounded-lg border bg-white px-2.5 text-sm tabular-nums outline-none focus:border-[#2F567E] ${
-              preview.invalidFreight ? "border-rose-400 bg-rose-50" : "border-slate-200"
-            }`}
-          />
-        </label>
-
-        <div className="flex items-end">
-          <button
-            type="button"
-            disabled={preview.gross <= 0 || preview.invalidFreight || activeLines.length === 0}
-            onClick={handleApply}
-            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white hover:bg-[#254668] disabled:opacity-40"
-          >
-            <Calculator className="h-3.5 w-3.5" />
-            一键应用到下方明细
-          </button>
+      <button
+        type="button"
+        onClick={() => onChange("itemized")}
+        className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+          mode === "itemized"
+            ? "border-[#2F567E] bg-[#2F567E]/[0.06] ring-1 ring-[#2F567E]/30"
+            : "border-slate-200 bg-white hover:border-slate-300"
+        }`}
+      >
+        <span
+          className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+            mode === "itemized" ? "bg-[#2F567E] text-white" : "bg-slate-100 text-slate-500"
+          }`}
+        >
+          <Save className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-slate-900">逐项明细报价模板（信用卡 / 电汇 / 手工 / AI 导表）</div>
+          <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
+            逐行录对客产品报价×数量 + 报价运费，按 <strong>(货款 + 报价运费) × 汇率 − 采购成本 − 货代运费</strong> 算利润。
+          </div>
         </div>
-      </div>
-
-      {preview.gross > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white/90 px-3 py-2 text-slate-700 ring-1 ring-slate-200/80 tabular-nums">
-          <span>
-            实收净额：<strong className="text-[#2F567E]">{money(preview.net, currency)}</strong>
-          </span>
-          {preview.fee > 0 && (
-            <span>
-              剥离 PayPal {preview.pct}%：<strong>{money(preview.fee, currency)}</strong>（不计利润）
-            </span>
-          )}
-          {preview.invalidFreight ? (
-            <span className="font-semibold text-rose-600">拆出运费不能大于实收净额！</span>
-          ) : (
-            <span>
-              产品总货款：<strong>{money(preview.goods, currency)}</strong>
-              {totalEffQty > 0 && <>（{totalEffQty} 件均价 <strong>{money(preview.avgUnit, currency)}/件</strong>）</>}
-              {preview.freight > 0 && <> + 客户付运费 <strong>{money(preview.freight, currency)}</strong></>}
-            </span>
-          )}
-        </div>
-      )}
-
-      {appliedMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-800">
-          {appliedMsg}
-        </div>
-      )}
+      </button>
     </div>
   );
 }
-
-const fieldClass =
-  "h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/15";
 
 function PricingGrid({
   lines,
   onChange,
   currency,
   showCost,
+  pricingMode,
 }: {
   lines: PricingLine[];
   onChange: (lines: PricingLine[]) => void;
   currency: string;
   showCost: boolean;
+  pricingMode: TradePricingMode;
 }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState("");
   const [rejected, setRejected] = useState<string | null>(null);
   const [priceEntryMode, setPriceEntryMode] = useState<"unit" | "line_total">("unit");
+  const [showOptionalPIColumns, setShowOptionalPIColumns] = useState(() =>
+    lines.some((l) => amountValue(l.sales_price) > 0 || amountValue(l.freight_amount) > 0),
+  );
+
+  const isOrdoroBundled = pricingMode === "ordoro_bundled";
+  const showSellingCols = !isOrdoroBundled || showOptionalPIColumns;
+
   const columns = useMemo<GridColumn[]>(
     () => [
       { key: "sku", label: "SKU / 型号", numeric: false, width: "min-w-[180px]" },
       { key: "quantity", label: "数量", numeric: true, width: "w-20" },
-      {
-        key: "sales_price",
-        label: priceEntryMode === "line_total" ? `行货款总价（${currency}，自动÷数量）` : `单件售价（${currency}）`,
-        numeric: true,
-        width: priceEntryMode === "line_total" ? "w-44" : "w-32",
-      },
-      { key: "freight_amount", label: `客户付运费（${currency}，行总计）`, numeric: true, width: "w-36" },
+      ...(showSellingCols
+        ? ([
+            {
+              key: "sales_price",
+              label:
+                priceEntryMode === "line_total"
+                  ? `行货款总价（${currency}，自动÷数量）`
+                  : isOrdoroBundled
+                    ? `对客单价（${currency}，选填）`
+                    : `对客单件报价（${currency}）`,
+              numeric: true,
+              width: priceEntryMode === "line_total" ? "w-44" : "w-32",
+            },
+            {
+              key: "freight_amount",
+              label: isOrdoroBundled ? `报价运费（${currency}，选填）` : `对客报价运费（${currency}，行总计）`,
+              numeric: true,
+              width: "w-36",
+            },
+          ] as GridColumn[])
+        : []),
       ...(showCost
         ? ([
-            { key: "purchase_price", label: "采购单价（CNY）", numeric: true, width: "w-32" },
+            { key: "purchase_price", label: "我方采购单价（CNY）", numeric: true, width: "w-36" },
             { key: "supplier_name", label: "供应商（选填）", numeric: false, width: "w-36" },
           ] as GridColumn[])
         : []),
     ],
-    [currency, showCost, priceEntryMode],
+    [currency, showCost, showSellingCols, priceEntryMode, isOrdoroBundled],
   );
 
   const focusCell = (row: number, column: number, attempts = 6) => {
@@ -622,37 +468,59 @@ function PricingGrid({
     onChange(next.length ? next : [newPricingLine()]);
   };
 
-  const missingPrice = lines
-    .map((line, index) => (lineUsed(line) && effectiveQtyOf(line) > 0 && amountValue(line.sales_price) <= 0 ? index + 1 : 0))
-    .filter(Boolean);
+  const missingPrice = isOrdoroBundled
+    ? []
+    : lines
+        .map((line, index) => (lineUsed(line) && effectiveQtyOf(line) > 0 && amountValue(line.sales_price) <= 0 ? index + 1 : 0))
+        .filter(Boolean);
 
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-slate-500">产品明细与单价/运费录入</span>
-        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-          <button
-            type="button"
-            onClick={() => setPriceEntryMode("unit")}
-            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-              priceEntryMode === "unit" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            按单件售价填
-          </button>
-          <button
-            type="button"
-            onClick={() => setPriceEntryMode("line_total")}
-            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-              priceEntryMode === "line_total" ? "bg-white text-[#2F567E] shadow-2xs" : "text-slate-500 hover:text-slate-800"
-            }`}
-          >
-            按行货款总价填（自动÷数量）
-          </button>
+        <span className="font-medium text-slate-600">
+          {isOrdoroBundled
+            ? "产品采购成本明细（只需填每个型号的「采购单价 CNY」，系统自动 × 数量扣除）"
+            : "产品报价与采购成本明细"}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {isOrdoroBundled && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">
+              <input
+                type="checkbox"
+                checked={showOptionalPIColumns}
+                onChange={(e) => setShowOptionalPIColumns(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              展开选填 PI 对客报价/运费列（仅核对用，不影响利润）
+            </label>
+          )}
+          {showSellingCols && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setPriceEntryMode("unit")}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  priceEntryMode === "unit" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                按单件报价填
+              </button>
+              <button
+                type="button"
+                onClick={() => setPriceEntryMode("line_total")}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  priceEntryMode === "line_total" ? "bg-white text-[#2F567E] shadow-2xs" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                按行总价填（÷数量）
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
       <div ref={gridRef} className="overflow-x-auto rounded-lg border border-slate-200" data-pricing-grid>
-        <table className="w-full min-w-[820px] border-collapse text-sm">
+        <table className={`w-full border-collapse text-sm ${showSellingCols ? "min-w-[820px]" : "min-w-[600px]"}`}>
           <thead className="bg-slate-50 text-left text-xs text-slate-600">
             <tr>
               <th className="w-9 border-b border-r border-slate-200 px-2 py-2 text-center">#</th>
@@ -662,7 +530,7 @@ function PricingGrid({
                 </th>
               ))}
               <th className="w-40 border-b border-r border-slate-200 px-2 py-2 text-right font-semibold">
-                有效小计（{currency}）
+                {isOrdoroBundled && !showOptionalPIColumns ? "采购成本小计（CNY）" : `行小计（${currency} / 采购）`}
               </th>
               <th className="w-9 border-b border-slate-200" />
             </tr>
@@ -694,7 +562,11 @@ function PricingGrid({
                       : line[column.key];
                     const flagged = rejected === `${row}:${column.key}`;
                     const priceMissing =
-                      column.key === "sales_price" && lineUsed(line) && effQty > 0 && amountValue(line.sales_price) <= 0;
+                      !isOrdoroBundled &&
+                      column.key === "sales_price" &&
+                      lineUsed(line) &&
+                      effQty > 0 &&
+                      amountValue(line.sales_price) <= 0;
                     const applyNumericCell = (clean: string) => {
                       if (!isLineTotalCell) {
                         setCell(row, column.key, clean);
@@ -745,7 +617,13 @@ function PricingGrid({
                             else applyNumericCell(parsed);
                           }}
                           onKeyDown={(event) => onKeyDown(event, row, columnIndex)}
-                          placeholder={row === 0 && column.key === "sku" ? "可直接粘贴 Excel 多行多列" : undefined}
+                          placeholder={
+                            row === 0 && column.key === "sku"
+                              ? "可直接粘贴 Excel 多行多列"
+                              : isOrdoroBundled && (column.key === "sales_price" || column.key === "freight_amount")
+                                ? "选填"
+                                : undefined
+                          }
                           className={`h-9 w-full min-w-0 bg-transparent px-2 outline-none focus:bg-sky-50/60 focus:ring-2 focus:ring-inset focus:ring-[#2F567E]/40 ${
                             column.numeric ? "text-right tabular-nums" : ""
                           } ${isFullyCancelled ? "text-slate-400 line-through" : "text-slate-900"}`}
@@ -768,6 +646,19 @@ function PricingGrid({
                       <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
                         {line.cancel_settlement === "credit" ? "已转挂账 · 不计本单" : "已缺货退款 · 不计本单"}
                       </span>
+                    ) : isOrdoroBundled && !showOptionalPIColumns ? (
+                      <div className="leading-tight">
+                        <div className="font-semibold text-slate-800">
+                          {purchaseSubtotalCNY > 0
+                            ? `CNY ${purchaseSubtotalCNY.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                            : "-"}
+                        </div>
+                        {purchaseSubtotalCNY > 0 && effQty > 0 && (
+                          <div className="text-[11px] text-slate-500">
+                            {amountValue(line.purchase_price)} × {effQty}
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <div className="leading-tight">
                         <div className="font-semibold text-slate-800">{lineSubtotal.toFixed(2)}</div>
@@ -813,7 +704,9 @@ function PricingGrid({
           添加一行
         </button>
         <span className="text-xs text-slate-500">
-          提示：售价/采购价均填<strong>单件价格</strong>（自动×有效数量）；客户付运费填<strong>该行总运费</strong>（如 2 件共收 50 填 50）。支持 Excel 直接粘贴多行。
+          {isOrdoroBundled
+            ? "采购单价填人民币单件进价，系统自动乘以有效数量汇总采购总成本。"
+            : "售价/采购价均填单件价格（自动×有效数量）；对客报价运费填该行总运费。支持 Excel 直接粘贴多行。"}
         </span>
       </div>
       {notice && (
@@ -823,7 +716,7 @@ function PricingGrid({
       )}
       {missingPrice.length > 0 && (
         <div className="mt-2 text-xs text-amber-700">
-          第 {missingPrice.slice(0, 8).join("、")} 行还没有填售价，保存后利润会少算。
+          第 {missingPrice.slice(0, 8).join("、")} 行还没有填对客报价，保存后利润会少算。
         </div>
       )}
     </div>
@@ -831,28 +724,34 @@ function PricingGrid({
 }
 
 function ProfitSummary({
+  pricingMode,
+  ordoroGross,
   lines,
   currency,
   rate,
   fee,
   actualFreightCNY,
-  additionalCostCNY,
+  additionalCostOrderCur,
   creditApplied,
   showCost,
 }: {
+  pricingMode: TradePricingMode;
+  ordoroGross: number;
   lines: PricingLine[];
   currency: string;
   rate: number;
   fee: number;
   actualFreightCNY: number;
-  additionalCostCNY: number;
+  additionalCostOrderCur: number;
   creditApplied: number;
   showCost: boolean;
 }) {
   const result = useMemo(() => {
     const cnyRate = currency === "CNY" ? 1 : rate;
+    const isOrdoro = pricingMode === "ordoro_bundled";
     let goods = 0;
     let freight = 0;
+    let totalQty = 0;
     let effectiveQty = 0;
     let cancelledQty = 0;
     let productCostCNY = 0;
@@ -863,6 +762,7 @@ function ProfitSummary({
       const origQty = amountValue(line.quantity);
       const effQty = effectiveQtyOf(line);
       const effFreight = effectiveFreightOf(line);
+      totalQty += origQty;
       effectiveQty += effQty;
       cancelledQty += Math.max(0, origQty - effQty);
       if (effQty <= 0 && origQty > 0) continue;
@@ -877,22 +777,47 @@ function ProfitSummary({
       else costKnown = false;
     }
 
-    // PayPal/platform fee is paid by the customer to cover platform deduction:
-    // Net revenue we actually receive = effective goods + customer-paid shipping.
-    const netRevenue = goods + freight;
-    const grossPayment = netRevenue + fee;
+    let netRevenue = 0;
+    let grossPayment = 0;
+    let displayGoods = goods;
+    let displayFreight = freight;
+
+    if (isOrdoro) {
+      const baseNet = Math.max(0, Math.round((ordoroGross - fee) * 100) / 100);
+      if (activeLines === 0 && cancelledQty > 0) {
+        netRevenue = 0;
+        grossPayment = 0;
+        displayGoods = 0;
+        displayFreight = 0;
+      } else {
+        if (displayGoods > 0 && displayFreight === 0 && displayGoods <= baseNet) {
+          displayFreight = Math.round((baseNet - displayGoods) * 100) / 100;
+        } else if (displayGoods === 0 && displayFreight > 0 && displayFreight <= baseNet) {
+          displayGoods = Math.round((baseNet - displayFreight) * 100) / 100;
+        }
+        if (cancelledQty > 0 && totalQty > 0) {
+          netRevenue = Math.max(0, Math.round(baseNet * (effectiveQty / totalQty) * 100) / 100);
+        } else {
+          netRevenue = baseNet;
+        }
+        grossPayment = Math.round((netRevenue + fee) * 100) / 100;
+      }
+    } else {
+      netRevenue = goods + freight;
+      grossPayment = netRevenue + fee;
+    }
+
     const cashDue = Math.max(0, grossPayment - Math.max(0, creditApplied));
     const netRevenueCNY = cnyRate > 0 ? netRevenue * cnyRate : 0;
-    const freightRevCNY = cnyRate > 0 ? freight * cnyRate : 0;
     const realFreightCNY = activeLines > 0 ? Math.max(0, actualFreightCNY) : 0;
-    const realAddCNY = activeLines > 0 && cnyRate > 0 ? Math.max(0, additionalCostCNY) * cnyRate : 0;
+    const realAddCNY = activeLines > 0 && cnyRate > 0 ? Math.max(0, additionalCostOrderCur) * cnyRate : 0;
     const totalCostCNY = productCostCNY + realFreightCNY + realAddCNY;
-    const freightProfitCNY = freightRevCNY - realFreightCNY;
     const profitCNY = netRevenueCNY - totalCostCNY;
 
     return {
-      goods,
-      freight,
+      isOrdoro,
+      goods: displayGoods,
+      freight: displayFreight,
       effectiveQty,
       cancelledQty,
       netRevenue,
@@ -903,93 +828,163 @@ function ProfitSummary({
       realFreightCNY,
       realAddCNY,
       totalCostCNY,
-      freightProfitCNY,
       profitCNY,
       margin: netRevenueCNY > 0 ? (profitCNY / netRevenueCNY) * 100 : 0,
       costKnown,
       rateMissing: cnyRate <= 0,
+      cnyRate,
     };
-  }, [lines, currency, rate, fee, actualFreightCNY, additionalCostCNY, creditApplied]);
+  }, [pricingMode, ordoroGross, lines, currency, rate, fee, actualFreightCNY, additionalCostOrderCur, creditApplied]);
 
-  const cell = "rounded-lg bg-white px-3 py-2 ring-1 ring-slate-200/80";
+  const fmtNum = (n: number) => n.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   return (
-    <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-sm" data-profit-preview>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <span>
-          <strong className="text-slate-800">核算口径：</strong>
-          我方净收入 = 有效产品金额 + 客户付运费（不含 PayPal 代付手续费）；真实利润 = 净收入折合人民币 − 采购成本 − 国内货代实际运费 − 附加成本
-        </span>
-        {result.cancelledQty > 0 && (
-          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-            有效 {result.effectiveQty} 件 · 已扣减缺货 {result.cancelledQty} 件
+    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs" data-profit-preview>
+      {/* Row 1: Customer Payment Split Breakdown (NO vague lumped total!) */}
+      <div className="rounded-lg border border-slate-200/80 bg-white p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-slate-800">
+            ① 客户付款拆分明细（{result.isOrdoro ? "Ordoro 整单模板" : "逐项明细报价模板"}）
           </span>
+          {result.cancelledQty > 0 && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+              有效 {result.effectiveQty} 件 · 已扣减缺货 {result.cancelledQty} 件
+            </span>
+          )}
+        </div>
+
+        {result.isOrdoro ? (
+          <div className="grid gap-2 sm:grid-cols-4">
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">Ordoro 导入金额</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900" data-payment-total>
+                {money(ordoroGross, currency)}
+              </div>
+            </div>
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">− PayPal 平台手续费</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-rose-700">
+                - {money(fee, currency)}
+              </div>
+              <div className="text-[10px] text-slate-400">平台扣走，不计利润</div>
+            </div>
+            <div className="rounded-md bg-[#2F567E]/[0.06] px-2.5 py-2">
+              <div className="text-[11px] text-[#2F567E]">= 我方实收净额</div>
+              <div className="mt-0.5 text-sm font-bold tabular-nums text-[#2F567E]" data-net-revenue>
+                {money(result.netRevenue, currency)}
+              </div>
+              {(result.goods > 0 || result.freight > 0) && (
+                <div className="text-[10px] text-slate-500 tabular-nums">
+                  参考：货 {fmtNum(result.goods)} + 运 {fmtNum(result.freight)}
+                </div>
+              )}
+            </div>
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">
+                按指定汇率折算 CNY {result.cnyRate > 0 ? `(×${result.cnyRate})` : ""}
+              </div>
+              <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">
+                {result.rateMissing ? "请先填写汇率" : money(result.netRevenueCNY, "CNY")}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-4">
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">产品报价合计（{result.effectiveQty} 件）</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                {money(result.goods, currency)}
+              </div>
+            </div>
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">+ 对客报价运费</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                {money(result.freight, currency)}
+              </div>
+            </div>
+            <div className="rounded-md bg-[#2F567E]/[0.06] px-2.5 py-2">
+              <div className="text-[11px] text-[#2F567E]">= 我方实收净额（进利润）</div>
+              <div className="mt-0.5 text-sm font-bold tabular-nums text-[#2F567E]" data-net-revenue>
+                {money(result.netRevenue, currency)}
+              </div>
+              {currency !== "CNY" && (
+                <div className="text-[10px] text-slate-500 tabular-nums">
+                  {result.rateMissing ? "填汇率后折 CNY" : `× ${result.cnyRate} = ${money(result.netRevenueCNY, "CNY")}`}
+                </div>
+              )}
+            </div>
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">支付手续费（独立列示）</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-700">
+                {money(fee, currency)}
+              </div>
+              <div className="text-[10px] text-slate-400 tabular-nums" data-payment-total>
+                水单总打款 {money(result.grossPayment, currency)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {creditApplied > 0 && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900">
+            <span>
+              历史客户挂账抵扣：<strong>- {money(creditApplied, currency)}</strong>（仅扣减客户本次打款，不影响本单实收净额与真实利润）
+            </span>
+            <span className="font-bold tabular-nums">本次客户实需打款：{money(result.cashDue, currency)}</span>
+          </div>
         )}
       </div>
-      <div className={`grid gap-2 sm:grid-cols-2 ${showCost ? "lg:grid-cols-6" : "lg:grid-cols-4"}`}>
-        <div className={cell}>
-          <div className="text-xs text-slate-500">产品金额（{result.effectiveQty} 件）</div>
-          <div className="font-semibold tabular-nums text-slate-900">{money(result.goods, currency)}</div>
-        </div>
-        <div className={cell}>
-          <div className="text-xs text-slate-500">客户付运费</div>
-          <div className="font-semibold tabular-nums text-slate-900">{money(result.freight, currency)}</div>
-          {showCost && !result.rateMissing && (result.freight > 0 || result.realFreightCNY > 0) && (
-            <div className={`text-[11px] tabular-nums ${result.freightProfitCNY >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
-              运费毛利 {result.freightProfitCNY >= 0 ? "+" : ""}
-              {money(result.freightProfitCNY, "CNY")}
-            </div>
-          )}
-        </div>
-        <div className={cell}>
-          <div className="text-xs text-slate-500">我方净收入（计入利润）</div>
-          <div className="font-semibold tabular-nums text-[#2F567E]" data-net-revenue>
-            {money(result.netRevenue, currency)}
-          </div>
-          {currency !== "CNY" && (
-            <div className="text-[11px] text-slate-500 tabular-nums">
-              {result.rateMissing ? "填汇率后折合 CNY" : `≈ ${money(result.netRevenueCNY, "CNY")}`}
-            </div>
-          )}
-        </div>
-        <div className={cell}>
-          <div className="text-xs text-slate-500">
-            {creditApplied > 0 ? "客户本次需实付（已抵挂账）" : "客户打款总额（含手续费）"}
-          </div>
-          <div className="font-semibold tabular-nums text-slate-900" data-payment-total>
-            {money(creditApplied > 0 ? result.cashDue : result.grossPayment, currency)}
-          </div>
-          <div className="text-[11px] text-slate-500 tabular-nums">
-            {fee > 0 ? `含手续费 ${money(fee, currency)}（平台扣除）` : "无平台手续费"}
-            {creditApplied > 0 ? ` · 抵挂账 -${money(creditApplied, currency)}` : ""}
-          </div>
-        </div>
-        {showCost && (
-          <>
-            <div className={cell}>
-              <div className="text-xs text-slate-500">总成本（人民币）</div>
-              <div className="font-semibold tabular-nums text-slate-900">{money(result.totalCostCNY, "CNY")}</div>
-              <div className="text-[11px] text-slate-500 tabular-nums">
-                采 {result.productCostCNY.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}
-                {result.realFreightCNY > 0 ? ` + 货代 ${result.realFreightCNY.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}` : ""}
-                {result.realAddCNY > 0 ? ` + 附加 ${result.realAddCNY.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}` : ""}
+
+      {/* Row 2: Our Costs & Real Profit Formula */}
+      {showCost && (
+        <div className="rounded-lg border border-slate-200/80 bg-white p-3">
+          <div className="grid gap-2 sm:grid-cols-4">
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">② 采购成本（采购单价×数量）</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                {money(result.productCostCNY, "CNY")}
               </div>
-              {!result.costKnown && <div className="text-[11px] text-amber-600">尚有产品未填采购价</div>}
+              {!result.costKnown && <div className="text-[10px] text-amber-600">尚有产品未填采购价</div>}
             </div>
-            <div className={cell}>
-              <div className="text-xs text-slate-500">真实利润 / 利润率</div>
+            <div className="rounded-md bg-slate-50 px-2.5 py-2">
+              <div className="text-[11px] text-slate-500">③ 货代实际运费（CNY）</div>
+              <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                {money(result.realFreightCNY, "CNY")}
+              </div>
+              {result.realAddCNY > 0 && (
+                <div className="text-[10px] text-slate-500 tabular-nums">
+                  + 附加成本 {money(result.realAddCNY, "CNY")}
+                </div>
+              )}
+            </div>
+            <div className="rounded-md bg-emerald-50/70 px-2.5 py-2 sm:col-span-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-medium text-emerald-800">实际利润（严格按指定汇率核算）</span>
+                <span className="text-[11px] font-semibold tabular-nums text-emerald-700">
+                  {result.rateMissing ? "-" : `利润率 ${result.margin.toFixed(1)}%`}
+                </span>
+              </div>
               <div
                 data-profit-value
-                className={`font-semibold tabular-nums ${result.profitCNY < 0 ? "text-rose-600" : "text-emerald-700"}`}
+                className={`mt-0.5 text-base font-bold tabular-nums ${result.profitCNY < 0 ? "text-rose-600" : "text-emerald-700"}`}
               >
-                {result.rateMissing ? "请填写汇率" : money(result.profitCNY, "CNY")}
+                {result.rateMissing ? "请明确填写汇率后自动计算" : money(result.profitCNY, "CNY")}
               </div>
-              <div className="text-[11px] tabular-nums text-slate-500">
-                {result.rateMissing ? "-" : `净利率 ${result.margin.toFixed(1)}%`}
-              </div>
+              {!result.rateMissing && (
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  验算：
+                  {result.isOrdoro
+                    ? `(${fmtNum(ordoroGross)} − ${fmtNum(fee)}) × ${result.cnyRate}`
+                    : `(${fmtNum(result.goods)} + ${fmtNum(result.freight)}) × ${result.cnyRate}`}
+                  {` − 采 ${fmtNum(result.productCostCNY)} − 货代 ${fmtNum(result.realFreightCNY)}`}
+                  {result.realAddCNY > 0 ? ` − 附加 ${fmtNum(result.realAddCNY)}` : ""}
+                  {` = ¥${fmtNum(result.profitCNY)}`}
+                </div>
+              )}
             </div>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1042,6 +1037,99 @@ function NumberField({
   );
 }
 
+function OrdoroBundledHeaderFields({
+  currency,
+  rate,
+  ordoroGross,
+  fee,
+  onCurrencyChange,
+  onRateChange,
+  onOrdoroGrossChange,
+  onFeeChange,
+}: {
+  currency: string;
+  rate: string;
+  ordoroGross: string;
+  fee: string;
+  onCurrencyChange: (value: string) => void;
+  onRateChange: (value: string) => void;
+  onOrdoroGrossChange: (value: string) => void;
+  onFeeChange: (value: string) => void;
+}) {
+  const grossNum = amountValue(ordoroGross);
+  const feeNum = ordoroFeeAmount(fee, grossNum);
+  const netNum = Math.max(0, Math.round((grossNum - feeNum) * 100) / 100);
+
+  return (
+    <div className="grid gap-3 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.03] p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      <label className="block text-sm">
+        <span className="mb-1 block text-xs font-medium text-slate-600">售价币种</span>
+        <CurrencyCombobox value={currency} onChange={onCurrencyChange} />
+      </label>
+
+      <div>
+        <NumberField
+          label={`明确结算汇率（1 ${currency} = ? CNY）`}
+          value={currency === "CNY" ? "1" : rate}
+          disabled={currency === "CNY"}
+          onChange={onRateChange}
+          placeholder="例如 7.0 或 7.15"
+        />
+        <div className="mt-1 text-[11px] text-slate-500">填多少汇率就严格按多少折算</div>
+      </div>
+
+      <div>
+        <NumberField
+          label={`Ordoro 导入总金额（${currency}）`}
+          value={ordoroGross}
+          onChange={onOrdoroGrossChange}
+          placeholder="如 667.80（含运费与 PayPal 费）"
+        />
+        <div className="mt-1 text-[11px] text-[#2F567E] tabular-nums">
+          扣手续费后净收：{money(netNum, currency)}
+        </div>
+      </div>
+
+      <div>
+        <NumberField
+          label={`PayPal 平台手续费（${currency}，可填 5%）`}
+          value={fee}
+          onChange={onFeeChange}
+          placeholder="默认 5%（= 总价 − 总价÷1.05）"
+          allowPercent
+        />
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => onFeeChange(`${PAYPAL_FEE_PERCENT}%`)}
+            className={`rounded-md border px-1.5 py-0.5 ${
+              fee.trim() === `${PAYPAL_FEE_PERCENT}%`
+                ? "border-[#2F567E]/40 bg-[#2F567E]/10 text-[#2F567E]"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            PayPal {PAYPAL_FEE_PERCENT}%
+          </button>
+          <button
+            type="button"
+            onClick={() => onFeeChange("")}
+            className={`rounded-md border px-1.5 py-0.5 ${
+              !fee.trim()
+                ? "border-[#2F567E]/40 bg-[#2F567E]/10 text-[#2F567E]"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            无手续费
+          </button>
+          {fee.trim().endsWith("%") && grossNum > 0 && (
+            <span className="text-slate-500 tabular-nums">= {money(feeNum, currency)}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function OrderMoneyFields({
   currency,
   rate,
@@ -1069,13 +1157,16 @@ function OrderMoneyFields({
         <span className="mb-1 block text-xs font-medium text-slate-600">售价币种</span>
         <CurrencyCombobox value={currency} onChange={onCurrencyChange} />
       </label>
-      <NumberField
-        label={`结汇汇率（1 ${currency} = ? CNY）`}
-        value={currency === "CNY" ? "1" : rate}
-        disabled={currency === "CNY"}
-        onChange={onRateChange}
-        placeholder="例如 7.1"
-      />
+      <div>
+        <NumberField
+          label={`明确结算汇率（1 ${currency} = ? CNY）`}
+          value={currency === "CNY" ? "1" : rate}
+          disabled={currency === "CNY"}
+          onChange={onRateChange}
+          placeholder="例如 7.0 或 7.15"
+        />
+        <div className="mt-1 text-[11px] text-slate-500">填多少汇率就严格按多少折算</div>
+      </div>
       <label className="block text-sm">
         <span className="mb-1 block text-xs font-medium text-slate-600">收款方式</span>
         <input
@@ -1089,7 +1180,7 @@ function OrderMoneyFields({
       </label>
       <div>
         <NumberField
-          label={`客户代付手续费（${currency}，不计利润）`}
+          label={`支付平台手续费（${currency}，不计利润）`}
           value={fee}
           onChange={onFeeChange}
           placeholder="如 PayPal 5% 或实填金额"
@@ -1122,11 +1213,11 @@ function OrderMoneyFields({
                 : "border-slate-200 text-slate-600 hover:bg-slate-50"
             }`}
           >
-            无代付手续费
+            无手续费
           </button>
           {fee.trim().endsWith("%") && (
-            <span className="text-slate-500">
-              = {money(feeAmount(fee, feeBase), currency)}（PayPal 扣走）
+            <span className="text-slate-500 tabular-nums">
+              = {money(itemizedFeeAmount(fee, feeBase), currency)}（平台扣走）
             </span>
           )}
         </div>
@@ -1140,7 +1231,7 @@ function CostAndCreditSection({
   showCost,
   actualFreightCNY,
   actualFreightNotes,
-  additionalCostCNY,
+  additionalCostOrderCur,
   additionalCostNotes,
   creditApplied,
   availableCredit,
@@ -1156,7 +1247,7 @@ function CostAndCreditSection({
   showCost: boolean;
   actualFreightCNY: string;
   actualFreightNotes: string;
-  additionalCostCNY: string;
+  additionalCostOrderCur: string;
   additionalCostNotes: string;
   creditApplied: string;
   availableCredit: number;
@@ -1174,7 +1265,7 @@ function CostAndCreditSection({
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs font-semibold text-slate-800">
-          {showCost ? "国内货代运费成本、附加杂费与客户挂账抵扣" : "客户挂账余额抵扣"}
+          {showCost ? "货代报给我的运费价格（CNY）、附加杂费与客户挂账抵扣" : "客户挂账余额抵扣"}
         </div>
         {creditLoading ? (
           <span className="inline-flex items-center gap-1 text-xs text-slate-400">
@@ -1203,23 +1294,23 @@ function CostAndCreditSection({
         {showCost && (
           <>
             <NumberField
-              label="国内货代/快递实际运费（CNY）"
+              label="货代报给我的运费价格（CNY）"
               value={actualFreightCNY}
               onChange={onActualFreightChange}
               placeholder="货代实报人民币运费"
             />
             <label className="block text-sm">
-              <span className="mb-1 block text-xs font-medium text-slate-600">运费备注（选填）</span>
+              <span className="mb-1 block text-xs font-medium text-slate-600">货代/渠道备注（选填）</span>
               <input
                 value={actualFreightNotes}
                 onChange={(e) => onActualFreightNotesChange(e.target.value)}
-                placeholder="如 DHL / 货代名称与计费重"
+                placeholder="如 UPS/DHL 货代与计费重"
                 className={fieldClass}
               />
             </label>
             <NumberField
               label={`附加成本（${currency}，选填）`}
-              value={additionalCostCNY}
+              value={additionalCostOrderCur}
               onChange={onAdditionalCostChange}
               placeholder="包装 / 报关 / 杂费"
             />
@@ -1351,15 +1442,17 @@ export function ConfirmedOrderModal({
   onCreated: (order: TradeOrder) => void | Promise<void>;
   onCreateCustomer?: () => void;
 }) {
+  const [pricingMode, setPricingMode] = useState<TradePricingMode>("itemized");
   const [customerID, setCustomerID] = useState(0);
   const [title, setTitle] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [rate, setRate] = useState(() => rememberedRate("USD"));
+  const [ordoroGross, setOrdoroGross] = useState("");
   const [fee, setFee] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
   const [actualFreightCNY, setActualFreightCNY] = useState("");
   const [actualFreightNotes, setActualFreightNotes] = useState("");
-  const [additionalCostCNY, setAdditionalCostCNY] = useState("");
+  const [additionalCostOrderCur, setAdditionalCostOrderCur] = useState("");
   const [additionalCostNotes, setAdditionalCostNotes] = useState("");
   const [creditApplied, setCreditApplied] = useState("");
   const [notes, setNotes] = useState("");
@@ -1371,9 +1464,18 @@ export function ConfirmedOrderModal({
   const close = useCallback(() => onClose(), [onClose]);
   const dialogRef = useEscape(close, saving);
 
+  const handleModeChange = (next: TradePricingMode) => {
+    setPricingMode(next);
+    if (next === "ordoro_bundled") {
+      if (!fee) setFee(`${PAYPAL_FEE_PERCENT}%`);
+      if (!paymentMethod) setPaymentMethod("PayPal");
+    }
+  };
+
   const base = effectiveGoodsAndFreight(lines);
-  const computedFee = feeAmount(fee, base);
-  const grossPayment = base + computedFee;
+  const grossNum = amountValue(ordoroGross);
+  const computedFee = pricingMode === "ordoro_bundled" ? ordoroFeeAmount(fee, grossNum) : itemizedFeeAmount(fee, base);
+  const grossPayment = pricingMode === "ordoro_bundled" ? grossNum : base + computedFee;
   const { loading: creditLoading, availableForOrder } = useCustomerCreditBalance(customerID, currency, 0);
 
   const submit = async () => {
@@ -1383,6 +1485,10 @@ export function ConfirmedOrderModal({
     }
     if (!dealDate) {
       setError("请填写成交日期");
+      return;
+    }
+    if (pricingMode === "ordoro_bundled" && grossNum <= 0) {
+      setError("Ordoro 整单模式下请填写 Ordoro 导入总金额");
       return;
     }
     const message = validateLines(lines);
@@ -1397,13 +1503,15 @@ export function ConfirmedOrderModal({
         customer_id: customerID,
         title: title.trim(),
         currency,
+        pricing_mode: pricingMode,
+        ordoro_gross_amount: pricingMode === "ordoro_bundled" ? grossNum : 0,
         exchange_rate_cny: currency === "CNY" ? 1 : amountValue(rate),
         payment_fee_amount: computedFee,
-        payment_method: paymentMethod.trim(),
+        payment_method: paymentMethod.trim() || (pricingMode === "ordoro_bundled" && computedFee > 0 ? "PayPal" : ""),
         credit_applied_amount: amountValue(creditApplied),
         actual_freight_amount: showCost ? amountValue(actualFreightCNY) : 0,
         actual_freight_notes: showCost ? actualFreightNotes.trim() : "",
-        additional_cost_amount: showCost ? amountValue(additionalCostCNY) : 0,
+        additional_cost_amount: showCost ? amountValue(additionalCostOrderCur) : 0,
         additional_cost_notes: showCost ? additionalCostNotes.trim() : "",
         notes: notes.trim(),
         deal_date: dealDate,
@@ -1437,15 +1545,17 @@ export function ConfirmedOrderModal({
 
   return (
     <DialogFrame
-      title="录入成交订单（手工 / 信用卡 / 线下直单）"
-      subtitle="填单件售价、客户付运费、采购单价与国内货代实际运费；PayPal 客户代付手续费自动独立对账、不虚增利润。"
+      title="录入成交订单"
+      subtitle="按业务类型选择「Ordoro 整单模板」或「逐项明细报价模板」，清晰拆分客户收款与成本，严格按您填写的汇率核算利润。"
       dialogRef={dialogRef}
       onClose={close}
       zIndex="z-[61]"
       footer={<SaveButtons saving={saving} label="保存成交订单" onCancel={close} onSave={() => void submit()} />}
     >
       <SupplierOptions suppliers={suppliers} />
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+      <PricingModeSwitcher mode={pricingMode} onChange={handleModeChange} />
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="block text-sm lg:col-span-2">
           <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600">
             客户
@@ -1458,35 +1568,55 @@ export function ConfirmedOrderModal({
           </span>
           <CustomerCombobox customers={customers} value={customerID} onChange={(id) => setCustomerID(id)} />
         </div>
-        <label className="block text-sm lg:col-span-1">
+        <label className="block text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600">订单标题（选填）</span>
           <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="不填自动生成" className={fieldClass} />
         </label>
-        <OrderMoneyFields
+      </div>
+
+      {pricingMode === "ordoro_bundled" ? (
+        <OrdoroBundledHeaderFields
           currency={currency}
           rate={rate}
+          ordoroGross={ordoroGross}
           fee={fee}
-          feeBase={base}
-          paymentMethod={paymentMethod}
           onCurrencyChange={(value) => {
             const next = value.trim().toUpperCase() || "USD";
             setCurrency(next);
             setRate(rememberedRate(next));
           }}
           onRateChange={setRate}
+          onOrdoroGrossChange={setOrdoroGross}
           onFeeChange={setFee}
-          onPaymentMethodChange={setPaymentMethod}
         />
-      </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <OrderMoneyFields
+            currency={currency}
+            rate={rate}
+            fee={fee}
+            feeBase={base}
+            paymentMethod={paymentMethod}
+            onCurrencyChange={(value) => {
+              const next = value.trim().toUpperCase() || "USD";
+              setCurrency(next);
+              setRate(rememberedRate(next));
+            }}
+            onRateChange={setRate}
+            onFeeChange={setFee}
+            onPaymentMethodChange={setPaymentMethod}
+          />
+        </div>
+      )}
 
-      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} />
+      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} pricingMode={pricingMode} />
 
       <CostAndCreditSection
         currency={currency}
         showCost={showCost}
         actualFreightCNY={actualFreightCNY}
         actualFreightNotes={actualFreightNotes}
-        additionalCostCNY={additionalCostCNY}
+        additionalCostOrderCur={additionalCostOrderCur}
         additionalCostNotes={additionalCostNotes}
         creditApplied={creditApplied}
         availableCredit={availableForOrder}
@@ -1494,18 +1624,20 @@ export function ConfirmedOrderModal({
         grossPayment={grossPayment}
         onActualFreightChange={setActualFreightCNY}
         onActualFreightNotesChange={setActualFreightNotes}
-        onAdditionalCostChange={setAdditionalCostCNY}
+        onAdditionalCostChange={setAdditionalCostOrderCur}
         onAdditionalCostNotesChange={setAdditionalCostNotes}
         onCreditAppliedChange={setCreditApplied}
       />
 
       <ProfitSummary
+        pricingMode={pricingMode}
+        ordoroGross={grossNum}
         lines={lines}
         currency={currency}
         rate={amountValue(rate)}
         fee={computedFee}
         actualFreightCNY={showCost ? amountValue(actualFreightCNY) : 0}
-        additionalCostCNY={showCost ? amountValue(additionalCostCNY) : 0}
+        additionalCostOrderCur={showCost ? amountValue(additionalCostOrderCur) : 0}
         creditApplied={amountValue(creditApplied)}
         showCost={showCost}
       />
@@ -1546,6 +1678,7 @@ export function OrderPricingModal({
   suppliers,
   convert,
   showCost,
+  initialModeOverride,
   onClose,
   onSaved,
 }: {
@@ -1553,25 +1686,56 @@ export function OrderPricingModal({
   suppliers: TradeSupplier[];
   convert: boolean;
   showCost: boolean;
+  initialModeOverride?: TradePricingMode;
   onClose: () => void;
   onSaved: (order: TradeOrder, convert: boolean) => void | Promise<void>;
 }) {
   const initialCurrency = (order.currency || "USD").toUpperCase();
+  const initialMode: TradePricingMode =
+    initialModeOverride ||
+    (order.pricing_mode === "ordoro_bundled" ? "ordoro_bundled" : "itemized");
+
+  const initialGoodsAndFreight = tradeActiveItems(order.items || []).reduce((sum, item) => {
+    const effQty = Math.max(0, (item.quantity || 0) - (item.cancelled_quantity || 0));
+    const effFreight = Math.max(0, (item.freight_amount || 0) - (item.cancel_freight_refund || 0));
+    return sum + effQty * (item.quoted_price || 0) + effFreight;
+  }, 0);
+
+  // When switching an existing legacy Ordoro order into ordoro_bundled mode,
+  // detect if the old order's goods amount was actually the raw Ordoro gross note.
+  const inferredLegacyGross = (() => {
+    if (order.ordoro_gross_amount && order.ordoro_gross_amount > 0) return order.ordoro_gross_amount;
+    if (initialGoodsAndFreight > 0) {
+      const feeVal = order.payment_fee_amount || 0;
+      const netIf105 = Math.round((initialGoodsAndFreight / 1.05) * 100) / 100;
+      const recon = Math.round(netIf105 * 1.05 * 100) / 100;
+      if (feeVal > 0 && Math.abs(recon - initialGoodsAndFreight) < 0.015) {
+        return initialGoodsAndFreight;
+      }
+      return Math.round((initialGoodsAndFreight + feeVal) * 100) / 100;
+    }
+    return order.total_amount || 0;
+  })();
+
+  const [pricingMode, setPricingMode] = useState<TradePricingMode>(initialMode);
   const [currency, setCurrency] = useState(initialCurrency);
   const [rate, setRate] = useState(() =>
     order.quote_exchange_rate_cny > 0 ? String(order.quote_exchange_rate_cny) : rememberedRate(initialCurrency),
   );
-  const [fee, setFee] = useState(() =>
-    initialFeeText(
-      order.payment_fee_amount || 0,
-      tradeActiveItems(order.items || []).reduce((sum, item) => {
-        const effQty = Math.max(0, (item.quantity || 0) - (item.cancelled_quantity || 0));
-        const effFreight = Math.max(0, (item.freight_amount || 0) - (item.cancel_freight_refund || 0));
-        return sum + effQty * (item.quoted_price || 0) + effFreight;
-      }, 0),
-    ),
+  const [ordoroGross, setOrdoroGross] = useState(() =>
+    inferredLegacyGross > 0 ? String(inferredLegacyGross) : "",
   );
-  const [paymentMethod, setPaymentMethod] = useState(order.payment_method || "");
+  const [fee, setFee] = useState(() =>
+    initialMode === "ordoro_bundled"
+      ? initialOrdoroFeeText(
+          order.pricing_mode === "ordoro_bundled" ? order.payment_fee_amount || 0 : ordoroFeeAmount("5%", inferredLegacyGross),
+          inferredLegacyGross,
+        )
+      : initialItemizedFeeText(order.payment_fee_amount || 0, initialGoodsAndFreight),
+  );
+  const [paymentMethod, setPaymentMethod] = useState(
+    order.payment_method || (initialMode === "ordoro_bundled" ? "PayPal" : ""),
+  );
   const [actualFreightCNY, setActualFreightCNY] = useState(() => {
     if (!order.actual_freight_amount) return "";
     const cur = (order.actual_freight_currency || "CNY").toUpperCase();
@@ -1579,7 +1743,7 @@ export function OrderPricingModal({
     return String(Math.round(order.actual_freight_amount * toCny * 100) / 100);
   });
   const [actualFreightNotes, setActualFreightNotes] = useState(order.actual_freight_notes || "");
-  const [additionalCostCNY, setAdditionalCostCNY] = useState(() =>
+  const [additionalCostOrderCur, setAdditionalCostOrderCur] = useState(() =>
     order.additional_cost_amount ? String(order.additional_cost_amount) : "",
   );
   const [additionalCostNotes, setAdditionalCostNotes] = useState(order.additional_cost_notes || "");
@@ -1589,6 +1753,7 @@ export function OrderPricingModal({
 
   const [lines, setLines] = useState<PricingLine[]>(() => {
     const items = tradeActiveItems(order.items || []);
+    const clearFakeUnitPrice = initialModeOverride === "ordoro_bundled" && order.pricing_mode !== "ordoro_bundled";
     const loaded = items.map((item) =>
       newPricingLine({
         order_item_id: item.id,
@@ -1597,8 +1762,8 @@ export function OrderPricingModal({
         specification: item.specification,
         quantity: item.quantity ? String(item.quantity) : "",
         unit: item.unit || "件",
-        sales_price: item.quoted_price ? String(item.quoted_price) : "",
-        freight_amount: item.freight_amount ? String(item.freight_amount) : "",
+        sales_price: !clearFakeUnitPrice && item.quoted_price ? String(item.quoted_price) : "",
+        freight_amount: !clearFakeUnitPrice && item.freight_amount ? String(item.freight_amount) : "",
         supplier_name: item.supplier_name || "",
         purchase_currency: "CNY",
         purchase_price: item.purchase_price ? String(item.purchase_price) : "",
@@ -1609,6 +1774,18 @@ export function OrderPricingModal({
     );
     return [...loaded, newPricingLine()];
   });
+
+  const handleModeSwitch = (next: TradePricingMode) => {
+    if (next === pricingMode) return;
+    setPricingMode(next);
+    if (next === "ordoro_bundled") {
+      if (!ordoroGross && base > 0) {
+        setOrdoroGross(String(Math.round((base + itemizedFeeAmount(fee, base)) * 100) / 100));
+      }
+      setFee(`${PAYPAL_FEE_PERCENT}%`);
+      if (!paymentMethod) setPaymentMethod("PayPal");
+    }
+  };
 
   const foreignCosts = showCost
     ? tradeActiveItems(order.items || []).filter(
@@ -1622,16 +1799,22 @@ export function OrderPricingModal({
   const dialogRef = useEscape(close, saving);
 
   const base = effectiveGoodsAndFreight(lines);
-  const computedFee = feeAmount(fee, base);
-  const grossPayment = base + computedFee;
+  const grossNum = amountValue(ordoroGross);
+  const computedFee = pricingMode === "ordoro_bundled" ? ordoroFeeAmount(fee, grossNum) : itemizedFeeAmount(fee, base);
+  const grossPayment = pricingMode === "ordoro_bundled" ? grossNum : base + computedFee;
+
   const { loading: creditLoading, availableForOrder } = useCustomerCreditBalance(
     order.customer_id,
     currency,
     order.credit_applied_amount || 0,
   );
-  const title = convert ? "转为成交订单" : "价格与成本核算（统一编辑）";
+  const title = convert ? "转为成交订单" : "订单收支与利润核算";
 
   const submit = async () => {
+    if (pricingMode === "ordoro_bundled" && grossNum <= 0) {
+      setError("Ordoro 整单核算模式下，请填写 Ordoro 导入总金额");
+      return;
+    }
     const message = validateLines(lines);
     if (message) {
       setError(message);
@@ -1647,9 +1830,11 @@ export function OrderPricingModal({
         .filter((id) => !kept.has(id));
       const payload: Record<string, unknown> = {
         currency,
+        pricing_mode: pricingMode,
+        ordoro_gross_amount: pricingMode === "ordoro_bundled" ? grossNum : 0,
         exchange_rate_cny: currency === "CNY" ? 1 : amountValue(rate),
         payment_fee_amount: computedFee,
-        payment_method: paymentMethod.trim(),
+        payment_method: paymentMethod.trim() || (pricingMode === "ordoro_bundled" && computedFee > 0 ? "PayPal" : ""),
         credit_applied_amount: amountValue(creditApplied),
         items: used.map(linePayload),
         removed_item_ids: removed,
@@ -1657,15 +1842,15 @@ export function OrderPricingModal({
       if (showCost) {
         payload.actual_freight_amount = amountValue(actualFreightCNY);
         payload.actual_freight_notes = actualFreightNotes.trim();
-        payload.additional_cost_amount = amountValue(additionalCostCNY);
+        payload.additional_cost_amount = amountValue(additionalCostOrderCur);
         payload.additional_cost_notes = additionalCostNotes.trim();
       }
       const response = await api.put<TradeOrder>(`/trade/orders/${order.id}/pricing`, payload);
-      if (response.code !== 0 || !response.data) throw new Error(response.message || "保存价格与成本失败");
+      if (response.code !== 0 || !response.data) throw new Error(response.message || "保存收支核算失败");
       rememberRate(currency, rate);
       await onSaved(response.data, convert);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "保存价格与成本失败");
+      setError(saveError instanceof Error ? saveError.message : "保存收支核算失败");
     } finally {
       setSaving(false);
     }
@@ -1678,8 +1863,8 @@ export function OrderPricingModal({
         <>
           {order.order_no} · {order.customer_name}
           {convert
-            ? " · 删除客户没有购买的产品，核对售价、运费与成本后保存。"
-            : " · 在同一窗口完成售价、客户付运费、采购单价、国内货代实际运费与客户挂账抵扣核算。"}
+            ? " · 删除客户没有购买的产品，核对收支明细与成本后保存。"
+            : " · 支持「Ordoro 整单核算模板」与「逐项明细报价模板」切换，严格按指定汇率计算真实利润。"}
         </>
       }
       dialogRef={dialogRef}
@@ -1688,23 +1873,42 @@ export function OrderPricingModal({
       footer={<SaveButtons saving={saving} label={convert ? "保存并转为成交" : "保存核算"} onCancel={close} onSave={() => void submit()} />}
     >
       <SupplierOptions suppliers={suppliers} />
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <OrderMoneyFields
+      <PricingModeSwitcher mode={pricingMode} onChange={handleModeSwitch} />
+
+      {pricingMode === "ordoro_bundled" ? (
+        <OrdoroBundledHeaderFields
           currency={currency}
           rate={rate}
+          ordoroGross={ordoroGross}
           fee={fee}
-          feeBase={base}
-          paymentMethod={paymentMethod}
           onCurrencyChange={(value) => {
             const next = value.trim().toUpperCase() || "USD";
             setCurrency(next);
             if (next !== currency) setRate(rememberedRate(next));
           }}
           onRateChange={setRate}
+          onOrdoroGrossChange={setOrdoroGross}
           onFeeChange={setFee}
-          onPaymentMethodChange={setPaymentMethod}
         />
-      </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <OrderMoneyFields
+            currency={currency}
+            rate={rate}
+            fee={fee}
+            feeBase={base}
+            paymentMethod={paymentMethod}
+            onCurrencyChange={(value) => {
+              const next = value.trim().toUpperCase() || "USD";
+              setCurrency(next);
+              if (next !== currency) setRate(rememberedRate(next));
+            }}
+            onRateChange={setRate}
+            onFeeChange={setFee}
+            onPaymentMethodChange={setPaymentMethod}
+          />
+        </div>
+      )}
 
       {foreignCosts.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-foreign-cost-notice>
@@ -1719,52 +1923,14 @@ export function OrderPricingModal({
         </div>
       )}
 
-      {(() => {
-        const isOrdoroOrder =
-          order.source === "ordoro" ||
-          Boolean(order.ordoro_order_number) ||
-          Boolean(order.import_key?.startsWith("ordoro:"));
-        const initGoods = tradeActiveItems(order.items || []).reduce((s, i) => {
-          const eq = Math.max(0, (i.quantity || 0) - (i.cancelled_quantity || 0));
-          return s + eq * (i.quoted_price || 0);
-        }, 0);
-        const initFreight = tradeActiveItems(order.items || []).reduce(
-          (s, i) => s + Math.max(0, (i.freight_amount || 0) - (i.cancel_freight_refund || 0)),
-          0,
-        );
-        const initFee = order.payment_fee_amount || 0;
-        const doubleFeeSuspected =
-          isOrdoroOrder && initFee > 0 && initFreight === 0 && looksLikePayPalGross(initGoods, 5);
-        const defaultGross = doubleFeeSuspected
-          ? initGoods
-          : initFee === 0
-            ? initGoods + initFreight
-            : initGoods + initFreight + initFee;
-        return (
-          <OrdoroGrossReverseBar
-            currency={currency}
-            lines={lines}
-            defaultExpanded={isOrdoroOrder || doubleFeeSuspected}
-            initialGross={defaultGross}
-            initialFreight={initFreight}
-            doubleFeeSuspected={doubleFeeSuspected}
-            onApply={({ lines: nextLines, feeText, paymentMethod: nextPM }) => {
-              setLines(nextLines);
-              setFee(feeText);
-              if (nextPM) setPaymentMethod(nextPM);
-            }}
-          />
-        );
-      })()}
-
-      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} />
+      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} pricingMode={pricingMode} />
 
       <CostAndCreditSection
         currency={currency}
         showCost={showCost}
         actualFreightCNY={actualFreightCNY}
         actualFreightNotes={actualFreightNotes}
-        additionalCostCNY={additionalCostCNY}
+        additionalCostOrderCur={additionalCostOrderCur}
         additionalCostNotes={additionalCostNotes}
         creditApplied={creditApplied}
         availableCredit={availableForOrder}
@@ -1772,18 +1938,20 @@ export function OrderPricingModal({
         grossPayment={grossPayment}
         onActualFreightChange={setActualFreightCNY}
         onActualFreightNotesChange={setActualFreightNotes}
-        onAdditionalCostChange={setAdditionalCostCNY}
+        onAdditionalCostChange={setAdditionalCostOrderCur}
         onAdditionalCostNotesChange={setAdditionalCostNotes}
         onCreditAppliedChange={setCreditApplied}
       />
 
       <ProfitSummary
+        pricingMode={pricingMode}
+        ordoroGross={grossNum}
         lines={lines}
         currency={currency}
         rate={amountValue(rate)}
         fee={computedFee}
         actualFreightCNY={showCost ? amountValue(actualFreightCNY) : 0}
-        additionalCostCNY={showCost ? amountValue(additionalCostCNY) : 0}
+        additionalCostOrderCur={showCost ? amountValue(additionalCostOrderCur) : 0}
         creditApplied={amountValue(creditApplied)}
         showCost={showCost}
       />

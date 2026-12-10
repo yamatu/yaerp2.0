@@ -303,3 +303,42 @@ func TestShortageCreditAndNextOrderOffsetAccounting(t *testing.T) {
 		t.Fatalf("order2 real profit CNY = %v, want 1240", s2.ProfitAmountCNY)
 	}
 }
+
+func TestOrdoroBundledTemplateProfitFormula(t *testing.T) {
+	// Real order 1-1-32649 (1062540, qty 5):
+	// Ordoro imported gross = $667.80, PayPal 5% fee = $31.80 -> net receipt = $636.00.
+	// NO fake per-SKU selling price (QuotedPrice = 0)!
+	// Purchase = CNY 400 * 5 = CNY 2,000; Forwarder freight = CNY 1,200; Rate = 7.0.
+	// Profit = (667.80 - 31.80) * 7.0 - 2000 - 1200 = 4452 - 3200 = CNY 1,252.00!
+	order := &model.TradeOrder{
+		Currency:               "USD",
+		PricingMode:            model.TradePricingModeOrdoroBundled,
+		OrdoroGrossAmount:      667.80,
+		PaymentFeeAmount:       31.80,
+		QuoteExchangeRateCNY:   7.0,
+		ActualFreightCurrency:  "CNY",
+		ActualFreightAmount:    1200,
+		ActualFreightToCNYRate: 1,
+		Stage:                  model.TradeStageCompleted,
+	}
+	items := []model.TradeOrderItem{
+		{ID: 1, LineNo: 1, SKU: "1062540-Sealed", Quantity: 5, QuotedPrice: 0, PurchaseCurrency: "CNY", PurchasePrice: 400},
+	}
+	summary := buildTradeProfitSummary(order, items)
+	if !summary.CostComplete || !summary.CNYComplete || !summary.Finalized {
+		t.Fatalf("ordoro bundled without fake unit quote must be complete & finalized: %#v", summary)
+	}
+	if !near(summary.Revenue, 636.00) || !near(summary.RevenueCNY, 4452.00) || !near(summary.ProductCostCNY, 2000.00) || !near(summary.FreightCostCNY, 1200.00) || !near(summary.ProfitAmountCNY, 1252.00) {
+		t.Fatalf("ordoro bundled math wrong: rev=%v revCNY=%v prodCNY=%v frtCNY=%v profitCNY=%v",
+			summary.Revenue, summary.RevenueCNY, summary.ProductCostCNY, summary.FreightCostCNY, summary.ProfitAmountCNY)
+	}
+
+	// Optional PI breakdown: if user enters real unit quote $72 (5*$72=$360),
+	// system automatically reconciles quoted shipping = $636 - $360 = $276 while keeping exact same profit!
+	items[0].QuotedPrice = 72
+	summarySplit := buildTradeProfitSummary(order, items)
+	if !near(summarySplit.GoodsRevenue, 360.00) || !near(summarySplit.FreightRevenue, 276.00) || !near(summarySplit.Revenue, 636.00) || !near(summarySplit.ProfitAmountCNY, 1252.00) {
+		t.Fatalf("optional PI breakdown wrong: goods=%v freight=%v rev=%v profit=%v",
+			summarySplit.GoodsRevenue, summarySplit.FreightRevenue, summarySplit.Revenue, summarySplit.ProfitAmountCNY)
+	}
+}

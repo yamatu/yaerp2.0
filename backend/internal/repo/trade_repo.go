@@ -467,6 +467,10 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 	}
 	order.OrderNo = fmt.Sprintf("FT-%s-%06d", time.Now().Format("20060102"), sequence)
 	now := time.Now()
+	pricingMode := strings.TrimSpace(order.PricingMode)
+	if pricingMode == "" {
+		pricingMode = model.TradePricingModeItemized
+	}
 	err = tx.QueryRow(
 		`INSERT INTO trade_orders (
 			order_no, customer_id, owner_id, title, stage, priority, inquiry_date, quote_deadline,
@@ -474,8 +478,9 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 			payment_terms, payment_method, total_amount, channel_id, notes,
 			source, data_status, ai_import_id, ai_source_text, ai_missing_fields, ai_import_model,
 			stage_updated_at, created_at, updated_at,
-			deal_date, settlement_month, shipping_address, import_key, ordoro_order_number, ordoro_account_user_id
-		 ) VALUES ($1,$2,$3,$4,'inquiry',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24,$25,$26,$27,$28,$29,$30)
+			deal_date, settlement_month, shipping_address, import_key, ordoro_order_number, ordoro_account_user_id,
+			pricing_mode, ordoro_gross_amount
+		 ) VALUES ($1,$2,$3,$4,'inquiry',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24,$25,$26,$27,$28,$29,$30,$31,$32)
 		 RETURNING id`,
 		order.OrderNo, order.CustomerID, order.OwnerID, order.Title, order.Priority, order.InquiryDate,
 		order.QuoteDeadline, order.ExpectedShipDate, order.Currency, order.Incoterm,
@@ -485,6 +490,7 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 		missingRaw, strings.TrimSpace(order.AIImportModel), now,
 		order.DealDate, order.SettlementMonth, order.ShippingAddress, strings.TrimSpace(order.ImportKey),
 		strings.TrimSpace(order.OrdoroOrderNumber), order.OrdoroAccountUserID,
+		pricingMode, order.OrdoroGrossAmount,
 	).Scan(&order.ID)
 	if err != nil {
 		if strings.Contains(err.Error(), "uq_trade_orders_import_key") {
@@ -630,7 +636,16 @@ func (r *TradeRepo) DeleteOrderItem(orderID, itemID int64) error {
 	if _, err := tx.Exec(
 		`UPDATE trade_orders SET
 		 quoted_goods_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0),
-		 total_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount,
+		 total_amount=CASE
+		   WHEN pricing_mode = 'ordoro_bundled' AND ordoro_gross_amount > 0 THEN
+		     CASE
+		       WHEN COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0) <= 0
+		        AND COALESCE((SELECT SUM(cancelled_quantity) FROM trade_order_items WHERE order_id=$1),0) > 0
+		       THEN 0
+		       ELSE GREATEST(ordoro_gross_amount - payment_fee_amount, 0)
+		     END
+		   ELSE COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount
+		 END,
 		 updated_at=NOW()
 		 WHERE id=$1 AND deleted_at IS NULL`, orderID,
 	); err != nil {
@@ -712,6 +727,7 @@ const tradeOrderSelect = `
 	       COALESCE((SELECT sh.actual_freight_to_cny_rate FROM trade_order_shipments sh WHERE sh.order_id=o.id),1),
 	       COALESCE((SELECT sh.actual_freight_notes FROM trade_order_shipments sh WHERE sh.order_id=o.id),''),
 	       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
+	       o.pricing_mode, o.ordoro_gross_amount,
 	       o.channel_id, o.notes, o.label_width_mm, o.label_height_mm,
 	       o.source, o.data_status, o.ai_import_id, o.ai_source_text, o.ai_missing_fields, o.ai_import_model,
 	       o.label_paper_size, o.label_paper_width_mm, o.label_paper_height_mm, o.label_orientation,
@@ -746,6 +762,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.FreightMode, &order.QuotedFreightAmount, &order.ActualFreightCurrency,
 		&order.ActualFreightAmount, &order.ActualFreightToCNYRate, &order.ActualFreightNotes,
 		&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
+		&order.PricingMode, &order.OrdoroGrossAmount,
 		&channelID, &order.Notes,
 		&order.LabelWidthMM, &order.LabelHeightMM, &order.Source, &order.DataStatus, &order.AIImportID,
 		&order.AISourceText, &aiMissingFieldsRaw, &order.AIImportModel, &order.LabelPaperSize, &order.LabelPaperWidthMM,
@@ -1137,7 +1154,16 @@ func (r *TradeRepo) RecalculateOrderTotal(orderID int64) error {
 	_, err := r.db.Exec(
 		`UPDATE trade_orders SET
 		 quoted_goods_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0),
-		 total_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount,
+		 total_amount=CASE
+		   WHEN pricing_mode = 'ordoro_bundled' AND ordoro_gross_amount > 0 THEN
+		     CASE
+		       WHEN COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0) <= 0
+		        AND COALESCE((SELECT SUM(cancelled_quantity) FROM trade_order_items WHERE order_id=$1),0) > 0
+		       THEN 0
+		       ELSE GREATEST(ordoro_gross_amount - payment_fee_amount, 0)
+		     END
+		   ELSE COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount
+		 END,
 		 updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL`,
 		orderID,
 	)
@@ -2279,6 +2305,25 @@ func (r *TradeRepo) SettlementMonths(userID int64, canViewAll bool, stages []str
 		months = append(months, month)
 	}
 	return months, rows.Err()
+}
+
+func (r *TradeRepo) UpdateOrderPricingMode(orderID int64, pricingMode string, ordoroGrossAmount float64) error {
+	mode := strings.TrimSpace(pricingMode)
+	if mode != model.TradePricingModeOrdoroBundled {
+		mode = model.TradePricingModeItemized
+	}
+	result, err := r.db.Exec(
+		`UPDATE trade_orders SET pricing_mode=$2, ordoro_gross_amount=$3, updated_at=NOW()
+		 WHERE id=$1 AND deleted_at IS NULL`,
+		orderID, mode, ordoroGrossAmount,
+	)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // UpdateOrderPricingHeader sets the selling currency, its CNY rate, the

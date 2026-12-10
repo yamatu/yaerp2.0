@@ -399,6 +399,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.QuotedFreightAmount = 0
 		order.PaymentFeeAmount = 0
 		order.CreditAppliedAmount = 0
+		order.OrdoroGrossAmount = 0
 		order.QuoteDeadline = nil
 		order.PaymentMethod = ""
 		order.PaymentTerms = ""

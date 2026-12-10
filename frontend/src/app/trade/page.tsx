@@ -994,6 +994,7 @@ export default function TradeWorkspacePage() {
   const [pricingOrder, setPricingOrder] = useState<{
     order: TradeOrder;
     convert: boolean;
+    modeOverride?: "itemized" | "ordoro_bundled";
   } | null>(null);
   const [shortageItem, setShortageItem] = useState<TradeOrderItem | null>(null);
   const [creditModalCustomer, setCreditModalCustomer] = useState<{
@@ -7861,6 +7862,7 @@ export default function TradeWorkspacePage() {
             suppliers={suppliers}
             convert={pricingOrder.convert}
             showCost={Boolean(pricingOrder.order.access?.can_view_profit)}
+            initialModeOverride={pricingOrder.modeOverride}
             onClose={() => setPricingOrder(null)}
             onSaved={handlePricingSaved}
           />
@@ -9125,306 +9127,406 @@ export default function TradeWorkspacePage() {
                         </div>
                       </div>
                       {detailOrder.access?.can_view_profit &&
-                        detailOrder.profit_summary && (
-                          <section
-                            id="trade-drawer-profit"
-                            data-tour="trade-detail-profit"
-                            className="mt-5 scroll-mt-14 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60"
-                          >
-                            <div className="flex flex-col gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <h3 className="text-sm font-semibold text-slate-900">
-                                    订单利润与收支核算
-                                  </h3>
-                                  <span
-                                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${detailOrder.profit_summary.finalized ? "bg-emerald-50 text-emerald-700" : detailOrder.profit_summary.cost_complete ? "bg-sky-50 text-[#2F567E]" : "bg-amber-50 text-amber-700"}`}
-                                  >
-                                    {detailOrder.profit_summary.finalized
-                                      ? "最终利润"
-                                      : detailOrder.profit_summary.cost_complete
-                                        ? "实时暂估"
-                                        : "成本待补"}
-                                  </span>
-                                  {(detailOrder.profit_summary.total_quantity || 0) > 0 && (
-                                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
-                                      有效 {detailOrder.profit_summary.effective_quantity ?? detailOrder.profit_summary.total_quantity} 件
-                                      {(detailOrder.profit_summary.cancelled_quantity || 0) > 0
-                                        ? ` / 缺货 ${detailOrder.profit_summary.cancelled_quantity} 件`
-                                        : ""}
+                        detailOrder.profit_summary && (() => {
+                          const summary = detailOrder.profit_summary!;
+                          const currency = summary.currency || detailOrder.currency;
+                          const rate = summary.exchange_rate_cny;
+                          const isOrdoroBundled =
+                            (summary.pricing_mode || detailOrder.pricing_mode) === "ordoro_bundled" &&
+                            (summary.ordoro_gross_amount || detailOrder.ordoro_gross_amount || 0) > 0;
+                          const ordoroGross = summary.ordoro_gross_amount || detailOrder.ordoro_gross_amount || 0;
+                          const fee = summary.fee_revenue || 0;
+                          const grossPayment = summary.gross_payment ?? summary.revenue + fee;
+                          const creditApplied = summary.credit_applied || 0;
+                          const cashDue = summary.cash_due ?? Math.max(0, grossPayment - creditApplied);
+                          const productCostCNY =
+                            summary.product_cost_cny !== undefined
+                              ? summary.product_cost_cny
+                              : rate > 0
+                                ? summary.product_cost * rate
+                                : 0;
+                          const addCostCNY =
+                            summary.additional_cost_cny !== undefined
+                              ? summary.additional_cost_cny
+                              : rate > 0
+                                ? summary.additional_cost * rate
+                                : 0;
+                          const fmtNum = (v: number) =>
+                            v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+                          const isOrdoroSource =
+                            detailOrder.source === "ordoro" ||
+                            Boolean(detailOrder.ordoro_order_number) ||
+                            Boolean(detailOrder.import_key?.startsWith("ordoro:"));
+                          const legacyGoods = summary.goods_revenue || 0;
+                          const legacyNet105 = Math.round((legacyGoods / 1.05) * 100) / 100;
+                          const legacyLooks105 =
+                            !isOrdoroBundled &&
+                            isOrdoroSource &&
+                            canEditDetailPricing &&
+                            legacyGoods > 0 &&
+                            (summary.freight_revenue || 0) === 0 &&
+                            Math.abs(Math.round(legacyNet105 * 1.05 * 100) / 100 - legacyGoods) < 0.015;
+
+                          return (
+                            <section
+                              id="trade-drawer-profit"
+                              data-tour="trade-detail-profit"
+                              className="mt-5 scroll-mt-14 overflow-hidden rounded-xl border border-slate-200 bg-white"
+                            >
+                              {/* Top Header */}
+                              <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h3 className="text-sm font-semibold text-slate-900">
+                                      订单收支拆分与利润明细
+                                    </h3>
+                                    <span
+                                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                        isOrdoroBundled
+                                          ? "bg-[#2F567E]/10 text-[#2F567E]"
+                                          : "bg-slate-100 text-slate-700"
+                                      }`}
+                                    >
+                                      {isOrdoroBundled ? "Ordoro 整单模板" : "逐项明细报价模板"}
                                     </span>
-                                  )}
-                                  {(detailOrder.customer?.credit_balances || []).map((cb) => (
-                                    <button
-                                      key={cb.currency}
-                                      type="button"
-                                      onClick={() =>
-                                        setCreditModalCustomer({
-                                          id: detailOrder.customer_id,
-                                          name: detailOrder.customer_name || "客户",
-                                        })
-                                      }
-                                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                                      title="点击打开客户挂账余额账本"
+                                    <span
+                                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${summary.finalized ? "bg-emerald-50 text-emerald-700" : summary.cost_complete ? "bg-sky-50 text-[#2F567E]" : "bg-amber-50 text-amber-700"}`}
                                     >
-                                      <Wallet className="h-3 w-3" />
-                                      客户可用挂账 {cb.currency} {cb.balance.toFixed(2)}
-                                    </button>
-                                  ))}
+                                      {summary.finalized
+                                        ? "最终利润"
+                                        : summary.cost_complete
+                                          ? "实时暂估"
+                                          : "成本待补"}
+                                    </span>
+                                    {(summary.total_quantity || 0) > 0 && (
+                                      <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200 tabular-nums">
+                                        有效 {summary.effective_quantity ?? summary.total_quantity} 件
+                                        {(summary.cancelled_quantity || 0) > 0
+                                          ? ` / 缺货 ${summary.cancelled_quantity} 件`
+                                          : ""}
+                                      </span>
+                                    )}
+                                    {(detailOrder.customer?.credit_balances || []).map((cb) => (
+                                      <button
+                                        key={cb.currency}
+                                        type="button"
+                                        onClick={() =>
+                                          setCreditModalCustomer({
+                                            id: detailOrder.customer_id,
+                                            name: detailOrder.customer_name || "客户",
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                        title="点击打开客户挂账余额账本"
+                                      >
+                                        <Wallet className="h-3 w-3" />
+                                        客户可用挂账 {cb.currency} {cb.balance.toFixed(2)}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
-                                <p className="mt-1 text-xs text-slate-500">
-                                  我方净收入 = 有效产品卖价 + 客户付运费（客户代付的 PayPal 手续费由平台扣除，不计入利润）；真实利润 = 净收入折 CNY − 采购成本 − 国内货代实际运费 − 附加成本。
-                                </p>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
-                                {detailOrder.customer_id > 0 &&
-                                  !(detailOrder.customer?.credit_balances || []).length && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setCreditModalCustomer({
-                                          id: detailOrder.customer_id,
-                                          name: detailOrder.customer_name || "客户",
-                                        })
+                                <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
+                                  {detailOrder.customer_id > 0 &&
+                                    !(detailOrder.customer?.credit_balances || []).length && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCreditModalCustomer({
+                                            id: detailOrder.customer_id,
+                                            name: detailOrder.customer_name || "客户",
+                                          })
+                                        }
+                                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                      >
+                                        <Wallet className="h-3.5 w-3.5" />
+                                        挂账账本
+                                      </button>
+                                    )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (canEditDetailPricing) {
+                                        setPricingOrder({
+                                          order: detailOrder,
+                                          convert: false,
+                                        });
+                                      } else {
+                                        openProfitSettings();
                                       }
-                                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                                    >
-                                      <Wallet className="h-3.5 w-3.5" />
-                                      挂账账本
-                                    </button>
-                                  )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (canEditDetailPricing) {
-                                      setPricingOrder({
-                                        order: detailOrder,
-                                        convert: false,
-                                      });
-                                    } else {
-                                      openProfitSettings();
-                                    }
-                                  }}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.05] px-3 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/10"
-                                >
-                                  <Calculator className="h-3.5 w-3.5" />
-                                  核算 / 录货代运费
-                                </button>
+                                    }}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-3 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/[0.06]"
+                                  >
+                                    <Calculator className="h-3.5 w-3.5" />
+                                    编辑核算 / 汇率与成本
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                            {(() => {
-                              const summary = detailOrder.profit_summary!;
-                              const currency = summary.currency || detailOrder.currency;
-                              const rate = summary.exchange_rate_cny;
-                              const cny = (value: number) =>
-                                rate > 0 ? formatFinancialMoney("CNY", value * rate) : "汇率待补";
-                              const grossPayment = summary.gross_payment ?? summary.revenue + (summary.fee_revenue || 0);
-                              const creditApplied = summary.credit_applied || 0;
-                              const cashDue = summary.cash_due ?? Math.max(0, grossPayment - creditApplied);
-                              const cells: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
-                                {
-                                  label: "有效产品卖价",
-                                  value: formatFinancialMoney(currency, summary.goods_revenue),
-                                  sub:
-                                    (summary.total_quantity || 0) > 0
-                                      ? `有效 ${summary.effective_quantity ?? summary.total_quantity} 件${
-                                          (summary.cancelled_quantity || 0) > 0
-                                            ? `（原 ${summary.total_quantity} 件）`
-                                            : ""
-                                        }`
-                                      : undefined,
-                                },
-                                {
-                                  label: "客户付运费（收入）",
-                                  value: formatFinancialMoney(currency, summary.freight_revenue),
-                                  sub:
-                                    summary.freight_cost_cny > 0 || summary.freight_revenue > 0
-                                      ? `运费毛利 ${summary.freight_profit_cny >= 0 ? "+" : ""}${formatFinancialMoney("CNY", summary.freight_profit_cny)}`
-                                      : undefined,
-                                },
-                                {
-                                  label: "我方净收入（计利润）",
-                                  value: formatFinancialMoney(currency, summary.revenue),
-                                  sub: currency === "CNY" ? undefined : `≈ ${cny(summary.revenue)}`,
-                                  tone: "text-[#2F567E]",
-                                },
-                                creditApplied > 0
-                                  ? {
-                                      label: "本次需实付（已抵挂账）",
-                                      value: formatFinancialMoney(currency, cashDue),
-                                      sub: `应付 ${formatFinancialMoney(currency, grossPayment)} − 抵扣 ${formatFinancialMoney(currency, creditApplied)}`,
-                                      tone: "text-amber-800",
-                                    }
-                                  : {
-                                      label: "客户打款总额（含手续费）",
-                                      value: formatFinancialMoney(currency, grossPayment),
-                                      sub:
-                                        (summary.fee_revenue || 0) > 0
-                                          ? `含代付手续费 ${formatFinancialMoney(currency, summary.fee_revenue || 0)}（平台扣走）`
-                                          : "无平台代付手续费",
-                                    },
-                                { label: "采购成本（人民币）", value: cny(summary.product_cost) },
-                                {
-                                  label: "国内货代实际运费（CNY）",
-                                  value:
-                                    summary.freight_cost_cny > 0
-                                      ? formatFinancialMoney("CNY", summary.freight_cost_cny)
-                                      : "待录入",
-                                  sub:
-                                    summary.freight_cost_cny > 0
-                                      ? detailOrder.actual_freight_notes || "已从利润扣减"
-                                      : "点右上角「核算 / 录货代运费」填写",
-                                  tone: summary.freight_cost_cny > 0 ? "text-slate-900" : "text-amber-600",
-                                },
-                              ];
-                              if (summary.additional_cost > 0) {
-                                cells.push({
-                                  label: "附加成本（人民币）",
-                                  value: cny(summary.additional_cost),
-                                  sub: summary.additional_cost_notes || undefined,
-                                });
-                              }
-                              cells.push(
-                                {
-                                  label: "真实利润（人民币）",
-                                  value: summary.cny_complete ? formatFinancialMoney("CNY", summary.profit_amount_cny) : "汇率待补",
-                                  tone: summary.profit_amount_cny < 0 ? "text-rose-700" : "text-emerald-700",
-                                },
-                                { label: "真实净利率", value: formatPercent(summary.profit_margin) },
-                                {
-                                  label: "结汇汇率",
-                                  value: currency === "CNY" ? "人民币订单" : rate > 0 ? `1 ${currency} = ${rate} CNY` : "汇率待补",
-                                },
-                              );
-                              return (
-                                <div className="grid grid-cols-2 gap-px bg-slate-200 sm:grid-cols-3 xl:grid-cols-5" data-order-profit>
-                                  {cells.map((cell) => (
-                                    <div key={cell.label} className="bg-white px-4 py-3">
-                                      <div className="text-xs text-slate-500">{cell.label}</div>
-                                      <div className={`mt-1 text-sm font-semibold tabular-nums ${cell.tone || "text-slate-900"}`}>
-                                        {cell.value}
+
+                              {/* Section 1: Customer Payment Split Breakdown */}
+                              <div className="border-b border-slate-200 p-4" data-order-profit>
+                                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-700">
+                                  <span>① 客户付款拆分明细（逐项列明，不混成一笔总付款）</span>
+                                  <span className="font-normal text-slate-500 tabular-nums">
+                                    结算汇率：{currency === "CNY" ? "人民币订单 (1:1)" : rate > 0 ? `1 ${currency} = ${rate} CNY` : "未设置"}
+                                  </span>
+                                </div>
+                                {isOrdoroBundled ? (
+                                  <>
+                                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                      <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                        <div className="text-[11px] text-slate-500">Ordoro 导入金额</div>
+                                        <div className="mt-1 text-sm font-semibold tabular-nums text-slate-900">
+                                          {formatFinancialMoney(currency, ordoroGross)}
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">客户实付 PayPal 原始金额</div>
                                       </div>
-                                      {cell.sub && <div className="mt-0.5 text-[11px] tabular-nums text-slate-400">{cell.sub}</div>}
+                                      <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                        <div className="text-[11px] text-slate-500">− PayPal 平台手续费</div>
+                                        <div className="mt-1 text-sm font-semibold tabular-nums text-rose-700">
+                                          - {formatFinancialMoney(currency, fee)}
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">平台扣走，不计入利润</div>
+                                      </div>
+                                      <div className="rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-3 py-2.5">
+                                        <div className="text-[11px] font-medium text-[#2F567E]">= 我方实收净额</div>
+                                        <div className="mt-1 text-sm font-bold tabular-nums text-[#2F567E]">
+                                          {formatFinancialMoney(currency, summary.revenue)}
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] text-slate-500">进入利润核算的真实收入</div>
+                                      </div>
+                                      <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                        <div className="text-[11px] text-slate-500">
+                                          按指定汇率折算人民币{rate > 0 ? ` (×${rate})` : ""}
+                                        </div>
+                                        <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                                          {summary.cny_complete ? formatFinancialMoney("CNY", summary.revenue_cny) : "汇率待补"}
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">
+                                          {rate > 0 ? `${fmtNum(summary.revenue)} × ${rate}` : "填写汇率后自动折算"}
+                                        </div>
+                                      </div>
                                     </div>
-                                  ))}
+                                    <div className="mt-2 text-[11px] text-slate-500 tabular-nums">
+                                      {summary.goods_revenue > 0 || summary.freight_revenue > 0 ? (
+                                        <>
+                                          PI 拆分参考：对客产品报价{" "}
+                                          <strong className="text-slate-700">{formatFinancialMoney(currency, summary.goods_revenue)}</strong>
+                                          {" + "}对客报价运费{" "}
+                                          <strong className="text-slate-700">{formatFinancialMoney(currency, summary.freight_revenue)}</strong>
+                                          {" + "}PayPal 手续费{" "}
+                                          <strong className="text-slate-700">{formatFinancialMoney(currency, fee)}</strong>
+                                          {" = "}
+                                          <strong className="text-slate-800">{formatFinancialMoney(currency, ordoroGross)}</strong>
+                                        </>
+                                      ) : (
+                                        <>Ordoro 整单打包收款：不强拆假单件售价，直接按实收净额扣除采购成本和货代运费算实际利润。</>
+                                      )}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                      <div className="text-[11px] text-slate-500">产品报价合计</div>
+                                      <div className="mt-1 text-sm font-semibold tabular-nums text-slate-900">
+                                        {formatFinancialMoney(currency, summary.goods_revenue)}
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] text-slate-400">
+                                        有效 {summary.effective_quantity ?? summary.total_quantity ?? 0} 件（单价×数量）
+                                      </div>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                      <div className="text-[11px] text-slate-500">+ 对客报价运费</div>
+                                      <div className="mt-1 text-sm font-semibold tabular-nums text-slate-900">
+                                        {formatFinancialMoney(currency, summary.freight_revenue)}
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] text-slate-400">向客户收取的运费收入</div>
+                                    </div>
+                                    <div className="rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-3 py-2.5">
+                                      <div className="text-[11px] font-medium text-[#2F567E]">= 我方实收净额（进利润）</div>
+                                      <div className="mt-1 text-sm font-bold tabular-nums text-[#2F567E]">
+                                        {formatFinancialMoney(currency, summary.revenue)}
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] text-slate-600 tabular-nums">
+                                        {currency === "CNY"
+                                          ? "人民币直收"
+                                          : rate > 0
+                                            ? `× ${rate} = ${formatFinancialMoney("CNY", summary.revenue_cny)}`
+                                            : "填写汇率后折算 CNY"}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                                      <div className="text-[11px] text-slate-500">支付手续费（独立列示）</div>
+                                      <div className="mt-1 text-sm font-semibold tabular-nums text-slate-700">
+                                        {formatFinancialMoney(currency, fee)}
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
+                                        {fee > 0
+                                          ? `平台扣走不计利润 · 水单打款 ${formatFinancialMoney(currency, grossPayment)}`
+                                          : "无平台代付手续费"}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {creditApplied > 0 && (
+                                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                                    <span>
+                                      历史客户挂账抵扣：<strong>- {formatFinancialMoney(currency, creditApplied)}</strong>
+                                      （仅抵扣客户本次实付，本单真实利润仍按全额实收净额核算）
+                                    </span>
+                                    <span className="font-bold tabular-nums">
+                                      本次客户实需打款：{formatFinancialMoney(currency, cashDue)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Section 2: Our Cost Breakdown (CNY) */}
+                              <div className="border-b border-slate-200 bg-slate-50/35 px-4 py-3">
+                                <div className="mb-2 text-xs font-semibold text-slate-700">
+                                  ② 我方成本拆分明细（人民币 CNY）
                                 </div>
-                              );
-                            })()}
-                            {(() => {
-                              const summary = detailOrder.profit_summary!;
-                              const isOrdoro =
-                                detailOrder.source === "ordoro" ||
-                                Boolean(detailOrder.ordoro_order_number) ||
-                                Boolean(detailOrder.import_key?.startsWith("ordoro:"));
-                              if (!isOrdoro || !canEditDetailPricing) return null;
-                              const goods = summary.goods_revenue || 0;
-                              const freight = summary.freight_revenue || 0;
-                              const fee = summary.fee_revenue || 0;
-                              if (!(goods > 0)) return null;
-                              const netIfPayPal = Math.round((goods / 1.05) * 100) / 100;
-                              const recon = Math.round(netIfPayPal * 1.05 * 100) / 100;
-                              const divisibleBy105 = Math.abs(recon - goods) < 0.015;
-                              if (!divisibleBy105) return null;
-                              const feeIfPayPal = Math.round((goods - netIfPayPal) * 100) / 100;
-                              const cur = summary.currency || detailOrder.currency;
-                              const unstripped = fee === 0 && freight === 0;
-                              const doubleStacked = fee > 0 && freight === 0;
-                              if (!unstripped && !doubleStacked) return null;
-                              return (
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900">
-                                  <span>
-                                    {doubleStacked ? (
+                                <div className={`grid grid-cols-2 gap-2.5 ${addCostCNY > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+                                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
+                                    <div className="text-[11px] text-slate-500">采购成本（采购单价 × 有效数量）</div>
+                                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                                      {formatFinancialMoney("CNY", productCostCNY)}
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
+                                    <div className="text-[11px] text-slate-500">货代报给我的运费价格（CNY）</div>
+                                    <div className={`mt-0.5 text-sm font-semibold tabular-nums ${summary.freight_cost_cny > 0 ? "text-slate-900" : "text-amber-600"}`}>
+                                      {summary.freight_cost_cny > 0
+                                        ? formatFinancialMoney("CNY", summary.freight_cost_cny)
+                                        : "待录入"}
+                                    </div>
+                                    {detailOrder.actual_freight_notes && (
+                                      <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                        {detailOrder.actual_freight_notes}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {addCostCNY > 0 && (
+                                    <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
+                                      <div className="text-[11px] text-slate-500">附加成本</div>
+                                      <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
+                                        {formatFinancialMoney("CNY", addCostCNY)}
+                                      </div>
+                                    </div>
+                                  )}
+                                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
+                                    <div className="text-[11px] text-slate-500">= 我方总成本（人民币）</div>
+                                    <div className="mt-0.5 text-sm font-bold tabular-nums text-slate-900">
+                                      {formatFinancialMoney("CNY", summary.total_cost_cny)}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Section 3: Actual Profit & Explicit Transparent Calculation */}
+                              <div className="flex flex-col gap-2 bg-emerald-50/45 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                                <div>
+                                  <div className="text-xs font-semibold text-slate-700">③ 实际利润（严格按所填汇率核算）</div>
+                                  <div className="mt-1 text-xs text-slate-600 tabular-nums">
+                                    {summary.cny_complete ? (
                                       <>
-                                        <strong>检测到疑似重复计入 PayPal 手续费：</strong>
-                                        当前产品金额 {formatFinancialMoney(cur, goods)} 本身已可按 1.05 反推（净收{" "}
-                                        <strong>{formatFinancialMoney(cur, netIfPayPal)}</strong> + PayPal 5%{" "}
-                                        {formatFinancialMoney(cur, feeIfPayPal)}），而本单又额外叠加了{" "}
-                                        {formatFinancialMoney(cur, fee)} 手续费。
+                                        验算：
+                                        {isOrdoroBundled
+                                          ? `(${fmtNum(ordoroGross)} − ${fmtNum(fee)}) × ${rate}`
+                                          : `(${fmtNum(summary.goods_revenue)} + ${fmtNum(summary.freight_revenue)}) × ${rate}`}
+                                        {` − 采 ${fmtNum(productCostCNY)} − 货代 ${fmtNum(summary.freight_cost_cny)}`}
+                                        {addCostCNY > 0 ? ` − 附加 ${fmtNum(addCostCNY)}` : ""}
+                                        {" = "}
+                                        <strong className={summary.profit_amount_cny < 0 ? "text-rose-700" : "text-emerald-700"}>
+                                          {formatFinancialMoney("CNY", summary.profit_amount_cny)}
+                                        </strong>
                                       </>
                                     ) : (
-                                      <>
-                                        <strong>Ordoro 总价提示：</strong>
-                                        当前产品金额 {formatFinancialMoney(cur, goods)} 疑似为 Ordoro 备注中的含 PayPal 5% 客户打款总和
-                                        （反推我方净收 <strong>{formatFinancialMoney(cur, netIfPayPal)}</strong>，PayPal 扣走{" "}
-                                        {formatFinancialMoney(cur, feeIfPayPal)}）。
-                                      </>
+                                      "请先点击右上角「编辑核算 / 汇率与成本」明确填写结算汇率，系统即刻精确算出实际利润。"
                                     )}
+                                  </div>
+                                </div>
+                                <div className="flex items-baseline gap-4 shrink-0">
+                                  <div className="text-right">
+                                    <div className="text-[11px] text-slate-500">实际利润</div>
+                                    <div
+                                      className={`text-lg font-bold tabular-nums ${
+                                        !summary.cny_complete
+                                          ? "text-amber-600"
+                                          : summary.profit_amount_cny < 0
+                                            ? "text-rose-700"
+                                            : "text-emerald-700"
+                                      }`}
+                                    >
+                                      {summary.cny_complete ? formatFinancialMoney("CNY", summary.profit_amount_cny) : "汇率待补"}
+                                    </div>
+                                  </div>
+                                  <div className="text-right">
+                                    <div className="text-[11px] text-slate-500">真实净利率</div>
+                                    <div className="text-base font-semibold tabular-nums text-slate-800">
+                                      {summary.cny_complete ? formatPercent(summary.profit_margin) : "-"}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Legacy Ordoro Order Migration Prompt */}
+                              {legacyLooks105 && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/85 px-4 py-2.5 text-xs text-amber-900">
+                                  <span>
+                                    <strong>旧版 Ordoro 订单提示：</strong>
+                                    该单之前按旧算法把含 PayPal 5% 的总金额（{formatFinancialMoney(currency, legacyGoods)}）强拆成了单价；
+                                    建议切换为新版 <strong>「Ordoro 整单模板」</strong>（自动剥离 5% PayPal {formatFinancialMoney(currency, Math.round((legacyGoods - legacyNet105) * 100) / 100)}，按真实净收 {formatFinancialMoney(currency, legacyNet105)} 算利润）。
                                   </span>
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setPricingOrder({ order: detailOrder, convert: false })
+                                      setPricingOrder({
+                                        order: detailOrder,
+                                        convert: false,
+                                        modeOverride: "ordoro_bundled",
+                                      })
                                     }
                                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-amber-700 px-2.5 text-[11px] font-semibold text-white hover:bg-amber-800"
                                   >
                                     <Calculator className="h-3 w-3" />
-                                    一键反推剥离手续费 / 拆运费
+                                    一键切换为 Ordoro 整单模板
                                   </button>
                                 </div>
-                              );
-                            })()}
-                            {((detailOrder.profit_summary.shortage_credited || 0) > 0 ||
-                              (detailOrder.profit_summary.shortage_refunded || 0) > 0 ||
-                              (detailOrder.profit_summary.credit_applied || 0) > 0) && (
-                              <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-amber-50/50 px-4 py-2.5 text-xs text-amber-900">
-                                {(detailOrder.profit_summary.shortage_credited || 0) > 0 && (
-                                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-white px-2 py-0.5 font-medium">
-                                    <Wallet className="h-3.5 w-3.5 text-amber-700" />
-                                    本单缺货转客户挂账：
-                                    {formatFinancialMoney(
-                                      detailOrder.profit_summary.currency || detailOrder.currency,
-                                      detailOrder.profit_summary.shortage_credited || 0,
-                                    )}
-                                    （已扣减本单收入，下次下单自动提示抵扣）
-                                  </span>
-                                )}
-                                {(detailOrder.profit_summary.shortage_refunded || 0) > 0 && (
-                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 font-medium text-rose-800">
-                                    <RotateCcw className="h-3.5 w-3.5 text-rose-600" />
-                                    本单缺货原路退款：
-                                    {formatFinancialMoney(
-                                      detailOrder.profit_summary.currency || detailOrder.currency,
-                                      detailOrder.profit_summary.shortage_refunded || 0,
-                                    )}
-                                    （不计入本单收入与利润）
-                                  </span>
-                                )}
-                                {(detailOrder.profit_summary.credit_applied || 0) > 0 && (
-                                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 font-medium text-[#2F567E]">
-                                    <Wallet className="h-3.5 w-3.5" />
-                                    已抵扣历史挂账：
-                                    {formatFinancialMoney(
-                                      detailOrder.profit_summary.currency || detailOrder.currency,
-                                      detailOrder.profit_summary.credit_applied || 0,
-                                    )}
-                                    （仅减少本次实付，本单真实利润仍按全额核算）
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            {(detailOrder.profit_summary.warnings.length > 0 ||
-                              detailOrder.profit_summary
-                                .additional_cost_notes) && (
-                              <div className="space-y-1.5 border-t border-slate-200 px-4 py-3 text-xs">
-                                <ProfitWarnings
-                                  warnings={
-                                    detailOrder.profit_summary.warnings
-                                  }
-                                />
-                                {detailOrder.profit_summary
-                                  .additional_cost_notes && (
-                                  <div className="text-slate-500">
-                                    附加成本说明：
-                                    {
-                                      detailOrder.profit_summary
-                                        .additional_cost_notes
-                                    }
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </section>
-                        )}
+                              )}
+
+                              {((summary.shortage_credited || 0) > 0 ||
+                                (summary.shortage_refunded || 0) > 0) && (
+                                <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-amber-50/50 px-4 py-2.5 text-xs text-amber-900">
+                                  {(summary.shortage_credited || 0) > 0 && (
+                                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-white px-2 py-0.5 font-medium">
+                                      <Wallet className="h-3.5 w-3.5 text-amber-700" />
+                                      本单缺货转客户挂账：{formatFinancialMoney(currency, summary.shortage_credited || 0)}
+                                    </span>
+                                  )}
+                                  {(summary.shortage_refunded || 0) > 0 && (
+                                    <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 font-medium text-rose-800">
+                                      <RotateCcw className="h-3.5 w-3.5 text-rose-600" />
+                                      本单缺货原路退款：{formatFinancialMoney(currency, summary.shortage_refunded || 0)}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {(summary.warnings.length > 0 || summary.additional_cost_notes) && (
+                                <div className="space-y-1.5 border-t border-slate-200 px-4 py-3 text-xs">
+                                  <ProfitWarnings warnings={summary.warnings} />
+                                  {summary.additional_cost_notes && (
+                                    <div className="text-slate-500">
+                                      附加成本说明：{summary.additional_cost_notes}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </section>
+                          );
+                        })()}
                       <div id="trade-drawer-items" data-tour="trade-detail-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold">
@@ -9547,7 +9649,9 @@ export default function TradeWorkspacePage() {
                                             ? `单价 ${formatMoney(detailOrder.currency, item.quoted_price)}${
                                                 effQty > 0 ? ` · 小计 ${formatMoney(detailOrder.currency, item.quoted_price * effQty)}` : ""
                                               }`
-                                            : <span className="text-amber-600">售价未填</span>
+                                            : detailOrder.pricing_mode === "ordoro_bundled"
+                                              ? <span className="text-slate-400">整单打包</span>
+                                              : <span className="text-amber-600">售价未填</span>
                                         }
                                         disabled={!canEditDetailPricing}
                                         onSave={(value) =>
@@ -9830,6 +9934,8 @@ export default function TradeWorkspacePage() {
                                         display={
                                           item.quoted_price > 0 ? (
                                             formatMoney(detailOrder.currency, item.quoted_price)
+                                          ) : detailOrder.pricing_mode === "ordoro_bundled" ? (
+                                            <span className="text-slate-400">整单打包</span>
                                           ) : (
                                             <span className="text-amber-600">未填</span>
                                           )
