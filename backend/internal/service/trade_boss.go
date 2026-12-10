@@ -594,6 +594,15 @@ func tradeBossOrderSummary(
 		}
 	}
 	rate := profit.ExchangeRateCNY
+	isBundledNoUnit := profit.PricingMode == model.TradePricingModeOrdoroBundled && profit.RevenueCNY > 0 && profit.GoodsRevenue <= 0
+	activeQtyTotal := 0.0
+	if isBundledNoUnit {
+		for _, line := range profit.Lines {
+			if line.Quantity > 0 {
+				activeQtyTotal += line.Quantity
+			}
+		}
+	}
 	itemSummaries := make([]model.TradeBossOrderItemSummary, 0, len(profit.Lines))
 	for _, line := range profit.Lines {
 		meta := itemMetaByID[line.OrderItemID]
@@ -603,10 +612,20 @@ func tradeBossOrderSummary(
 		revCNY := 0.0
 		costCNY := 0.0
 		profitCNY := 0.0
+		lineMargin := line.ProfitMargin
 		if rate > 0 {
-			revCNY = line.Revenue * rate
 			costCNY = line.PurchaseCost * rate
+			if isBundledNoUnit && activeQtyTotal > 0 && line.Quantity > 0 {
+				// In Ordoro bundled mode, allocate net order revenue proportionally
+				// by quantity instead of showing misleading negative per-line profits.
+				revCNY = profit.RevenueCNY * (line.Quantity / activeQtyTotal)
+			} else {
+				revCNY = line.Revenue * rate
+			}
 			profitCNY = revCNY - costCNY
+			if revCNY > 0 {
+				lineMargin = profitCNY / revCNY * 100
+			}
 		}
 		itemSummaries = append(itemSummaries, model.TradeBossOrderItemSummary{
 			ID:                line.OrderItemID,
@@ -624,7 +643,7 @@ func tradeBossOrderSummary(
 			PurchaseUnitPrice: line.PurchaseUnitPrice,
 			PurchaseCostCNY:   costCNY,
 			ProfitCNY:         profitCNY,
-			ProfitMargin:      line.ProfitMargin,
+			ProfitMargin:      lineMargin,
 			CostComplete:      line.CostComplete,
 		})
 	}

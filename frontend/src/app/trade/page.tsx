@@ -9159,14 +9159,11 @@ export default function TradeWorkspacePage() {
                             Boolean(detailOrder.ordoro_order_number) ||
                             Boolean(detailOrder.import_key?.startsWith("ordoro:"));
                           const legacyGoods = summary.goods_revenue || 0;
-                          const legacyNet105 = Math.round((legacyGoods / 1.05) * 100) / 100;
                           const legacyLooks105 =
                             !isOrdoroBundled &&
                             isOrdoroSource &&
                             canEditDetailPricing &&
-                            legacyGoods > 0 &&
-                            (summary.freight_revenue || 0) === 0 &&
-                            Math.abs(Math.round(legacyNet105 * 1.05 * 100) / 100 - legacyGoods) < 0.015;
+                            (legacyGoods > 0 || detailOrder.total_amount > 0);
 
                           return (
                             <section
@@ -9476,8 +9473,7 @@ export default function TradeWorkspacePage() {
                                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/85 px-4 py-2.5 text-xs text-amber-900">
                                   <span>
                                     <strong>旧版 Ordoro 订单提示：</strong>
-                                    该单之前按旧算法把含 PayPal 5% 的总金额（{formatFinancialMoney(currency, legacyGoods)}）强拆成了单价；
-                                    建议切换为新版 <strong>「Ordoro 整单模板」</strong>（自动剥离 5% PayPal {formatFinancialMoney(currency, Math.round((legacyGoods - legacyNet105) * 100) / 100)}，按真实净收 {formatFinancialMoney(currency, legacyNet105)} 算利润）。
+                                    该单之前按旧的单价拆分方式导入（易导致单价与利润算错）；建议一键切换为 <strong>「Ordoro 整单总金额模板」</strong>，或在顶部「导入订单 → 从 Ordoro 同步导入」中点击「重新导入」按总金额公式重算（保留已填采购价与货代运费）。
                                   </span>
                                   <button
                                     type="button"

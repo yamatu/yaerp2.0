@@ -135,7 +135,8 @@ func (r *TradeRepo) ImportedOrdersIncludingTrash(keys []string, ordoroNumbers []
 		return byKey, byOrdoro, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT import_key, ordoro_order_number, id, order_no, stage, deal_date IS NOT NULL, deleted_at IS NOT NULL
+		`SELECT import_key, ordoro_order_number, id, order_no, stage, deal_date IS NOT NULL, deleted_at IS NOT NULL,
+		        COALESCE(pricing_mode, 'itemized'), COALESCE(ordoro_gross_amount, 0)
 		 FROM trade_orders
 		 WHERE (import_key <> '' AND import_key = ANY($1))
 		    OR (ordoro_order_number <> '' AND ordoro_order_number = ANY($2))
@@ -149,7 +150,7 @@ func (r *TradeRepo) ImportedOrdersIncludingTrash(keys []string, ordoroNumbers []
 	for rows.Next() {
 		var key, ordoroNo string
 		var order model.TradeImportedOrder
-		if err := rows.Scan(&key, &ordoroNo, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.Deleted); err != nil {
+		if err := rows.Scan(&key, &ordoroNo, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.Deleted, &order.PricingMode, &order.OrdoroGrossAmount); err != nil {
 			return nil, nil, err
 		}
 		order.OrdoroOrderNumber = ordoroNo
@@ -185,14 +186,16 @@ func (r *TradeRepo) FindOrdersByTrackingNumbers(trackings []string) (map[string]
 	}
 
 	rows, err := r.db.Query(
-		`SELECT UPPER(TRIM(p.tracking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		`SELECT UPPER(TRIM(p.tracking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number,
+		        COALESCE(o.pricing_mode, 'itemized'), COALESCE(o.ordoro_gross_amount, 0)
 		 FROM trade_order_parcels p
 		 JOIN trade_orders o ON o.id = p.order_id
 		 WHERE o.deleted_at IS NULL
 		   AND TRIM(p.tracking_no) <> ''
 		   AND UPPER(TRIM(p.tracking_no)) = ANY($1)
 		 UNION ALL
-		 SELECT UPPER(TRIM(s.booking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		 SELECT UPPER(TRIM(s.booking_no)), o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number,
+		        COALESCE(o.pricing_mode, 'itemized'), COALESCE(o.ordoro_gross_amount, 0)
 		 FROM trade_order_shipments s
 		 JOIN trade_orders o ON o.id = s.order_id
 		 WHERE o.deleted_at IS NULL
@@ -207,7 +210,7 @@ func (r *TradeRepo) FindOrdersByTrackingNumbers(trackings []string) (map[string]
 	for rows.Next() {
 		var token string
 		var order model.TradeImportedOrder
-		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber); err != nil {
+		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber, &order.PricingMode, &order.OrdoroGrossAmount); err != nil {
 			return nil, err
 		}
 		order.MatchedToken = token
@@ -235,7 +238,8 @@ func (r *TradeRepo) FindOrdersByRefTokens(tokens []string) (map[string]model.Tra
 		return found, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT tok, o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number
+		`SELECT tok, o.id, o.order_no, o.stage, o.deal_date IS NOT NULL, o.ordoro_order_number,
+		        COALESCE(o.pricing_mode, 'itemized'), COALESCE(o.ordoro_gross_amount, 0)
 		 FROM unnest($1::text[]) AS tok
 		 JOIN trade_orders o ON o.deleted_at IS NULL
 		   AND (
@@ -253,7 +257,7 @@ func (r *TradeRepo) FindOrdersByRefTokens(tokens []string) (map[string]model.Tra
 	for rows.Next() {
 		var token string
 		var order model.TradeImportedOrder
-		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber); err != nil {
+		if err := rows.Scan(&token, &order.ID, &order.OrderNo, &order.Stage, &order.Dealt, &order.OrdoroOrderNumber, &order.PricingMode, &order.OrdoroGrossAmount); err != nil {
 			return nil, err
 		}
 		order.MatchedToken = token
@@ -262,4 +266,47 @@ func (r *TradeRepo) FindOrdersByRefTokens(tokens []string) (map[string]model.Tra
 		}
 	}
 	return found, rows.Err()
+}
+
+// ClearTrashedImportKey releases an import_key / ordoro_order_number held by a
+// soft-deleted order in the recycle bin so the user can cleanly re-import it.
+func (r *TradeRepo) ClearTrashedImportKey(orderID int64) error {
+	_, err := r.db.Exec(
+		`UPDATE trade_orders
+		 SET import_key = '', ordoro_order_number = '', updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NOT NULL`,
+		orderID,
+	)
+	return err
+}
+
+// AttachOrdoroImportIdentity binds an existing active order to its Ordoro order
+// number and import key (when not already claimed by another active order).
+func (r *TradeRepo) AttachOrdoroImportIdentity(orderID int64, importKey, ordoroOrderNumber string, accountUserID int64) error {
+	key := strings.TrimSpace(importKey)
+	ordoroNo := strings.TrimSpace(ordoroOrderNumber)
+	if key != "" {
+		// Release any soft-deleted duplicate holding this key first so re-link succeeds.
+		_, _ = r.db.Exec(`UPDATE trade_orders SET import_key = '' WHERE import_key = $1 AND deleted_at IS NOT NULL`, key)
+	}
+	var uid any
+	if accountUserID > 0 {
+		uid = accountUserID
+	}
+	_, err := r.db.Exec(
+		`UPDATE trade_orders
+		 SET ordoro_order_number = CASE WHEN $2 <> '' THEN $2 ELSE ordoro_order_number END,
+		     ordoro_account_user_id = COALESCE($3, ordoro_account_user_id),
+		     source = CASE WHEN source = '' OR source = 'manual' OR source = 'excel_import' THEN 'ordoro' ELSE source END,
+		     import_key = CASE
+		       WHEN $4 <> '' AND NOT EXISTS (
+		         SELECT 1 FROM trade_orders other WHERE other.import_key = $4 AND other.id <> $1
+		       ) THEN $4
+		       ELSE import_key
+		     END,
+		     updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		orderID, ordoroNo, uid, key,
+	)
+	return err
 }

@@ -159,44 +159,49 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			row.ChannelCustomerID = customer.ID
 			row.ChannelCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
 		}
+		// Always prefer an ACTIVE order over a soft-deleted recycle-bin order so
+		// an old trashed import never shadows a live active order linked to the
+		// same Ordoro order number.
+		var trashedCandidate *model.TradeImportedOrder
+		var trashedFromKey bool
 		if order, ok := byKey[row.ImportKey]; ok {
-			if order.Deleted {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-				row.ExistingInTrash = true
-				row.MatchType = "recycle_bin"
-				row.MatchReason = fmt.Sprintf("曾在系统中导入为 %s，目前位于回收站", order.OrderNo)
-				row.Action, row.Skip = "", true
-				row.SkipReason = fmt.Sprintf("已在回收站中（%s），请先去回收站还原或彻底删除后再导入", order.OrderNo)
-				row.Problems = []string{}
-			} else {
+			if !order.Deleted {
+				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
+				row.ExistingGrossAmount = order.OrdoroGrossAmount
 				applyOrdoroExisting(row, order)
+				row.CanReimport = true
 				row.MatchType = "exact"
 				row.MatchReason = "已从 Ordoro 导入为 " + order.OrderNo
+				continue
 			}
-			continue
+			copied := order
+			trashedCandidate = &copied
+			trashedFromKey = true
 		}
 		if order, ok := byOrdoroNo[row.OrderNumber]; ok {
-			if order.Deleted {
+			if !order.Deleted {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-				row.ExistingInTrash = true
-				row.MatchType = "recycle_bin"
-				row.MatchReason = fmt.Sprintf("订单号 %s 曾关联 Ordoro 单号，目前位于回收站", order.OrderNo)
-				row.Action, row.Skip = "", true
-				row.SkipReason = fmt.Sprintf("已在回收站中（%s），请先还原或彻底删除", order.OrderNo)
-				row.Problems = []string{}
-			} else {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
+				row.ExistingGrossAmount = order.OrdoroGrossAmount
+				row.CanReimport = true
 				row.MatchType = "ordoro_number"
 				row.MatchReason = "已关联 Ordoro 单号：" + order.OrderNo
 				row.Action, row.Skip = "", true
 				row.SkipReason = "已导入/关联为 " + order.OrderNo
 				row.Problems = []string{}
+				continue
 			}
-			continue
+			if trashedCandidate == nil {
+				copied := order
+				trashedCandidate = &copied
+			}
 		}
 		if normTrack := strings.ToUpper(strings.TrimSpace(row.TrackingNumber)); normTrack != "" {
 			if order, ok := byTracking[normTrack]; ok {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
+				row.ExistingGrossAmount = order.OrdoroGrossAmount
+				row.CanReimport = true
 				row.MatchType = "tracking"
 				row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", row.TrackingNumber, order.OrderNo)
 				row.CanLinkExisting = order.OrdoroOrderNumber == ""
@@ -210,7 +215,10 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			row.ExistingOrderNo = orderNo
 			if matched, ok := byRefToken[row.CartOrderID]; ok {
 				row.ExistingOrderID = matched.ID
+				row.ExistingPricingMode = firstNonEmptyTrade(matched.PricingMode, model.TradePricingModeItemized)
+				row.ExistingGrossAmount = matched.OrdoroGrossAmount
 				row.CanLinkExisting = matched.OrdoroOrderNumber == ""
+				row.CanReimport = true
 			}
 			row.MatchType = "cart_ref"
 			row.MatchReason = fmt.Sprintf("月度订单表照片含 %s（%s）", row.CartOrderID, orderNo)
@@ -219,6 +227,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			row.Problems = []string{}
 			continue
 		}
+		matchedActiveRef := false
 		for _, tok := range []string{row.OrderNumber, row.CartOrderID} {
 			tok = strings.TrimSpace(tok)
 			if tok == "" {
@@ -226,14 +235,35 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			}
 			if order, ok := byRefToken[tok]; ok {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
+				row.ExistingGrossAmount = order.OrdoroGrossAmount
+				row.CanReimport = true
 				row.MatchType = "note_ref"
 				row.MatchReason = fmt.Sprintf("订单 %s 的标题或备注包含 %s", order.OrderNo, tok)
 				row.CanLinkExisting = order.OrdoroOrderNumber == ""
 				row.Action, row.Skip = "", true
 				row.SkipReason = fmt.Sprintf("自动识别已导入为 %s（匹配单号 %s）", order.OrderNo, tok)
 				row.Problems = []string{}
+				matchedActiveRef = true
 				break
 			}
+		}
+		if !matchedActiveRef && trashedCandidate != nil {
+			row.ExistingOrderID, row.ExistingOrderNo = trashedCandidate.ID, trashedCandidate.OrderNo
+			row.ExistingPricingMode = firstNonEmptyTrade(trashedCandidate.PricingMode, model.TradePricingModeItemized)
+			row.ExistingGrossAmount = trashedCandidate.OrdoroGrossAmount
+			row.ExistingInTrash = true
+			row.CanReimport = true
+			row.MatchType = "recycle_bin"
+			if trashedFromKey {
+				row.MatchReason = fmt.Sprintf("曾在系统中导入为 %s，目前位于回收站（勾选可重新导入）", trashedCandidate.OrderNo)
+				row.SkipReason = fmt.Sprintf("已在回收站中（%s），可勾选「重新导入」按总金额模板新建", trashedCandidate.OrderNo)
+			} else {
+				row.MatchReason = fmt.Sprintf("订单号 %s 曾关联 Ordoro 单号，目前位于回收站（勾选可重新导入）", trashedCandidate.OrderNo)
+				row.SkipReason = fmt.Sprintf("已在回收站中（%s），可勾选「重新导入」", trashedCandidate.OrderNo)
+			}
+			row.Action, row.Skip = "", true
+			row.Problems = []string{}
 		}
 	}
 	return nil
@@ -337,6 +367,31 @@ func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdor
 		switch {
 		case !ok:
 			err = fmt.Errorf("Ordoro 中找不到这个订单，请重新预览")
+		case input.ForceReimport && row.ExistingInTrash && row.ExistingOrderID > 0:
+			if clearErr := s.repo.ClearTrashedImportKey(row.ExistingOrderID); clearErr != nil {
+				err = fmt.Errorf("释放回收站旧单导入标记失败：%v", clearErr)
+			} else {
+				// Re-import trashed order as a fresh clean order using the Ordoro bundled template.
+				freshRow := row
+				freshRow.Skip = false
+				freshRow.ExistingInTrash = false
+				if ordoroIsDeal(freshRow.Status) {
+					freshRow.Action = model.TradeOrdoroActionDeal
+				} else {
+					freshRow.Action = model.TradeOrdoroActionRecord
+				}
+				order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, request.FeeIncluded, request.FeePercent, freshRow, input, createdCustomers)
+				outcome.Status = "created"
+				if err == nil {
+					outcome.Message = "已按 Ordoro 总金额模板重新导入"
+				}
+			}
+		case input.ForceReimport && row.ExistingOrderID > 0:
+			order, err = s.reimportOrdoroOrder(userID, access, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input)
+			outcome.Status = "updated"
+			if err == nil {
+				outcome.Message = "已按 Ordoro 总金额模板重算（旧单价已清除，采购成本与物流已保留）"
+			}
 		case row.Action == model.TradeOrdoroActionDeal || row.Action == model.TradeOrdoroActionRecord:
 			order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input, createdCustomers)
 			outcome.Status = "created"
@@ -541,10 +596,22 @@ func (s *TradeService) importOrdoroOrder(
 		return nil, fmt.Errorf("Ordoro 订单没有产品")
 	}
 	var amounts ordoroDealAmounts
+	hasRecordAmount := !deal && row.Status != "cancelled" && (input.GrossAmount > 0 || row.GrossAmount > 0)
 	if deal {
 		var err error
 		if amounts, err = ordoroDealInput(row, reqIncluded, reqPercent, input); err != nil {
 			return nil, err
+		}
+	} else if hasRecordAmount {
+		// Unshipped orders (e.g. awaiting_fulfillment) already paid in Ordoro still
+		// carry the bundled gross total so profit can be estimated during purchasing
+		// without counting as a finalized shipped deal yet.
+		fallbackInput := input
+		if fallbackInput.GrossAmount <= 0 && fallbackInput.GoodsAmount <= 0 {
+			fallbackInput.GrossAmount = row.GrossAmount
+		}
+		if parsed, err := ordoroDealInput(row, reqIncluded, reqPercent, fallbackInput); err == nil {
+			amounts = parsed
 		}
 	}
 	shipTo := firstNonEmptyTrade(row.ShipToCompany, row.ShipToName, row.OrderNumber)
@@ -564,14 +631,13 @@ func (s *TradeService) importOrdoroOrder(
 	}
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	items := make([]model.CreateTradeOrderItemRequest, 0, len(row.Lines))
-	// In Ordoro bundled mode, DO NOT divide the bundled order total into fake
-	// per-SKU unit prices. Only populate per-SKU SalesPrice / FreightAmount when
-	// the user explicitly splits shipping on import.
-	explicitSplit := deal && amounts.FreightAmount > 0
+	// In Ordoro bundled mode, NEVER divide the bundled order total into fake
+	// per-SKU unit prices — profit is computed directly from OrdoroGrossAmount - PayPal Fee.
+	// Optional freight split is stored only as PI reference (GoodsRevenue is auto-reconciled).
+	explicitFreight := (deal || hasRecordAmount) && amounts.FreightAmount > 0
 	for i, line := range row.Lines {
 		item := model.CreateTradeOrderItemRequest{SKU: line.SKU, ProductName: line.ProductName, Quantity: line.Quantity}
-		if explicitSplit {
-			item.SalesPrice = ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
+		if explicitFreight {
 			item.FreightAmount = lineFreights[i]
 		}
 		items = append(items, item)
@@ -582,10 +648,15 @@ func (s *TradeService) importOrdoroOrder(
 		title = shipTo + " · " + row.OrderNumber
 	}
 	notes := []string{fmt.Sprintf("Ordoro 订单 %s（渠道单号 %s）", row.OrderNumber, firstNonEmptyTrade(row.CartOrderID, "-"))}
-	if deal {
+	if deal || (hasRecordAmount && amounts.GrossAmount > 0) {
 		if amounts.PaymentFee > 0 {
 			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f − PayPal %g%% 手续费 USD %.2f = 我方净收 USD %.2f（整单核算模板）",
 				amounts.GrossAmount, amounts.FeePercent, amounts.PaymentFee, amounts.GoodsAmount+amounts.FreightAmount))
+		} else if amounts.GrossAmount > 0 {
+			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f（整单核算模板）", amounts.GrossAmount))
+		}
+		if !deal {
+			notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（已同步总金额，发货后再同步即可自动标记完成）")
 		}
 	} else {
 		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"，未成交，不含金额和付款")
@@ -608,13 +679,36 @@ func (s *TradeService) importOrdoroOrder(
 			request.PaymentMethod = "PayPal"
 		}
 		request.ImportStage = model.TradeStageCompleted
-	} else if placed, err := parseTradeDate(row.PlacedDate); err == nil && placed != nil {
-		// Listed under the month it was placed in, without a deal date.
-		request.SettlementMonth = s.Modules().SettlementMonthFor(*placed)
+	} else {
+		if hasRecordAmount && amounts.GrossAmount > 0 {
+			request.PricingMode = model.TradePricingModeOrdoroBundled
+			request.OrdoroGrossAmount = amounts.GrossAmount
+			request.PaymentFeeAmount = amounts.PaymentFee
+			if amounts.PaymentFee > 0 {
+				request.PaymentMethod = "PayPal"
+			}
+			if rate > 0 {
+				request.ExchangeRateCNY = rate
+			}
+		}
+		if placed, err := parseTradeDate(row.PlacedDate); err == nil && placed != nil {
+			// Listed under the month it was placed in, without a deal date.
+			request.SettlementMonth = s.Modules().SettlementMonthFor(*placed)
+		}
 	}
 	order, err := s.CreateOrder(userID, request)
 	if err != nil {
 		return nil, err
+	}
+	if !deal && hasRecordAmount && amounts.GrossAmount > 0 {
+		var pmPtr *string
+		if amounts.PaymentFee > 0 {
+			pm := "PayPal"
+			pmPtr = &pm
+		}
+		_ = s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, pmPtr)
+		_ = s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount)
+		_ = s.repo.RecalculateOrderTotal(order.ID)
 	}
 	if !deal && row.Status == "cancelled" {
 		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
@@ -672,6 +766,16 @@ func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow)
 		ParcelNo: 1, Carrier: row.Carrier, TrackingNo: row.TrackingNumber, ShippingStatus: tradeParcelShipped,
 		ActualFreightCurrency: "CNY", ActualFreightToCNYRate: 1, Boxes: []model.TradeParcelBox{},
 	}
+	// Preserve any forwarder freight cost already entered on the order shipment
+	// so attaching the Ordoro tracking parcel never wipes out freight costs.
+	if existingShip, err := s.repo.GetShipment(orderID); err == nil && existingShip != nil && existingShip.ActualFreightAmount > 0 {
+		parcel.ActualFreightCurrency = firstNonEmptyTrade(existingShip.ActualFreightCurrency, "CNY")
+		parcel.ActualFreightAmount = existingShip.ActualFreightAmount
+		parcel.ActualFreightToCNYRate = existingShip.ActualFreightToCNYRate
+		if strings.EqualFold(parcel.ActualFreightCurrency, "CNY") && parcel.ActualFreightToCNYRate <= 0 {
+			parcel.ActualFreightToCNYRate = 1
+		}
+	}
 	if shipDate, err := parseTradeDate(row.ShipDate); err == nil {
 		parcel.ShipDate = shipDate
 	}
@@ -726,17 +830,18 @@ func (s *TradeService) upgradeOrdoroOrder(
 	if totalQuantity <= 0 {
 		return nil, fmt.Errorf("记录 %s 没有产品数量", order.OrderNo)
 	}
-	explicitSplit := amounts.FreightAmount > 0
-	unitPrice := ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
+	explicitFreight := amounts.FreightAmount > 0
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	for index := range items {
 		item := &items[index]
 		item.Status = "客户确认"
-		if explicitSplit {
-			applyTradeItemPricing(item, model.TradeOrderPricingItem{
-				SalesPrice:    unitPrice,
-				FreightAmount: lineFreights[index],
-			}, false, order.Stage)
+		// Never assign a fake average unit price in Ordoro bundled mode; clear
+		// any legacy QuotedPrice and store optional freight split only if given.
+		item.QuotedPrice = 0
+		if explicitFreight {
+			item.FreightAmount = lineFreights[index]
+		} else {
+			item.FreightAmount = 0
 		}
 		if err := s.repo.SaveOrderItem(item); err != nil {
 			return nil, err
@@ -781,6 +886,109 @@ func (s *TradeService) cancelOrdoroRecord(userID int64, access *tradeUserAccess,
 	}
 	s.notifyOrderUpdated(order.ID)
 	return order, nil
+}
+
+// reimportOrdoroOrder refreshes an already-imported order in-place using the
+// Ordoro bundled total-amount profit model: it sets pricing_mode=ordoro_bundled,
+// ordoro_gross_amount and 5% PayPal payment_fee_amount, clears legacy fake
+// per-SKU selling prices, and preserves existing purchase prices, suppliers,
+// forwarder freight, exchange rate (unless newly specified), photos, and parcels.
+func (s *TradeService) reimportOrdoroOrder(
+	userID int64,
+	access *tradeUserAccess,
+	rate float64,
+	reqIncluded *bool,
+	reqPercent *float64,
+	row model.TradeOrdoroRow,
+	input model.TradeOrdoroApplyOrder,
+) (*model.TradeOrder, error) {
+	order, err := s.repo.GetOrder(row.ExistingOrderID, userID, true)
+	if err != nil || !s.canViewTradeOrder(userID, order, access) {
+		return nil, fmt.Errorf("订单 %s 不存在或无权重新导入", row.ExistingOrderNo)
+	}
+	if !access.profile.CanViewAllOrders && order.OwnerID != userID {
+		return nil, fmt.Errorf("只有订单负责人、业务负责人或管理员可以重新导入订单 %s", order.OrderNo)
+	}
+	if order.Stage == model.TradeStageCancelled {
+		return nil, fmt.Errorf("订单 %s 已取消，不能重新导入金额", order.OrderNo)
+	}
+
+	effectiveInput := input
+	if effectiveInput.GrossAmount <= 0 && effectiveInput.GoodsAmount <= 0 && row.GrossAmount > 0 {
+		effectiveInput.GrossAmount = row.GrossAmount
+	}
+	amounts, err := ordoroDealInput(row, reqIncluded, reqPercent, effectiveInput)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := s.repo.ListOrderItems(order.ID)
+	if err != nil {
+		return nil, err
+	}
+	totalQuantity := 0.0
+	lineQtys := make([]float64, len(items))
+	for i, item := range items {
+		totalQuantity += item.Quantity
+		lineQtys[i] = item.Quantity
+	}
+	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
+	for index := range items {
+		item := &items[index]
+		// Wipe out legacy wrong unit prices so profit uses OrdoroGrossAmount - PayPal Fee.
+		// Keep purchase_price, supplier_name, purchase_currency, images, and workflow_data intact!
+		item.QuotedPrice = 0
+		if amounts.FreightAmount > 0 {
+			item.FreightAmount = lineFreights[index]
+		} else {
+			item.FreightAmount = 0
+		}
+		if err := s.repo.SaveOrderItem(item); err != nil {
+			return nil, err
+		}
+	}
+
+	effectiveRate := order.QuoteExchangeRateCNY
+	if rate > 0 {
+		effectiveRate = normalizeTradeOrderRate("USD", rate)
+	}
+	var pmPtr *string
+	if amounts.PaymentFee > 0 {
+		pm := "PayPal"
+		pmPtr = &pm
+	}
+	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", effectiveRate, amounts.PaymentFee, pmPtr); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount); err != nil {
+		return nil, err
+	}
+	if err := s.repo.AttachOrdoroImportIdentity(order.ID, row.ImportKey, row.OrderNumber, userID); err != nil {
+		return nil, err
+	}
+	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
+		return nil, err
+	}
+
+	// If it was still an unshipped inquiry record and Ordoro now shows shipped, upgrade it too.
+	if ordoroIsDeal(row.Status) && order.DealDate == nil {
+		month := s.Modules().SettlementMonthFor(amounts.DealDate)
+		if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
+			return nil, err
+		}
+		order.SettlementMonth = month
+		if order.Stage == model.TradeStageInquiry {
+			_ = s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCompleted, "Ordoro 重新导入并已发货，转为成交订单")
+		}
+	}
+	// Attach Ordoro tracking parcel only if the order doesn't already have parcels.
+	if row.TrackingNumber != "" {
+		if existingParcels, pErr := s.repo.ListParcels(order.ID); pErr == nil && len(existingParcels) == 0 {
+			_ = s.saveOrdoroParcel(order.ID, row)
+		}
+	}
+	s.notifyOrderUpdated(order.ID)
+	return s.GetOrder(userID, order.ID)
 }
 
 func ordoroStatusLabel(status string) string {

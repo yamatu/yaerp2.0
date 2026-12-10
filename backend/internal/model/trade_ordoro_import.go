@@ -58,6 +58,9 @@ const (
 	TradeOrdoroActionUpgrade = "upgrade"
 	// A record imported earlier whose Ordoro order was cancelled since.
 	TradeOrdoroActionCancel = "cancel"
+	// An already-imported order explicitly re-imported to refresh its Ordoro
+	// bundled gross total / PayPal fee / pricing mode while keeping costs.
+	TradeOrdoroActionReimport = "reimport"
 )
 
 type TradeOrdoroRow struct {
@@ -92,12 +95,15 @@ type TradeOrdoroRow struct {
 	ChannelCustomerID   int64  `json:"channel_customer_id,omitempty"`
 	ChannelCustomerName string `json:"channel_customer_name,omitempty"`
 	ImportKey           string `json:"import_key"`
-	ExistingOrderID     int64  `json:"existing_order_id,omitempty"`
-	ExistingOrderNo     string `json:"existing_order_no,omitempty"`
-	MatchType           string `json:"match_type,omitempty"`
-	MatchReason         string `json:"match_reason,omitempty"`
-	ExistingInTrash     bool   `json:"existing_in_trash,omitempty"`
-	CanLinkExisting     bool   `json:"can_link_existing,omitempty"`
+	ExistingOrderID     int64   `json:"existing_order_id,omitempty"`
+	ExistingOrderNo     string  `json:"existing_order_no,omitempty"`
+	ExistingPricingMode string  `json:"existing_pricing_mode,omitempty"`
+	ExistingGrossAmount float64 `json:"existing_gross_amount,omitempty"`
+	MatchType           string  `json:"match_type,omitempty"`
+	MatchReason         string  `json:"match_reason,omitempty"`
+	ExistingInTrash     bool    `json:"existing_in_trash,omitempty"`
+	CanLinkExisting     bool    `json:"can_link_existing,omitempty"`
+	CanReimport         bool    `json:"can_reimport,omitempty"`
 	// What importing does; empty when there is nothing to do.
 	Action     string   `json:"action"`
 	Skip       bool     `json:"skip"`
@@ -132,6 +138,7 @@ type TradeOrdoroApplyOrder struct {
 	FreightAmount float64  `json:"freight_amount,omitempty"`
 	FeeIncluded   *bool    `json:"fee_included,omitempty"`
 	FeePercent    *float64 `json:"fee_percent,omitempty"`
+	ForceReimport bool     `json:"force_reimport,omitempty"`
 }
 
 type TradeOrdoroImportResult struct {
@@ -160,6 +167,8 @@ type TradeImportedOrder struct {
 	Dealt             bool
 	Deleted           bool
 	OrdoroOrderNumber string
+	PricingMode       string
+	OrdoroGrossAmount float64
 	MatchedToken      string
 }
 
