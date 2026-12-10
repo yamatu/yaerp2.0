@@ -13,7 +13,7 @@ ALTER TABLE trade_orders
 ALTER TABLE trade_orders DROP CONSTRAINT IF EXISTS trade_orders_source_check;
 ALTER TABLE trade_orders
     ADD CONSTRAINT trade_orders_source_check
-    CHECK (source IN ('manual', 'ai_import', 'excel_import'));
+    CHECK (source IN ('manual', 'ai_import', 'excel_import', 'ordoro'));
 
 ALTER TABLE trade_orders DROP CONSTRAINT IF EXISTS trade_orders_data_status_check;
 ALTER TABLE trade_orders

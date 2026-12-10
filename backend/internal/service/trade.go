@@ -1341,10 +1341,11 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 
 	actualFreightCNY := 0.0
 	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
-	// Always deduct domestic/forwarder actual freight whenever entered (> 0),
-	// even if parcels were not created yet; warn if shipping is part of the deal
-	// (Ordoro bundled or customer-paid shipping) and forwarder freight is not entered yet.
-	hasActualFreight := order.ActualFreightAmount > 0
+	explicitCustomerForwarder := strings.EqualFold(strings.TrimSpace(order.FreightMode), "customer_forwarder")
+	// Always deduct domestic/forwarder actual freight whenever entered (> 0) for
+	// Ordoro bundled orders, quoted-freight orders, or orders without explicit
+	// customer-arranged forwarder mode; warn when shipping is part of the deal.
+	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || ordoroBundled || lineFreight > 0)
 	expectsFreightCost := (ordoroBundled || freightMode == "quoted" || lineFreight > 0) && (activeLineCount > 0 || summary.CancelledQuantity == 0)
 	if hasActualFreight || expectsFreightCost {
 		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))

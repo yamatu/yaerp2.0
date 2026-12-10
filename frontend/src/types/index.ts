@@ -2319,10 +2319,13 @@ export interface TradeOrdoroRow {
   import_key: string;
   existing_order_id?: number;
   existing_order_no?: string;
+  existing_pricing_mode?: TradePricingMode;
+  existing_gross_amount?: number;
   match_type?: string;
   match_reason?: string;
   existing_in_trash?: boolean;
   can_link_existing?: boolean;
+  can_reimport?: boolean;
   // deal: shipped, imported with its amount; record: not shipped or
   // cancelled, imported without prices; upgrade/cancel: follow Ordoro for a
   // record imported earlier; "": nothing to do.
