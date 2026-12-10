@@ -72,8 +72,14 @@ type TradeOrdoroRow struct {
 	Country         string            `json:"country"`
 	ShippingAddress string            `json:"shipping_address"`
 	Lines           []TradeOrdoroLine `json:"lines"`
-	GoodsAmount     float64           `json:"goods_amount"`
-	// "notes" when read from the internal note ($1,262.10), "lines" when
+	// GrossAmount is the raw customer payment recorded in Ordoro internal notes
+	// (e.g. $667.80 = (goods + shipping) * 1.05 including 5% PayPal fee).
+	GrossAmount      float64 `json:"gross_amount"`
+	GoodsAmount      float64 `json:"goods_amount"`
+	FreightAmount    float64 `json:"freight_amount,omitempty"`
+	PaymentFeeAmount float64 `json:"payment_fee_amount"`
+	FeeIncluded      bool    `json:"fee_included"`
+	// "notes" when read from the internal note ($667.80), "lines" when
 	// summed from line prices, empty when Ordoro has no amount.
 	AmountSource   string `json:"amount_source"`
 	Carrier        string `json:"carrier"`
@@ -108,18 +114,24 @@ const (
 )
 
 type TradeOrdoroApplyRequest struct {
-	Since        string  `json:"since"`
-	CustomerMode string  `json:"customer_mode"`
-	ExchangeRate float64 `json:"exchange_rate"`
+	Since        string   `json:"since"`
+	CustomerMode string   `json:"customer_mode"`
+	ExchangeRate float64  `json:"exchange_rate"`
+	FeeIncluded  *bool    `json:"fee_included,omitempty"`
+	FeePercent   *float64 `json:"fee_percent,omitempty"`
 	// Salesperson owning customers created by the import; 0 is the importer.
 	OwnerID int64                   `json:"owner_id"`
 	Orders  []TradeOrdoroApplyOrder `json:"orders"`
 }
 
 type TradeOrdoroApplyOrder struct {
-	OrderNumber string  `json:"order_number"`
-	DealDate    string  `json:"deal_date"`
-	GoodsAmount float64 `json:"goods_amount"`
+	OrderNumber   string   `json:"order_number"`
+	DealDate      string   `json:"deal_date"`
+	GrossAmount   float64  `json:"gross_amount,omitempty"`
+	GoodsAmount   float64  `json:"goods_amount"`
+	FreightAmount float64  `json:"freight_amount,omitempty"`
+	FeeIncluded   *bool    `json:"fee_included,omitempty"`
+	FeePercent    *float64 `json:"fee_percent,omitempty"`
 }
 
 type TradeOrdoroImportResult struct {

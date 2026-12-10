@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
 import type { TradeOrdoroImportResult, TradeOrdoroPreview, TradeOrdoroRow, User } from "@/types";
 
 const inputClass =
-  "h-8 w-full rounded-md border border-slate-200 bg-white px-1.5 text-sm tabular-nums outline-none focus:border-slate-400";
+  "h-8 w-full rounded-md border border-slate-200 bg-white px-2 text-sm tabular-nums outline-none focus:border-[#2F567E]";
 
 const statusLabels: Record<string, string> = {
   shipped: "已发货",
@@ -17,7 +17,12 @@ const statusLabels: Record<string, string> = {
   dropshipment_requested: "已转代发",
 };
 
-type RowEdit = { import: boolean; deal_date: string; goods_amount: string };
+type RowEdit = {
+  import: boolean;
+  deal_date: string;
+  gross_amount: string;
+  freight_amount: string;
+};
 
 type CustomerMode = "channel" | "ship_to";
 
@@ -26,11 +31,24 @@ function needsAmount(row: TradeOrdoroRow) {
   return row.action === "deal" || row.action === "upgrade";
 }
 
+function splitGross(gross: number, feeIncluded: boolean, feePercent: number, freight: number) {
+  const g = Math.max(0, Math.round(gross * 100) / 100);
+  const pct = feeIncluded ? Math.max(0, feePercent) : 0;
+  const net = pct > 0 ? Math.round((g / (1 + pct / 100)) * 100) / 100 : g;
+  const fee = Math.max(0, Math.round((g - net) * 100) / 100);
+  const frt = Math.max(0, Math.round(freight * 100) / 100);
+  const invalidFreight = frt > net + 0.005;
+  const goods = Math.max(0, Math.round((net - Math.min(frt, net)) * 100) / 100);
+  return { gross: g, net, fee, freight: frt, goods, invalidFreight };
+}
+
 function editFor(row: TradeOrdoroRow): RowEdit {
+  const rawGross = row.gross_amount && row.gross_amount > 0 ? row.gross_amount : row.goods_amount;
   return {
-    import: row.action !== "" && !row.skip && (!needsAmount(row) || row.goods_amount > 0),
+    import: row.action !== "" && !row.skip && (!needsAmount(row) || rawGross > 0),
     deal_date: row.placed_date,
-    goods_amount: row.goods_amount ? String(row.goods_amount) : "",
+    gross_amount: rawGross ? String(rawGross) : "",
+    freight_amount: row.freight_amount ? String(row.freight_amount) : "",
   };
 }
 
@@ -75,6 +93,8 @@ export function OrdoroImportModal({
   const [edits, setEdits] = useState<Record<string, RowEdit>>({});
   const [customerMode, setCustomerMode] = useState<CustomerMode>("channel");
   const [rate, setRate] = useState("");
+  const [feeIncluded, setFeeIncluded] = useState(true);
+  const [feePercent, setFeePercent] = useState("5");
   const [ownerId, setOwnerId] = useState(0);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -111,6 +131,8 @@ export function OrdoroImportModal({
     setEdits((current) => ({ ...current, [number]: { ...current[number], ...patch } }));
 
   const rows = useMemo(() => preview?.rows || [], [preview]);
+  const feePctVal = amountValue(feePercent);
+
   const summaryStats = useMemo(() => {
     let pendingNew = 0;
     let pendingUpdate = 0;
@@ -122,11 +144,13 @@ export function OrdoroImportModal({
     }
     return { pendingNew, pendingUpdate, recognizedImported };
   }, [rows]);
+
   const visibleRows = useMemo(() => {
     if (rowFilter === "pending") return rows.filter((row) => row.action !== "" && !row.skip);
     if (rowFilter === "imported") return rows.filter((row) => Boolean(row.existing_order_no || row.match_type));
     return rows;
   }, [rowFilter, rows]);
+
   const linkExistingOrder = async (row: TradeOrdoroRow) => {
     if (!row.existing_order_id) return;
     setLinkingOrder(row.order_number);
@@ -144,15 +168,31 @@ export function OrdoroImportModal({
       setLinkingOrder(null);
     }
   };
+
   const selectedRows = useMemo(
     () => rows.filter((row) => !isLocked(row) && edits[row.order_number]?.import),
     [edits, rows],
   );
   const selectableRows = rows.filter(
-    (row) => !isLocked(row) && (!needsAmount(row) || amountValue(edits[row.order_number]?.goods_amount || "") > 0),
+    (row) => !isLocked(row) && (!needsAmount(row) || amountValue(edits[row.order_number]?.gross_amount || "") > 0),
   );
   const selectedDeals = selectedRows.filter(needsAmount);
-  const totalGoods = selectedDeals.reduce((sum, row) => sum + amountValue(edits[row.order_number].goods_amount), 0);
+
+  const totals = useMemo(() => {
+    let gross = 0;
+    let net = 0;
+    let fee = 0;
+    for (const row of selectedDeals) {
+      const edit = edits[row.order_number];
+      const useFee = feeIncluded && (row.amount_source !== "lines");
+      const calc = splitGross(amountValue(edit?.gross_amount || ""), useFee, feePctVal, amountValue(edit?.freight_amount || ""));
+      gross += calc.gross;
+      net += calc.net;
+      fee += calc.fee;
+    }
+    return { gross, net, fee };
+  }, [selectedDeals, edits, feeIncluded, feePctVal]);
+
   const rateValue = amountValue(rate);
   const channels = Array.from(new Set(rows.map((row) => row.sales_channel).filter(Boolean)));
 
@@ -162,13 +202,18 @@ export function OrdoroImportModal({
       setError("没有勾选要导入的订单");
       return;
     }
-    const invalid = selectedDeals.find((row) => {
+    for (const row of selectedDeals) {
       const edit = edits[row.order_number];
-      return !edit.deal_date || amountValue(edit.goods_amount) <= 0;
-    });
-    if (invalid) {
-      setError(`${invalid.order_number} 已发货，需要成交日期和货款`);
-      return;
+      if (!edit.deal_date || amountValue(edit.gross_amount) <= 0) {
+        setError(`${row.order_number} 已发货，需要成交日期和客户总付金额`);
+        return;
+      }
+      const useFee = feeIncluded && row.amount_source !== "lines";
+      const calc = splitGross(amountValue(edit.gross_amount), useFee, feePctVal, amountValue(edit.freight_amount));
+      if (calc.invalidFreight) {
+        setError(`${row.order_number} 拆出的运费（${calc.freight.toFixed(2)}）不能大于扣手续费后的实收净额（${calc.net.toFixed(2)}）`);
+        return;
+      }
     }
     setApplying(true);
     setError("");
@@ -177,13 +222,21 @@ export function OrdoroImportModal({
         since: preview.since,
         customer_mode: customerMode,
         exchange_rate: rateValue,
+        fee_included: feeIncluded,
+        fee_percent: feePctVal,
         owner_id: ownerId,
         orders: selectedRows.map((row) => {
           const edit = edits[row.order_number];
+          const useFee = feeIncluded && row.amount_source !== "lines";
+          const calc = splitGross(amountValue(edit.gross_amount), useFee, feePctVal, amountValue(edit.freight_amount));
           return {
             order_number: row.order_number,
             deal_date: edit.deal_date,
-            goods_amount: needsAmount(row) ? amountValue(edit.goods_amount) : 0,
+            gross_amount: needsAmount(row) ? calc.gross : 0,
+            goods_amount: needsAmount(row) ? calc.goods : 0,
+            freight_amount: needsAmount(row) ? calc.freight : 0,
+            fee_included: useFee,
+            fee_percent: feePctVal,
           };
         }),
       });
@@ -201,24 +254,24 @@ export function OrdoroImportModal({
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
-      <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[95vh] w-full max-w-[1400px] flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+      <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[95vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
-            <h2 className="font-semibold">
-              从 Ordoro 导入订单{preview?.company_name ? ` · ${preview.company_name}` : ""}
+            <h2 className="font-semibold text-slate-900">
+              从 Ordoro 同步导入订单{preview?.company_name ? ` · ${preview.company_name}` : ""}
             </h2>
             <p className="mt-0.5 truncate text-xs text-slate-500">
               {preview
-                ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 已发货的导入为成交订单（货款取自内部备注），其余导入为未成交记录，不带金额和付款`
+                ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 自动识别 Ordoro 备注总付（含 PayPal 5% 手续费），自动反推我方真实净收入`
                 : "正在从 Ordoro 读取订单..."}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             {currentUserId && (
               <button
                 type="button"
                 onClick={() => setKeyFormOpen((open) => !open)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs text-slate-600 hover:bg-slate-50"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs text-slate-600 hover:bg-slate-50"
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 更换密钥
@@ -230,7 +283,7 @@ export function OrdoroImportModal({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
           {keyFormOpen && currentUserId && (
             <div className="rounded-lg border border-slate-200 p-3">
               <OrdoroKeyForm
@@ -256,16 +309,16 @@ export function OrdoroImportModal({
 
           {preview && !result && (
             <>
-              <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium text-slate-500">读取此日期之后下单的订单</span>
+                  <span className="mb-1 block text-xs font-medium text-slate-600">读取此日期之后下单的订单</span>
                   <div className="flex gap-1.5">
                     <input type="date" value={since} onChange={(event) => setSince(event.target.value)} className={inputClass} />
                     <button
                       type="button"
                       onClick={() => void loadPreview(since)}
                       disabled={busy}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs disabled:opacity-40"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                       读取
@@ -273,23 +326,54 @@ export function OrdoroImportModal({
                   </div>
                   <span className="mt-0.5 block text-[11px] text-slate-400">留空读取全部订单</span>
                 </label>
+
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium text-slate-500">结汇汇率（1 USD = ? CNY，可留空）</span>
+                  <span className="mb-1 block text-xs font-medium text-slate-600">结汇汇率（1 USD = ? CNY，可留空）</span>
                   <input
                     value={rate}
                     onChange={(event) => {
                       const next = sanitizeTypedNumber(event.target.value);
                       if (next !== null) setRate(next);
                     }}
-                    placeholder="留空则之后按月设置"
+                    placeholder="例如 7.1，留空之后按月统一设置"
                     inputMode="decimal"
                     className={inputClass}
                   />
-                  <span className="mt-0.5 block text-[11px] text-slate-400">成交订单按发货单的下单日期归入账期月份</span>
+                  <span className="mt-0.5 block text-[11px] text-slate-400">成交订单按成交日期归入月度账期</span>
                 </label>
+
+                <div className="block text-sm">
+                  <span className="mb-1 block text-xs font-medium text-slate-600">PayPal 手续费反推规则</span>
+                  <div className="flex h-8 items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={feeIncluded}
+                        onChange={(e) => setFeeIncluded(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      备注已含手续费
+                    </label>
+                    <input
+                      value={feePercent}
+                      disabled={!feeIncluded}
+                      inputMode="decimal"
+                      onChange={(e) => {
+                        const clean = sanitizeTypedNumber(e.target.value);
+                        if (clean !== null) setFeePercent(clean);
+                      }}
+                      className="h-6 w-12 rounded border border-slate-200 px-1 text-right text-xs tabular-nums disabled:bg-slate-50 disabled:text-slate-400"
+                    />
+                    <span className="text-xs text-slate-500">%</span>
+                  </div>
+                  <span className="mt-0.5 block text-[11px] text-slate-500">
+                    净收 = 备注总付 ÷ {feeIncluded ? (1 + feePctVal / 100).toFixed(2) : "1.00"}（默认 5%）
+                  </span>
+                </div>
+
                 {canAssignOwner && ownerChoices.length > 0 ? (
                   <label className="block text-sm">
-                    <span className="mb-1 block text-xs font-medium text-slate-500">新客户归属业务员</span>
+                    <span className="mb-1 block text-xs font-medium text-slate-600">新客户归属业务员</span>
                     <select value={ownerId} onChange={(event) => setOwnerId(Number(event.target.value))} className={inputClass}>
                       <option value={0}>我自己</option>
                       {ownerChoices.map((user) => (
@@ -302,17 +386,28 @@ export function OrdoroImportModal({
                 ) : (
                   <div />
                 )}
-                <div className="sm:col-span-2 lg:col-span-4">
-                  <div className="flex flex-wrap items-center gap-4 text-sm">
-                    <label className="inline-flex items-center gap-2">
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 sm:col-span-2 lg:col-span-4">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
                       <input type="radio" checked={customerMode === "channel"} onChange={() => setCustomerMode("channel")} />
                       客户为销售渠道{channels.length > 0 ? `（${channels.join("、")}）` : ""}，收货方写在订单标题
                     </label>
-                    <label className="inline-flex items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
                       <input type="radio" checked={customerMode === "ship_to"} onChange={() => setCustomerMode("ship_to")} />
                       按收货公司建客户（已有客户自动匹配）
                     </label>
                   </div>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.04] px-3.5 py-2.5 text-xs text-slate-700">
+                <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
+                <div>
+                  <strong className="text-slate-900">Ordoro 金额说明：</strong>
+                  Ordoro 内部备注（如 <span className="font-mono font-semibold">$667.80</span>）是客户 PayPal 实付总和 =（产品总价 + 客户付运费）× 1.05。
+                  系统默认自动剥离 <strong>5% PayPal 手续费</strong>（<span className="font-mono">$31.80</span>，不计入利润），得到我方真实净收入 <span className="font-mono font-semibold">$636.00</span>；
+                  如要对照 PI 把客户付运费（如 <span className="font-mono">$276</span>）拆开，可在「拆出运费」列直接填，或导入后在「价格与成本核算」一键拆分，均不影响我方净收入与真实利润核算！
                 </div>
               </div>
 
@@ -357,10 +452,10 @@ export function OrdoroImportModal({
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full min-w-[1180px] text-sm">
-                  <thead className="bg-slate-50 text-left text-xs text-slate-500">
+                <table className="w-full min-w-[1320px] text-sm">
+                  <thead className="bg-slate-50 text-left text-xs text-slate-600">
                     <tr>
-                      <th className="w-10 px-2 py-2">
+                      <th className="w-10 px-2 py-2.5">
                         <input
                           type="checkbox"
                           aria-label="全选"
@@ -377,13 +472,15 @@ export function OrdoroImportModal({
                           }}
                         />
                       </th>
-                      <th className="px-2 py-2">Ordoro 订单</th>
-                      <th className="px-2 py-2">收货方 / 客户</th>
-                      <th className="px-2 py-2">产品</th>
-                      <th className="w-36 px-2 py-2">下单日期</th>
-                      <th className="w-28 px-2 py-2">货款 USD</th>
-                      <th className="px-2 py-2">物流</th>
-                      <th className="px-2 py-2">导入方式</th>
+                      <th className="px-2 py-2.5">Ordoro 订单</th>
+                      <th className="px-2 py-2.5">收货方 / 客户</th>
+                      <th className="px-2 py-2.5">产品与数量</th>
+                      <th className="w-34 px-2 py-2.5">成交日期</th>
+                      <th className="w-30 px-2 py-2.5">客户总付 USD</th>
+                      <th className="w-28 px-2 py-2.5">拆出运费（选填）</th>
+                      <th className="w-44 px-2 py-2.5">反推净收入 / 手续费</th>
+                      <th className="px-2 py-2.5">物流</th>
+                      <th className="px-2 py-2.5">导入方式</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -393,9 +490,19 @@ export function OrdoroImportModal({
                       const locked = isLocked(row);
                       const withAmount = needsAmount(row);
                       const shipTo = row.ship_to_company || row.ship_to_name;
+                      const useFee = feeIncluded && row.amount_source !== "lines";
+                      const calc = splitGross(
+                        amountValue(edit.gross_amount),
+                        useFee,
+                        feePctVal,
+                        amountValue(edit.freight_amount),
+                      );
+                      const totalQty = row.lines.reduce((s, l) => s + (l.quantity || 0), 0);
+                      const unitApprox = totalQty > 0 ? calc.goods / totalQty : 0;
+
                       return (
                         <tr key={row.order_number} className={`border-t border-slate-100 align-top ${edit.import && !locked ? "" : "bg-slate-50/70 text-slate-400"}`}>
-                          <td className="px-2 py-2">
+                          <td className="px-2 py-2.5">
                             <input
                               type="checkbox"
                               aria-label={`导入 ${row.order_number}`}
@@ -404,11 +511,11 @@ export function OrdoroImportModal({
                               onChange={(event) => updateRow(row.order_number, { import: event.target.checked })}
                             />
                           </td>
-                          <td className="px-2 py-2">
-                            <div className="font-mono text-xs font-medium text-slate-800">{row.order_number}</div>
+                          <td className="px-2 py-2.5">
+                            <div className="font-mono text-xs font-semibold text-slate-800">{row.order_number}</div>
                             <div className="text-[11px] text-slate-400">{statusLabels[row.status] || row.status}</div>
                           </td>
-                          <td className="max-w-56 px-2 py-2">
+                          <td className="max-w-52 px-2 py-2.5">
                             <div className="truncate font-medium text-slate-800" title={row.shipping_address}>
                               {shipTo}
                             </div>
@@ -420,22 +527,22 @@ export function OrdoroImportModal({
                               row.matched_customer_id ? (
                                 <div className="text-[11px] text-emerald-700">已有客户：{row.matched_customer_name}</div>
                               ) : (
-                                <div className="text-[11px] text-sky-700">新建客户</div>
+                                <div className="text-[11px] text-[#2F567E]">新建客户</div>
                               )
                             ) : row.channel_customer_id ? (
                               <div className="text-[11px] text-emerald-700">客户：{row.channel_customer_name}</div>
                             ) : (
-                              <div className="text-[11px] text-sky-700">新建客户：{row.sales_channel || "Ordoro"}</div>
+                              <div className="text-[11px] text-[#2F567E]">新建客户：{row.sales_channel || "Ordoro"}</div>
                             )}
                           </td>
-                          <td className="max-w-64 px-2 py-2 text-xs">
+                          <td className="max-w-56 px-2 py-2.5 text-xs">
                             {row.lines.map((line, index) => (
                               <div key={`${line.sku}-${index}`} className="truncate" title={line.product_name}>
-                                <span className="font-mono">{line.sku}</span> × {line.quantity}
+                                <span className="font-mono font-medium text-slate-800">{line.sku}</span> × {line.quantity}
                               </div>
                             ))}
                           </td>
-                          <td className="px-2 py-2">
+                          <td className="px-2 py-2.5">
                             {withAmount ? (
                               <input
                                 type="date"
@@ -448,23 +555,67 @@ export function OrdoroImportModal({
                               <span className="text-xs tabular-nums">{row.placed_date}</span>
                             )}
                           </td>
-                          <td className="px-2 py-2">
+                          <td className="px-2 py-2.5">
                             {withAmount ? (
                               <input
-                                value={edit.goods_amount}
+                                value={edit.gross_amount}
                                 disabled={locked}
                                 inputMode="decimal"
                                 onChange={(event) => {
                                   const next = sanitizeTypedNumber(event.target.value);
-                                  if (next !== null) updateRow(row.order_number, { goods_amount: next });
+                                  if (next !== null) updateRow(row.order_number, { gross_amount: next });
                                 }}
-                                className={`${inputClass} ${!locked && amountValue(edit.goods_amount) <= 0 ? "border-amber-400 bg-amber-50" : ""}`}
+                                className={`${inputClass} ${!locked && amountValue(edit.gross_amount) <= 0 ? "border-amber-400 bg-amber-50" : ""}`}
                               />
                             ) : (
-                              <span className="text-xs text-slate-400">不导入金额</span>
+                              <span className="text-xs text-slate-400">
+                                {row.gross_amount ? `备注 $${row.gross_amount.toFixed(2)}` : "不导入金额"}
+                              </span>
                             )}
                           </td>
-                          <td className="px-2 py-2 text-xs">
+                          <td className="px-2 py-2.5">
+                            {withAmount ? (
+                              <input
+                                value={edit.freight_amount}
+                                disabled={locked}
+                                inputMode="decimal"
+                                placeholder="选填"
+                                onChange={(event) => {
+                                  const next = sanitizeTypedNumber(event.target.value);
+                                  if (next !== null) updateRow(row.order_number, { freight_amount: next });
+                                }}
+                                className={`${inputClass} ${calc.invalidFreight ? "border-rose-400 bg-rose-50" : ""}`}
+                              />
+                            ) : (
+                              <span className="text-xs text-slate-300">-</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2.5 text-xs tabular-nums">
+                            {withAmount && calc.gross > 0 ? (
+                              <div className="leading-snug">
+                                <div className="font-semibold text-[#2F567E]">净收 {money(calc.net)}</div>
+                                {calc.fee > 0 && (
+                                  <div className="text-[11px] text-slate-500">
+                                    含 PayPal {feePctVal}%：{money(calc.fee)}
+                                  </div>
+                                )}
+                                {calc.freight > 0 ? (
+                                  <div className={`text-[11px] ${calc.invalidFreight ? "font-semibold text-rose-600" : "text-emerald-700"}`}>
+                                    {calc.invalidFreight
+                                      ? "运费超过净收！"
+                                      : `货 $${calc.goods.toFixed(2)}（约 $${unitApprox.toFixed(2)}/件）+ 运 $${calc.freight.toFixed(2)}`}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] text-slate-400">
+                                    货+运合计（均价 ${unitApprox.toFixed(2)}/件）
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2.5 text-xs">
                             {row.tracking_number ? (
                               <>
                                 <div className="font-mono">{row.tracking_number}</div>
@@ -477,7 +628,7 @@ export function OrdoroImportModal({
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="max-w-72 px-2 py-2 text-xs">
+                          <td className="max-w-64 px-2 py-2.5 text-xs">
                             <ActionLabel row={row} />
                             {row.match_reason && (
                               <div className={`mt-0.5 ${row.existing_in_trash ? "text-amber-700" : "text-slate-500"}`}>
@@ -518,19 +669,20 @@ export function OrdoroImportModal({
           {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
         </div>
 
-        <div className="flex flex-col gap-2 border-t border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-sm text-slate-600">
+        <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs text-slate-600 sm:text-sm">
             {preview && !result && (
               <>
-                已选 <strong>{selectedRows.length}</strong> 单：成交 {selectedDeals.length} 单 · 货款{" "}
-                <strong>{money(totalGoods)}</strong>
-                {rateValue > 0 && <> · 结汇约 ¥{(totalGoods * rateValue).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</>}
-                {selectedRows.length > selectedDeals.length && <> · 未成交记录 {selectedRows.length - selectedDeals.length} 单</>}
+                已选 <strong>{selectedRows.length}</strong> 单（成交 {selectedDeals.length} 单）：
+                客户总付 <strong>{money(totals.gross)}</strong> ·{" "}
+                <strong className="text-[#2F567E]">我方净收 {money(totals.net)}</strong>
+                {rateValue > 0 && <>（≈ ¥{(totals.net * rateValue).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}）</>}
+                {totals.fee > 0 && <> · PayPal 手续费 {money(totals.fee)}（不计利润）</>}
               </>
             )}
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} disabled={applying} className="h-9 rounded-lg border border-slate-200 px-4 text-sm disabled:opacity-40">
+            <button type="button" onClick={onClose} disabled={applying} className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40">
               {result ? "完成" : "取消"}
             </button>
             {preview && !result && (
@@ -538,7 +690,7 @@ export function OrdoroImportModal({
                 type="button"
                 onClick={() => void apply()}
                 disabled={busy || selectedRows.length === 0}
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white hover:bg-[#254668] disabled:opacity-40"
               >
                 {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudDownload className="h-4 w-4" />}
                 {applying ? "正在导入..." : `导入 ${selectedRows.length} 单`}
