@@ -83,6 +83,23 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 	if err := s.repo.UpdateOrderPricingHeader(order.ID, order.Currency, rate, nonNegativeTradeValue(request.PaymentFeeAmount), nil); err != nil {
 		return nil, err
 	}
+	if withCost && request.ActualFreightAmount > 0 {
+		if err := s.repo.UpsertOrderActualFreight(order.ID, "CNY", nonNegativeTradeValue(request.ActualFreightAmount), 1, request.ActualFreightNotes); err != nil {
+			return nil, err
+		}
+	}
+	if withCost && (request.AdditionalCostAmount > 0 || strings.TrimSpace(request.AdditionalCostNotes) != "") {
+		addCostOrderCur := nonNegativeTradeValue(request.AdditionalCostAmount)
+		if err := s.repo.UpdateOrderProfitSettings(order.ID, addCostOrderCur, request.AdditionalCostNotes); err != nil {
+			return nil, err
+		}
+	}
+	if request.CreditAppliedAmount > 0 {
+		note := fmt.Sprintf("订单 %s 抵扣客户挂账余额", order.OrderNo)
+		if err := s.repo.SyncOrderAppliedCredit(order.CustomerID, order.ID, order.Currency, nonNegativeTradeValue(request.CreditAppliedAmount), note, userID); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
 		return nil, err
 	}
@@ -274,6 +291,35 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	}
 	if err := s.repo.UpdateOrderPricingHeader(orderID, currency, normalizeTradeOrderRate(currency, rate), nonNegativeTradeValue(fee), paymentMethod); err != nil {
 		return nil, err
+	}
+	if withCost && request.ActualFreightAmount != nil {
+		notes := ""
+		if request.ActualFreightNotes != nil {
+			notes = *request.ActualFreightNotes
+		}
+		if err := s.repo.UpsertOrderActualFreight(orderID, "CNY", nonNegativeTradeValue(*request.ActualFreightAmount), 1, notes); err != nil {
+			return nil, err
+		}
+	}
+	if withCost && (request.AdditionalCostAmount != nil || request.AdditionalCostNotes != nil) {
+		addAmount := order.AdditionalCostAmount
+		if request.AdditionalCostAmount != nil {
+			addAmount = nonNegativeTradeValue(*request.AdditionalCostAmount)
+		}
+		addNotes := order.AdditionalCostNotes
+		if request.AdditionalCostNotes != nil {
+			addNotes = strings.TrimSpace(*request.AdditionalCostNotes)
+		}
+		if err := s.repo.UpdateOrderProfitSettings(orderID, addAmount, addNotes); err != nil {
+			return nil, err
+		}
+	}
+	if request.CreditAppliedAmount != nil {
+		applied := nonNegativeTradeValue(*request.CreditAppliedAmount)
+		note := fmt.Sprintf("订单 %s 抵扣客户挂账余额", order.OrderNo)
+		if err := s.repo.SyncOrderAppliedCredit(order.CustomerID, orderID, currency, applied, note, userID); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.repo.RecalculateOrderTotal(orderID); err != nil {
 		return nil, err

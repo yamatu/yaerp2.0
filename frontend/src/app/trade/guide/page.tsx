@@ -1,465 +1,725 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
+  BarChart3,
   BookOpen,
   Boxes,
-  BriefcaseBusiness,
+  Calculator,
   Camera,
-  CircleDollarSign,
+  CheckCircle2,
   ClipboardCheck,
-  FileText,
-  History,
+  CloudDownload,
+  Compass,
+  CreditCard,
   Lightbulb,
-  MessageCircle,
   PackageCheck,
+  Printer,
+  RotateCcw,
   Settings,
   ShieldCheck,
   Ship,
   ShoppingCart,
   Sparkles,
-  Store,
-  UserPlus,
+  Tag,
+  UserCheck,
+  Wallet,
   Warehouse,
   type LucideIcon,
 } from "lucide-react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
-
-interface GuideSection {
-  id: string;
-  title: string;
-  icon: LucideIcon;
-  who: string;
-  steps: ReactNode[];
-  tips?: ReactNode[];
-  warnings?: ReactNode[];
-  blockers?: string[];
-}
-
-const FLOW: Array<{ label: string; position: string; icon: LucideIcon; color: string }> = [
-  { label: "客户询价", position: "业务员", icon: MessageCircle, color: "bg-amber-50 text-amber-700" },
-  { label: "供应商询价", position: "供应商询价", icon: Store, color: "bg-pink-50 text-pink-700" },
-  { label: "对客报价与议价", position: "对客报价", icon: CircleDollarSign, color: "bg-sky-50 text-sky-700" },
-  { label: "采购执行", position: "采购员", icon: ShoppingCart, color: "bg-violet-50 text-violet-700" },
-  { label: "仓库到货", position: "仓库", icon: Warehouse, color: "bg-cyan-50 text-cyan-700" },
-  { label: "质量检验", position: "质检员", icon: ClipboardCheck, color: "bg-teal-50 text-teal-700" },
-  { label: "装箱贴标", position: "装箱员", icon: Boxes, color: "bg-orange-50 text-orange-700" },
-  { label: "物流发货", position: "物流员", icon: Ship, color: "bg-blue-50 text-blue-700" },
-  { label: "业务完成", position: "业务负责人", icon: PackageCheck, color: "bg-emerald-50 text-emerald-700" },
-];
+import type { TradeGuideRoleId } from "@/components/trade/TradeInteractiveGuide";
 
 const B = ({ children }: { children: ReactNode }) => (
-  <span className="mx-0.5 inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[12px] font-semibold text-slate-700 shadow-sm">
+  <span className="mx-0.5 inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[12px] font-semibold text-slate-800 shadow-2xs">
     {children}
   </span>
 );
 
-const SECTIONS: GuideSection[] = [
+interface RoleHandbook {
+  id: TradeGuideRoleId;
+  label: string;
+  badge: string;
+  icon: LucideIcon;
+  summary: string;
+  permissions: {
+    canSee: string[];
+    hidden: string[];
+  };
+  sopSteps: Array<{
+    title: string;
+    detail: ReactNode;
+    tips?: string;
+  }>;
+  checklist: string[];
+}
+
+const ROLE_HANDBOOKS: RoleHandbook[] = [
   {
-    id: "confirmed",
-    title: "成交订单与利润核算（推荐）",
-    icon: CircleDollarSign,
-    who: "管理员 / 业务负责人",
-    steps: [
-      <>点击右上角 <B>录入成交订单</B>，选择客户，填写售价币种和汇率（1 外币 = ? 人民币）。</>,
-      <>逐行填写客户已确认并付款的产品：SKU、数量、售价、采购单价（默认人民币）和供应商。可以从 Excel 复制「SKU、数量、售价、采购价、供应商」几列，粘贴到第一行 SKU 格子里一次录入多行。</>,
-      <>弹窗底部实时显示销售额、采购成本、毛利和毛利率；保存后订单直接进入下一个开启的环节。</>,
-      <>之后随时可在订单详情点 <B>编辑售价与成本</B> 改价、增删产品或改汇率，利润会自动重算。</>,
-      <>齿轮 <B>功能模块</B> 中可以开关 询价与报价、采购、到货、质检、装箱、发货；关闭的环节在流程中自动跳过，数据保留，重新打开即可看到。</>,
-      <>关闭询价模块后，停在询价/报价阶段的旧单子会显示 <B>转为成交订单</B>：删掉客户没买的产品、核对价格后保存即可。</>,
+    id: "boss",
+    label: "老板 / 管理员",
+    badge: "全局经营与权限",
+    icon: BarChart3,
+    summary: "配置全公司职位与保密权限、配置 Ordoro API、核查老板面板每月业务员真实利润与客户挂账余额。",
+    permissions: {
+      canSee: [
+        "全部业务员的订单、型号明细、对客售价、采购成本与真实利润",
+        "老板面板（按月/按年、按业务员/客户/型号/供应商利润排行）",
+        "全部客户挂账余额账本、权限与职位配置、附着业务员协作视角",
+      ],
+      hidden: ["无隐藏限制（拥有全局审计与配置权）"],
+    },
+    sopSteps: [
+      {
+        title: "配置职位岗位与保密隔离",
+        detail: (
+          <>
+            点击外贸中心右上角 <B>流程与权限</B>：在「职位与交接」为采购员、仓管、质检、装箱、物流分配成员。
+            <strong>专职采购员</strong>会自动隐藏客户资料、对客售价、客户挂账和利润，仅能看到 SKU、数量、供应商与人民币采购价。
+          </>
+        ),
+        tips: "在「Ordoro 账号」页签填好 Client ID / Secret 后，业务员和打包员即可一键同步订单、导出原版面单与装箱单。",
+      },
+      {
+        title: "在「老板面板」查看每位业务员本月真实利润",
+        detail: (
+          <>
+            切换顶部页签至 <B>老板面板</B>，选择月份或年度，可直接查看每位业务员的成交单数、有效件数、总收入、采购成本、货代运费与真实净利；
+            点击任意业务员行可展开每笔订单的型号与盈利详情。
+          </>
+        ),
+      },
+      {
+        title: "使用「附着业务员」协助操作",
+        detail: (
+          <>
+            如需替某位业务员修改订单、核对 Excel 或调整 Ordoro 订单，可在顶部导航栏点击 <B>附着业务员</B> 临时以该员工视角协同操作，操作完随时退出附着。
+          </>
+        ),
+      },
+      {
+        title: "核对客户挂账余额与账期",
+        detail: (
+          <>
+            在 <B>客户</B> 列表中可直接看到每位老客户当前的 <B>挂账余额</B> 徽标，点击即可打开往来流水账本，查看每笔缺货转入、新单抵扣或原路退还记录。
+          </>
+        ),
+      },
     ],
-    tips: [<>采购成本和利润只有管理员和业务负责人能看到；其他员工录单时只填售价。</>],
+    checklist: [
+      "已为所有员工分配岗位（特别是专职采购员需确认未兼任业务/管理员）",
+      "已核对当月结汇汇率，所有已发货订单均已填好国内货代实际运费（CNY）",
+      "每月结算前抽查「缺货/退款」与「客户挂账余额」是否与 PayPal/银行流水一致",
+    ],
   },
   {
-    id: "setup",
-    title: "0. 管理员首次配置",
-    icon: Settings,
-    who: "管理员",
-    steps: [
-      <>进入外贸业务中心，点击右上角齿轮 <B>职位与外贸设置</B>。</>,
-      <>在 <B>职位与交接</B> 中把员工分配到岗位（业务员、供应商询价、对客报价、采购员、仓库、质检员、装箱员、物流员、业务负责人）。一个人可以同时属于多个岗位；某个岗位没人时，由业务单负责人兜底处理。</>,
-      <>在 <B>付款方式</B> 中每行填写一种常用付款方式（如 T/T 电汇、30% 定金 70% 尾款），新建询价和 PI 会自动提示。</>,
-      <>在 <B>PI 抬头与收款</B> 中填写公司英文名称、地址、联系方式、收款银行（银行名称、SWIFT、账号/IBAN 等），也可以直接上传一张银行账户信息图片。PI 会自动带出这些资料。</>,
-      <>在 <B>付款记录权限</B> 中可以单独给员工开放“全部订单凭证”或“仅本人凭证”。</>,
-      <>全部设置都要点 <B>保存设置</B> 才会生效。</>,
+    id: "sales",
+    label: "外贸业务员",
+    badge: "录单 / 核算 / 挂账",
+    icon: Calculator,
+    summary: "负责 Ordoro 同步或线下信用卡/AI 建单、统一核算售价与货代运费、处理缺货退款与老客户挂账抵扣。",
+    permissions: {
+      canSee: [
+        "自己负责的客户档案、订单全流程、对客售价、采购成本与实时利润",
+        "客户挂账余额账本与历史抵扣流水",
+        "AI 读表自动建单、Excel 导入与 Ordoro 同步",
+      ],
+      hidden: ["其他业务员的客户资料、订单与利润数据（管理员除外）"],
+    },
+    sopSteps: [
+      {
+        title: "第一步：快速录单（4 种入口按场景选）",
+        detail: (
+          <>
+            <strong>Ordoro 一件代发：</strong>点右上角 <B>导入订单 ▾</B> → <B>从 Ordoro 同步导入</B>，系统自动识别已导入过的订单绝不重复。
+            <br />
+            <strong>信用卡 / 线下直单：</strong>点 <B>录入成交订单</B> 手工录入（支持直接从 Excel 复制多行 SKU/数量/售价/采购价粘贴）；
+            或者用右侧 <B>AI 助手</B> 读取你的成交表自动批量导入 ERP（系统按客户名 + 日期 + 型号智能去重并自动打上「AI 自动导入」标记）。
+          </>
+        ),
+      },
+      {
+        title: "第二步：统一「价格与成本核算」",
+        detail: (
+          <>
+            打开订单后点击 <B>价格与成本核算</B>（或利润卡右上角 <B>核算 / 录货代运费</B>），在同一窗口完成：
+            单件售价、客户付运费（多件填该行总运费）、PayPal 5% 手续费、结汇汇率、采购单价（CNY）、国内货代实际运费（CNY）及附加成本。
+          </>
+        ),
+        tips: "售价与采购价一律填「单件价格」，系统自动乘以有效数量展示小计，绝不再混淆 2 件总价和单价。",
+      },
+      {
+        title: "第三步：遇到无货，点产品行末「缺货/退款」",
+        detail: (
+          <>
+            <strong>场景 A（Ordoro 老客户不退 PayPal，下次抵扣）：</strong>选择 <B>转为客户挂账余额</B>，填缺货数量与退还运费，本单收入与利润立即归零/扣减，金额自动存入客户余额账本。
+            <br />
+            <strong>场景 B（信用卡/批单 2 个型号 1 个无货）：</strong>选择 <B>原路退款给客户</B>，该型号直接从本单收入、成本与采购/入库卡点中剔除，另一个有货型号继续正常发货！
+          </>
+        ),
+      },
+      {
+        title: "第四步：老客户下一次下单时一键抵扣挂账",
+        detail: (
+          <>
+            录入新订单或在旧单点 <B>价格与成本核算</B> 时，顶部会自动提示「该客户有可用挂账余额 XXX」，点击 <B>一键抵扣</B> 即可：
+            <strong>客户本次实付金额减少，但本单真实收入与利润依然按全额核算</strong>，账目完全对得上！
+          </>
+        ),
+      },
     ],
-    tips: [<>建议先让每个岗位至少有一个人，否则流程推进时提醒不会发到具体员工。</>],
+    checklist: [
+      "Ordoro PayPal 单记得点一下「PayPal 5%」按钮（客户代付手续费，不计入利润）",
+      "国内货代报完价后，第一时间填进「国内货代实际运费（CNY）」看真实运费毛利",
+      "找不到货时务必用「缺货/退款」登记，不要直接硬改售价以免丢掉历史对账记录",
+    ],
   },
   {
-    id: "customer",
-    title: "1. 录入客户",
-    icon: UserPlus,
-    who: "业务员 / 管理员",
-    steps: [
-      <>点击顶部 <B>录入客户</B>，可以选择 <B>手工录入</B> 或 <B>从 WhatsApp 录入</B>（直接选择聊天，自动带出名字、电话和头像）。</>,
-      <>在 <B>客户</B> 页签中可以点 <B>往来订单</B> 查看该客户全部业务单，或点 <B>创建询价</B> 直接为他新建询价。</>,
-    ],
-    warnings: [<>员工不能直接删除客户，只能 <B>申请删除客户</B> 并填写原因，由管理员在 <B>删除审批</B> 中同意或拒绝。删除后历史订单和频道会保留。</>],
-  },
-  {
-    id: "inquiry",
-    title: "2. 新建客户询价（一次录入 10～20 个产品）",
-    icon: MessageCircle,
-    who: "业务员",
-    steps: [
-      <>点击右上角 <B>新建询价</B>，选择客户、填写询价主题、报价截止、币种、付款方式和目的地。</>,
-      <>在产品表格中每行一个 SKU（SKU 即产品，不再单独填写名称）。数量、单位、目标价、规格和客户要求都可以直接在表格里改，产品多时表格可以上下滑动。</>,
-      <>产品很多时点 <B>批量粘贴</B>，把 Excel 或微信里的内容粘进去，每行一个产品，列顺序为“SKU 数量 单位 目标价 规格 备注”。支持 Tab、逗号、两个空格分隔，也支持“AB-1003 x 1000”这种写法。也可以直接把多行内容粘到任意 SKU 格里。</>,
-      <>每行左侧的 <B>询价图</B> 用于上传客户发来的参考图片（截图、产品图）。真实到货照片请在质检环节上传。</>,
-      <>点击 <B>创建业务单</B>，系统会通知“供应商询价”岗位。</>,
-    ],
-    tips: [<>在最后一行的 SKU 格中按回车可以快速新增一行。</>],
-    blockers: ["每一行都要有 SKU，且数量大于 0"],
-  },
-  {
-    id: "supplier",
-    title: "3. 供应商询价与比价",
-    icon: Store,
-    who: "供应商询价岗",
-    steps: [
-      <>打开业务单 <B>详情</B>，在“供应商比价”区域点击 <B>录入报价</B>。</>,
-      <>弹窗会一次列出订单里的全部产品。可以在顶部选择 <B>统一供应商</B>、币种、交期、有效期，然后点 <B>应用到全部行</B> 或 <B>仅填空白行</B>，再逐行填写单价和 MOQ。</>,
-      <>同一个 SKU 要比较多家供应商时，点该行右侧的复制按钮，新增一行“同 SKU 另一家”。</>,
-      <>只会保存填了供应商和单价的行，没报价的产品可以稍后再补。</>,
-      <>在比价列表中为每个产品点 <B>采用</B> 选定供应商，然后推进到对客报价。</>,
-    ],
-    blockers: ["每个产品都必须采用一个供应商报价"],
-  },
-  {
-    id: "quotation",
-    title: "4. 对客报价与议价",
-    icon: CircleDollarSign,
-    who: "对客报价岗 / 业务负责人",
-    steps: [
-      <>在详情中点 <B>新建报价轮次</B>。填写报价币种、兑人民币汇率、运费方式（客户自有货代，或我方报价运费），然后逐个填写对客单价。</>,
-      <>管理员和业务负责人可以看到采购参考价和 <B>成本加价率</B>：填一个加价率后点 <B>重新计算</B>，会按“采购价 × 汇率换算 × (1 + 加价率)”自动生成售价。员工看不到成本，只能手工报价。</>,
-      <>保存时可以选 <B>已向客户报价</B> 或 <B>仅保存草稿</B>。每一轮都会保留，方便回看议价过程。</>,
-      <>客户反馈后在报价卡片上点 <B>客户砍价</B>、<B>客户接受</B> 或 <B>客户拒绝</B>，并记录客户反馈。砍价或拒绝后可以点 <B>基于本轮重新报价</B> 生成下一轮。</>,
-      <>客户接受后，可以在该轮报价上 <B>登记付款</B>（未付款/部分付款/已付款），并 <B>添加付款凭证</B>（图片或 PDF）。</>,
-    ],
-    warnings: [<>只能接受最新一轮报价；新建一轮后，旧的草稿、已发送和已接受轮次会自动标记为“已被新报价替代”。</>],
-    blockers: ["必须有一轮“客户已接受”的报价", "非人民币报价必须填写兑人民币汇率"],
-  },
-  {
-    id: "pi",
-    title: "5. 生成并发送 PI（形式发票）",
-    icon: FileText,
-    who: "业务单负责人 / 业务负责人 / 管理员",
-    steps: [
-      <>前提：至少有一轮已发送（非草稿、非拒绝）的对客报价，并且管理员已在设置中填好 PI 抬头。</>,
-      <>在详情顶部点 <B>生成 PI</B>，选择 <B>报价轮次</B>（默认选已接受的一轮）。核对开具日期（默认今天）、有效期至（默认 14 天后）、付款方式、交付条款（默认带出贸易术语和目的地）、交货时间和本次备注。</>,
-      <>同一个客户要用不同的卖方主体时，点 <B>编辑本次资料</B> 修改公司名称、联系人、税号等，只对这一轮生效。</>,
-      <>要换收款账户时，可以在 <B>点击或拖入本次 PI 收款图片</B> 处上传本次专用的银行信息图片。图片按“本轮图片 → 设置里的默认图片 → 文字银行资料”的顺序使用。</>,
-      <>点 <B>PDF 预览</B> 检查，然后 <B>下载 PDF</B> 或 <B>发送客户</B>。发送会把 PDF 发到客户频道；如果频道绑定了 WhatsApp，会同时转发给客户（不会发邮件）。</>,
-    ],
-    tips: [<>PI 编号格式为 PI-业务单号-R轮次，例如 PI-FT-20261012-000001-R2，便于和报价轮次对应。</>],
-    warnings: [<>客户没有关联频道时，<B>发送客户</B> 按钮不可用，可以先下载 PDF 再手动发送。</>],
-  },
-  {
-    id: "purchase",
-    title: "6. 采购执行",
+    id: "buyer",
+    label: "专职采购员",
+    badge: "只看采购与进价",
     icon: ShoppingCart,
-    who: "采购员",
-    steps: [
-      <>在详情中点 <B>编辑当前环节数据</B>，为每个产品填写供应商、采购币种、采购价、成本换算率和采购状态（已下单/生产中/已完成）。</>,
-      <>页面会显示“采购前客户付款核对”，方便确认客户定金是否到账。</>,
+    summary: "专注找货比价、联系国内供应商、录入人民币采购单价并推进到货；界面自动屏蔽对客售价、客户联系与利润。",
+    permissions: {
+      canSee: [
+        "分配到采购环节及后续跟进的订单 SKU、规格、图片与有效采购数量",
+        "供应商库、历史采购单价、订单采购状态与到货进度",
+      ],
+      hidden: [
+        "客户姓名/公司/联系方式/收货地址（后端自动脱敏）",
+        "对客售价、客户付运费、PayPal 手续费、客户挂账余额、订单利润与老板面板",
+      ],
+    },
+    sopSteps: [
+      {
+        title: "筛选「采购中」待办订单",
+        detail: (
+          <>
+            进入外贸中心，点击顶部 <B>采购中</B> 卡片即可聚焦全部待找货/待下单的订单；点开任意订单直接看到 SKU、有效数量和参考图片。
+          </>
+        ),
+      },
+      {
+        title: "录入供应商与人民币采购单价",
+        detail: (
+          <>
+            在「产品与流程数据」表格中，直接点击对应行的 <B>供应商</B> 和 <B>采购单价</B> 格子行内编辑（单位为人民币 CNY），系统自动显示「单价 × 数量 = 采购小计」。
+          </>
+        ),
+      },
+      {
+        title: "标记「已采购」或「没买到」并推进",
+        detail: (
+          <>
+            下单完成后把环节状态改为 <B>已采购</B>；若国内停产或实在找不到货，改为 <B>没买到</B> 并提醒业务员点击「缺货/退款」做退款或客户挂账处理。
+            所有有效行买齐后点击底部 <B>推进到下一环节</B> 交给仓管收货。
+          </>
+        ),
+      },
     ],
-    blockers: ["每个产品都有供应商和大于 0 的采购价", "采购状态为 已下单 / 生产中 / 已完成"],
+    checklist: [
+      "采购单价务必填「单件人民币进价」，不要填多件总价",
+      "已由业务员登记「缺货退款/转挂账」的 SKU 会自动划横线跳过，无需采购",
+    ],
   },
   {
     id: "receiving",
-    title: "7. 仓库到货",
+    label: "仓管入库",
+    badge: "收货点验入库",
     icon: Warehouse,
-    who: "仓库",
-    steps: [<>货到后在 <B>编辑当前环节数据</B> 中填写实到数量、库位、到货日期和到货状态。</>],
-    blockers: ["实到数量 ≥ 订单数量"],
+    summary: "核对国内供应商发来的快递包裹，登记每个 SKU 的实到数量并交棒给质检或装箱。",
+    permissions: {
+      canSee: ["待入库订单的 SKU、图片、有效数量、供应商物流与实到数量"],
+      hidden: ["对客售价、采购单价与订单利润"],
+    },
+    sopSteps: [
+      {
+        title: "筛选「仓库环节」订单",
+        detail: (
+          <>
+            点击顶部 <B>仓库环节</B> 卡片查看待收货订单，打开后核对实物 SKU 与有效数量（若某型号已部分缺货取消，系统已标明「有效 X 件」）。
+          </>
+        ),
+      },
+      {
+        title: "登记实到数量并推进",
+        detail: (
+          <>
+            将对应行的到货状态选为 <B>全部到货</B>（系统自动填满有效数量），或手动填写部分实到数量；确认齐全后点底部 <B>推进到下一环节</B>。
+          </>
+        ),
+      },
+    ],
+    checklist: [
+      "外箱破损或少件时先填实际收到的数量，并在备注写明缺口通知采购追发",
+      "全部有效件到齐后再点击推进，避免下游质检漏检",
+    ],
   },
   {
     id: "inspection",
-    title: "8. 质量检验（手机拍照）",
-    icon: Camera,
-    who: "质检员",
-    steps: [
-      <>用手机打开业务单详情，在“质检照片”处点 <B>拍照 / 选图上传</B>；也可以在产品表格中点某个 SKU 旁的相机按钮，直接拍该产品。</>,
-      <>弹出的面板可以选 <B>拍照</B>（调用后置摄像头）、<B>手机相册</B> 或 <B>系统图库</B>，连续添加多张。方向不对时，在上传前点旋转按钮调整。上传时会自动压缩，并按手机拍摄方向保存。</>,
-      <>上传后的照片点开还可以继续旋转或翻转。这些到货实拍图会作为“产品报价库”中该 SKU 的主图。</>,
-      <>在 <B>编辑当前环节数据</B> 中填写抽检数量、合格数量、质检结论和问题描述。</>,
+    label: "质检验货",
+    badge: "验货拍照留档",
+    icon: ClipboardCheck,
+    summary: "核验产品型号、成色与通电状态，登记合格数量并上传高清质检实拍图。",
+    permissions: {
+      canSee: ["待质检订单的产品明细、参考图片、到货数量与质检照片库"],
+      hidden: ["对客售价、采购成本与订单利润"],
+    },
+    sopSteps: [
+      {
+        title: "核对合格数量",
+        detail: (
+          <>
+            打开待质检订单，将各行质检结果选为 <B>合格</B>（自动填充合格数量）；如发现错货或不良品，点底部 <B>退回上一环节</B> 填写返工原因。
+          </>
+        ),
+      },
+      {
+        title: "上传质检实拍图（支持手机直拍）",
+        detail: (
+          <>
+            点击行内 <B>传实拍</B> 或顶部醒目的 <B>上传装箱图</B> 按钮，直接拍照或批量拖拽上传，照片自动绑定订单与 SKU 归档。
+          </>
+        ),
+      },
     ],
-    blockers: ["合格数量 ≥ 实到数量（且实到数量 > 0）", "至少上传一张质检照片"],
+    checklist: [
+      "至少上传 1 张清晰铭牌/实拍图后再推进至装箱环节",
+    ],
   },
   {
     id: "packing",
-    title: "9. 装箱贴标与 SKU 箱唛打印",
+    label: "装箱打单",
+    badge: "面单 / 装箱单 / SKU标",
     icon: Boxes,
-    who: "装箱员",
-    steps: [
-      <>点 <B>编辑装箱组合</B>，按实际装法录入：长、宽、高、实重、相同箱数、同箱产品和每箱数量。有多种装法时点 <B>添加另一种装箱方式</B>。保存后会自动更新装箱数量和标签份数。</>,
-      <>点 <B>SKU 标签</B> 进入打印页。热敏标签机选 <B>标签打印机</B> 模式（每张纸一个标签）；普通打印机选 <B>A4 拼版</B>。</>,
-      <>可以选择尺寸预设（如 100×60、100×150），勾选要显示的内容（客户、单号、目的地、规格、箱号 C/NO、箱规毛重、SKU 条码），再修改底部文字。</>,
-      <>打印时在浏览器打印对话框中选标签打印机，纸张选与标签相同的尺寸，边距选“无”，缩放选 100%。</>,
+    summary: "打印 Ordoro 原版面单与装箱单、使用画布编辑器自定义打印 SKU 标签、登记纸箱箱规并上传封箱实拍图。",
+    permissions: {
+      canSee: ["收货地址、产品 SKU 与有效数量、Ordoro 面单/装箱单、SKU 标签模板与装箱图"],
+      hidden: ["对客售价、采购单价与订单利润"],
+    },
+    sopSteps: [
+      {
+        title: "打印 Ordoro 面单与原版装箱单",
+        detail: (
+          <>
+            打开订单点击最左侧深蓝按钮 <B>Ordoro 面单与装箱单</B>：支持直接导出 Ordoro 后台已配置好的原版 PDF 装箱单与面单，也可使用自定义中文无乱码模板。
+          </>
+        ),
+      },
+      {
+        title: "可视化画布自定义 SKU 标签并存模板",
+        detail: (
+          <>
+            点 <B>SKU 标签</B> 打开画布编辑器：像画图一样拖拽调整边框/行高列宽，<strong>双击任意单元格文字直接修改</strong>，满意后点「保存模板」供下次一键复用。
+          </>
+        ),
+      },
+      {
+        title: "填写箱规并上传装箱实拍图",
+        detail: (
+          <>
+            填写纸箱长宽高、毛重与装入数量，点击醒目的 <B>上传装箱图</B> 卡片批量上传封箱照片（手机可直接连拍），完成后推进至「物流发货」。
+          </>
+        ),
+      },
     ],
-    blockers: ["装箱数量 ≥ 合格数量", "箱数 > 0"],
+    checklist: [
+      "核对装箱单上的 Part Number 与数量是否与有效数量一致（跳过已缺货取消行）",
+      "纸箱长宽高与毛重填写准确，方便物流核算体积重与货代费用",
+    ],
   },
   {
     id: "shipment",
-    title: "10. 物流发货",
+    label: "物流发货",
+    badge: "运单号与货代运费",
     icon: Ship,
-    who: "物流员",
-    steps: [
-      <>在 <B>编辑当前环节数据</B> 中填写物流公司（DHL / FedEx）、物流订单号和运输状态。</>,
-      <>如果报价时选了“我方报价运费”，还需要填写最终实际运费、币种和兑人民币汇率，系统会单独计算运费利润。</>,
+    summary: "拆分包裹绑定国际快递单号、录入国内货代实际人民币运费并完结订单。",
+    permissions: {
+      canSee: ["收货地址、箱规、包裹运单号与实际运费录入"],
+      hidden: ["客户对客售价与利润明细（仅负责人/管理员可见）"],
+    },
+    sopSteps: [
+      {
+        title: "添加发货包裹并填入物流单号",
+        detail: (
+          <>
+            在订单详情的「发货包裹」区域填写承运商（DHL/FedEx/UPS/货代）与运单号；多箱走不同渠道可拆成多个包裹。
+          </>
+        ),
+      },
+      {
+        title: "录入国内货代实际运费（CNY）并标记已发货",
+        detail: (
+          <>
+            填入货代实报的人民币运费，并将包裹状态切换为 <B>已发货</B>；点击底部 <B>完成订单</B>，系统自动锁定最终真实利润并同步至老板面板！
+          </>
+        ),
+      },
     ],
-    blockers: ["运输状态为 已发货", "已上传客户付款凭证", "我方报价运费时必须填写实际运费"],
-  },
-  {
-    id: "finish",
-    title: "11. 完成、利润与老板面板",
-    icon: PackageCheck,
-    who: "业务负责人 / 管理员",
-    steps: [
-      <>业务负责人确认后推进到 <B>业务完成</B>。</>,
-      <>在详情中点 <B>成本与汇率</B>，可以补充附加成本和产品成本换算率，然后点 <B>保存并重算</B>，订单利润汇总会实时更新。</>,
-      <>在 <B>老板面板</B> 切换 <B>月报 / 年报</B>，选择任意月份或年份查看利润、与上期对比、每日/每月趋势、利润构成，以及客户、业务员、产品的利润排行；年报中点击某个月可进入该月月报，右上角可 <B>导出 Excel</B>。</>,
-    ],
-  },
-  {
-    id: "products",
-    title: "产品报价库：查历史报价和货物图片",
-    icon: History,
-    who: "全部外贸员工",
-    steps: [
-      <>点击 <B>产品报价库</B> 页签，默认按图片卡片展示所有报过价的 SKU。主图优先用到货/质检实拍，没有实拍时显示客户询价图。</>,
-      <>可以搜索 SKU、规格或业务单号，按客户筛选，或点 <B>仅成交价</B> 只看客户接受的报价。</>,
-      <>点卡片查看该 SKU 每一次报价的日期、客户、业务单和轮次、对客单价和全部图片；点业务单号可以直接打开订单。</>,
-      <>可以切换到 <B>列表</B> 视图，按行快速浏览价格区间和报价次数。</>,
-    ],
-    warnings: [<>员工只能看到对客报价（已含利润）；采购价、供应商、加价率、单件利润和利润率只有管理员和业务负责人可见。其他业务员客户的名称对员工隐藏。</>],
-  },
-  {
-    id: "ai",
-    title: "AI 智能建单",
-    icon: Sparkles,
-    who: "业务员 / 管理员",
-    steps: [
-      <>适用于货已下单、需要补录进系统的订单。点 <B>AI 智能建单</B>，把聊天记录、报价单或付款信息粘进“粘贴原始资料”。</>,
-      <>点 <B>识别订单资料</B> 生成可编辑草稿，核对客户、产品 SKU、数量和金额，然后点 <B>创建并进入到货</B>。</>,
-      <>订单会直接从仓库到货开始。识别不全的字段补齐后，在详情中点 <B>确认已补齐</B> 才能继续推进。</>,
+    checklist: [
+      "所有包裹状态均已改为「已发货」且已回填运单号",
+      "国内货代实际运费（CNY）已填准确，便于财务核对运费毛利",
     ],
   },
-];
-
-const PERMISSIONS: Array<[string, string, string]> = [
-  ["对客报价（含利润的售价）", "可见（本人负责或当前任务）", "可见"],
-  ["采购价 / 供应商报价", "仅当前环节的采购、供应商询价岗，且看不到售价", "可见"],
-  ["加价率 / 单件利润 / 订单利润", "不可见", "可见"],
-  ["实际运费成本", "不可见", "可见"],
-  ["其他业务员的客户联系方式", "不可见", "可见"],
-  ["产品报价库", "售价 + 图片", "售价 + 成本 + 利润"],
-  ["取消业务单", "仅本人负责的业务单", "可以"],
-  ["删除订单 / 客户 / 供应商", "不可以（客户可申请删除）", "管理员可以"],
 ];
 
 export default function TradeGuidePage() {
-  const [active, setActive] = useState(SECTIONS[0].id);
+  const [selectedRole, setSelectedRole] = useState<TradeGuideRoleId>("sales");
 
   useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.filter((entry) => entry.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible[0]) setActive(visible[0].target.id);
-      },
-      { rootMargin: "-90px 0px -60% 0px" },
-    );
-    SECTIONS.forEach((section) => {
-      const element = document.getElementById(section.id);
-      if (element) observer.observe(element);
-    });
-    return () => observer.disconnect();
+    if (typeof window === "undefined") return;
+    const role = new URLSearchParams(window.location.search).get("role") as TradeGuideRoleId | null;
+    if (role && ROLE_HANDBOOKS.some((r) => r.id === role)) {
+      setSelectedRole(role);
+    }
   }, []);
+
+  const currentHandbook = useMemo(
+    () => ROLE_HANDBOOKS.find((r) => r.id === selectedRole) || ROLE_HANDBOOKS[0],
+    [selectedRole],
+  );
+  const CurrentIcon = currentHandbook.icon;
 
   return (
     <AuthGuard>
-      <div className="min-h-screen bg-[#F8F9FB] text-slate-900">
-        <header className="sticky top-[var(--mobile-impersonation-offset)] z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
-          <div className="mx-auto flex min-h-14 max-w-[1280px] items-center justify-between gap-3 px-3 py-2 md:px-5">
-            <div className="flex min-w-0 items-center gap-3">
+      <div className="min-h-screen bg-[#f5f7fa] text-slate-900">
+        {/* Sticky Top Header */}
+        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
+            <div className="flex items-center gap-3">
               <Link
                 href="/trade"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
-                title="返回外贸业务中心"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 <ArrowLeft className="h-4 w-4" />
+                返回外贸中心
               </Link>
-              <div className="min-w-0">
-                <h1 className="truncate text-base font-semibold md:text-lg">外贸 ERP 使用教程</h1>
-                <p className="truncate text-xs text-slate-500">从录入客户到发货完成的完整操作说明</p>
+              <div>
+                <h1 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <BookOpen className="h-4 w-4 text-[#2F567E]" />
+                  YaERP 外贸全岗位操作手册与利润核算指南
+                </h1>
+                <p className="text-xs text-slate-500">
+                  按职位查看标准流程，或点击右侧按钮直接在浏览器高亮演示每一步操作
+                </p>
               </div>
             </div>
             <Link
-              href="/trade"
-              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white hover:bg-[#254566]"
+              href={`/trade?tour=1&role=${selectedRole}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
             >
-              <BriefcaseBusiness className="h-4 w-4" />
-              <span className="hidden sm:inline">去业务中心</span>
+              <Compass className="h-4 w-4" />
+              在浏览器中实景演示「{currentHandbook.label}」
+              <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
-          <nav className="flex gap-1.5 overflow-x-auto border-t border-slate-100 px-3 py-2 [scrollbar-width:none] lg:hidden">
-            {SECTIONS.map((section) => (
-              <a
-                key={section.id}
-                href={`#${section.id}`}
-                className={`h-8 shrink-0 rounded-full px-3 text-xs font-medium leading-8 ${active === section.id ? "bg-[#2F567E] text-white" : "bg-slate-100 text-slate-600"}`}
-              >
-                {section.title.replace(/^\d+\.\s*/, "")}
-              </a>
-            ))}
-          </nav>
         </header>
 
-        <div className="mx-auto grid max-w-[1280px] gap-5 p-3 md:p-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-          <aside className="hidden lg:block">
-            <nav className="sticky top-20 space-y-0.5 rounded-lg border border-slate-200 bg-white p-2">
-              {SECTIONS.map((section) => {
-                const Icon = section.icon;
+        <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
+          {/* Core Business & Profit Formula Playbook (Directly answers user's 2 core scenarios!) */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="border-b border-slate-100 bg-gradient-to-r from-[#2F567E]/[0.06] via-white to-slate-50 px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#2F567E]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                    <Calculator className="h-3 w-3" /> 核心账务口径（全员必读）
+                  </span>
+                  <h2 className="mt-1.5 text-lg font-bold text-slate-900">
+                    利润核算公式、Ordoro 客户挂账抵扣 &amp; 信用卡部分缺货退款
+                  </h2>
+                </div>
+              </div>
+              <div className="mt-3 rounded-xl border border-[#2F567E]/20 bg-white p-3.5 text-xs leading-relaxed text-slate-700">
+                <div className="font-semibold text-[#2F567E]">统一利润计算公式（绝不虚增 PayPal 手续费，不漏算货代运费）：</div>
+                <div className="mt-1.5 grid gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg bg-slate-50 p-2.5">
+                    <div className="text-[11px] text-slate-500">① 我方真实净收入（外币）</div>
+                    <div className="mt-0.5 font-semibold text-slate-900">有效产品卖价（单价×有效数量）+ 客户付运费</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">客户代付的 PayPal 5% 手续费由平台扣走，仅用于对账、不计入利润。</div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 p-2.5">
+                    <div className="text-[11px] text-slate-500">② 我方总成本（人民币 CNY）</div>
+                    <div className="mt-0.5 font-semibold text-slate-900">采购单价×有效数量 + 国内货代实际运费 + 附加成本</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">运费毛利 = 客户付运费折合 CNY − 国内货代实际运费 CNY。</div>
+                  </div>
+                  <div className="rounded-lg bg-emerald-50/70 p-2.5">
+                    <div className="text-[11px] text-emerald-700">③ 真实净利润（人民币 CNY）</div>
+                    <div className="mt-0.5 font-semibold text-emerald-900">我方净收入 × 结汇汇率 − 总成本</div>
+                    <div className="mt-0.5 text-[11px] text-emerald-700">已缺货退款 / 转客户挂账的型号自动从收入和成本双向扣减！</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Two Real-World Scenario Cards */}
+            <div className="grid divide-y divide-slate-200 md:grid-cols-2 md:divide-x md:divide-y-0">
+              {/* Scenario 1: Ordoro + PayPal + Customer Credit Ledger */}
+              <div className="p-5">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                    <Wallet className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      场景一：Ordoro 一件代发（PayPal 收款 + 缺货转挂账下次抵扣）
+                    </h3>
+                    <p className="text-xs text-slate-500">解决“没退 PayPal，下次打款扣掉，导致利润算不对”的痛点</p>
+                  </div>
+                </div>
+                <ol className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-700">
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-700">1</span>
+                    <span>
+                      <strong>正常多件下单：</strong>客户买 2 件（单价 $872.55，运费共收 $80，PayPal 5% 手续费 $91.26）。
+                      在 <B>价格与成本核算</B> 填入数量 2、单件售价 872.55、客户付运费 80、采购单价 ¥3,900、国内货代实际运费 ¥420。
+                      系统清晰算出：净收入 $1,825.10（不含 PayPal 扣走的 $91.26），采购 ¥7,800 + 货代 ¥420，真实利润一目了然。
+                    </span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-[11px] font-bold text-amber-800">2</span>
+                    <span>
+                      <strong>第 1 单无货、不走 PayPal 退款：</strong>打开订单在产品行点 <B>缺货/退款</B> → 选 <B>转为客户挂账余额</B>。
+                      假设该货 $520，保存后：<strong>第 1 单利润自动归零（无虚利润）</strong>，同时客户挂账账本自动记入 <strong className="text-emerald-700">+$520.00</strong>。
+                    </span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-800">3</span>
+                    <span>
+                      <strong>第 2 单客户扣掉这笔钱再打款：</strong>第 2 单客户应付 $567（含运费和手续费），实付只转了 $47。
+                      在 <B>价格与成本核算</B> 中点顶部黄色条 <B>一键抵扣 $520</B> → <strong>本次需实付显示 $47（完美对齐 PayPal 流水），而第 2 单的真实利润仍按全额净收入核算！</strong>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              {/* Scenario 2: Offline Credit Card + AI Excel Import + Partial Refund */}
+              <div className="p-5">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-50 text-[#2F567E]">
+                    <CreditCard className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      场景二：线下信用卡 / AI 导表批单（部分型号缺货原路退款）
+                    </h3>
+                    <p className="text-xs text-slate-500">解决“一批货买了 2 个型号，1 个无货退钱，另 1 个照常发货算利润”</p>
+                  </div>
+                </div>
+                <ol className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-700">
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-700">1</span>
+                    <span>
+                      <strong>快速建单不重复：</strong>手工点 <B>录入成交订单</B>，或直接对 AI 助手说「把我当前表格里成交的订单导入 ERP」，
+                      AI 会按 <strong>客户名称 + 日期 + 型号</strong> 智能防重并打上「AI 自动导入」标记。
+                    </span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-100 text-[11px] font-bold text-rose-700">2</span>
+                    <span>
+                      <strong>其中 1 个型号找不到货：</strong>打开订单，在无货那一行末尾点 <B>缺货/退款</B> → 选 <B>原路退款给客户</B>（也支持同一型号 3 件里退 1 件）。
+                    </span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-800">3</span>
+                    <span>
+                      <strong>自动剔除不卡流程：</strong>退掉的型号（及对应退还运费）立即从本单收入、成本、采购/入库/装箱卡点中剔除；
+                      剩下的有货型号照常采购、入库、打单、发货并精确算出真实利润！
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </section>
+
+          {/* Role Switcher Tabs */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">按职位查看全套作业流程（点击切换岗位）</h2>
+                <p className="text-xs text-slate-500">每个岗位有清晰的操作步骤、数据权限边界和自查清单</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+              {ROLE_HANDBOOKS.map((role) => {
+                const Icon = role.icon;
+                const active = role.id === selectedRole;
                 return (
-                  <a
-                    key={section.id}
-                    href={`#${section.id}`}
-                    className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-sm ${active === section.id ? "bg-[#2F567E] font-semibold text-white" : "text-slate-600 hover:bg-slate-50"}`}
+                  <button
+                    key={role.id}
+                    type="button"
+                    onClick={() => setSelectedRole(role.id)}
+                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                      active
+                        ? "border-[#2F567E] bg-[#2F567E] text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:border-[#2F567E]/40 hover:bg-slate-50"
+                    }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{section.title}</span>
-                  </a>
+                    <Icon className={`h-4 w-4 ${active ? "text-white" : "text-[#2F567E]"}`} />
+                    <div className="mt-2 text-xs font-bold">{role.label}</div>
+                    <div className={`mt-0.5 text-[10px] ${active ? "text-white/80" : "text-slate-400"}`}>
+                      {role.badge}
+                    </div>
+                  </button>
                 );
               })}
-            </nav>
-          </aside>
+            </div>
 
-          <main className="min-w-0 space-y-4">
-            <section className="rounded-lg border border-slate-200 bg-white p-4 md:p-5">
-              <div className="flex items-center gap-2">
-                <BookOpen className="h-5 w-5 text-sky-700" />
-                <h2 className="text-base font-semibold">整体流程</h2>
-              </div>
-              <p className="mt-1 text-sm leading-6 text-slate-600">
-                每张业务单按以下 9 个环节流转。每个环节由对应岗位处理，完成“推进前还需完成”的条件后，点击 <B>推进到下一环节</B>；发现问题可以 <B>退回上一环节</B>，到货后发现采购问题可以用 <B>采购/发货异常</B> 退回采购。
-              </p>
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9">
-                {FLOW.map((stage, index) => {
-                  const Icon = stage.icon;
-                  return (
-                    <div key={stage.label} className={`relative rounded-lg px-3 py-2.5 ${stage.color}`}>
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-70">
-                        <span>{index + 1}</span>
-                        <Icon className="h-3.5 w-3.5" />
-                      </div>
-                      <div className="mt-1 text-sm font-semibold">{stage.label}</div>
-                      <div className="text-[11px] opacity-80">{stage.position}</div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-4 grid gap-2 text-sm text-slate-600 md:grid-cols-3">
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <strong className="text-slate-800">谁能处理？</strong> 管理员、业务负责人和该环节岗位成员；岗位没有成员时，由业务单负责人兜底。客户询价阶段只有该单的业务员本人能处理。
-                </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <strong className="text-slate-800">怎么知道轮到我？</strong> 业务单列表的“负责职位”一列会标出“可处理”，推进时系统也会通知下一岗位。
-                </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <strong className="text-slate-800">手机能用吗？</strong> 可以。底部导航进入“外贸”，所有环节都能在手机上处理，质检可以直接拍照上传。
-                </div>
-              </div>
-            </section>
-
-            {SECTIONS.map((section) => {
-              const Icon = section.icon;
-              return (
-                <section
-                  key={section.id}
-                  id={section.id}
-                  className="scroll-mt-28 rounded-lg border border-slate-200 bg-white p-4 md:p-5 lg:scroll-mt-20"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
-                        <Icon className="h-4 w-4" />
-                      </span>
-                      <h2 className="text-base font-semibold">{section.title}</h2>
-                    </div>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-                      操作人：{section.who}
-                    </span>
+            {/* Active Role Detailed SOP Card */}
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-slate-50/70 px-5 py-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2F567E] text-white">
+                    <CurrentIcon className="h-5 w-5" />
                   </div>
-                  <ol className="mt-4 space-y-2.5">
-                    {section.steps.map((step, index) => (
-                      <li key={index} className="flex gap-3 text-sm leading-7 text-slate-700">
-                        <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-100 text-[11px] font-semibold text-sky-700">
-                          {index + 1}
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-bold text-slate-900">{currentHandbook.label} · 标准化作业流程</h3>
+                      <span className="rounded-md bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                        {currentHandbook.badge}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">{currentHandbook.summary}</p>
+                  </div>
+                </div>
+                <Link
+                  href={`/trade?tour=1&role=${currentHandbook.id}`}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-3.5 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/[0.06]"
+                >
+                  <Compass className="h-3.5 w-3.5" />
+                  启动「{currentHandbook.label}」实景高亮指引
+                </Link>
+              </div>
+
+              <div className="grid gap-6 p-5 lg:grid-cols-[1fr_320px]">
+                {/* Left: Step-by-step SOP */}
+                <div className="space-y-3">
+                  {currentHandbook.sopSteps.map((step, idx) => (
+                    <div
+                      key={step.title}
+                      className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-4"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#2F567E] text-xs font-bold text-white">
+                          {idx + 1}
                         </span>
-                        <span className="min-w-0">{step}</span>
-                      </li>
-                    ))}
-                  </ol>
-                  {section.blockers && (
-                    <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <div className="text-xs font-semibold text-slate-700">推进到下一环节前必须满足</div>
-                      <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                        {section.blockers.map((blocker) => (
-                          <li key={blocker} className="rounded-md bg-white px-2 py-1 text-xs text-slate-600 ring-1 ring-slate-200">
-                            ✓ {blocker}
+                        <h4 className="text-sm font-semibold text-slate-900">{step.title}</h4>
+                      </div>
+                      <div className="mt-2 pl-8 text-xs leading-relaxed text-slate-700">{step.detail}</div>
+                      {step.tips && (
+                        <div className="mt-2 ml-8 flex items-start gap-1.5 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+                          <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span>{step.tips}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Right: Permission Boundary & Daily Checklist */}
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <ShieldCheck className="h-4 w-4 text-[#2F567E]" />
+                      本岗位数据可见边界
+                    </div>
+                    <div className="mt-3 space-y-2 text-xs">
+                      <div className="font-semibold text-emerald-700">可见与可操作：</div>
+                      <ul className="space-y-1.5 text-slate-600">
+                        {currentHandbook.permissions.canSee.map((item) => (
+                          <li key={item} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="pt-2 font-semibold text-slate-500">系统自动隐藏 / 隔离：</div>
+                      <ul className="space-y-1.5 text-slate-500">
+                        {currentHandbook.permissions.hidden.map((item) => (
+                          <li key={item} className="flex items-start gap-1.5">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                            <span>{item}</span>
                           </li>
                         ))}
                       </ul>
                     </div>
-                  )}
-                  {section.tips?.map((tip, index) => (
-                    <div key={index} className="mt-3 flex gap-2 rounded-lg bg-emerald-50 p-3 text-sm leading-6 text-emerald-900">
-                      <Lightbulb className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>{tip}</span>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <UserCheck className="h-4 w-4 text-[#2F567E]" />
+                      本岗位交接自查清单
                     </div>
-                  ))}
-                  {section.warnings?.map((warning, index) => (
-                    <div key={index} className="mt-3 flex gap-2 rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>{warning}</span>
-                    </div>
-                  ))}
-                </section>
+                    <ul className="mt-2.5 space-y-2 text-xs text-slate-700">
+                      {currentHandbook.checklist.map((c) => (
+                        <li key={c} className="flex items-start gap-2">
+                          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#2F567E]" />
+                          <span>{c}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Quick Feature Cheat Sheet */}
+          <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              {
+                icon: CloudDownload,
+                title: "Ordoro 智能同步与面单",
+                desc: "自动识别已导入订单防重复；直接导出 Ordoro 原版装箱单/面单或中文自定义装箱单。",
+              },
+              {
+                icon: Tag,
+                title: "画布式 SKU 标签编辑器",
+                desc: "自由拖拽边框画线、双击直接修改文字并保存为客户/通用模板，打印不乱码。",
+              },
+              {
+                icon: Sparkles,
+                title: "工作簿 × ERP × AI 贯通",
+                desc: "选中表格单元格直接让 AI 修改内容，或自动识别客户+日期批量导入成交订单。",
+              },
+              {
+                icon: RotateCcw,
+                title: "缺货退款 & 挂账账本",
+                desc: "支持单型号或部分数量缺货处理，一键原路退款或转老客户挂账余额下次抵扣。",
+              },
+            ].map((card) => {
+              const Icon = card.icon;
+              return (
+                <div key={card.title} className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                    <Icon className="h-4 w-4 text-[#2F567E]" />
+                    {card.title}
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{card.desc}</p>
+                </div>
               );
             })}
+          </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white p-4 md:p-5">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-slate-700" />
-                <h2 className="text-base font-semibold">权限一览</h2>
-              </div>
-              <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full min-w-[560px] text-sm">
-                  <thead className="bg-slate-50 text-left text-xs text-slate-500">
-                    <tr>
-                      <th className="px-3 py-2">数据 / 操作</th>
-                      <th className="px-3 py-2">普通员工</th>
-                      <th className="px-3 py-2">管理员 / 业务负责人</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {PERMISSIONS.map(([label, employee, admin]) => (
-                      <tr key={label} className="border-t border-slate-100">
-                        <td className="px-3 py-2 font-medium text-slate-700">{label}</td>
-                        <td className="px-3 py-2 text-slate-600">{employee}</td>
-                        <td className="px-3 py-2 text-slate-600">{admin}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </main>
-        </div>
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs text-slate-500">
+            <div className="flex items-center gap-2">
+              <Settings className="h-3.5 w-3.5" />
+              <span>提示：随时可在外贸业务中心右上角点击「实景引导」重新打开浏览器高亮教学。</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <Link href="/trade" className="font-semibold text-[#2F567E] hover:underline">
+                回到外贸业务中心
+              </Link>
+              <Link href={`/trade?tour=1&role=${selectedRole}`} className="font-semibold text-[#2F567E] hover:underline">
+                立即开启实景引导 →
+              </Link>
+            </div>
+          </footer>
+        </main>
       </div>
     </AuthGuard>
   );

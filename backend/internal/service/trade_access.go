@@ -398,6 +398,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.QuoteExchangeRateCNY = 0
 		order.QuotedFreightAmount = 0
 		order.PaymentFeeAmount = 0
+		order.CreditAppliedAmount = 0
 		order.QuoteDeadline = nil
 		order.PaymentMethod = ""
 		order.PaymentTerms = ""
@@ -451,6 +452,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 			item.TargetPrice = 0
 			item.QuotedPrice = 0
 			item.FreightAmount = 0
+			item.CancelFreightRefund = 0
 		}
 		if !orderAccess.CanViewSupplier {
 			item.SupplierName = ""
