@@ -1328,6 +1328,7 @@ export interface TradeSupplier {
 }
 
 export type TradeShortageSettlement = "" | "refunded" | "credit";
+export type TradePricingMode = "itemized" | "ordoro_bundled";
 
 export interface TradeCustomerCreditBalance {
   currency: string;
@@ -1830,6 +1831,8 @@ export interface TradeProfitLine {
 }
 
 export interface TradeProfitSummary {
+  pricing_mode?: TradePricingMode;
+  ordoro_gross_amount?: number;
   currency: string;
   revenue: number;
   goods_revenue: number;
@@ -1844,8 +1847,10 @@ export interface TradeProfitSummary {
   effective_quantity?: number;
   cancelled_quantity?: number;
   product_cost: number;
+  product_cost_cny?: number;
   actual_freight_cost: number;
   additional_cost: number;
+  additional_cost_cny?: number;
   total_cost: number;
   goods_profit: number;
   freight_profit: number;
@@ -2079,6 +2084,8 @@ export interface TradeOrder {
   additional_cost_notes: string;
   payment_fee_amount?: number;
   credit_applied_amount?: number;
+  pricing_mode?: TradePricingMode;
+  ordoro_gross_amount?: number;
   channel_id?: number;
   notes: string;
   source: "manual" | "ai_import" | "excel_import" | "ordoro";

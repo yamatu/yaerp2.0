@@ -78,6 +78,11 @@ type TradeCustomer struct {
 	UpdatedAt          time.Time                    `json:"updated_at"`
 }
 
+const (
+	TradePricingModeItemized      = "itemized"
+	TradePricingModeOrdoroBundled = "ordoro_bundled"
+)
+
 type TradeCustomerCreditBalance struct {
 	Currency string  `json:"currency"`
 	Balance  float64 `json:"balance"`
@@ -705,7 +710,10 @@ type TradeOrder struct {
 	// Fee charged to the customer for paying by PayPal or similar (pass-through platform fee, not profit).
 	PaymentFeeAmount float64 `json:"payment_fee_amount"`
 	// Previous customer credit balance applied against this order's cash payment (reduces cash due, NOT real revenue/profit).
-	CreditAppliedAmount          float64                   `json:"credit_applied_amount"`
+	CreditAppliedAmount float64 `json:"credit_applied_amount"`
+	// "itemized" (per-SKU unit prices + shipping) or "ordoro_bundled" (Ordoro gross order total minus PayPal fee).
+	PricingMode       string  `json:"pricing_mode"`
+	OrdoroGrossAmount float64 `json:"ordoro_gross_amount"`
 	ChannelID                    *int64                    `json:"channel_id,omitempty"`
 	Notes                        string                    `json:"notes"`
 	Source                       string                    `json:"source"`
@@ -783,6 +791,8 @@ type TradeProfitLine struct {
 }
 
 type TradeProfitSummary struct {
+	PricingMode         string            `json:"pricing_mode"`
+	OrdoroGrossAmount   float64           `json:"ordoro_gross_amount"`
 	Currency            string            `json:"currency"`
 	Revenue             float64           `json:"revenue"`
 	GoodsRevenue        float64           `json:"goods_revenue"`
@@ -797,8 +807,10 @@ type TradeProfitSummary struct {
 	EffectiveQuantity   float64           `json:"effective_quantity"`
 	CancelledQuantity   float64           `json:"cancelled_quantity"`
 	ProductCost         float64           `json:"product_cost"`
+	ProductCostCNY      float64           `json:"product_cost_cny"`
 	ActualFreightCost   float64           `json:"actual_freight_cost"`
 	AdditionalCost      float64           `json:"additional_cost"`
+	AdditionalCostCNY   float64           `json:"additional_cost_cny"`
 	TotalCost           float64           `json:"total_cost"`
 	GoodsProfit         float64           `json:"goods_profit"`
 	FreightProfit       float64           `json:"freight_profit"`
@@ -1154,6 +1166,8 @@ type TradeOrderPricingItem struct {
 // values left nil keep their current value.
 type UpdateTradeOrderPricingRequest struct {
 	Currency             string                  `json:"currency"`
+	PricingMode          *string                 `json:"pricing_mode"`
+	OrdoroGrossAmount    *float64                `json:"ordoro_gross_amount"`
 	ExchangeRateCNY      *float64                `json:"exchange_rate_cny"`
 	PaymentFeeAmount     *float64                `json:"payment_fee_amount"`
 	PaymentMethod        *string                 `json:"payment_method"`
@@ -1188,8 +1202,10 @@ type CreateTradeOrderRequest struct {
 	Items              []CreateTradeOrderItemRequest `json:"items" binding:"required,min=1,dive"`
 	// A confirmed order is one the customer already accepted and paid: it
 	// skips quoting and starts at the first enabled stage after it.
-	Confirmed           bool    `json:"confirmed"`
-	ExchangeRateCNY     float64 `json:"exchange_rate_cny"`
+	Confirmed            bool    `json:"confirmed"`
+	PricingMode          string  `json:"pricing_mode"`
+	OrdoroGrossAmount    float64 `json:"ordoro_gross_amount"`
+	ExchangeRateCNY      float64 `json:"exchange_rate_cny"`
 	PaymentFeeAmount    float64 `json:"payment_fee_amount"`
 	CreditAppliedAmount float64 `json:"credit_applied_amount"`
 	ActualFreightAmount float64 `json:"actual_freight_amount"`

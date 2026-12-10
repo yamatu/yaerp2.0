@@ -404,10 +404,10 @@ export function OrdoroImportModal({
               <div className="flex items-start gap-2 rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.04] px-3.5 py-2.5 text-xs text-slate-700">
                 <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
                 <div>
-                  <strong className="text-slate-900">Ordoro 金额说明：</strong>
-                  Ordoro 内部备注（如 <span className="font-mono font-semibold">$667.80</span>）是客户 PayPal 实付总和 =（产品总价 + 客户付运费）× 1.05。
-                  系统默认自动剥离 <strong>5% PayPal 手续费</strong>（<span className="font-mono">$31.80</span>，不计入利润），得到我方真实净收入 <span className="font-mono font-semibold">$636.00</span>；
-                  如要对照 PI 把客户付运费（如 <span className="font-mono">$276</span>）拆开，可在「拆出运费」列直接填，或导入后在「价格与成本核算」一键拆分，均不影响我方净收入与真实利润核算！
+                  <strong className="text-slate-900">Ordoro 专属整单核算模板：</strong>
+                  导入金额（如 <span className="font-mono font-semibold">$667.80</span>）= 产品报价×数量 + 报价运费 + 5% PayPal 费用。
+                  导入时<strong>不再强行拆成假的单件售价</strong>，直接按整单模板记录：我方净收 = 导入金额 − 5% PayPal（<span className="font-mono">$636.00</span>），
+                  导入后只需填入你的<strong>采购单价</strong>、<strong>货代运费</strong>与<strong>结算汇率</strong>即可精准算出实际利润！（如需对照 PI 也可在「拆出运费」列选填）
                 </div>
               </div>
 
@@ -606,8 +606,8 @@ export function OrdoroImportModal({
                                       : `货 $${calc.goods.toFixed(2)}（约 $${unitApprox.toFixed(2)}/件）+ 运 $${calc.freight.toFixed(2)}`}
                                   </div>
                                 ) : (
-                                  <div className="text-[10px] text-slate-400">
-                                    货+运合计（均价 ${unitApprox.toFixed(2)}/件）
+                                  <div className="text-[10px] text-slate-500">
+                                    整单打包模板（不强拆假单价）
                                   </div>
                                 )}
                               </div>

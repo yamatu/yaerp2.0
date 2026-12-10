@@ -564,9 +564,13 @@ func (s *TradeService) importOrdoroOrder(
 	}
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	items := make([]model.CreateTradeOrderItemRequest, 0, len(row.Lines))
+	// In Ordoro bundled mode, DO NOT divide the bundled order total into fake
+	// per-SKU unit prices. Only populate per-SKU SalesPrice / FreightAmount when
+	// the user explicitly splits shipping on import.
+	explicitSplit := deal && amounts.FreightAmount > 0
 	for i, line := range row.Lines {
 		item := model.CreateTradeOrderItemRequest{SKU: line.SKU, ProductName: line.ProductName, Quantity: line.Quantity}
-		if deal {
+		if explicitSplit {
 			item.SalesPrice = ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
 			item.FreightAmount = lineFreights[i]
 		}
@@ -580,7 +584,7 @@ func (s *TradeService) importOrdoroOrder(
 	notes := []string{fmt.Sprintf("Ordoro 订单 %s（渠道单号 %s）", row.OrderNumber, firstNonEmptyTrade(row.CartOrderID, "-"))}
 	if deal {
 		if amounts.PaymentFee > 0 {
-			notes = append(notes, fmt.Sprintf("Ordoro 客户打款总额 USD %.2f（已剥离 PayPal %g%% 手续费 USD %.2f，我方净收 USD %.2f）",
+			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f − PayPal %g%% 手续费 USD %.2f = 我方净收 USD %.2f（整单核算模板）",
 				amounts.GrossAmount, amounts.FeePercent, amounts.PaymentFee, amounts.GoodsAmount+amounts.FreightAmount))
 		}
 	} else {
@@ -596,6 +600,8 @@ func (s *TradeService) importOrdoroOrder(
 	}
 	if deal {
 		request.Confirmed, request.ExchangeRateCNY = true, rate
+		request.PricingMode = model.TradePricingModeOrdoroBundled
+		request.OrdoroGrossAmount = amounts.GrossAmount
 		request.DealDate = amounts.DealDate.Format("2006-01-02")
 		request.PaymentFeeAmount = amounts.PaymentFee
 		if amounts.PaymentFee > 0 {
@@ -720,15 +726,18 @@ func (s *TradeService) upgradeOrdoroOrder(
 	if totalQuantity <= 0 {
 		return nil, fmt.Errorf("记录 %s 没有产品数量", order.OrderNo)
 	}
+	explicitSplit := amounts.FreightAmount > 0
 	unitPrice := ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	for index := range items {
 		item := &items[index]
 		item.Status = "客户确认"
-		applyTradeItemPricing(item, model.TradeOrderPricingItem{
-			SalesPrice:    unitPrice,
-			FreightAmount: lineFreights[index],
-		}, false, order.Stage)
+		if explicitSplit {
+			applyTradeItemPricing(item, model.TradeOrderPricingItem{
+				SalesPrice:    unitPrice,
+				FreightAmount: lineFreights[index],
+			}, false, order.Stage)
+		}
 		if err := s.repo.SaveOrderItem(item); err != nil {
 			return nil, err
 		}
@@ -739,6 +748,9 @@ func (s *TradeService) upgradeOrdoroOrder(
 		pmPtr = &pm
 	}
 	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, pmPtr); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount); err != nil {
 		return nil, err
 	}
 	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
@@ -855,7 +867,7 @@ func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrd
 		row.Problems = append(row.Problems, "Ordoro 里没有金额，请填写货款")
 	}
 	if len(row.Lines) > 1 {
-		row.Problems = append(row.Problems, "多个产品，货款按数量平均分摊，导入后可在订单里调整")
+		row.Problems = append(row.Problems, "多个产品，采用 Ordoro 整单核算模板（不强拆假单价），直接填采购单价和货代运费算利润")
 	}
 	return row
 }
