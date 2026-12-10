@@ -175,9 +175,8 @@ export function useFloatingDrag({
       event.stopPropagation()
       suppressClickRef.current = false
       setDragging(true)
-      setPosition(clampPosition(rect.left - origin.left, rect.top - origin.top))
     },
-    [clampPosition, elementRef, enabled, ignoreInteractive, readOrigin]
+    [elementRef, enabled, ignoreInteractive, readOrigin]
   )
 
   useEffect(() => {

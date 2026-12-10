@@ -24,10 +24,15 @@ export function useSheetWebSocket(sheetId: number, onReload?: () => Promise<void
     return () => {
       unsubscribeReload()
       wsClient.leaveSheet(sheetId)
-      // The client is a singleton, but this hook owns the connection used by
-      // the workbook screen. Closing it on unmount prevents an abandoned tab
-      // from keeping a server-side WebSocket forever.
-      wsClient.disconnect()
     }
   }, [sheetId])
+
+  useEffect(() => {
+    // Only close the shared WebSocket when leaving the workbook screen entirely;
+    // switching tabs inside a workbook reuses the existing connection instead of
+    // tearing down TCP and re-handshaking on every sheet click.
+    return () => {
+      wsClient.disconnect()
+    }
+  }, [])
 }

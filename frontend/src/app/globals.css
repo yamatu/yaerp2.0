@@ -375,6 +375,7 @@ body.ai-panel-open .sheet-floating-stack {
 /* Mobile app shell: reserve room for the bottom tab bar (components/nav/MobileTabBar). */
 :root {
   --mobile-tabbar-offset: 0px;
+  --mobile-impersonation-offset: 0px;
   --app-topbar-height: 0px;
   --app-sidebar-width: 0px;
   /*
@@ -392,6 +393,11 @@ body.ai-panel-open .sheet-floating-stack {
  * indicator. Declared on body (not :root) so it resolves against the body's own
  * --mobile-tabbar-offset, which `has-mobile-tabbar` sets on the same element.
  */
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   --sheet-tabbar-offset: 0px;
   --mobile-fab-bottom: calc(max(var(--mobile-tabbar-offset), env(safe-area-inset-bottom)) + var(--sheet-tabbar-offset));
@@ -415,7 +421,6 @@ body.has-sheet-tabbar {
   }
   body.has-app-topbar > .app-shell-main {
     padding-left: var(--app-sidebar-width);
-    transition: padding-left 180ms cubic-bezier(0.2, 0, 0, 1);
   }
 }
 
@@ -441,6 +446,10 @@ body.has-sheet-tabbar {
   body.has-mobile-tabbar {
     --mobile-tabbar-offset: calc(56px + env(safe-area-inset-bottom));
     padding-bottom: var(--mobile-tabbar-offset);
+  }
+
+  body.has-impersonation-banner {
+    --mobile-impersonation-offset: 42px;
   }
 
   /*
@@ -523,6 +532,31 @@ body.dialog-moving * {
 }
 .ui-select::picker-icon {
   display: none;
+}
+
+/* Unified minimalist business styling for remaining native <select> controls outside Univer */
+select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *) {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  background-size: 0.95rem 0.95rem;
+  padding-right: 1.95rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):hover:not(:disabled) {
+  border-color: #cbd5e1;
+}
+select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):focus {
+  border-color: #2f567e;
+  box-shadow: 0 0 0 2px rgba(47, 86, 126, 0.12);
+  outline: none;
+}
+select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):disabled {
+  cursor: not-allowed;
 }
 
 /* Global typography & vertical alignment polish outside Univer canvas internals */

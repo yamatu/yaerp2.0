@@ -3037,7 +3037,7 @@ export default function MailPage() {
   return (
     <AuthGuard>
       <div
-        className="notranslate flex h-[calc(100dvh-var(--mobile-tabbar-offset))] flex-col overflow-hidden bg-[#F8F9FB] text-slate-800 md:h-[calc(100dvh-var(--app-topbar-height))]"
+        className="notranslate flex h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] flex-col overflow-hidden bg-[#F8F9FB] text-slate-800 md:h-[calc(100dvh-var(--app-topbar-height))]"
         translate="no"
       >
         <header className="hidden">
@@ -3109,7 +3109,7 @@ export default function MailPage() {
                 <button
                   type="button"
                   onClick={() => startNewCompose()}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566]"
                   title="新建邮件 (C)"
                 >
                   <Pencil className="h-3.5 w-3.5" />
@@ -5994,7 +5994,7 @@ export default function MailPage() {
             }}
             className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[calc(100dvh-1rem)] sm:min-h-[360px] sm:min-w-[520px] sm:max-w-[calc(100vw-1rem)] sm:resize sm:rounded-xl sm:[width:min(56rem,calc(100vw-2rem))]"
           >
-            <div className="flex shrink-0 items-center justify-between bg-slate-900 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.25rem)] text-white sm:h-14 sm:px-4 sm:py-0">
+            <div className="flex shrink-0 items-center justify-between bg-[#2F567E] px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.25rem)] text-white sm:h-14 sm:px-4 sm:py-0">
               <button
                 type="button"
                 onClick={closeCompose}

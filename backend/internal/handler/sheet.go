@@ -534,6 +534,46 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 		return
 	}
 
+	// Fast path: incremental raw cell patches avoid uploading and re-diffing
+	// the entire multi-megabyte worksheet snapshot on ordinary cell edits.
+	if len(req.CellPatches) > 0 && req.Config == nil && !req.StructureChanged && len(req.StructureOps) == 0 {
+		_, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, existing, &req)
+		if err != nil {
+			if errors.Is(err, service.ErrSheetStructureConflict) {
+				response.ErrorCode(c, http.StatusConflict, "sheet_structure_conflict", "表格的行列结构已被其他协作者修改，已为你同步最新内容，请重新操作。")
+				return
+			}
+			if errors.Is(err, service.ErrProtectionDenied) || errors.Is(err, service.ErrSheetPermissionDenied) ||
+				errors.Is(err, service.ErrSheetLocked) || errors.Is(err, service.ErrSheetArchived) || errors.Is(err, service.ErrSheetStateDenied) {
+				response.Forbidden(c, err.Error())
+				return
+			}
+			if errors.Is(err, service.ErrAutomationInvalid) {
+				response.BadRequest(c, err.Error())
+				return
+			}
+			response.ServerError(c, err.Error())
+			return
+		}
+		affectedSheetIDs := []int64{id}
+		syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
+		if syncErr != nil {
+			log.Printf("failed to sync assigned sheet group for sheet %d: %v", id, syncErr)
+		} else {
+			affectedSheetIDs = append(affectedSheetIDs, syncedSheetIDs...)
+		}
+		if len(cellResult.AppliedChanges) > 0 {
+			h.sheetService.NotifyCellChanges(userID, cellResult.AppliedChanges, "web")
+			h.broadcastSheetCellChanges(c, affectedSheetIDs, cellResult.AppliedChanges)
+		}
+		if outcome != nil && len(outcome.ComputedValues) > 0 {
+			cellResult.ComputedChanges = outcome.ComputedValues
+			h.broadcastSheetCellChanges(c, []int64{id}, outcome.ComputedFormulas)
+		}
+		response.OK(c, cellResult)
+		return
+	}
+
 	sheet := &model.Sheet{
 		ID:         id,
 		WorkbookID: existing.WorkbookID,

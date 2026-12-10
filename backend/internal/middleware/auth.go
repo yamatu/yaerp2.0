@@ -17,9 +17,10 @@ import (
 const HeaderActAsUserID = "X-Act-As-User-Id"
 
 // ImpersonationChecker checks whether operatorID may attach to targetID and
-// returns the target user when permitted.
+// returns the target user, whether impersonation is allowed, and whether write
+// operations are permitted.
 type ImpersonationChecker interface {
-	ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, error)
+	ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, bool, error)
 }
 
 type repoImpersonationChecker struct {
@@ -31,55 +32,67 @@ func NewImpersonationChecker(userRepo *repo.UserRepo, delegationRepo *repo.Deleg
 	return &repoImpersonationChecker{userRepo: userRepo, delegationRepo: delegationRepo}
 }
 
-func (c *repoImpersonationChecker) ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, error) {
+func (c *repoImpersonationChecker) ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, bool, error) {
 	if c.userRepo == nil || operatorID <= 0 || targetID <= 0 || operatorID == targetID {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	operator, err := c.userRepo.GetByID(operatorID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if operator == nil || operator.Status != 1 {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	target, err := c.userRepo.GetByID(targetID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if target == nil || target.Status != 1 {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	roles, err := c.userRepo.GetUserRoles(operatorID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	for _, role := range roles {
 		if role.Code == "admin" {
-			return target, true, nil
+			return target, true, true, nil
 		}
 	}
 	// Prevent vertical privilege escalation: a non-admin operator may never
 	// impersonate an admin account even if a delegation row exists.
 	targetRoles, err := c.userRepo.GetUserRoles(targetID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	for _, role := range targetRoles {
 		if role.Code == "admin" {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 	}
 	if c.delegationRepo == nil {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
-	allowed, err := c.delegationRepo.CanImpersonate(operatorID, targetID)
+	allowed, canEdit, err := c.delegationRepo.CanImpersonate(operatorID, targetID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if !allowed {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
-	return target, true, nil
+	return target, true, canEdit, nil
+}
+
+func isReadOnlyImpersonationAllowed(method, path string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	switch path {
+	case "/api/auth/logout", "/api/auth/refresh", "/api/auth/ws-ticket":
+		return true
+	}
+	return false
 }
 
 // AuthMiddleware returns a Gin middleware that validates JWT tokens.
@@ -144,6 +157,7 @@ func AuthMiddleware(jwtUtil *jwtpkg.JWTUtil, rdb *redis.Client, checkers ...Impe
 		c.Set("real_user_id", claims.UserID)
 		c.Set("real_username", claims.Username)
 		c.Set("impersonating", false)
+		c.Set("impersonation_can_edit", true)
 		c.Set("user_id", claims.UserID)
 		c.Set("username", claims.Username)
 		c.Set("access_token", tokenString)
@@ -159,7 +173,7 @@ func AuthMiddleware(jwtUtil *jwtpkg.JWTUtil, rdb *redis.Client, checkers ...Impe
 					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "message": "当前环境未开启附着业务员功能"})
 					return
 				}
-				target, allowed, checkErr := checker.ResolveImpersonation(claims.UserID, targetID)
+				target, allowed, canEdit, checkErr := checker.ResolveImpersonation(claims.UserID, targetID)
 				if checkErr != nil {
 					c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "校验附着权限失败"})
 					return
@@ -168,9 +182,14 @@ func AuthMiddleware(jwtUtil *jwtpkg.JWTUtil, rdb *redis.Client, checkers ...Impe
 					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "message": "没有附着操控该业务员账号的权限"})
 					return
 				}
+				if !canEdit && !isReadOnlyImpersonationAllowed(c.Request.Method, c.Request.URL.Path) {
+					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "message": "当前附着模式为只读查看权限，不能修改对方账号数据"})
+					return
+				}
 				c.Set("user_id", target.ID)
 				c.Set("username", target.Username)
 				c.Set("impersonating", true)
+				c.Set("impersonation_can_edit", canEdit)
 				c.Set("impersonated_user_id", target.ID)
 			}
 		}

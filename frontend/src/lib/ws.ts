@@ -6,6 +6,7 @@ type MessageHandler = (msg: WSMessage) => void
 
 const MAX_PENDING_MESSAGES = 100
 const MAX_PENDING_BYTES = 4 * 1024 * 1024
+const PRESENCE_DEDUPE_WINDOW_MS = 3000
 
 class WSClient {
   private ws: WebSocket | null = null
@@ -19,6 +20,31 @@ class WSClient {
   private connecting = false
   private shouldReconnect = false
   private connectionGeneration = 0
+  private lastPresenceKey = ''
+  private lastPresenceSentAt = 0
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('yaerp:act-as-changed', () => {
+        if (!this.shouldReconnect) return
+        const sheetToRejoin = this.joinedSheetId
+        this.disconnect()
+        if (sheetToRejoin !== null) {
+          this.joinedSheetId = sheetToRejoin
+        }
+        this.connect()
+      })
+      const recoverConnection = () => {
+        if (!this.shouldReconnect || document.visibilityState === 'hidden') return
+        if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+          this.reconnectAttempts = 0
+          this.connect()
+        }
+      }
+      window.addEventListener('online', recoverConnection)
+      document.addEventListener('visibilitychange', recoverConnection)
+    }
+  }
 
   private getWSUrl() {
     if (typeof window === 'undefined') {
@@ -40,10 +66,10 @@ class WSClient {
   }
 
   connect() {
-	if (this.reconnectTimer) {
-	  clearTimeout(this.reconnectTimer)
-	  this.reconnectTimer = null
-	}
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.shouldReconnect = true
     void this.openConnection(this.connectionGeneration)
   }
@@ -81,7 +107,7 @@ class WSClient {
       socket.onopen = () => {
         if (this.ws !== socket) return
         this.reconnectAttempts = 0
-        console.log('WebSocket connected')
+        this.lastPresenceKey = ''
         const pending = this.pendingMessages
         this.pendingMessages = []
         this.pendingBytes = 0
@@ -111,14 +137,13 @@ class WSClient {
       }
 
       socket.onclose = () => {
-		if (this.ws !== socket) return
-		this.ws = null
-        console.log('WebSocket disconnected')
-		if (this.shouldReconnect) this.attemptReconnect()
+        if (this.ws !== socket) return
+        this.ws = null
+        if (this.shouldReconnect) this.attemptReconnect()
       }
 
       socket.onerror = (error) => {
-		if (this.ws === socket) console.error('WebSocket error:', error)
+        if (this.ws === socket) console.error('WebSocket error:', error)
       }
     } catch (error) {
       console.error('Failed to connect WebSocket:', error)
@@ -148,17 +173,19 @@ class WSClient {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
     }
-	this.pendingMessages = []
-	this.pendingBytes = 0
-	this.joinedSheetId = null
-	const socket = this.ws
-	this.ws = null
-	if (socket) {
-	  socket.onopen = null
-	  socket.onmessage = null
-	  socket.onclose = null
-	  socket.onerror = null
-	  socket.close()
+    this.pendingMessages = []
+    this.pendingBytes = 0
+    this.joinedSheetId = null
+    this.lastPresenceKey = ''
+    this.lastPresenceSentAt = 0
+    const socket = this.ws
+    this.ws = null
+    if (socket) {
+      socket.onopen = null
+      socket.onmessage = null
+      socket.onclose = null
+      socket.onerror = null
+      socket.close()
     }
   }
 
@@ -169,16 +196,20 @@ class WSClient {
       return
     }
 
-	this.enqueue(payload)
-	this.connect()
+    this.enqueue(payload)
+    this.connect()
   }
 
   joinSheet(sheetId: number) {
-    if (this.joinedSheetId === sheetId && this.ws?.readyState === WebSocket.OPEN) {
+    if (
+      this.joinedSheetId === sheetId &&
+      (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING || this.connecting)
+    ) {
       return
     }
     this.joinedSheetId = sheetId
-	this.removePendingJoins()
+    this.lastPresenceKey = ''
+    this.removePendingJoins()
     this.send({ type: 'join_sheet', sheetId })
   }
 
@@ -186,13 +217,21 @@ class WSClient {
     if (sheetId !== undefined && this.joinedSheetId !== sheetId) return
     const currentSheetId = this.joinedSheetId
     this.joinedSheetId = null
-	this.removePendingJoins()
+    this.lastPresenceKey = ''
+    this.removePendingJoins()
     if (currentSheetId !== null) {
       this.send({ type: 'leave_sheet', sheetId: currentSheetId })
     }
   }
 
   sendCellPresence(sheetId: number, state: 'viewing' | 'selected' | 'editing', row?: number, col?: string) {
+    const key = `${sheetId}:${state}:${row ?? ''}:${col ?? ''}`
+    const now = Date.now()
+    if (key === this.lastPresenceKey && now - this.lastPresenceSentAt < PRESENCE_DEDUPE_WINDOW_MS) {
+      return
+    }
+    this.lastPresenceKey = key
+    this.lastPresenceSentAt = now
     this.send({ type: 'cell_presence', sheetId, state, row, col })
   }
 
@@ -210,38 +249,47 @@ class WSClient {
     }
     this.handlers.get(type)!.add(handler)
     return () => {
-	  const handlers = this.handlers.get(type)
-	  handlers?.delete(handler)
-	  if (handlers && handlers.size === 0) this.handlers.delete(type)
+      const handlers = this.handlers.get(type)
+      handlers?.delete(handler)
+      if (handlers && handlers.size === 0) this.handlers.delete(type)
     }
   }
 
   off(type: string, handler: MessageHandler) {
-	const handlers = this.handlers.get(type)
-	handlers?.delete(handler)
-	if (handlers && handlers.size === 0) this.handlers.delete(type)
+    const handlers = this.handlers.get(type)
+    handlers?.delete(handler)
+    if (handlers && handlers.size === 0) this.handlers.delete(type)
   }
 
   private isJoinMessage(message: string) {
-	return message.includes('"type":"join_sheet"')
+    return message.includes('"type":"join_sheet"')
+  }
+
+  private isPresenceMessage(message: string) {
+    return message.includes('"type":"cell_presence"')
   }
 
   private removePendingJoins() {
-	if (this.pendingMessages.length === 0) return
-	this.pendingMessages = this.pendingMessages.filter((message) => !this.isJoinMessage(message))
-	this.pendingBytes = this.pendingMessages.reduce((total, message) => total + message.length, 0)
+    if (this.pendingMessages.length === 0) return
+    this.pendingMessages = this.pendingMessages.filter((message) => !this.isJoinMessage(message))
+    this.pendingBytes = this.pendingMessages.reduce((total, message) => total + message.length, 0)
   }
 
   private enqueue(payload: string) {
-	if (payload.length > MAX_PENDING_BYTES) return
-	this.pendingMessages.push(payload)
-	this.pendingBytes += payload.length
-	while (this.pendingMessages.length > MAX_PENDING_MESSAGES || this.pendingBytes > MAX_PENDING_BYTES) {
-	  let index = this.pendingMessages.findIndex((message) => !this.isJoinMessage(message))
-	  if (index < 0) index = 0
-	  const [removed] = this.pendingMessages.splice(index, 1)
-	  this.pendingBytes -= removed.length
-	}
+    if (payload.length > MAX_PENDING_BYTES) return
+    // Presence is ephemeral: never let stale cursor positions pile up offline.
+    if (this.isPresenceMessage(payload)) {
+      this.pendingMessages = this.pendingMessages.filter((message) => !this.isPresenceMessage(message))
+      this.pendingBytes = this.pendingMessages.reduce((total, message) => total + message.length, 0)
+    }
+    this.pendingMessages.push(payload)
+    this.pendingBytes += payload.length
+    while (this.pendingMessages.length > MAX_PENDING_MESSAGES || this.pendingBytes > MAX_PENDING_BYTES) {
+      let index = this.pendingMessages.findIndex((message) => !this.isJoinMessage(message))
+      if (index < 0) index = 0
+      const [removed] = this.pendingMessages.splice(index, 1)
+      this.pendingBytes -= removed.length
+    }
   }
 }
 

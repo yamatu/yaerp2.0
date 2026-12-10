@@ -116,6 +116,42 @@ export function getCurrentUserClaims() {
   return parseJWT(token)
 }
 
+export function getAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const token = getAccessToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  const actAsId = getActAsUserId()
+  if (actAsId) headers['X-Act-As-User-Id'] = String(actAsId)
+  return headers
+}
+
+export async function switchActAsUser(
+  target: ImpersonationTarget | null,
+  options?: { redirectTo?: string; reload?: boolean },
+): Promise<AuthUser> {
+  const previous = getActAsUser()
+  setActAsUser(target)
+  try {
+    const res = await api.get<AuthUser>('/auth/me')
+    if (res.code !== 0 || !res.data) {
+      setActAsUser(previous)
+      throw new Error(res.message || '切换附着业务员视角失败，可能没有权限或账号已停用')
+    }
+    saveCurrentUser(res.data)
+    if (typeof window !== 'undefined') {
+      if (options?.redirectTo) {
+        window.location.assign(options.redirectTo)
+      } else if (options?.reload !== false) {
+        window.location.reload()
+      }
+    }
+    return res.data
+  } catch (err) {
+    setActAsUser(previous)
+    throw err instanceof Error ? err : new Error('切换附着业务员视角失败')
+  }
+}
+
 export async function fetchCurrentUser(): Promise<AuthUser | null> {
   const res = await api.get<AuthUser>('/auth/me')
   if (res.code === 0 && res.data) {

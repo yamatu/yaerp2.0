@@ -1,11 +1,42 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Briefcase, Eye, KeyRound, Layers, RefreshCw, Save, ShieldCheck, Wallet } from 'lucide-react'
+import {
+  AlertTriangle,
+  Briefcase,
+  CheckCircle2,
+  Eye,
+  KeyRound,
+  Layers,
+  Lock,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+  UserCheck,
+  Wallet,
+} from 'lucide-react'
 import api from '@/lib/api'
-import type { TradeModules, TradeOwnerVisibility, TradePaymentRecordAccess, TradePosition, TradeSettings, User } from '@/types'
+import type {
+  TradeModules,
+  TradeOwnerVisibility,
+  TradePaymentRecordAccess,
+  TradePosition,
+  TradeSettings,
+  User,
+} from '@/types'
 import { OrdoroAccountsPanel } from '@/components/trade/OrdoroAccountsPanel'
-import { Button, CheckboxRow, LoadingState, Notice, SearchInput, SectionCard, SelectInput, StatusBadge, SwitchField } from './ui'
+import {
+  Button,
+  CheckboxRow,
+  LoadingState,
+  Notice,
+  SearchInput,
+  SectionCard,
+  SelectInput,
+  StatusBadge,
+  SwitchField,
+} from './ui'
 
 interface TradePermissionsTabProps {
   /** All active users including admin so admin can configure their own order & Ordoro settings too. */
@@ -30,13 +61,204 @@ const DEFAULT_VISIBILITY: TradeOwnerVisibility = {
 }
 
 const STAGE_LABEL_MAP: Record<string, string> = {
-  lead_quote: '建单 / 报价',
+  inquiry: '客户询价',
+  supplier_quote: '供应商询价',
+  quotation: '对客报价',
   purchase: '采购下单',
-  warehouse: '仓储入库',
+  receiving: '仓储入库',
   inspection: '质检验货',
   packing: '装箱打单',
+  shipment: '物流发货',
+  completed: '完结监管',
+  // Legacy aliases kept as fallback
+  lead_quote: '建单 / 报价',
+  warehouse: '仓储入库',
   shipping: '物流发货',
   all: '全局协同',
+}
+
+type AccessTone = 'allow' | 'scoped' | 'deny'
+
+interface PositionVisibilityRule {
+  code: string
+  name: string
+  stageLabel: string
+  customer: { text: string; tone: AccessTone }
+  sellPrice: { text: string; tone: AccessTone }
+  purchaseCost: { text: string; tone: AccessTone }
+  profitBoss: { text: string; tone: AccessTone }
+  paymentProof: { text: string; tone: AccessTone }
+  summary: string
+}
+
+const POSITION_VISIBILITY_MATRIX: PositionVisibilityRule[] = [
+  {
+    code: 'sourcing',
+    name: '供应商询价',
+    stageLabel: '供应商询价',
+    customer: { text: '隐藏（受限客户）', tone: 'deny' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '可见并可录价', tone: 'allow' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '默认关闭', tone: 'deny' },
+    summary: '新招采购员标配之一：专注找厂比价、查历史采购价，完全隔离客户卖价与利润。',
+  },
+  {
+    code: 'purchasing',
+    name: '采购员',
+    stageLabel: '采购下单',
+    customer: { text: '隐藏（受限客户）', tone: 'deny' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '全程可见', tone: 'allow' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '默认关闭', tone: 'deny' },
+    summary: '新招采购员核心岗位：可管供应商、录采购价、跟进到货入库与质检返工，严禁看利润/客户卖价/水单。',
+  },
+  {
+    code: 'sales',
+    name: '业务员',
+    stageLabel: '客户询价',
+    customer: { text: '仅本人客户', tone: 'scoped' },
+    sellPrice: { text: '仅本人订单', tone: 'scoped' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '仅本人上传', tone: 'scoped' },
+    summary: '跟进自有客户、建单、对客报价与生成 PI，看不到供应商底价与公司利润。',
+  },
+  {
+    code: 'quotation',
+    name: '对客报价',
+    stageLabel: '对客报价',
+    customer: { text: '报价环节可见', tone: 'scoped' },
+    sellPrice: { text: '报价环节可见', tone: 'scoped' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '仅本人上传', tone: 'scoped' },
+    summary: '负责编制和核对对客报价单，默认隐藏供应商采购底价与总利润。',
+  },
+  {
+    code: 'warehouse',
+    name: '仓管入库',
+    stageLabel: '仓储入库',
+    customer: { text: '隐藏', tone: 'deny' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '不可见', tone: 'deny' },
+    summary: '仅看到 SKU、规格、图片与实收数量，零价格零利润。',
+  },
+  {
+    code: 'quality',
+    name: '质检验货',
+    stageLabel: '质检验货',
+    customer: { text: '隐藏', tone: 'deny' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '不可见', tone: 'deny' },
+    summary: '负责到货验货与拍照留档，零价格零利润。',
+  },
+  {
+    code: 'packing',
+    name: '装箱打单',
+    stageLabel: '装箱打单',
+    customer: { text: '仅收货地址', tone: 'scoped' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '不可见', tone: 'deny' },
+    summary: '负责分箱、称重、打印 SKU 标签与装箱单，零价格零利润。',
+  },
+  {
+    code: 'logistics',
+    name: '物流发货',
+    stageLabel: '物流发货',
+    customer: { text: '仅收货目的地', tone: 'scoped' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '不可见', tone: 'deny' },
+    summary: '负责订舱、运单号与物流状态跟踪，看不到货款卖价、采购价与利润。',
+  },
+  {
+    code: 'manager',
+    name: '业务负责人',
+    stageLabel: '完结监管',
+    customer: { text: '全部可见', tone: 'allow' },
+    sellPrice: { text: '全部可见', tone: 'allow' },
+    purchaseCost: { text: '全部可见', tone: 'allow' },
+    profitBoss: { text: '全部可见', tone: 'allow' },
+    paymentProof: { text: '全部可见', tone: 'allow' },
+    summary: '等同老板/主管视角：查看全流程、利润核算、业务员业绩与老板面板。',
+  },
+]
+
+interface RoleTemplatePreset {
+  id: string
+  name: string
+  badge: string
+  recommended?: boolean
+  codes: string[]
+  description: string
+  isolationNote: string
+}
+
+const ROLE_PRESETS: RoleTemplatePreset[] = [
+  {
+    id: 'buyer_strict',
+    name: '专职采购员（严防看利润）',
+    badge: '招采购推荐',
+    recommended: true,
+    codes: ['sourcing', 'purchasing'],
+    description: '授予「供应商询价 + 采购下单」两岗，覆盖找厂比价、采购下单、供应商库、采购价格库与到货质检跟进。',
+    isolationNote: '自动屏蔽：客户卖价、利润与毛利率、老板面板、客户联系方式、收款水单、AI 利润核算工具。',
+  },
+  {
+    id: 'sales_standard',
+    name: '外贸业务员',
+    badge: '销售岗',
+    codes: ['sales'],
+    description: '授予「业务员」岗，管理本人客户、创建询价/成交单、发送 PI 并跟进履约进度。',
+    isolationNote: '自动屏蔽：采购底价、供应商成本、他人客户资料、总利润与老板面板。',
+  },
+  {
+    id: 'warehouse_ops',
+    name: '仓库 / 质检 / 打包专员',
+    badge: '履约零价格',
+    codes: ['warehouse', 'quality', 'packing'],
+    description: '授予「仓管 + 质检 + 装箱」三岗，专注收货点验、拍验货图、分箱打面单。',
+    isolationNote: '自动屏蔽：所有对客卖价、所有采购底价、利润与收款凭证。',
+  },
+  {
+    id: 'logistics_ops',
+    name: '物流单证专员',
+    badge: '发货岗',
+    codes: ['packing', 'logistics'],
+    description: '授予「装箱打单 + 物流发货」两岗，处理 Ordoro 面单、物流单号与出运状态。',
+    isolationNote: '自动屏蔽：货款售价、采购成本与利润明细。',
+  },
+  {
+    id: 'boss_manager',
+    name: '业务经理 / 合伙人',
+    badge: '全流程 + 老板面板',
+    codes: ['manager'],
+    description: '授予「业务负责人」岗，可监管所有订单并查看老板经营利润面板。',
+    isolationNote: '完整权限：可同时查看卖价、采购成本、利润分析与全部业务员报表。',
+  },
+]
+
+function AccessPill({ text, tone }: { text: string; tone: AccessTone }) {
+  const cls =
+    tone === 'allow'
+      ? 'border-emerald-200/90 bg-emerald-50 text-emerald-700'
+      : tone === 'scoped'
+        ? 'border-sky-200/90 bg-sky-50 text-[#2F567E]'
+        : 'border-rose-200/80 bg-rose-50/80 text-rose-700'
+  return (
+    <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${cls}`}>
+      {text}
+    </span>
+  )
 }
 
 export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
@@ -48,6 +270,8 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
   const [assignments, setAssignments] = useState<Record<string, number[]>>({})
   const [savingPositions, setSavingPositions] = useState(false)
   const [positionUserFilter, setPositionUserFilter] = useState('')
+  const [presetUserId, setPresetUserId] = useState<number>(0)
+  const [showMatrix, setShowMatrix] = useState(true)
 
   const [settings, setSettings] = useState<TradeSettings | null>(null)
   const [modules, setModules] = useState<TradeModules>(DEFAULT_MODULES)
@@ -105,6 +329,11 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
     void loadAll()
   }, [loadAll])
 
+  const nonAdminUsers = useMemo(
+    () => users.filter((u) => !u.roles?.some((r) => r.code === 'admin')),
+    [users],
+  )
+
   const filteredUsersForPositions = useMemo(() => {
     const q = positionUserFilter.trim().toLowerCase()
     if (!q) return users
@@ -117,6 +346,40 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
     return users.filter((u) => `${u.username} ${u.email || ''}`.toLowerCase().includes(q))
   }, [paymentSearch, users])
 
+  /** Detect non-admin/non-manager accounts holding conflicting buy+sell roles or risky buyer payment overrides. */
+  const securityAlerts = useMemo(() => {
+    const alerts: Array<{ userId: number; username: string; kind: 'mixed' | 'payment'; message: string }> = []
+    for (const user of nonAdminUsers) {
+      const held = new Set<string>()
+      for (const [code, ids] of Object.entries(assignments)) {
+        if ((ids || []).includes(user.id)) held.add(code)
+      }
+      if (held.has('manager')) continue
+      const hasBuy = held.has('sourcing') || held.has('purchasing')
+      const hasSell = held.has('sales') || held.has('quotation')
+      if (hasBuy && hasSell) {
+        alerts.push({
+          userId: user.id,
+          username: user.username,
+          kind: 'mixed',
+          message:
+            '同时分配了「卖价侧（业务员/对客报价）」与「采购侧（寻源/采购员）」岗位。系统虽已开启互斥保护，仍建议将销售与采购账号分离，避免跨环节比对利润。',
+        })
+      }
+      const payAccess = paymentAccessMap[user.id] || 'none'
+      if (hasBuy && !hasSell && payAccess !== 'none') {
+        alerts.push({
+          userId: user.id,
+          username: user.username,
+          kind: 'payment',
+          message:
+            '该采购账号被额外授予了「收款水单」查看权限，客户打款水单可能暴露销售收款总额，建议将水单权限设为「不可见」。',
+        })
+      }
+    }
+    return alerts
+  }, [assignments, nonAdminUsers, paymentAccessMap])
+
   const togglePositionMember = (code: string, userId: number) => {
     setAssignments((prev) => {
       const current = prev[code] || []
@@ -126,6 +389,32 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
         [code]: exists ? current.filter((id) => id !== userId) : [...current, userId],
       }
     })
+  }
+
+  const applyPresetToUser = (preset: RoleTemplatePreset) => {
+    if (!presetUserId) {
+      setError('请先在下方选择要套用岗位模板的员工账号。')
+      return
+    }
+    const target = users.find((u) => u.id === presetUserId)
+    const presetSet = new Set(preset.codes)
+    setAssignments((prev) => {
+      const next: Record<string, number[]> = {}
+      const allCodes = new Set([...positions.map((p) => p.code), ...Object.keys(prev)])
+      for (const code of allCodes) {
+        const list = (prev[code] || []).filter((id) => id !== presetUserId)
+        if (presetSet.has(code)) list.push(presetUserId)
+        next[code] = list
+      }
+      return next
+    })
+    if (preset.id === 'buyer_strict' || preset.id === 'warehouse_ops' || preset.id === 'logistics_ops') {
+      setPaymentAccessMap((prev) => ({ ...prev, [presetUserId]: 'none' }))
+    }
+    setError('')
+    setNotice(
+      `已为「${target?.username || `账号 #${presetUserId}`}」套用【${preset.name}】模板，请点击右上角「保存岗位分配」使其生效。`,
+    )
   }
 
   const savePositions = async () => {
@@ -220,15 +509,182 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
         </Notice>
       )}
       {notice && (
-        <Notice tone="success" title="已保存" onClose={() => setNotice('')}>
+        <Notice tone="success" title="已更新" onClose={() => setNotice('')}>
           {notice}
         </Notice>
       )}
 
+      {/* 0. 岗位防泄密隔离说明与一键岗位模板 */}
+      <SectionCard
+        title="外贸岗位数据隔离规则 & 新员工一键模板（防采购看利润）"
+        description="系统在后端接口、产品报价库、AI 助手与导出表格四层强制执行卖价/成本隔离：非管理员与非业务负责人绝不同时看到客户卖价与采购成本。"
+        icon={Lock}
+        iconTone="emerald"
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setShowMatrix((v) => !v)}
+          >
+            {showMatrix ? '收起权限矩阵' : '展开权限矩阵'}
+          </Button>
+        }
+      >
+        {/* 一键套用模板栏 */}
+        <div className="rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.03] p-3.5">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <UserCheck className="h-4 w-4 text-[#2F567E]" />
+              <span className="text-xs font-semibold text-slate-900">
+                快捷入职配置：先选员工账号，再一键套用标准岗位组合
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <SelectInput
+                value={presetUserId ? String(presetUserId) : ''}
+                onChange={(e) => setPresetUserId(Number(e.target.value) || 0)}
+                className="w-56!"
+              >
+                <option value="">选择要配置的员工账号…</option>
+                {users.map((u) => {
+                  const isAdm = u.roles?.some((r) => r.code === 'admin')
+                  return (
+                    <option key={u.id} value={String(u.id)}>
+                      {u.username}
+                      {isAdm ? '（管理员）' : ''}
+                    </option>
+                  )
+                })}
+              </SelectInput>
+            </div>
+          </div>
+
+          <div className="mt-3 grid gap-2.5 md:grid-cols-2 xl:grid-cols-5">
+            {ROLE_PRESETS.map((preset) => (
+              <div
+                key={preset.id}
+                className={`flex flex-col justify-between rounded-lg border p-3 transition ${
+                  preset.recommended
+                    ? 'border-[#2F567E]/45 bg-white shadow-2xs ring-1 ring-[#2F567E]/15'
+                    : 'border-slate-200/90 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-semibold text-slate-900">{preset.name}</span>
+                  </div>
+                  <div className="mt-1">
+                    <StatusBadge tone={preset.recommended ? 'sky' : 'slate'}>{preset.badge}</StatusBadge>
+                  </div>
+                  <p className="mt-2 text-[11px] leading-relaxed text-slate-600">{preset.description}</p>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{preset.isolationNote}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => applyPresetToUser(preset)}
+                  className={`mt-3 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                    preset.recommended
+                      ? 'bg-[#2F567E] text-white hover:bg-[#244668]'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  套用到已选员工
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <p className="mt-2.5 text-[11px] text-slate-500">
+            提示：招新采购时，除配置「供应商询价 + 采购下单」外，请勿将包含利润列的业务工作簿共享给该采购账号（工作簿权限默认仅所有者与管理员可见）。
+          </p>
+        </div>
+
+        {/* 风险冲突自动巡检 */}
+        {securityAlerts.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {securityAlerts.map((alert) => (
+              <div
+                key={`${alert.userId}-${alert.kind}`}
+                className="flex items-start gap-2.5 rounded-lg border border-amber-200/90 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <span className="font-semibold">权限隔离提醒 · {alert.username}：</span>
+                  <span className="text-amber-800">{alert.message}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 九大岗位可见性矩阵 */}
+        {showMatrix && (
+          <div className="mt-3 overflow-hidden rounded-xl border border-slate-200/90">
+            <div className="app-scroll overflow-x-auto">
+              <table className="w-full min-w-[820px] text-xs">
+                <thead className="bg-slate-50 text-left text-[11px] font-semibold text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5">外贸岗位</th>
+                    <th className="px-3 py-2.5">负责环节</th>
+                    <th className="px-3 py-2.5">客户资料</th>
+                    <th className="px-3 py-2.5">对客卖价 / 报价库</th>
+                    <th className="px-3 py-2.5">供应商 / 采购价</th>
+                    <th className="px-3 py-2.5">利润 & 老板面板</th>
+                    <th className="px-3 py-2.5">收款水单</th>
+                    <th className="px-3 py-2.5">适用说明</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {POSITION_VISIBILITY_MATRIX.map((row) => (
+                    <tr
+                      key={row.code}
+                      className={
+                        row.code === 'purchasing' || row.code === 'sourcing'
+                          ? 'bg-[#2F567E]/[0.025]'
+                          : 'hover:bg-slate-50/60'
+                      }
+                    >
+                      <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-900">
+                        {row.name}
+                        {(row.code === 'purchasing' || row.code === 'sourcing') && (
+                          <span className="ml-1.5 rounded bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
+                            采购线
+                          </span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-slate-600">{row.stageLabel}</td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <AccessPill text={row.customer.text} tone={row.customer.tone} />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <AccessPill text={row.sellPrice.text} tone={row.sellPrice.tone} />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <AccessPill text={row.purchaseCost.text} tone={row.purchaseCost.tone} />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <AccessPill text={row.profitBoss.text} tone={row.profitBoss.tone} />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <AccessPill text={row.paymentProof.text} tone={row.paymentProof.tone} />
+                      </td>
+                      <td className="max-w-xs px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+                        {row.summary}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </SectionCard>
+
       {/* 1. 岗位与业务人员分配（包含 admin） */}
       <SectionCard
         title="订单流程岗位分配（支持管理员自身配置）"
-        description="以前订单设置仅拉取非管理员账号，现在所有启用账号（含管理员）均可配置各订单环节岗位权限。"
+        description="按订单履约环节精确分配人员；所有启用账号（含管理员）均可配置，改完后点击「保存岗位分配」即刻生效。"
         icon={ShieldCheck}
         iconTone="sky"
         actions={
@@ -257,15 +713,40 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {positions.map((pos) => {
             const selectedIds = assignments[pos.code] || []
+            const isProcurementSeat = pos.code === 'purchasing' || pos.code === 'sourcing'
+            const isProfitSeat = pos.code === 'manager'
             return (
-              <div key={pos.code} className="flex flex-col rounded-xl border border-slate-200/90 bg-slate-50/40 p-3">
+              <div
+                key={pos.code}
+                className={`flex flex-col rounded-xl border p-3 ${
+                  isProcurementSeat
+                    ? 'border-[#2F567E]/30 bg-[#2F567E]/[0.02]'
+                    : isProfitSeat
+                      ? 'border-amber-200/90 bg-amber-50/20'
+                      : 'border-slate-200/90 bg-slate-50/40'
+                }`}
+              >
                 <div className="mb-2 flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-sm font-semibold text-slate-900">{pos.name}</span>
-                      <StatusBadge tone="slate">{STAGE_LABEL_MAP[pos.stage] || pos.stage}</StatusBadge>
+                      <StatusBadge tone={isProcurementSeat ? 'sky' : isProfitSeat ? 'amber' : 'slate'}>
+                        {STAGE_LABEL_MAP[pos.stage] || pos.stage}
+                      </StatusBadge>
                     </div>
                     {pos.description && <p className="mt-0.5 text-xs text-slate-500">{pos.description}</p>}
+                    {isProcurementSeat && (
+                      <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#2F567E]">
+                        <Lock className="h-3 w-3" />
+                        不看客户卖价、利润、水单与老板面板
+                      </div>
+                    )}
+                    {isProfitSeat && (
+                      <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
+                        <ShieldAlert className="h-3 w-3" />
+                        含全部利润与老板面板权限，请仅授主管
+                      </div>
+                    )}
                   </div>
                   <StatusBadge tone={selectedIds.length > 0 ? 'sky' : 'slate'}>
                     {selectedIds.length} 人
@@ -357,7 +838,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
 
         <SectionCard
           title="业务员下游可见与收付款权限"
-          description="设置下单业务员查看仓配质检信息的范围，以及每人的财务水单权限。"
+          description="设置下单业务员查看仓配质检信息的范围，以及每人的财务水单权限（采购岗位默认不可见水单，防止暴露客户回款金额）。"
           icon={Eye}
           iconTone="emerald"
           actions={

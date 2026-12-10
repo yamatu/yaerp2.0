@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowRightLeft, RefreshCw, Save, Trash2, UserCheck, Users } from 'lucide-react'
 import api from '@/lib/api'
-import { setActAsUser } from '@/lib/auth'
+import { switchActAsUser } from '@/lib/auth'
 import type { ImpersonationTarget, User, UserDelegation } from '@/types'
 import {
   Button,
@@ -38,6 +38,8 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
   const [canEdit, setCanEdit] = useState(true)
   const [note, setNote] = useState('')
   const [targetSearch, setTargetSearch] = useState('')
+  const [quickAttachSearch, setQuickAttachSearch] = useState('')
+  const [attachingId, setAttachingId] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
@@ -95,13 +97,28 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
     setNote(existing[0]?.note || '')
   }, [delegations, operatorId])
 
+  const selectedOperatorIsAdmin = useMemo(() => {
+    const op = users.find((u) => u.id === (operatorId ?? 0))
+    return Boolean(op?.roles?.some((r) => r.code === 'admin'))
+  }, [operatorId, users])
+
   const availableTargets = useMemo(() => {
     const opNum = operatorId ?? 0
     const q = targetSearch.trim().toLowerCase()
-    return users.filter(
-      (u) => u.id !== opNum && (!q || `${u.username} ${u.email || ''}`.toLowerCase().includes(q)),
+    return users.filter((u) => {
+      if (u.id === opNum) return false
+      if (!selectedOperatorIsAdmin && u.roles?.some((r) => r.code === 'admin')) return false
+      return !q || `${u.username} ${u.email || ''}`.toLowerCase().includes(q)
+    })
+  }, [operatorId, selectedOperatorIsAdmin, targetSearch, users])
+
+  const filteredMyTargets = useMemo(() => {
+    const q = quickAttachSearch.trim().toLowerCase()
+    if (!q) return myTargets
+    return myTargets.filter((t) =>
+      `${t.username} ${t.email} ${(t.trade_positions || []).join(' ')}`.toLowerCase().includes(q),
     )
-  }, [operatorId, targetSearch, users])
+  }, [myTargets, quickAttachSearch])
 
   const toggleTarget = (targetId: number) => {
     setSelectedTargetIds((prev) =>
@@ -150,9 +167,15 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
     }
   }
 
-  const attachAsTarget = (target: ImpersonationTarget) => {
-    setActAsUser(target)
-    router.push('/trade')
+  const attachAsTarget = async (target: ImpersonationTarget) => {
+    setAttachingId(target.id)
+    setError('')
+    try {
+      await switchActAsUser(target, { redirectTo: '/trade' })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '附着业务员失败')
+      setAttachingId(null)
+    }
   }
 
   if (loading) {
@@ -188,13 +211,21 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
           icon={ArrowRightLeft}
           iconTone="sky"
           actions={
-            <Button size="sm" variant="secondary" icon={RefreshCw} onClick={() => void load()}>
-              刷新
-            </Button>
+            <div className="flex items-center gap-2">
+              <SearchInput
+                value={quickAttachSearch}
+                onChange={setQuickAttachSearch}
+                placeholder="筛选业务员…"
+                className="w-40 sm:w-52"
+              />
+              <Button size="sm" variant="secondary" icon={RefreshCw} onClick={() => void load()}>
+                刷新
+              </Button>
+            </div>
           }
         >
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {myTargets.map((target) => (
+            {filteredMyTargets.map((target) => (
               <div
                 key={target.id}
                 className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200/90 bg-slate-50/50 px-3 py-2.5 transition hover:border-slate-300 hover:bg-white"
@@ -208,7 +239,13 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
                     {target.trade_positions?.length ? target.trade_positions.join(' · ') : target.email}
                   </div>
                 </div>
-                <Button size="sm" variant="primary" onClick={() => attachAsTarget(target)}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={attachingId === target.id}
+                  disabled={attachingId !== null}
+                  onClick={() => void attachAsTarget(target)}
+                >
                   附着操控
                 </Button>
               </div>

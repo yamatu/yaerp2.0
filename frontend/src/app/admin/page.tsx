@@ -247,7 +247,7 @@ export default function AdminPage() {
                   <Link
                     key={link.href}
                     href={link.href}
-                    className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition md:h-9 ${step.done ? 'border border-slate-200 text-slate-700 hover:bg-slate-50' : 'bg-slate-900 text-white hover:bg-slate-700'}`}
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition md:h-9 ${step.done ? 'border border-slate-200 text-slate-700 hover:bg-slate-50' : 'bg-[#2F567E] text-white hover:bg-[#254566]'}`}
                   >
                     {link.label}
                     <ArrowRight className="h-4 w-4" />
@@ -269,7 +269,7 @@ export default function AdminPage() {
                 return (
                   <li key={module.id}>
                     <Link href={module.href} className="group flex min-h-16 items-center gap-3 px-4 py-3 transition hover:bg-slate-50">
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E]">
                         <Icon className="h-5 w-5" />
                       </span>
                       <span className="min-w-0 flex-1">

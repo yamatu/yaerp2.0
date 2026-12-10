@@ -26,6 +26,9 @@ func (s *TradeService) cachedSwitches() (model.TradeModules, model.TradeOwnerVis
 	if !cache.loadedAt.IsZero() && time.Since(cache.loadedAt) < tradeModulesCacheTTL {
 		return cache.modules, cache.visibility
 	}
+	if s.repo == nil {
+		return model.DefaultTradeModules(), model.DefaultTradeOwnerVisibility()
+	}
 	settings, err := s.repo.GetSettings()
 	if err != nil {
 		log.Printf("load trade modules: %v", err)

@@ -2806,151 +2806,111 @@ export default function HomePage() {
   const headerIconButton =
     "relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 md:h-9 md:w-9 md:border md:border-slate-200";
 
+  const directorySearchBox = (
+    <div ref={searchRef} className="relative w-full md:w-72 lg:w-80">
+      <div className="relative min-w-0">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          enterKeyHint="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          onFocus={() => setSearchFocused(true)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setSearchQuery("");
+              setSearchFocused(false);
+              event.currentTarget.blur();
+            }
+          }}
+          placeholder={
+            adminMode
+              ? "筛选当前目录：工作簿 / 文件夹 / 员工"
+              : "筛选当前目录的工作簿和文件夹"
+          }
+          className="h-9 w-full rounded-lg border border-slate-200/90 bg-slate-50/80 pl-9 pr-8 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E]/45 focus:bg-white focus:ring-2 focus:ring-[#2F567E]/10 [&::-webkit-search-cancel-button]:hidden"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setSearchFocused(false);
+            }}
+            className="absolute right-0.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+            aria-label="清除筛选"
+            title="清除筛选"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+      {suggestions.length > 0 && (
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl">
+          {suggestions.map((workbook) => (
+            <button
+              key={workbook.id}
+              type="button"
+              onClick={() => {
+                router.push(`/sheets/${workbook.id}`);
+                setSearchFocused(false);
+              }}
+              className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left text-sm transition hover:bg-slate-50 active:bg-slate-100"
+            >
+              <ItemIcon
+                item={{ kind: "workbook", excelSource: hasWorkbookSourceXlsx(workbook) }}
+                size="sm"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium text-slate-900">
+                  {workbook.name}
+                </div>
+                <div className="truncate text-xs text-slate-400">
+                  {workbook.owner_name || workbook.description || "无描述"}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  // Mobile-only compact header (Desktop uses the unified AppShellNav topbar without duplicate chrome)
   const header = (
-    <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:top-[var(--app-topbar-height)]">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2 md:h-13 md:flex-nowrap md:gap-x-3 md:px-5 md:py-0">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 md:hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
-            <FolderKanban className="h-5 w-5" />
+    <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
+      <div className="mx-auto flex h-13 items-center justify-between gap-2 px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2F567E] text-white shadow-2xs">
+            <FolderKanban className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold text-slate-950">
+            <h1 className="truncate text-sm font-semibold text-slate-950">
               YaERP 工作台
             </h1>
-            <p className="truncate text-xs text-slate-500">
+            <p className="truncate text-[11px] text-slate-500">
               {greeting}，{profile?.username || "欢迎回来"}
             </p>
           </div>
         </div>
 
-        <div
-          ref={searchRef}
-          className="relative order-last w-full md:order-none md:mx-auto md:max-w-xl md:flex-1"
-        >
-          <div className="flex items-center gap-2">
-            <div className="relative min-w-0 flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                enterKeyHint="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                onFocus={() => setSearchFocused(true)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setSearchQuery("");
-                    setSearchFocused(false);
-                    event.currentTarget.blur();
-                  }
-                }}
-                placeholder={
-                  adminMode
-                    ? "搜索当前目录：工作簿 / 文件夹 / 员工"
-                    : "搜索当前目录的工作簿和文件夹"
-                }
-                className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-9 text-base text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100 md:h-9 md:text-sm [&::-webkit-search-cancel-button]:hidden"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setSearchFocused(false);
-                  }}
-                  className="absolute right-0.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 md:h-8 md:w-8"
-                  aria-label="清除搜索"
-                  title="清除搜索"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                window.dispatchEvent(new Event("yaerp:open-command-palette"))
-              }
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition hover:border-sky-200 hover:text-sky-700 md:h-9"
-              title="搜索全部模块与工作簿（Ctrl / ⌘ + K）"
-              aria-label="全库搜索"
-            >
-              <Command className="h-4 w-4" />
-              <span className="hidden lg:inline">全库搜索</span>
-              <kbd className="hidden rounded border border-slate-200 bg-slate-50 px-1 text-[10px] font-medium text-slate-400 xl:inline">
-                Ctrl K
-              </kbd>
-            </button>
-          </div>
-          {suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-xl">
-              {suggestions.map((workbook) => (
-                <button
-                  key={workbook.id}
-                  type="button"
-                  onClick={() => {
-                    router.push(`/sheets/${workbook.id}`);
-                    setSearchFocused(false);
-                  }}
-                  className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-left text-sm transition hover:bg-slate-50 active:bg-slate-100"
-                >
-                  <ItemIcon
-                    item={{ kind: "workbook", excelSource: hasWorkbookSourceXlsx(workbook) }}
-                    size="sm"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-slate-900">
-                      {workbook.name}
-                    </div>
-                    <div className="truncate text-xs text-slate-400">
-                      {workbook.owner_name || workbook.description || "无描述"}
-                    </div>
-                  </div>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div ref={notificationAreaRef} className="flex shrink-0 items-center gap-0.5 md:gap-2">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setMailNotificationOpen(false);
-                setChannelNotificationOpen((current) => !current);
-              }}
-              className={headerIconButton}
-              title="频道未读消息"
-              aria-label="频道未读消息"
-              aria-expanded={channelNotificationOpen}
-            >
-              <Bell className="h-[18px] w-[18px] md:h-4 md:w-4" />
-              <CountBadge value={totalChannelUnread} />
-            </button>
-            {channelNotificationOpen && !isMobile && (
-              <div className="absolute right-0 top-11 z-50 w-80 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
-                <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">频道消息</div>
-                    <div className="mt-0.5 text-xs text-slate-400">
-                      {totalChannelUnread > 0 ? `${totalChannelUnread} 条未读` : "没有未读消息"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setChannelNotificationOpen(false)}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                    aria-label="关闭频道消息"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                {channelPanelBody}
-              </div>
-            )}
-          </div>
+        <div ref={notificationAreaRef} className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setMailNotificationOpen(false);
+              setChannelNotificationOpen((current) => !current);
+            }}
+            className={headerIconButton}
+            title="频道未读消息"
+            aria-label="频道未读消息"
+            aria-expanded={channelNotificationOpen}
+          >
+            <Bell className="h-[18px] w-[18px]" />
+            <CountBadge value={totalChannelUnread} />
+          </button>
           <button
             type="button"
             onClick={() => router.push("/tasks")}
@@ -2958,69 +2918,22 @@ export default function HomePage() {
             title="任务中心"
             aria-label="任务中心"
           >
-            <CheckSquare className="h-[18px] w-[18px] md:h-4 md:w-4" />
+            <CheckSquare className="h-[18px] w-[18px]" />
             <CountBadge value={totalTaskUnread} tone="amber" />
           </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setChannelNotificationOpen(false);
-                setMailNotificationOpen((current) => !current);
-              }}
-              className={headerIconButton}
-              title={mailSummary.configured ? "邮件提醒" : "绑定工作邮箱"}
-              aria-label="邮件提醒"
-              aria-expanded={mailNotificationOpen}
-            >
-              <Mail className="h-[18px] w-[18px] md:h-4 md:w-4" />
-              <CountBadge value={mailSummary.unread} tone="sky" />
-            </button>
-            {mailNotificationOpen && !isMobile && (
-              <div className="absolute right-0 top-11 z-50 w-80 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
-                <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-                  <div className="text-sm font-semibold text-slate-900">邮件提醒</div>
-                  <button
-                    type="button"
-                    onClick={() => setMailNotificationOpen(false)}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                    aria-label="关闭邮件提醒"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                {mailPanelBody}
-              </div>
-            )}
-          </div>
           <button
             type="button"
-            onClick={(event) =>
-              openMenuAt(event.currentTarget, {
-                title: profile?.username || "账户",
-                subtitle: profile?.roles?.[0]?.name || "普通用户",
-                actions: accountActions,
-              })
-            }
-            className="ml-0.5 flex h-10 min-w-0 items-center gap-2 rounded-lg pl-0.5 pr-0.5 text-left transition hover:bg-slate-100 md:ml-1 md:border-l md:border-slate-200 md:pl-3 md:pr-2"
-            title="账户与设置"
-            aria-label="账户与设置"
+            onClick={() => {
+              setChannelNotificationOpen(false);
+              setMailNotificationOpen((current) => !current);
+            }}
+            className={headerIconButton}
+            title={mailSummary.configured ? "邮件提醒" : "绑定工作邮箱"}
+            aria-label="邮件提醒"
+            aria-expanded={mailNotificationOpen}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
-              {profile?.avatar ? (
-                <img src={profile.avatar} alt="" className="h-full w-full object-cover" />
-              ) : (
-                profile?.username?.slice(0, 2).toUpperCase() || "U"
-              )}
-            </span>
-            <span className="hidden min-w-0 lg:block">
-              <span className="block max-w-28 truncate text-sm font-semibold text-slate-800">
-                {profile?.username || "未加载"}
-              </span>
-              <span className="block max-w-28 truncate text-[11px] text-slate-400">
-                {profile?.roles?.[0]?.name || "普通用户"}
-              </span>
-            </span>
+            <Mail className="h-[18px] w-[18px]" />
+            <CountBadge value={mailSummary.unread} tone="sky" />
           </button>
         </div>
       </div>
@@ -3151,13 +3064,13 @@ export default function HomePage() {
 
   const aside = (
     <aside className="hidden space-y-3 xl:block">
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex h-11 items-center justify-between border-b border-slate-200 px-4">
+      <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="flex h-11 items-center justify-between border-b border-slate-200/80 px-4">
           <h2 className="text-sm font-semibold text-slate-900">待办与通知</h2>
           <button
             type="button"
             onClick={() => router.push("/tasks")}
-            className="text-xs font-medium text-sky-700 hover:text-sky-900"
+            className="text-xs font-medium text-[#2F567E] hover:text-[#1f3b58]"
           >
             任务中心
           </button>
@@ -3187,8 +3100,8 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex h-11 items-center justify-between border-b border-slate-200 px-4">
+      <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="flex h-11 items-center justify-between border-b border-slate-200/80 px-4">
           <h2 className="text-sm font-semibold text-slate-900">快速访问</h2>
           <span className="text-xs text-slate-400">收藏 · 最近更新</span>
         </div>
@@ -3312,14 +3225,6 @@ export default function HomePage() {
             <button type="button" onClick={() => setSearchQuery("")} className={toolbarButton}>
               清除搜索
             </button>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event("yaerp:open-command-palette"))}
-              className={toolbarButton}
-            >
-              <Command className="h-4 w-4" />
-              全库搜索
-            </button>
           </div>
         </div>
       );
@@ -3354,7 +3259,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setCreating(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700 md:h-9"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white hover:bg-[#254566] md:h-9"
             >
               <Plus className="h-4 w-4" />
               新建工作簿
@@ -3385,7 +3290,7 @@ export default function HomePage() {
 
   const browserSection = (
     <section
-      className="relative min-w-0 rounded-lg border border-slate-200 bg-white"
+      className="relative min-w-0 rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
       onDragEnter={handleWorkbookDragEnter}
       onDragOver={handleWorkbookDragOver}
       onDragLeave={handleWorkbookDragLeave}
@@ -3405,10 +3310,29 @@ export default function HomePage() {
         </div>
       )}
 
-      <div className="flex flex-col gap-2 border-b border-slate-200 px-3 py-2.5 md:px-4 md:py-3">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex flex-col gap-2.5 border-b border-slate-200/80 px-3 py-2.5 md:px-4 md:py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {breadcrumbBar}
-          <div className="shrink-0 text-xs text-slate-400 md:hidden">{countLabelShort}</div>
+          <div className="flex shrink-0 items-center gap-2 md:hidden">
+            <span className="text-xs text-slate-400">{countLabelShort}</span>
+            {canWriteCurrentFolder && !selectionActive && (
+              <button
+                type="button"
+                onClick={(event) =>
+                  openMenuAt(event.currentTarget, {
+                    title: currentFolderMeta ? `新建到「${currentFolderMeta.name}」` : "新建",
+                    icon: <Plus className="h-5 w-5 text-slate-600" />,
+                    actions: createActions,
+                  })
+                }
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[#2F567E] px-2.5 text-xs font-semibold text-white active:bg-[#254566]"
+                aria-label="新建或上传"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{importBusy ? `${workbookImportProgress}%` : "新建"}</span>
+              </button>
+            )}
+          </div>
           <div className="hidden shrink-0 items-center gap-2 md:flex">
             <button
               type="button"
@@ -3435,7 +3359,7 @@ export default function HomePage() {
               type="button"
               onClick={() => workbookImportInputRef.current?.click()}
               disabled={!canWriteCurrentFolder || importBusy}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-sm font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-3 text-sm font-semibold text-[#2F567E] transition hover:bg-sky-100/80 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Upload className="h-4 w-4" />
               {importingWorkbook ? `导入中 ${workbookImportProgress}%` : "上传 Excel"}
@@ -3444,7 +3368,7 @@ export default function HomePage() {
               type="button"
               onClick={() => setCreating(true)}
               disabled={!canWriteCurrentFolder || importBusy}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               新建工作簿
@@ -3452,8 +3376,10 @@ export default function HomePage() {
           </div>
         </div>
 
-        <div className="-mx-3 flex items-center gap-2 overflow-x-auto px-3 [scrollbar-width:none] md:mx-0 md:flex-wrap md:overflow-visible md:px-0 [&::-webkit-scrollbar]:hidden">
-          <div className="mr-auto hidden text-xs text-slate-500 md:block">{countLabel}</div>
+        <div className="flex flex-col gap-2 md:flex-row md:items-center">
+          {directorySearchBox}
+          <div className="-mx-3 flex flex-1 items-center gap-2 overflow-x-auto px-3 [scrollbar-width:none] md:mx-0 md:flex-wrap md:justify-end md:overflow-visible md:px-0 [&::-webkit-scrollbar]:hidden">
+            <div className="mr-auto hidden text-xs text-slate-400 xl:block">{countLabel}</div>
           {adminMode && (
             <button
               type="button"
@@ -3562,6 +3488,7 @@ export default function HomePage() {
               <LayoutGrid className={`h-4 w-4 shrink-0 ${workbookViewMode === "desktop" ? "text-[#2F567E]" : ""}`} />
               <span className="hidden sm:inline">图标</span>
             </button>
+          </div>
           </div>
         </div>
       </div>
@@ -3885,27 +3812,7 @@ export default function HomePage() {
     </>
   ) : null;
 
-  const fab =
-    !selectionActive && canWriteCurrentFolder ? (
-      <button
-        type="button"
-        onClick={(event) =>
-          openMenuAt(event.currentTarget, {
-            title: currentFolderMeta ? `新建到「${currentFolderMeta.name}」` : "新建",
-            icon: <Plus className="h-5 w-5 text-slate-600" />,
-            actions: createActions,
-          })
-        }
-        className="fixed bottom-[calc(var(--mobile-tabbar-offset)+76px)] right-4 z-50 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg shadow-sky-900/20 transition active:scale-95 md:hidden"
-        aria-label="新建或上传"
-      >
-        {importBusy ? (
-          <span className="text-xs font-semibold tabular-nums">{workbookImportProgress}%</span>
-        ) : (
-          <Plus className="h-6 w-6" strokeWidth={2.5} />
-        )}
-      </button>
-    ) : null;
+  const fab = null;
 
   const toast = notice ? (
     <div
@@ -4384,7 +4291,7 @@ export default function HomePage() {
           />
           {appsSection}
           {quickAccessStrip}
-          <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_272px]">
             {browserSection}
             {aside}
           </div>

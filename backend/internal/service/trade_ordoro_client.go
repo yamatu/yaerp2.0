@@ -46,14 +46,40 @@ type ordoroAddress struct {
 	Zip     string `json:"zip"`
 	Country string `json:"country"`
 	Phone   string `json:"phone"`
+	Email   string `json:"email"`
 }
 
 type ordoroLine struct {
-	SKU         string  `json:"sku"`
-	ProductName string  `json:"product_name"`
-	Quantity    float64 `json:"quantity"`
-	TotalPrice  float64 `json:"total_price"`
-	CartOrderID string  `json:"cart_order_id"`
+	SKU                  string  `json:"sku"`
+	ProductName          string  `json:"product_name"`
+	OrderLineProductName string  `json:"order_line_product_name"`
+	Quantity             float64 `json:"quantity"`
+	ItemPrice            float64 `json:"item_price"`
+	TotalPrice           float64 `json:"total_price"`
+	CartOrderID          string  `json:"cart_order_id"`
+	Details              string  `json:"details"`
+	UPC                  string  `json:"upc"`
+}
+
+type ordoroPackingList struct {
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	IsDefault          bool   `json:"is_default"`
+	CustomText         string `json:"custom_text"`
+	Email              string `json:"email"`
+	Phone              string `json:"phone"`
+	Website            string `json:"website"`
+	Footer             string `json:"footer"`
+	LogoHash           string `json:"logo_hash"`
+	ShipFromAliasName  string `json:"ship_from_alias_name"`
+	CustomerNotesLabel string `json:"customer_notes_label"`
+}
+
+type ordoroWarehouse struct {
+	ID            int64         `json:"id"`
+	WarehouseName string        `json:"warehouse_name"`
+	IsDefault     bool          `json:"is_default_location"`
+	Address       ordoroAddress `json:"address"`
 }
 
 var errOrdoroNoLabelData = errors.New("Ordoro 中这单还没有生成面单（无电子面单 PDF）")
@@ -67,12 +93,16 @@ type ordoroOrder struct {
 	ParentOrderNumber       string        `json:"parent_order_number"`
 	SiblingOrderNumbers     []string      `json:"sibling_order_numbers"`
 	ShippingAddress         ordoroAddress `json:"shipping_address"`
+	BillingAddress          ordoroAddress `json:"billing_address"`
 	Lines                   []ordoroLine  `json:"lines"`
 	NotesFromCustomer       string        `json:"notes_from_customer"`
 	InternalNotes           string        `json:"internal_notes"`
 	SalesChannel            *struct {
 		ID int64 `json:"id"`
 	} `json:"sales_channel"`
+	Warehouse *struct {
+		ID int64 `json:"id"`
+	} `json:"warehouse"`
 	ShippingInfo struct {
 		TrackingNumber        string `json:"tracking_number"`
 		TrackingURL           string `json:"tracking_url"`
@@ -83,6 +113,7 @@ type ordoroOrder struct {
 		HasLabel              bool   `json:"has_label"`
 		HasAdditionalDocs     bool   `json:"has_additional_docs"`
 		LabelImageLink        string `json:"label_image_link"`
+		PackingListID         *int64 `json:"packing_list_id"`
 	} `json:"shipping_info"`
 }
 
@@ -208,6 +239,52 @@ func (c *ordoroClient) companyName(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(company.Name), nil
+}
+
+// packingLists fetches the packing list profiles configured in Ordoro Settings.
+func (c *ordoroClient) packingLists(ctx context.Context) ([]ordoroPackingList, error) {
+	var list struct {
+		PackingList []ordoroPackingList `json:"packing_list"`
+	}
+	if err := c.get(ctx, "/packing_list/", url.Values{"limit": {"50"}}, &list); err != nil {
+		return nil, err
+	}
+	return list.PackingList, nil
+}
+
+// warehouses fetches configured ship-from warehouses in Ordoro.
+func (c *ordoroClient) warehouses(ctx context.Context) (map[int64]ordoroWarehouse, error) {
+	var list struct {
+		Warehouse []ordoroWarehouse `json:"warehouse"`
+	}
+	if err := c.get(ctx, "/warehouse/", url.Values{"limit": {"50"}}, &list); err != nil {
+		return nil, err
+	}
+	out := make(map[int64]ordoroWarehouse, len(list.Warehouse))
+	for _, wh := range list.Warehouse {
+		out[wh.ID] = wh
+	}
+	return out, nil
+}
+
+// companyLogo fetches the uploaded company logo as a data URI when present.
+// Ordoro returns a 1x1 transparent placeholder (~96 bytes base64) when no real
+// logo has been uploaded via the company logo endpoint.
+func (c *ordoroClient) companyLogo(ctx context.Context) string {
+	var logo struct {
+		Data     string `json:"data"`
+		MimeType string `json:"mime_type"`
+		Created  any    `json:"created"`
+	}
+	if err := c.get(ctx, "/company/logo/", nil, &logo); err != nil {
+		return ""
+	}
+	data := strings.TrimSpace(logo.Data)
+	if len(data) < 200 || logo.Created == nil {
+		return ""
+	}
+	mime := firstNonEmptyTrade(strings.TrimSpace(logo.MimeType), "image/png")
+	return "data:" + mime + ";base64," + data
 }
 
 // getOrder fetches a single order from Ordoro by order_number.

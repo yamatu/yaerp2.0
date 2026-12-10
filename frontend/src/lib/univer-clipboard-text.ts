@@ -1,4 +1,4 @@
-import { CellValueType, CommandType, ICommandService } from '@univerjs/core'
+import { CellValueType, CommandType, ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core'
 import { ISheetClipboardService, SheetPasteCommand, SheetPasteShortKeyCommand } from '@univerjs/sheets-ui'
 import {
   ContextMenuGroup,
@@ -10,6 +10,22 @@ import {
   type IMenuItem,
 } from '@univerjs/ui'
 import { renderClipboardTableImage } from './sheet-clipboard-image'
+import {
+  buildFormulaClipboardPayloadFromSidecar,
+  buildUniverHyperlinkCellDoc,
+  CLIPBOARD_SIDECAR_MAX_CELLS,
+  cloneRichTextWithFreshHyperlinkIds,
+  enhanceCopiedHtmlWithFormatsAndLinks,
+  extractCopyIdFromHtml,
+  extractExternalHtmlCellHints,
+  loadClipboardSidecar,
+  parseExternalClipboardCell,
+  parsePlainTextClipboardCell,
+  saveClipboardSidecar,
+  shouldRouteSingleCellTextThroughHtmlPaste,
+  type ClipboardSidecarCell,
+  type ClipboardSidecarEntry,
+} from './univer-clipboard-format'
 
 /**
  * Excel and LibreOffice put tab separated text on the clipboard in the RFC 4180
@@ -145,17 +161,57 @@ interface PasteByShortKeyParams {
 
 interface CellMatrixLike {
   forRow: (callback: (row: number, columnIndexes: number[]) => void) => void
-  getValue: (row: number, column: number) => { displayV?: unknown; v?: unknown } | undefined | null
+  getValue: (row: number, column: number) => { displayV?: unknown; v?: unknown; f?: unknown } | undefined | null
+}
+
+interface DiscreteRangeLike {
+  rows: number[]
+  cols: number[]
 }
 
 interface CopyContentLike {
+  copyId?: string
   plain?: string
   html?: string
   matrixFragment?: CellMatrixLike
+  discreteRange?: DiscreteRangeLike
+  formulaClipboardPayload?: string
+}
+
+interface MutableCellMatrixLike {
+  forValue?: (callback: (row: number, column: number, value: Record<string, unknown>) => void) => void
+  getValue?: (row: number, column: number) => Record<string, unknown> | undefined | null
+  setValue?: (row: number, column: number, value: Record<string, unknown>) => void
 }
 
 interface ClipboardServiceLike {
   generateCopyContent?: (...args: unknown[]) => CopyContentLike | null | undefined
+  _htmlToUSM?: {
+    convert?: (html: string) => {
+      rowProperties?: unknown[]
+      colProperties?: unknown[]
+      cellMatrix?: MutableCellMatrixLike | null
+    }
+  }
+  _applyFormulaClipboardPayload?: (cellMatrix: unknown, payload: string) => unknown
+  _pasteExternal?: (
+    html: string,
+    pasteType: unknown,
+    formulaClipboardPayload: unknown,
+    target: unknown
+  ) => Promise<boolean> | boolean
+  _pasteExternalData?: (
+    data: { rowProperties?: unknown[]; colProperties?: unknown[]; cellMatrix?: unknown },
+    pasteType: unknown,
+    sourceRange: unknown,
+    target: unknown
+  ) => Promise<boolean> | boolean
+}
+
+interface WorksheetModelLike {
+  getCellRaw?: (row: number, column: number) => unknown
+  getCell?: (row: number, column: number) => unknown
+  getComposedCellStyleByCellData?: (row: number, column: number, cell: unknown) => unknown
 }
 
 interface FacadeRangeLike {
@@ -163,7 +219,8 @@ interface FacadeRangeLike {
 }
 
 interface FacadeSheetLike {
-  getRange: (startRow: number, startColumn: number, numRows: number, numColumns: number) => FacadeRangeLike
+  getRange(startRow: number, startColumn: number, numRows: number, numColumns: number): FacadeRangeLike
+  getSheet?(): unknown
 }
 
 interface CopyRangeLike {
@@ -280,15 +337,10 @@ export async function writeSheetClipboard(text: string, html: string, customData
   await clipboard.write([new ItemConstructor(textItems)])
 }
 
-/** Turns clipboard text into cell values: numbers stay numbers, everything else is text. */
+/** Turns clipboard text into cell values: numbers (including formatted currency/percent/thousands) stay numbers, leading-zero codes and real formulas stay text. */
 export function plainTextCellValue(text: string): { v: string | number; t: CellValueType } {
-  const trimmed = text.trim()
-  if (/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(trimmed) && !/^[-+]?0\d/.test(trimmed)) {
-    const numeric = Number(trimmed)
-    if (Number.isFinite(numeric)) return { v: numeric, t: CellValueType.NUMBER }
-  }
-  // A leading `=` stays literal text: this is a values-only paste.
-  return { v: text, t: CellValueType.STRING }
+  const parsed = parsePlainTextClipboardCell(text)
+  return { v: parsed.v, t: parsed.t as CellValueType }
 }
 
 // Method syntax on purpose: the facade narrows the parameters, which stays
@@ -531,9 +583,115 @@ function readDisplayValues(
   }
 }
 
+function clonePlainJson<T>(value: T): T {
+  try {
+    return JSON.parse(JSON.stringify(value)) as T
+  } catch {
+    return value
+  }
+}
+
+function captureCopiedCellsSidecar(
+  injector: { get: <T>(token: unknown) => T },
+  args: unknown[],
+  content: CopyContentLike | null | undefined,
+  resolveSheet?: () => FacadeSheetLike | null | undefined
+): ClipboardSidecarEntry | null {
+  if (!content?.copyId || !content.discreteRange) return null
+  const { rows, cols } = content.discreteRange
+  if (!Array.isArray(rows) || !Array.isArray(cols) || rows.length === 0 || cols.length === 0) return null
+  if (rows.length * cols.length > CLIPBOARD_SIDECAR_MAX_CELLS) return null
+
+  try {
+    const workbookId = typeof args[0] === 'string' ? args[0] : ''
+    const worksheetId = typeof args[1] === 'string' ? args[1] : ''
+    let worksheet: WorksheetModelLike | null | undefined
+    if (workbookId && worksheetId) {
+      const instanceService = injector.get<{
+        getUnit?: (unitId: string, type?: unknown) => { getSheetBySheetId?: (id: string) => WorksheetModelLike | null } | null
+      } | null | undefined>(IUniverInstanceService)
+      worksheet = instanceService?.getUnit?.(workbookId, UniverInstanceType.UNIVER_SHEET)?.getSheetBySheetId?.(worksheetId)
+    }
+    if (!worksheet) {
+      worksheet = resolveSheet?.()?.getSheet?.() as WorksheetModelLike | null | undefined
+    }
+    if (!worksheet?.getCellRaw) return null
+
+    const cells: Record<string, ClipboardSidecarCell> = {}
+    rows.forEach((actualRow, rIdx) => {
+      cols.forEach((actualCol, cIdx) => {
+        const raw = worksheet?.getCellRaw?.(actualRow, actualCol) as Record<string, unknown> | null | undefined
+        const composedStyle = worksheet?.getComposedCellStyleByCellData?.(actualRow, actualCol, raw) as Record<string, unknown> | null | undefined
+        const fragCell = content.matrixFragment?.getValue?.(rIdx, cIdx)
+
+        let formula = typeof raw?.f === 'string' && raw.f.trim() ? raw.f : undefined
+        if (!formula && typeof fragCell?.f === 'string' && fragCell.f.trim()) formula = fragCell.f
+        if (!formula && raw?.si != null) {
+          const resolved = worksheet?.getCell?.(actualRow, actualCol) as Record<string, unknown> | null | undefined
+          if (typeof resolved?.f === 'string' && resolved.f.trim()) formula = resolved.f
+        }
+
+        const hasStyle = Boolean(composedStyle && typeof composedStyle === 'object' && Object.keys(composedStyle).length > 0)
+        const hasRich = Boolean(raw?.p && typeof raw.p === 'object')
+        const hasVal = raw?.v !== undefined && raw?.v !== null && raw?.v !== ''
+        if (!hasVal && !formula && !hasStyle && !hasRich) return
+
+        const cellEntry: ClipboardSidecarCell = {}
+        if (raw?.v !== undefined && raw?.v !== null) {
+          cellEntry.v = raw.v as string | number | boolean
+        }
+        if (typeof raw?.t === 'number') {
+          cellEntry.t = raw.t
+        }
+        if (formula) {
+          cellEntry.f = formula
+        }
+        if (hasStyle) {
+          cellEntry.s = clonePlainJson(composedStyle as Record<string, unknown>)
+        }
+        if (hasRich) {
+          cellEntry.p = clonePlainJson(raw?.p as Record<string, unknown>)
+        }
+        cells[`${rIdx}:${cIdx}`] = cellEntry
+      })
+    })
+
+    if (Object.keys(cells).length === 0) return null
+    const entry: ClipboardSidecarEntry = {
+      copyId: content.copyId,
+      ts: Date.now(),
+      origin: { row: rows[0], col: cols[0] },
+      rowCount: rows.length,
+      colCount: cols.length,
+      cells,
+    }
+    saveClipboardSidecar(entry)
+    return entry
+  } catch (error) {
+    console.warn('Failed to capture clipboard format/link sidecar:', error)
+    return null
+  }
+}
+
+function hasCellHyperlinkCustomRange(cell: Record<string, unknown>): boolean {
+  const body = cell.p && typeof cell.p === 'object' ? (cell.p as { body?: { customRanges?: unknown } }).body : undefined
+  if (!Array.isArray(body?.customRanges)) return false
+  return body.customRanges.some((item) => {
+    if (!item || typeof item !== 'object') return false
+    const range = item as { rangeType?: unknown; properties?: { url?: unknown } | null }
+    return (
+      (range.rangeType === 0 || range.rangeType === 'HYPERLINK' || range.rangeType === 'hyperlink') &&
+      typeof range.properties?.url === 'string' &&
+      range.properties.url.trim().length > 0
+    )
+  })
+}
+
 /**
- * Installs the two clipboard fixes for the given Univer instance. Both are
- * additive: unchanged clipboard content keeps the default Univer behaviour.
+ * Installs clipboard fixes for the given Univer instance:
+ * 1. RFC 4180 quoting for multiline cells,
+ * 2. Rich copy sidecar & HTML `mso-number-format` + `<a href>` preservation across reloads/tabs/external apps,
+ * 3. External paste enhancement (restores number formats, `@` text leading zeros, hyperlinks, and strips spurious leading `=` on formatted numbers).
  */
 export function registerQuotedClipboardFixes(
   univer: unknown,
@@ -545,7 +703,8 @@ export function registerQuotedClipboardFixes(
     if (!injector) return null
 
     // Copy side: quote fields that carry a line break / tab / quote so the plain
-    // text flavour stays unambiguous.
+    // text flavour stays unambiguous, capture rich cell formats & hyperlinks in a
+    // bounded sidecar, and annotate exported HTML with mso-number-format & links.
     const clipboardService = injector.get<ClipboardServiceLike | null | undefined>(ISheetClipboardService)
     // The last range copied from the sheet: `write` uses it to recognise a sheet
     // copy (documents and other editors share the same clipboard service).
@@ -553,7 +712,14 @@ export function registerQuotedClipboardFixes(
     if (clipboardService && typeof clipboardService.generateCopyContent === 'function') {
       const original = clipboardService.generateCopyContent
       const patched = function patchedGenerateCopyContent(this: ClipboardServiceLike, ...args: unknown[]) {
-        const content = quoteCopyContent(original.apply(this, args), readDisplayValues(args, resolveSheet))
+        let content = quoteCopyContent(original.apply(this, args), readDisplayValues(args, resolveSheet))
+        const sidecar = content ? captureCopiedCellsSidecar(injector, args, content, resolveSheet) : null
+        if (sidecar && content && typeof content.html === 'string') {
+          const enhancedHtml = enhanceCopiedHtmlWithFormatsAndLinks(content.html, sidecar.cells)
+          if (enhancedHtml !== content.html) {
+            content = { ...content, html: enhancedHtml }
+          }
+        }
         if (content && typeof content.html === 'string' && typeof content.plain === 'string') {
           lastSheetCopy = { html: content.html, plain: content.plain }
         }
@@ -563,6 +729,139 @@ export function registerQuotedClipboardFixes(
       disposables.push({
         dispose: () => {
           if (clipboardService.generateCopyContent === patched) clipboardService.generateCopyContent = original
+        },
+      })
+    }
+
+    // External/cross-reload paste enhancement: preserve exact number formats,
+    // leading-zero `@` text, hyperlinks, and strip spurious leading `=` on numbers.
+    if (clipboardService && typeof clipboardService._pasteExternal === 'function') {
+      const originalPasteExternal = clipboardService._pasteExternal
+      const patchedPasteExternal = async function patchedPasteExternal(
+        this: ClipboardServiceLike,
+        html: string,
+        pasteType: unknown,
+        formulaClipboardPayload: unknown,
+        target: unknown
+      ) {
+        try {
+          if (
+            typeof html !== 'string' ||
+            !this._htmlToUSM?.convert ||
+            typeof this._pasteExternalData !== 'function'
+          ) {
+            return await originalPasteExternal.call(this, html, pasteType, formulaClipboardPayload, target)
+          }
+
+          const converted = this._htmlToUSM.convert(html)
+          const cellMatrix = converted?.cellMatrix
+          if (!cellMatrix) return false
+
+          let effectiveFormulaPayload = typeof formulaClipboardPayload === 'string' ? formulaClipboardPayload : ''
+          const copyId = extractCopyIdFromHtml(html)
+          const sidecar = copyId ? loadClipboardSidecar(copyId) : null
+
+          if (sidecar) {
+            Object.entries(sidecar.cells).forEach(([coord, meta]) => {
+              const [rStr, cStr] = coord.split(':')
+              const r = Number(rStr)
+              const c = Number(cStr)
+              if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || c < 0) return
+
+              const existing = (cellMatrix.getValue?.(r, c) ?? {}) as Record<string, unknown>
+              const patchedCell: Record<string, unknown> = {}
+              if (existing.rowSpan !== undefined) patchedCell.rowSpan = existing.rowSpan
+              if (existing.colSpan !== undefined) patchedCell.colSpan = existing.colSpan
+
+              if (meta.s && Object.keys(meta.s).length > 0) {
+                patchedCell.s = clonePlainJson(meta.s)
+              } else if (existing.s) {
+                patchedCell.s = existing.s
+              }
+
+              if (meta.p && typeof meta.p === 'object') {
+                patchedCell.p = cloneRichTextWithFreshHyperlinkIds(meta.p)
+                if (meta.v !== undefined && meta.v !== null) patchedCell.v = meta.v
+              } else {
+                if (meta.v !== undefined) patchedCell.v = meta.v
+                if (meta.t !== undefined) patchedCell.t = meta.t
+              }
+
+              cellMatrix.setValue?.(r, c, patchedCell)
+            })
+
+            if (!effectiveFormulaPayload) {
+              effectiveFormulaPayload = buildFormulaClipboardPayloadFromSidecar(sidecar) || ''
+            }
+          } else {
+            const hints = extractExternalHtmlCellHints(html)
+            cellMatrix.forValue?.((row, col, cell) => {
+              if (!cell || typeof cell !== 'object') return
+              const hint = hints.get(`${row}:${col}`)
+              const style =
+                cell.s && typeof cell.s === 'object' ? { ...(cell.s as Record<string, unknown>) } : {}
+              const existingPattern =
+                style.n && typeof style.n === 'object'
+                  ? String((style.n as { pattern?: unknown }).pattern || '').trim()
+                  : ''
+              const effectivePattern = existingPattern || hint?.numfmt || ''
+
+              if (hint?.url && !hasCellHyperlinkCustomRange(cell)) {
+                const label = hint.label || (typeof cell.v === 'string' ? cell.v.trim() : '') || hint.url
+                cell.p = buildUniverHyperlinkCellDoc(label, hint.url)
+                cell.v = label
+                if (Object.keys(style).length > 0) cell.s = style
+                return
+              }
+
+              if (!cell.f && !cell.p && typeof cell.v === 'string' && cell.v.trim() !== '') {
+                const normalized = parseExternalClipboardCell(cell.v, effectivePattern || undefined)
+                if (normalized) {
+                  cell.v = normalized.v
+                  cell.t = normalized.t
+                  if (normalized.pattern) {
+                    style.n = { pattern: normalized.pattern }
+                    cell.s = style
+                  }
+                  return
+                }
+              }
+
+              if (effectivePattern === '@' && !cell.f && !cell.p && cell.v !== undefined && cell.v !== null) {
+                cell.v = String(cell.v)
+                cell.t = CellValueType.STRING
+                style.n = { pattern: '@' }
+                cell.s = style
+              }
+            })
+          }
+
+          const sourceRange =
+            effectiveFormulaPayload && typeof this._applyFormulaClipboardPayload === 'function'
+              ? this._applyFormulaClipboardPayload(cellMatrix, effectiveFormulaPayload)
+              : undefined
+
+          return await this._pasteExternalData(
+            {
+              rowProperties: converted.rowProperties,
+              colProperties: converted.colProperties,
+              cellMatrix,
+            },
+            pasteType,
+            sourceRange,
+            target
+          )
+        } catch (error) {
+          console.warn('Enhanced external paste failed, falling back to default:', error)
+          return await originalPasteExternal.call(this, html, pasteType, formulaClipboardPayload, target)
+        }
+      }
+      clipboardService._pasteExternal = patchedPasteExternal
+      disposables.push({
+        dispose: () => {
+          if (clipboardService._pasteExternal === patchedPasteExternal) {
+            clipboardService._pasteExternal = originalPasteExternal
+          }
         },
       })
     }
@@ -599,8 +898,9 @@ export function registerQuotedClipboardFixes(
     }
 
     // Paste side: when the clipboard text is quoted, it - and not the (line break
-    // losing) HTML flavour - describes the intended layout. Handle both keyboard
-    // Ctrl/Cmd+V (`SheetPasteShortKeyCommand`) and context-menu/toolbar Paste (`SheetPasteCommand`).
+    // losing) HTML flavour - describes the intended layout. Also route single-cell
+    // plain text carrying Excel `="00123"` or spurious leading-`=` numbers through
+    // HTML paste so `_pasteExternal` cleans and formats them cleanly.
     const commandService = injector.get<CommandServiceLike | null | undefined>(ICommandService)
     if (commandService && typeof commandService.beforeCommandExecuted === 'function') {
       const listener = commandService.beforeCommandExecuted((info) => {
@@ -610,8 +910,13 @@ export function registerQuotedClipboardFixes(
         const text = params.textContent
         if (typeof text !== 'string' || text === '') return
         const { matrix, quotedLineBreak } = parseClipboardText(text)
-        if (!quotedLineBreak) return
-        params.htmlContent = clipboardHtmlFromMatrix(matrix)
+        if (quotedLineBreak) {
+          params.htmlContent = clipboardHtmlFromMatrix(matrix)
+          return
+        }
+        if (!params.htmlContent && shouldRouteSingleCellTextThroughHtmlPaste(text)) {
+          params.htmlContent = clipboardHtmlFromMatrix([[text]])
+        }
       })
       disposables.push({ dispose: () => listener?.dispose?.() })
     }

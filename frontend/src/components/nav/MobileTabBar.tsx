@@ -59,7 +59,7 @@ export default function MobileTabBar() {
               aria-current={active ? 'page' : undefined}
               className={`flex select-none flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition [-webkit-tap-highlight-color:transparent] active:scale-95 ${active ? 'text-slate-900' : 'text-slate-500'}`}
             >
-              <span className={`flex h-7 w-12 items-center justify-center rounded-full transition ${active ? 'bg-slate-900 text-white' : ''}`}>
+              <span className={`flex h-7 w-12 items-center justify-center rounded-full transition ${active ? 'bg-[#2F567E] text-white' : ''}`}>
                 <Icon className={`h-4 w-4 ${active ? 'stroke-[2.2]' : ''}`} />
               </span>
               {tab.label}

@@ -18,28 +18,29 @@ func NewDelegationRepo(db *sql.DB) *DelegationRepo {
 	return &DelegationRepo{db: db}
 }
 
-func (r *DelegationRepo) CanImpersonate(operatorID, targetID int64) (bool, error) {
+func (r *DelegationRepo) CanImpersonate(operatorID, targetID int64) (bool, bool, error) {
 	if operatorID <= 0 || targetID <= 0 || operatorID == targetID {
-		return false, nil
+		return false, false, nil
 	}
-	var allowed bool
+	var canEdit bool
 	err := r.db.QueryRow(
-		`SELECT EXISTS(
-			SELECT 1
-			FROM user_delegations d
-			JOIN users op ON op.id = d.operator_id
-			JOIN users tg ON tg.id = d.target_user_id
-			WHERE d.operator_id = $1
-			  AND d.target_user_id = $2
-			  AND op.status = 1
-			  AND tg.status = 1
-		)`,
+		`SELECT d.can_edit
+		 FROM user_delegations d
+		 JOIN users op ON op.id = d.operator_id
+		 JOIN users tg ON tg.id = d.target_user_id
+		 WHERE d.operator_id = $1
+		   AND d.target_user_id = $2
+		   AND op.status = 1
+		   AND tg.status = 1`,
 		operatorID, targetID,
-	).Scan(&allowed)
-	if err != nil {
-		return false, fmt.Errorf("check user delegation: %w", err)
+	).Scan(&canEdit)
+	if err == sql.ErrNoRows {
+		return false, false, nil
 	}
-	return allowed, nil
+	if err != nil {
+		return false, false, fmt.Errorf("check user delegation: %w", err)
+	}
+	return true, canEdit, nil
 }
 
 func (r *DelegationRepo) ListAll() ([]model.UserDelegation, error) {

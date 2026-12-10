@@ -168,6 +168,13 @@ type UpdateSheetRequest struct {
 	Frozen      *json.RawMessage `json:"frozen"`
 	Config      *json.RawMessage `json:"config"`
 	CellChanges []CellUpdate     `json:"cell_changes"`
+	// CellPatches carries incremental raw Univer cell updates keyed by
+	// worksheet row -> worksheet column (JSON null deletes the cell). When
+	// provided without a full Config snapshot, only touched rows are patched
+	// into existing.Config so large sheets avoid uploading and re-diffing the
+	// entire snapshot on ordinary edits.
+	CellPatches map[string]map[string]json.RawMessage `json:"cell_patches,omitempty"`
+	StylesPatch map[string]json.RawMessage            `json:"styles_patch,omitempty"`
 	// StructureChanged marks a save that inserted, deleted or moved rows,
 	// columns or cell ranges; BaseStructureRevision is the structure revision
 	// (config.structureRevision) the client edited. See

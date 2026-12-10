@@ -167,8 +167,10 @@ type TradeQuoteHistoryRecord struct {
 }
 
 type TradeQuoteHistory struct {
-	CanViewCost bool                      `json:"can_view_cost"`
-	Records     []TradeQuoteHistoryRecord `json:"records"`
+	CanViewCost      bool                      `json:"can_view_cost"`
+	CanViewSellPrice bool                      `json:"can_view_sell_price"`
+	CanViewProfit    bool                      `json:"can_view_profit"`
+	Records          []TradeQuoteHistoryRecord `json:"records"`
 }
 
 type TradeQuoteHistoryFilter struct {
@@ -556,21 +558,26 @@ type TradePISellerProfile struct {
 }
 
 type TradeAccessProfile struct {
-	UserID               int64    `json:"user_id"`
-	IsAdmin              bool     `json:"is_admin"`
-	IsManager            bool     `json:"is_manager"`
-	PositionCodes        []string `json:"position_codes"`
-	PositionNames        []string `json:"position_names"`
-	AllowedStages        []string `json:"allowed_stages"`
-	CanViewAllOrders     bool     `json:"can_view_all_orders"`
-	CanViewOrderProgress bool     `json:"can_view_order_progress"`
-	CanViewCustomers     bool     `json:"can_view_customers"`
-	CanCreateCustomers   bool     `json:"can_create_customers"`
-	CanCreateOrders      bool     `json:"can_create_orders"`
-	CanViewSuppliers     bool     `json:"can_view_suppliers"`
-	CanManageSuppliers   bool     `json:"can_manage_suppliers"`
-	PaymentRecordAccess  string   `json:"payment_record_access"`
-	ScopeLabel           string   `json:"scope_label"`
+	UserID                 int64    `json:"user_id"`
+	IsAdmin                bool     `json:"is_admin"`
+	IsManager              bool     `json:"is_manager"`
+	PositionCodes          []string `json:"position_codes"`
+	PositionNames          []string `json:"position_names"`
+	AllowedStages          []string `json:"allowed_stages"`
+	CanViewAllOrders       bool     `json:"can_view_all_orders"`
+	CanViewOrderProgress   bool     `json:"can_view_order_progress"`
+	CanViewCustomers       bool     `json:"can_view_customers"`
+	CanCreateCustomers     bool     `json:"can_create_customers"`
+	CanCreateOrders        bool     `json:"can_create_orders"`
+	CanViewSuppliers       bool     `json:"can_view_suppliers"`
+	CanManageSuppliers     bool     `json:"can_manage_suppliers"`
+	CanViewBossPanel       bool     `json:"can_view_boss_panel"`
+	CanViewProfit          bool     `json:"can_view_profit"`
+	CanViewCustomerPricing bool     `json:"can_view_customer_pricing"`
+	CanViewSupplierPricing bool     `json:"can_view_supplier_pricing"`
+	IsProcurementOnly      bool     `json:"is_procurement_only"`
+	PaymentRecordAccess    string   `json:"payment_record_access"`
+	ScopeLabel             string   `json:"scope_label"`
 }
 
 type TradeOrderAccess struct {
@@ -776,22 +783,26 @@ type TradeBossOrderItemSummary struct {
 }
 
 type TradeBossSalespersonSummary struct {
-	OwnerID          int64   `json:"owner_id"`
-	OwnerName        string  `json:"owner_name"`
-	SalesOrders      int64   `json:"sales_orders"`
-	CompletedOrders  int64   `json:"completed_orders"`
-	FinalizedOrders  int64   `json:"finalized_orders"`
-	IncompleteOrders int64   `json:"incomplete_orders"`
-	AIImportedOrders int64   `json:"ai_imported_orders"`
-	DistinctSKUs     int64   `json:"distinct_skus"`
-	TotalQuantity    float64 `json:"total_quantity"`
-	RevenueCNY       float64 `json:"revenue_cny"`
-	ProductCostCNY   float64 `json:"product_cost_cny"`
-	FreightCostCNY   float64 `json:"freight_cost_cny"`
-	TotalCostCNY     float64 `json:"total_cost_cny"`
-	ProfitAmountCNY  float64 `json:"profit_amount_cny"`
-	ProfitMargin     float64 `json:"profit_margin"`
-	ProfitSharePct   float64 `json:"profit_share_pct"`
+	OwnerID            int64   `json:"owner_id"`
+	OwnerName          string  `json:"owner_name"`
+	SalesOrders        int64   `json:"sales_orders"`
+	CompletedOrders    int64   `json:"completed_orders"`
+	FinalizedOrders    int64   `json:"finalized_orders"`
+	IncompleteOrders   int64   `json:"incomplete_orders"`
+	LossOrders         int64   `json:"loss_orders"`
+	AIImportedOrders   int64   `json:"ai_imported_orders"`
+	DistinctSKUs       int64   `json:"distinct_skus"`
+	TotalQuantity      float64 `json:"total_quantity"`
+	RevenueCNY         float64 `json:"revenue_cny"`
+	ProductCostCNY     float64 `json:"product_cost_cny"`
+	FreightCostCNY     float64 `json:"freight_cost_cny"`
+	TotalCostCNY       float64 `json:"total_cost_cny"`
+	ProfitAmountCNY    float64 `json:"profit_amount_cny"`
+	PreviousProfitCNY  float64 `json:"previous_profit_cny"`
+	PreviousRevenueCNY float64 `json:"previous_revenue_cny"`
+	AvgOrderProfitCNY  float64 `json:"avg_order_profit_cny"`
+	ProfitMargin       float64 `json:"profit_margin"`
+	ProfitSharePct     float64 `json:"profit_share_pct"`
 }
 
 type TradeBossOrderSummary struct {
@@ -885,28 +896,40 @@ type TradeBossBreakdown struct {
 	ProfitMargin    float64 `json:"profit_margin"`
 }
 
+// TradeBossPipelineStage summarizes in-progress orders currently sitting at one workflow stage.
+type TradeBossPipelineStage struct {
+	Stage             string  `json:"stage"`
+	Label             string  `json:"label"`
+	Orders            int64   `json:"orders"`
+	RevenueCNY        float64 `json:"revenue_cny"`
+	MissingCostOrders int64   `json:"missing_cost_orders"`
+}
+
 // TradeBossReport is the boss panel for one month or one year.
 type TradeBossReport struct {
-	Period           string                     `json:"period"`
-	Year             int                        `json:"year"`
-	Month            int                        `json:"month,omitempty"`
-	Label            string                     `json:"label"`
-	PreviousLabel    string                     `json:"previous_label"`
-	StartDate        string                     `json:"start_date"`
-	EndDate          string                     `json:"end_date"`
-	Summary          TradeBossPeriodSummary     `json:"summary"`
-	Previous         TradeBossPeriodSummary     `json:"previous"`
-	Trend            []TradeBossTrendPoint      `json:"trend"`
-	Customers        []TradeBossBreakdown          `json:"customers"`
-	Owners           []TradeBossBreakdown          `json:"owners"`
-	Salespersons     []TradeBossSalespersonSummary `json:"salespersons"`
-	Products         []TradeBossBreakdown          `json:"products"`
-	Currencies       []TradeBossCurrencySummary `json:"currencies"`
-	Orders           []TradeBossOrderSummary    `json:"orders"`
-	ActiveOrders     int64                      `json:"active_orders"`
-	ActiveRevenueCNY float64                    `json:"active_revenue_cny"`
-	TotalOrders      int64                      `json:"total_orders"`
-	AvailableYears   []int                      `json:"available_years"`
+	Period                  string                        `json:"period"`
+	Year                    int                           `json:"year"`
+	Month                   int                           `json:"month,omitempty"`
+	Label                   string                        `json:"label"`
+	PreviousLabel           string                        `json:"previous_label"`
+	StartDate               string                        `json:"start_date"`
+	EndDate                 string                        `json:"end_date"`
+	Summary                 TradeBossPeriodSummary        `json:"summary"`
+	Previous                TradeBossPeriodSummary        `json:"previous"`
+	Trend                   []TradeBossTrendPoint         `json:"trend"`
+	Customers               []TradeBossBreakdown          `json:"customers"`
+	Owners                  []TradeBossBreakdown          `json:"owners"`
+	Salespersons            []TradeBossSalespersonSummary `json:"salespersons"`
+	Products                []TradeBossBreakdown          `json:"products"`
+	Suppliers               []TradeBossBreakdown          `json:"suppliers"`
+	PipelineStages          []TradeBossPipelineStage      `json:"pipeline_stages"`
+	Currencies              []TradeBossCurrencySummary    `json:"currencies"`
+	Orders                  []TradeBossOrderSummary       `json:"orders"`
+	ActiveOrders            int64                         `json:"active_orders"`
+	ActiveRevenueCNY        float64                       `json:"active_revenue_cny"`
+	ActiveMissingCostOrders int64                         `json:"active_missing_cost_orders"`
+	TotalOrders             int64                         `json:"total_orders"`
+	AvailableYears          []int                         `json:"available_years"`
 }
 
 type TradeDashboard struct {

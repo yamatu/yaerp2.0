@@ -831,7 +831,7 @@ export default function PermissionsPage() {
               onClick={() => switchTab(tab.id)}
               className={`inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-medium transition sm:text-sm ${
                 active
-                  ? 'bg-slate-900 text-white shadow-sm'
+                  ? 'bg-[#2F567E] text-white shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >

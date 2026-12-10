@@ -24,9 +24,11 @@ export default function AIChatWrapper() {
   // Listen for panels/modals opening in the editor that should hide the FAB
   useEffect(() => {
     if (!mounted) return
-    const observer = new MutationObserver(() => {
+    const syncHidden = () => {
       setHidden(document.body.classList.contains('fab-hidden'))
-    })
+    }
+    syncHidden()
+    const observer = new MutationObserver(syncHidden)
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
     return () => observer.disconnect()
   }, [mounted])

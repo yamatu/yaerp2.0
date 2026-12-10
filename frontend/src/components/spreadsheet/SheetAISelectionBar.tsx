@@ -149,29 +149,29 @@ export default function SheetAISelectionBar({
   if (!open) {
     if (!visible || aiPanelOpen) return null
     return (
-      <div className="pointer-events-none fixed bottom-[calc(var(--sheet-tabbar-offset)+1.25rem)] left-1/2 z-[38] hidden -translate-x-1/2 md:flex">
+      <div className="pointer-events-none fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] left-1/2 z-[38] flex max-w-[calc(100vw-1rem)] -translate-x-1/2 md:bottom-[calc(var(--sheet-tabbar-offset)+1.25rem)]">
         <button
           type="button"
           data-sheet-ai-selection-trigger="true"
           onClick={() => onOpenChange(true)}
-          className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-slate-200/95 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md shadow-slate-900/10 backdrop-blur-sm transition hover:border-[#2F567E]/40 hover:bg-white hover:text-[#2F567E] active:scale-[0.98]"
+          className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border border-slate-200/95 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md shadow-slate-900/10 backdrop-blur-sm transition hover:border-[#2F567E]/40 hover:bg-white hover:text-[#2F567E] active:scale-[0.98] sm:gap-2 sm:px-3.5"
           title={
             selection.canEdit
               ? `使用 AI 直接编辑或分析选中区域 ${rangeBadge}（快捷键 Alt+K）`
               : `使用 AI 分析选中区域 ${rangeBadge}（当前选区为只读，快捷键 Alt+K）`
           }
         >
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#2F567E]/10 text-[#2F567E]">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2F567E]/10 text-[#2F567E]">
             <Sparkles className="h-3 w-3" />
           </span>
-          <span>{selection.canEdit ? 'AI 编辑选区' : 'AI 分析选区'}</span>
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-slate-600">
+          <span className="whitespace-nowrap">{selection.canEdit ? 'AI 编辑选区' : 'AI 分析选区'}</span>
+          <span className="truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-slate-600">
             {rangeBadge}
           </span>
-          <span className="text-[10px] text-slate-400">
+          <span className="hidden text-[10px] text-slate-400 sm:inline">
             {selection.rowCount}×{selection.colCount}
           </span>
-          <kbd className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[9.5px] text-slate-400">
+          <kbd className="hidden rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[9.5px] text-slate-400 sm:inline">
             Alt+K
           </kbd>
         </button>
@@ -182,7 +182,7 @@ export default function SheetAISelectionBar({
   return (
     <div
       data-sheet-ai-selection-bar="true"
-      className="fixed bottom-[calc(var(--sheet-tabbar-offset)+1.5rem)] left-1/2 z-[76] w-[min(37rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-2xl border border-slate-200/95 bg-white/98 p-3 shadow-2xl shadow-slate-900/15 backdrop-blur-md"
+      className="fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] left-1/2 z-[76] w-[min(37rem,calc(100vw-1rem))] -translate-x-1/2 rounded-2xl border border-slate-200/95 bg-white/98 p-2.5 shadow-2xl shadow-slate-900/15 backdrop-blur-md sm:p-3 md:bottom-[calc(var(--sheet-tabbar-offset)+1.5rem)]"
       onKeyDown={(event) => {
         event.stopPropagation()
         if (event.key === 'Escape') {
@@ -280,14 +280,14 @@ export default function SheetAISelectionBar({
         </button>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span className="text-[10.5px] font-medium text-slate-400">快捷指令:</span>
+      <div className="mt-2 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] sm:mt-2.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
+        <span className="shrink-0 text-[10.5px] font-medium text-slate-400">快捷指令:</span>
         {actions.map((action) => (
           <button
             key={action.label}
             type="button"
             onClick={() => handleDispatch(action.prompt, true)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:border-[#2F567E]/35 hover:bg-sky-50/40 hover:text-[#2F567E]"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:border-[#2F567E]/35 hover:bg-sky-50/40 hover:text-[#2F567E]"
           >
             {actionIcon(action.icon)}
             <span>{action.label}</span>

@@ -29,6 +29,17 @@ export function getReturnTarget(fallback = '/') {
 
 export function consumeReturnTarget(fallback = '/') {
   const target = getReturnTarget(fallback)
-  if (typeof window !== 'undefined') window.sessionStorage.removeItem(RETURN_TARGET_KEY)
+  if (typeof window !== 'undefined') {
+    window.sessionStorage.removeItem(RETURN_TARGET_KEY)
+    const currentPath = window.location.pathname
+    // Never bounce the user right back onto the current page or another sheet when exiting a sheet
+    if (
+      target === currentPath ||
+      target === `${currentPath}${window.location.search}` ||
+      (currentPath.startsWith('/sheets/') && target.startsWith('/sheets/'))
+    ) {
+      return fallback
+    }
+  }
   return target
 }

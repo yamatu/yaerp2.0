@@ -41,20 +41,16 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
         try {
           user = await fetchCurrentUser()
         } catch {
-          // If impersonation failed (revoked delegation), fall back cleanly to own account once.
-          if (getActAsUserId()) {
-            clearActAsUser()
-            try {
-              user = await fetchCurrentUser()
-            } catch {
-              clearTokens()
-              router.replace('/login')
-              return
-            }
-          } else {
-            clearTokens()
-            router.replace('/login')
-            return
+          user = null
+        }
+        // If impersonation failed (403 revoked delegation or disabled target),
+        // fall back cleanly to own account instead of logging the user out.
+        if (!user && getActAsUserId()) {
+          clearActAsUser()
+          try {
+            user = await fetchCurrentUser()
+          } catch {
+            user = null
           }
         }
       }

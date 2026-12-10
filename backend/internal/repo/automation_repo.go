@@ -480,10 +480,30 @@ func (r *AutomationRepo) ListRuns(userID int64, isAdmin bool, status string, pag
 	return items, total, rows.Err()
 }
 
+func (r *AutomationRepo) getRunsByIDs(ids []int64) (map[int64]*model.AutomationRun, error) {
+	result := make(map[int64]*model.AutomationRun, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(automationRunSelect+` WHERE run.id = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		run, err := scanAutomationRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		result[run.ID] = run
+	}
+	return result, rows.Err()
+}
+
 const automationRunSelect = `SELECT
 	 run.id,run.rule_id,run.rule_name,run.rule_snapshot,run.trigger_type,run.status,
 	 run.triggered_by,COALESCE(actor.username,''),run.sheet_id,COALESCE(s.name,''),
-	 COALESCE(w.name,''),run.row_index,run.trigger_context,run.current_step,run.result,
+	 s.workbook_id,COALESCE(w.name,''),run.row_index,run.trigger_context,run.current_step,run.result,
 	 run.error_message,run.started_at,run.finished_at,run.created_at,run.updated_at
 	 FROM automation_runs run
 	 LEFT JOIN automation_rules ar ON ar.id=run.rule_id
@@ -497,7 +517,7 @@ func scanAutomationRun(scanner automationRuleScanner) (*model.AutomationRun, err
 	err := scanner.Scan(
 		&run.ID, &run.RuleID, &run.RuleName, &snapshot, &run.TriggerType, &run.Status,
 		&run.TriggeredBy, &run.TriggeredByName, &run.SheetID, &run.SheetName,
-		&run.WorkbookName, &run.RowIndex, &context, &run.CurrentStep, &run.Result,
+		&run.WorkbookID, &run.WorkbookName, &run.RowIndex, &context, &run.CurrentStep, &run.Result,
 		&run.ErrorMessage, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)
 	if err != nil {
@@ -595,6 +615,7 @@ func (r *AutomationRepo) ListRunApprovals(runID int64) ([]model.ApprovalRequest,
 	}
 	defer rows.Close()
 	items := make([]model.ApprovalRequest, 0)
+	requestIDs := make([]int64, 0)
 	for rows.Next() {
 		var item model.ApprovalRequest
 		if err := rows.Scan(
@@ -604,39 +625,53 @@ func (r *AutomationRepo) ListRunApprovals(runID int64) ([]model.ApprovalRequest,
 		); err != nil {
 			return nil, err
 		}
-		assignees, err := r.listApprovalAssignees(item.ID)
-		if err != nil {
-			return nil, err
-		}
-		item.Assignees = assignees
 		items = append(items, item)
+		requestIDs = append(requestIDs, item.ID)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	assigneesByRequest, err := r.listApprovalAssigneesByRequestIDs(requestIDs)
+	if err != nil {
+		return nil, err
+	}
+	for index := range items {
+		items[index].Assignees = assigneesByRequest[items[index].ID]
+		if items[index].Assignees == nil {
+			items[index].Assignees = make([]model.ApprovalAssignee, 0)
+		}
+	}
+	return items, nil
 }
 
-func (r *AutomationRepo) listApprovalAssignees(requestID int64) ([]model.ApprovalAssignee, error) {
+func (r *AutomationRepo) listApprovalAssigneesByRequestIDs(requestIDs []int64) (map[int64][]model.ApprovalAssignee, error) {
+	result := make(map[int64][]model.ApprovalAssignee, len(requestIDs))
+	if len(requestIDs) == 0 {
+		return result, nil
+	}
 	rows, err := r.db.Query(
-		`SELECT aa.user_id,COALESCE(u.username,''),u.avatar,aa.source_type,aa.source_id,
+		`SELECT aa.request_id,aa.user_id,COALESCE(u.username,''),u.avatar,aa.source_type,aa.source_id,
 		 aa.status,aa.comment,aa.decided_at
 		 FROM approval_assignees aa JOIN users u ON u.id=aa.user_id
-		 WHERE aa.request_id=$1 ORDER BY u.username,u.id`, requestID,
+		 WHERE aa.request_id = ANY($1) ORDER BY aa.request_id,u.username,u.id`, pq.Array(requestIDs),
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := make([]model.ApprovalAssignee, 0)
 	for rows.Next() {
+		var requestID int64
 		var item model.ApprovalAssignee
 		if err := rows.Scan(
-			&item.UserID, &item.Username, &item.Avatar, &item.SourceType, &item.SourceID,
+			&requestID, &item.UserID, &item.Username, &item.Avatar, &item.SourceType, &item.SourceID,
 			&item.Status, &item.Comment, &item.DecidedAt,
 		); err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		result[requestID] = append(result[requestID], item)
 	}
-	return items, rows.Err()
+	return result, rows.Err()
 }
 
 func (r *AutomationRepo) ListPendingApprovals(userID int64, page, size int) ([]model.ApprovalRequest, int64, error) {
@@ -667,6 +702,8 @@ func (r *AutomationRepo) ListPendingApprovals(userID int64, page, size int) ([]m
 	}
 	defer rows.Close()
 	items := make([]model.ApprovalRequest, 0)
+	runIDSet := make(map[int64]struct{})
+	runIDs := make([]int64, 0)
 	for rows.Next() {
 		var item model.ApprovalRequest
 		if err := rows.Scan(
@@ -676,14 +713,24 @@ func (r *AutomationRepo) ListPendingApprovals(userID int64, page, size int) ([]m
 		); err != nil {
 			return nil, 0, err
 		}
-		run, err := r.GetRun(item.RunID)
-		if err != nil {
-			return nil, 0, err
-		}
-		item.Run = run
 		items = append(items, item)
+		if _, exists := runIDSet[item.RunID]; !exists {
+			runIDSet[item.RunID] = struct{}{}
+			runIDs = append(runIDs, item.RunID)
+		}
 	}
-	return items, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	rows.Close()
+	runsByID, err := r.getRunsByIDs(runIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	for index := range items {
+		items[index].Run = runsByID[items[index].RunID]
+	}
+	return items, total, nil
 }
 
 func (r *AutomationRepo) DecideApproval(requestID, userID int64, decision, comment string) (*model.ApprovalDecisionResult, error) {

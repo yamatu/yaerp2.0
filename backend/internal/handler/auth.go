@@ -70,7 +70,9 @@ func (h *AuthHandler) Me(c *gin.Context) {
 						break
 					}
 				}
+				canEdit := c.GetBool("impersonation_can_edit")
 				profile.Impersonating = true
+				profile.ImpersonationCanEdit = &canEdit
 				profile.RealUser = &model.UserSummary{
 					ID:       realProfile.ID,
 					Username: realProfile.Username,

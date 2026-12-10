@@ -532,6 +532,26 @@ func summarizeToolArgs(name string, args map[string]any) string {
 		if cols, ok := args["column_keys"].([]any); ok && len(cols) > 0 {
 			parts = append(parts, fmt.Sprintf("%d 列样式", len(cols)))
 		}
+		if nf := str("number_format"); nf != "" {
+			parts = append(parts, "格式 "+nf)
+		}
+	case "set_cell_hyperlink":
+		if links, ok := args["links"].([]any); ok && len(links) > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个超链接", len(links)))
+		} else if u := str("url"); u != "" {
+			parts = append(parts, u)
+		}
+	case "copy_sheet_range":
+		if start, ok := num("source_start_row"); ok {
+			if end, ok2 := num("source_end_row"); ok2 {
+				parts = append(parts, fmt.Sprintf("复制第 %d-%d 行", start+2, end+2))
+			} else {
+				parts = append(parts, fmt.Sprintf("复制第 %d 行", start+2))
+			}
+		}
+		if dst, ok := num("target_start_row"); ok {
+			parts = append(parts, fmt.Sprintf("→ 第 %d 行", dst+2))
+		}
 	case "search_sheet_content", "search_sheet_rows", "search_erp_orders", "search_erp_customers", "search_erp_suppliers", "search_erp_quote_history":
 		if q := str("query"); q != "" {
 			parts = append(parts, fmt.Sprintf("关键词「%s」", q))
@@ -790,6 +810,9 @@ var agentToolLabels = map[string]string{
 	"dedupe_sheet_rows":         "去重合并",
 	"run_spreadsheet_script":    "执行表格脚本",
 	"inspect_sheet_range":       "查看区域结构",
+	"inspect_sheet_cells":       "读取单元格链接与格式",
+	"set_cell_hyperlink":        "设置单元格超链接",
+	"copy_sheet_range":          "复制区域（含格式与链接）",
 	"describe_sheet_columns":    "查看列结构",
 	"list_sheet_versions":       "查看版本历史",
 	"restore_sheet_version":     "恢复历史版本",

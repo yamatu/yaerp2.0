@@ -149,6 +149,8 @@ func buildTradeBossReport(
 		Owners:         []model.TradeBossBreakdown{},
 		Salespersons:   []model.TradeBossSalespersonSummary{},
 		Products:       []model.TradeBossBreakdown{},
+		Suppliers:      []model.TradeBossBreakdown{},
+		PipelineStages: []model.TradeBossPipelineStage{},
 		Currencies:     []model.TradeBossCurrencySummary{},
 		Orders:         []model.TradeBossOrderSummary{},
 		TotalOrders:    int64(len(orders)),
@@ -161,16 +163,24 @@ func buildTradeBossReport(
 	customers := map[string]*model.TradeBossBreakdown{}
 	owners := map[string]*model.TradeBossBreakdown{}
 	salespersons := map[string]*model.TradeBossSalespersonSummary{}
+	prevSalespersons := map[string]*model.TradeBossSalespersonSummary{}
 	salespersonSKUs := map[string]map[string]bool{}
 	products := map[string]*model.TradeBossBreakdown{}
+	suppliers := map[string]*model.TradeBossBreakdown{}
+	pipelineByStage := map[string]*model.TradeBossPipelineStage{}
 	currencies := map[string]*model.TradeBossCurrencySummary{}
 
-	getSalesperson := func(ownerID int64, ownerName string) (string, *model.TradeBossSalespersonSummary) {
+	salespersonKey := func(ownerID int64, ownerName string) (string, string) {
 		label := firstNonEmptyTrade(strings.TrimSpace(ownerName), "未分配")
 		key := strings.ToUpper(label)
 		if ownerID > 0 {
 			key = fmt.Sprintf("ID:%d", ownerID)
 		}
+		return key, label
+	}
+
+	getSalesperson := func(ownerID int64, ownerName string) (string, *model.TradeBossSalespersonSummary) {
+		key, label := salespersonKey(ownerID, ownerName)
 		entry := salespersons[key]
 		if entry == nil {
 			entry = &model.TradeBossSalespersonSummary{OwnerID: ownerID, OwnerName: label}
@@ -180,16 +190,41 @@ func buildTradeBossReport(
 		return key, entry
 	}
 
+	getPrevSalesperson := func(ownerID int64, ownerName string) *model.TradeBossSalespersonSummary {
+		key, label := salespersonKey(ownerID, ownerName)
+		entry := prevSalespersons[key]
+		if entry == nil {
+			entry = &model.TradeBossSalespersonSummary{OwnerID: ownerID, OwnerName: label}
+			prevSalespersons[key] = entry
+		}
+		return entry
+	}
+
 	for index := range orders {
 		order := &orders[index]
 		if order.Stage == model.TradeStageCancelled {
 			continue
 		}
-		profit := buildTradeProfitSummary(order, itemsByOrder[order.ID])
+		orderItems := itemsByOrder[order.ID]
+		profit := buildTradeProfitSummary(order, orderItems)
 		completed := order.Stage == model.TradeStageCompleted
 		if !completed {
 			report.ActiveOrders++
 			report.ActiveRevenueCNY += profit.RevenueCNY
+			stageBucket := pipelineByStage[order.Stage]
+			if stageBucket == nil {
+				stageBucket = &model.TradeBossPipelineStage{
+					Stage: order.Stage,
+					Label: tradeStageLabel(order.Stage),
+				}
+				pipelineByStage[order.Stage] = stageBucket
+			}
+			stageBucket.Orders++
+			stageBucket.RevenueCNY += profit.RevenueCNY
+			if !profit.CostComplete {
+				stageBucket.MissingCostOrders++
+				report.ActiveMissingCostOrders++
+			}
 		}
 		if !completed && order.DealDate == nil {
 			continue
@@ -206,6 +241,11 @@ func buildTradeBossReport(
 			addTradeBossSale(&report.Previous, profit)
 			if completed {
 				addTradeBossOrder(&report.Previous, profit)
+				if profit.Finalized {
+					prevSP := getPrevSalesperson(order.OwnerID, order.OwnerName)
+					prevSP.RevenueCNY += profit.RevenueCNY
+					prevSP.ProfitAmountCNY += profit.ProfitAmountCNY
+				}
 			}
 		}
 		if !inCurrent {
@@ -229,7 +269,6 @@ func buildTradeBossReport(
 		}
 		bucket.CompletedOrders++
 		currency := strings.ToUpper(firstNonEmptyTrade(profit.Currency, "未设置"))
-		orderItems := itemsByOrder[order.ID]
 		for _, item := range orderItems {
 			sp.TotalQuantity += item.Quantity
 			if skuKey := strings.ToUpper(strings.TrimSpace(firstNonEmptyTrade(item.SKU, item.ProductName))); skuKey != "" {
@@ -246,6 +285,9 @@ func buildTradeBossReport(
 			continue
 		}
 		sp.FinalizedOrders++
+		if profit.ProfitAmountCNY < 0 {
+			sp.LossOrders++
+		}
 		sp.RevenueCNY += profit.RevenueCNY
 		sp.ProductCostCNY += profit.ProductCost * profit.ExchangeRateCNY
 		sp.FreightCostCNY += profit.FreightCostCNY
@@ -258,19 +300,46 @@ func buildTradeBossReport(
 
 		addTradeBossBreakdown(customers, firstNonEmptyTrade(order.CustomerName, "未命名客户"), 1, 0, profit.RevenueCNY, profit.TotalCostCNY)
 		addTradeBossBreakdown(owners, firstNonEmptyTrade(order.OwnerName, "未分配"), 1, 0, profit.RevenueCNY, profit.TotalCostCNY)
-		counted := map[string]bool{}
-		for _, line := range profit.Lines {
-			sku := strings.TrimSpace(firstNonEmptyTrade(line.SKU, line.ProductName))
-			if sku == "" {
+		itemSupplierByID := make(map[int64]string, len(orderItems))
+		itemSupplierByLine := make(map[int]string, len(orderItems))
+		for _, raw := range orderItems {
+			sup := strings.TrimSpace(raw.SupplierName)
+			if sup == "" {
 				continue
 			}
-			var orderCount int64
-			if key := strings.ToUpper(sku); !counted[key] {
-				counted[key] = true
-				orderCount = 1
+			if raw.ID > 0 {
+				itemSupplierByID[raw.ID] = sup
 			}
-			addTradeBossBreakdown(products, sku, orderCount, line.Quantity,
-				line.Revenue*profit.ExchangeRateCNY, line.PurchaseCost*profit.ExchangeRateCNY)
+			if raw.LineNo > 0 {
+				itemSupplierByLine[raw.LineNo] = sup
+			}
+		}
+		counted := map[string]bool{}
+		countedSuppliers := map[string]bool{}
+		for _, line := range profit.Lines {
+			sku := strings.TrimSpace(firstNonEmptyTrade(line.SKU, line.ProductName))
+			lineRevCNY := line.Revenue * profit.ExchangeRateCNY
+			lineCostCNY := line.PurchaseCost * profit.ExchangeRateCNY
+			if sku != "" {
+				var orderCount int64
+				if key := strings.ToUpper(sku); !counted[key] {
+					counted[key] = true
+					orderCount = 1
+				}
+				addTradeBossBreakdown(products, sku, orderCount, line.Quantity, lineRevCNY, lineCostCNY)
+			}
+			supplierName := itemSupplierByID[line.OrderItemID]
+			if supplierName == "" && line.LineNo > 0 {
+				supplierName = itemSupplierByLine[line.LineNo]
+			}
+			if supplierName != "" && lineCostCNY > 0 {
+				var supOrderCount int64
+				if key := strings.ToUpper(supplierName); !countedSuppliers[key] {
+					countedSuppliers[key] = true
+					supOrderCount = 1
+				}
+				addTradeBossBreakdown(suppliers, supplierName, supOrderCount, line.Quantity, lineRevCNY, lineCostCNY)
+			}
 		}
 		summary := currencies[currency]
 		if summary == nil {
@@ -299,8 +368,17 @@ func buildTradeBossReport(
 	}
 	report.Customers = rankTradeBossBreakdown(customers)
 	report.Owners = rankTradeBossBreakdown(owners)
-	report.Salespersons = buildTradeBossSalespersons(salespersons, salespersonSKUs, report.Summary.ProfitAmountCNY)
+	report.Salespersons = buildTradeBossSalespersons(salespersons, prevSalespersons, salespersonSKUs, report.Summary.ProfitAmountCNY)
 	report.Products = rankTradeBossBreakdown(products)
+	report.Suppliers = rankTradeBossSuppliers(suppliers)
+	for _, stage := range tradeStageOrder {
+		if stage == model.TradeStageCompleted {
+			continue
+		}
+		if bucket := pipelineByStage[stage]; bucket != nil && bucket.Orders > 0 {
+			report.PipelineStages = append(report.PipelineStages, *bucket)
+		}
+	}
 	for _, summary := range currencies {
 		if summary.Revenue != 0 {
 			summary.ProfitMargin = summary.ProfitAmount / summary.Revenue * 100
@@ -429,14 +507,45 @@ func rankTradeBossBreakdown(entries map[string]*model.TradeBossBreakdown) []mode
 	return result
 }
 
+func rankTradeBossSuppliers(entries map[string]*model.TradeBossBreakdown) []model.TradeBossBreakdown {
+	result := make([]model.TradeBossBreakdown, 0, len(entries))
+	for _, entry := range entries {
+		if entry.RevenueCNY != 0 {
+			entry.ProfitMargin = entry.ProfitAmountCNY / entry.RevenueCNY * 100
+		}
+		result = append(result, *entry)
+	}
+	sort.Slice(result, func(a, b int) bool {
+		if result[a].CostCNY != result[b].CostCNY {
+			return result[a].CostCNY > result[b].CostCNY
+		}
+		if result[a].Orders != result[b].Orders {
+			return result[a].Orders > result[b].Orders
+		}
+		return result[a].Label < result[b].Label
+	})
+	if len(result) > tradeBossRankLimit {
+		result = result[:tradeBossRankLimit]
+	}
+	return result
+}
+
 func buildTradeBossSalespersons(
 	entries map[string]*model.TradeBossSalespersonSummary,
+	previous map[string]*model.TradeBossSalespersonSummary,
 	skus map[string]map[string]bool,
 	totalProfitCNY float64,
 ) []model.TradeBossSalespersonSummary {
 	result := make([]model.TradeBossSalespersonSummary, 0, len(entries))
 	for key, entry := range entries {
 		entry.DistinctSKUs = int64(len(skus[key]))
+		if prev := previous[key]; prev != nil {
+			entry.PreviousProfitCNY = prev.ProfitAmountCNY
+			entry.PreviousRevenueCNY = prev.RevenueCNY
+		}
+		if entry.FinalizedOrders > 0 {
+			entry.AvgOrderProfitCNY = entry.ProfitAmountCNY / float64(entry.FinalizedOrders)
+		}
 		if entry.RevenueCNY != 0 {
 			entry.ProfitMargin = entry.ProfitAmountCNY / entry.RevenueCNY * 100
 		}

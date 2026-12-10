@@ -1237,8 +1237,9 @@ func (s *AutomationService) ListRuns(userID int64, status string, page, size int
 	if err != nil {
 		return nil, 0, err
 	}
+	sheetLabels := make(map[int64]map[string]string)
 	for index := range runs {
-		if _, err := s.maskRunForUserWithAdmin(userID, isAdmin, &runs[index]); err != nil {
+		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, &runs[index], sheetLabels); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1255,11 +1256,12 @@ func (s *AutomationService) ListPendingApprovals(userID int64, page, size int) (
 	if err != nil {
 		return nil, 0, err
 	}
+	sheetLabels := make(map[int64]map[string]string)
 	for index := range items {
 		if items[index].Run == nil {
 			continue
 		}
-		if _, err := s.maskRunForUserWithAdmin(userID, isAdmin, items[index].Run); err != nil {
+		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, items[index].Run, sheetLabels); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1341,13 +1343,35 @@ func (s *AutomationService) maskRunForUser(userID int64, run *model.AutomationRu
 }
 
 func (s *AutomationService) maskRunForUserWithAdmin(userID int64, isAdmin bool, run *model.AutomationRun) (bool, error) {
+	return s.maskRunForUserWithAdminCached(userID, isAdmin, run, nil)
+}
+
+func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin bool, run *model.AutomationRun, sheetLabels map[int64]map[string]string) (bool, error) {
 	if run == nil {
 		return false, nil
 	}
 	if run.SheetID != nil && len(run.TriggerContext.FieldLabels) == 0 {
-		sheet, err := s.sheetRepo.GetSheet(*run.SheetID)
-		if err == nil {
-			run.TriggerContext.FieldLabels = automationSheetColumnLabels(sheet)
+		sheetID := *run.SheetID
+		if sheetLabels != nil {
+			if cached, exists := sheetLabels[sheetID]; exists {
+				if len(cached) > 0 {
+					run.TriggerContext.FieldLabels = cached
+				}
+			} else {
+				sheet, err := s.sheetRepo.GetSheet(sheetID)
+				if err == nil {
+					labels := automationSheetColumnLabels(sheet)
+					sheetLabels[sheetID] = labels
+					run.TriggerContext.FieldLabels = labels
+				} else {
+					sheetLabels[sheetID] = nil
+				}
+			}
+		} else {
+			sheet, err := s.sheetRepo.GetSheet(sheetID)
+			if err == nil {
+				run.TriggerContext.FieldLabels = automationSheetColumnLabels(sheet)
+			}
 		}
 	}
 	if isAdmin || run.RuleSnapshot.OwnerID == userID {

@@ -151,30 +151,46 @@ type TradeImportedOrder struct {
 	MatchedToken      string
 }
 
+type TradeOrdoroPackingListProfile struct {
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	IsDefault          bool   `json:"is_default"`
+	CustomText         string `json:"custom_text,omitempty"`
+	Email              string `json:"email,omitempty"`
+	Phone              string `json:"phone,omitempty"`
+	Website            string `json:"website,omitempty"`
+	Footer             string `json:"footer,omitempty"`
+	ShipFromAliasName  string `json:"ship_from_alias_name,omitempty"`
+	CustomerNotesLabel string `json:"customer_notes_label,omitempty"`
+	LogoHash           string `json:"logo_hash,omitempty"`
+}
+
 type TradeOrdoroOrderInfo struct {
-	OrderID             int64             `json:"order_id"`
-	OrderNo             string            `json:"order_no"`
-	OrdoroOrderNumber   string            `json:"ordoro_order_number"`
-	OrdoroAccountUserID *int64            `json:"ordoro_account_user_id,omitempty"`
-	Status              string            `json:"status,omitempty"`
-	SalesChannel        string            `json:"sales_channel,omitempty"`
-	Country             string            `json:"country,omitempty"`
-	ShipToName          string            `json:"ship_to_name,omitempty"`
-	ShipToCompany       string            `json:"ship_to_company,omitempty"`
-	ShippingAddress     string            `json:"shipping_address,omitempty"`
-	Carrier             string            `json:"carrier,omitempty"`
-	ShippingMethod      string            `json:"shipping_method,omitempty"`
-	TrackingNumber      string            `json:"tracking_number,omitempty"`
-	TrackingURL         string            `json:"tracking_url,omitempty"`
-	ShipDate            string            `json:"ship_date,omitempty"`
-	Barcode             string            `json:"barcode,omitempty"`
-	HasOrdoroLabel      bool              `json:"has_ordoro_label"`
-	HasAdditionalDocs   bool              `json:"has_additional_docs"`
-	LabelSource         string            `json:"label_source,omitempty"`
-	SiblingOrderNumbers []string          `json:"sibling_order_numbers,omitempty"`
-	Lines               []TradeOrdoroLine `json:"lines"`
-	HasOrdoroAccount    bool              `json:"has_ordoro_account"`
-	Warning             string            `json:"warning,omitempty"`
+	OrderID              int64                           `json:"order_id"`
+	OrderNo              string                          `json:"order_no"`
+	OrdoroOrderNumber    string                          `json:"ordoro_order_number"`
+	OrdoroAccountUserID  *int64                          `json:"ordoro_account_user_id,omitempty"`
+	Status               string                          `json:"status,omitempty"`
+	SalesChannel         string                          `json:"sales_channel,omitempty"`
+	Country              string                          `json:"country,omitempty"`
+	ShipToName           string                          `json:"ship_to_name,omitempty"`
+	ShipToCompany        string                          `json:"ship_to_company,omitempty"`
+	ShippingAddress      string                          `json:"shipping_address,omitempty"`
+	Carrier              string                          `json:"carrier,omitempty"`
+	ShippingMethod       string                          `json:"shipping_method,omitempty"`
+	TrackingNumber       string                          `json:"tracking_number,omitempty"`
+	TrackingURL          string                          `json:"tracking_url,omitempty"`
+	ShipDate             string                          `json:"ship_date,omitempty"`
+	Barcode              string                          `json:"barcode,omitempty"`
+	HasOrdoroLabel       bool                            `json:"has_ordoro_label"`
+	HasAdditionalDocs    bool                            `json:"has_additional_docs"`
+	LabelSource          string                          `json:"label_source,omitempty"`
+	SiblingOrderNumbers  []string                        `json:"sibling_order_numbers,omitempty"`
+	Lines                []TradeOrdoroLine               `json:"lines"`
+	PackingLists         []TradeOrdoroPackingListProfile `json:"packing_lists,omitempty"`
+	DefaultPackingListID int64                           `json:"default_packing_list_id,omitempty"`
+	HasOrdoroAccount     bool                            `json:"has_ordoro_account"`
+	Warning              string                          `json:"warning,omitempty"`
 }
 
 type TradeOrdoroSearchHit struct {
@@ -196,6 +212,7 @@ type LinkTradeOrdoroRequest struct {
 }
 
 type BatchOrdoroLabelRequest struct {
-	OrderIDs []int64 `json:"order_ids" binding:"required,min=1"`
-	PDFType  string  `json:"pdf_type"`
+	OrderIDs      []int64 `json:"order_ids" binding:"required,min=1"`
+	PDFType       string  `json:"pdf_type"`
+	PackingListID int64   `json:"packing_list_id,omitempty"`
 }

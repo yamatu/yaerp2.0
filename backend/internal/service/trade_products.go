@@ -165,9 +165,13 @@ func (s *TradeService) DeleteItemImage(userID, orderID, itemID, imageID int64) (
 	return s.GetOrder(userID, orderID)
 }
 
-// QuoteHistory lists every product ever quoted to a customer. Employees get the
-// customer-facing (marked-up) price and goods images only; purchase cost,
-// supplier and profit are reserved for admins and the manager position.
+// QuoteHistory lists historical product records with strict pricing isolation:
+// - Admins and managers see customer selling price, supplier cost, and profit.
+// - Sales / quotation staff see customer selling prices only (no cost/profit).
+// - Procurement staff ("purchasing" / "sourcing" without customer-pricing roles)
+//   see supplier and historical purchase costs only (selling price, customer, and
+//   profit are strictly redacted so buyers cannot back-calculate margins).
+// - Warehouse / QC / packing / logistics staff see SKU specs and images only.
 func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistoryFilter) (*model.TradeQuoteHistory, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
@@ -177,7 +181,11 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 	if !profile.IsAdmin && !profile.CanViewOrderProgress && !profile.CanCreateOrders {
 		return nil, fmt.Errorf("当前账号没有外贸业务权限")
 	}
-	canViewCost := profile.CanViewAllOrders
+	canViewProfit := profile.CanViewAllOrders
+	canViewSellPrice := profile.CanViewAllOrders || profile.CanViewCustomerPricing
+	// Iron rule: never expose both selling price and purchase cost unless full
+	// admin/manager access.
+	canViewCost := canViewProfit || (!canViewSellPrice && profile.CanViewSupplierPricing)
 	if !profile.CanViewCustomers {
 		filter.CustomerID = 0
 	}
@@ -214,18 +222,15 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 		} else {
 			record.SKU = firstNonEmptyTrade(record.SKU, record.ProductName)
 		}
+		if canViewProfit {
+			applyTradeHistoryCost(&record, item)
+		} else if canViewCost {
+			applyTradeHistoryBuyerCostOnly(&record, item)
+		} else {
+			redactTradeHistoryCostAndProfit(&record, userID, canViewSellPrice)
+		}
 		if search != "" && !tradeHistoryMatches(search, record) {
 			continue
-		}
-		if canViewCost {
-			applyTradeHistoryCost(&record, item)
-		} else {
-			record.ExchangeRateCNY = 0
-			record.ProfitMarginPercent = 0
-			if record.OwnerID != userID {
-				record.CustomerID = 0
-				record.CustomerName = ""
-			}
 		}
 		filtered = append(filtered, record)
 	}
@@ -248,16 +253,77 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 			filtered[index].Images = []model.TradeItemImage{}
 		}
 	}
-	return &model.TradeQuoteHistory{CanViewCost: canViewCost, Records: filtered}, nil
+	return &model.TradeQuoteHistory{
+		CanViewCost:      canViewCost,
+		CanViewSellPrice: canViewSellPrice,
+		CanViewProfit:    canViewProfit,
+		Records:          filtered,
+	}, nil
 }
 
 func tradeHistoryMatches(search string, record model.TradeQuoteHistoryRecord) bool {
-	for _, value := range []string{record.SKU, record.ProductName, record.Specification, record.OrderNo, record.OrderTitle} {
-		if strings.Contains(strings.ToLower(value), search) {
+	for _, value := range []string{record.SKU, record.ProductName, record.Specification, record.OrderNo, record.OrderTitle, record.SupplierName} {
+		if value != "" && strings.Contains(strings.ToLower(value), search) {
 			return true
 		}
 	}
 	return false
+}
+
+// applyTradeHistoryBuyerCostOnly exposes supplier name & historical purchase
+// cost to procurement roles while stripping every customer selling price,
+// exchange rate, customer name, and margin field.
+func applyTradeHistoryBuyerCostOnly(record *model.TradeQuoteHistoryRecord, item *model.TradeOrderItem) {
+	if record == nil {
+		return
+	}
+	record.CustomerID = 0
+	record.CustomerName = ""
+	record.Currency = ""
+	record.UnitPrice = 0
+	record.Amount = 0
+	record.FreightAmount = 0
+	record.ExchangeRateCNY = 0
+	record.ProfitMarginPercent = 0
+	record.UnitPriceCNY = 0
+	record.UnitCostCNY = 0
+	record.UnitProfitCNY = 0
+	record.ProfitMargin = 0
+	record.CostComplete = false
+	if item != nil {
+		record.SupplierName = item.SupplierName
+		if item.PurchasePrice > 0 {
+			record.PurchaseCurrency = firstNonEmptyTrade(item.PurchaseCurrency, "CNY")
+			record.PurchasePrice = item.PurchasePrice
+		}
+	}
+}
+
+func redactTradeHistoryCostAndProfit(record *model.TradeQuoteHistoryRecord, userID int64, canViewSellPrice bool) {
+	if record == nil {
+		return
+	}
+	record.SupplierName = ""
+	record.PurchaseCurrency = ""
+	record.PurchasePrice = 0
+	record.ExchangeRateCNY = 0
+	record.ProfitMarginPercent = 0
+	record.UnitCostCNY = 0
+	record.UnitPriceCNY = 0
+	record.UnitProfitCNY = 0
+	record.ProfitMargin = 0
+	record.CostComplete = false
+	if !canViewSellPrice {
+		record.Currency = ""
+		record.UnitPrice = 0
+		record.Amount = 0
+		record.FreightAmount = 0
+		record.CustomerID = 0
+		record.CustomerName = ""
+	} else if record.OwnerID != userID {
+		record.CustomerID = 0
+		record.CustomerName = ""
+	}
 }
 
 func applyTradeHistoryCost(record *model.TradeQuoteHistoryRecord, item *model.TradeOrderItem) {

@@ -465,6 +465,21 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 	if err != nil {
 		return nil, err
 	}
+	if len(orders) > 0 {
+		orderIDs := make([]int64, len(orders))
+		for index := range orders {
+			orderIDs[index] = orders[index].ID
+		}
+		itemsByOrder, itemsErr := s.repo.ListOrderItemsByOrderIDs(orderIDs)
+		if itemsErr != nil {
+			return nil, itemsErr
+		}
+		for index := range orders {
+			if items := itemsByOrder[orders[index].ID]; len(items) > 0 {
+				orders[index].Items = items
+			}
+		}
+	}
 	// One lookup for the whole page: the permission queries do not depend on
 	// the row, only on the user and the stage.
 	access.stageLookup = newTradeStageLookup(s)
@@ -2327,7 +2342,7 @@ func (s *TradeService) DeleteCustomerPaymentProof(userID, orderID, proofID int64
 	return nil
 }
 
-func (s *TradeService) ListPositions(userID int64) ([]model.TradePosition, error) {
+func (s *TradeService) ListPositions(userID int64, realActorID ...int64) ([]model.TradePosition, error) {
 	positions, err := s.repo.ListPositions()
 	if err != nil {
 		return nil, err
@@ -2335,6 +2350,11 @@ func (s *TradeService) ListPositions(userID int64) ([]model.TradePosition, error
 	admin, err := s.isAdmin(userID)
 	if err != nil {
 		return nil, err
+	}
+	if !admin && len(realActorID) > 0 && realActorID[0] > 0 && realActorID[0] != userID {
+		if realAdmin, rErr := s.isAdmin(realActorID[0]); rErr == nil && realAdmin {
+			admin = true
+		}
 	}
 	if admin {
 		return positions, nil
@@ -2368,7 +2388,7 @@ func (s *TradeService) UpdatePositionAssignments(userID int64, request *model.Tr
 	return s.repo.ListPositions()
 }
 
-func (s *TradeService) GetSettings(userID int64) (*model.TradeSettings, error) {
+func (s *TradeService) GetSettings(userID int64, realActorID ...int64) (*model.TradeSettings, error) {
 	settings, err := s.repo.GetSettings()
 	if err != nil {
 		return nil, err
@@ -2376,6 +2396,11 @@ func (s *TradeService) GetSettings(userID int64) (*model.TradeSettings, error) {
 	admin, err := s.isAdmin(userID)
 	if err != nil {
 		return nil, err
+	}
+	if !admin && len(realActorID) > 0 && realActorID[0] > 0 && realActorID[0] != userID {
+		if realAdmin, rErr := s.isAdmin(realActorID[0]); rErr == nil && realAdmin {
+			admin = true
+		}
 	}
 	if !admin {
 		settings.PaymentRecordPermissions = []model.TradePaymentRecordPermission{}
@@ -2567,20 +2592,42 @@ func (s *TradeService) UpdateLabelSettings(userID, orderID int64, request *model
 	return s.GetOrder(userID, orderID)
 }
 
+func (s *TradeService) canUploadOrderPhotos(userID int64, order *model.TradeOrder) (bool, error) {
+	if order == nil || order.Stage == model.TradeStageCancelled {
+		return false, nil
+	}
+	if admin, err := s.isAdmin(userID); err == nil && admin {
+		return true, nil
+	}
+	if order.OwnerID == userID {
+		return true, nil
+	}
+	for _, stage := range []string{model.TradeStageInspection, model.TradeStagePacking, model.TradeStageReceiving, model.TradeStageShipment} {
+		allowed, _, err := s.canOperateStageForStage(userID, order, stage)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int64, note string, file multipart.File, header *multipart.FileHeader) (*model.TradeInspectionPhoto, error) {
 	order, err := s.repo.GetOrder(orderID, userID, true)
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageInspection)
+	if order.Stage == model.TradeStageCancelled {
+		return nil, fmt.Errorf("已取消的业务单无法上传照片")
+	}
+	allowed, err := s.canUploadOrderPhotos(userID, order)
 	if err != nil {
 		return nil, err
 	}
 	if !allowed {
-		return nil, fmt.Errorf("只有质检岗位或业务负责人可以上传质检照片")
-	}
-	if order.Stage != model.TradeStageInspection {
-		return nil, fmt.Errorf("当前业务单不在质检阶段")
+		return nil, fmt.Errorf("只有质检、装箱、仓库岗位或业务负责人可以上传实拍/装箱照片")
 	}
 	if itemID != nil {
 		belongs, belongsErr := s.repo.OrderItemBelongsToOrder(orderID, *itemID)
@@ -2646,12 +2693,12 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageInspection)
+	allowed, err := s.canUploadOrderPhotos(userID, order)
 	if err != nil {
 		return nil, err
 	}
-	if !allowed || order.Stage != model.TradeStageInspection {
-		return nil, fmt.Errorf("当前没有关联质检图片的权限")
+	if !allowed {
+		return nil, fmt.Errorf("当前没有关联实拍/装箱图片的权限")
 	}
 	if request == nil || len(request.AttachmentIDs) == 0 {
 		return nil, fmt.Errorf("请选择至少一张图库图片")

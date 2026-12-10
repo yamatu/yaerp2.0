@@ -303,3 +303,60 @@ func TestOrderOrdoroNumberPriority(t *testing.T) {
 		t.Fatalf("expected empty for sheet import key, got %q", got)
 	}
 }
+
+func TestOrdoroPackingListHTMLIncludesProfileAndCJKFont(t *testing.T) {
+	doc := &ordoroLabelDoc{
+		OrderNo:           "TRD-202612-001",
+		OrdoroOrderNumber: "1-1-32443",
+		OrderDate:         "2026-12-09",
+		Country:           "墨西哥",
+		CustomerName:      "Cristian",
+		Carrier:           "UPS",
+		TrackingNumber:    "1Z999AA10123456784",
+		ShipFromName:      "PLC-DIRECT",
+		ShipFromAddress:   "2395 Delta Ln\nElk Grove Village, IL 60007\nUS",
+		ShipToName:        "Cristian Perez",
+		ShippingAddress:   "Av Reforma 123\nCDMX 06500\nMX",
+		Lines: []ordoroLabelLine{
+			{SKU: "A660-2005-T506#L14R03", ProductName: "Fanuc Cable 电缆组件", Quantity: 4, Unit: "PCS"},
+		},
+		Profile: &ordoroPackingList{
+			ID:         68868,
+			Name:       "PLC-DIRECT",
+			IsDefault:  true,
+			CustomText: "2395 Delta Ln, EIk Grove Village, IL 60007",
+			Email:      "support@plc-direct.com",
+			Phone:      "(847) 242-1595",
+			Website:    "www.plc-direct.com",
+			Footer:     "Thank you for choosing PLC Direct！ For customer service please call (847) 242-1595.",
+		},
+	}
+
+	fullHTML := buildOrdoroConfiguredPackingListHTML([]*ordoroLabelDoc{doc})
+	for _, want := range []string{
+		"PLC-DIRECT",
+		"2395 Delta Ln, EIk Grove Village, IL 60007",
+		"(847) 242-1595",
+		"support@plc-direct.com",
+		"www.plc-direct.com",
+		"Thank you for choosing PLC Direct！",
+		"A660-2005-T506#L14R03",
+		"Fanuc Cable 电缆组件",
+		"@font-face",
+		sheetPDFBaseFontFamily,
+	} {
+		if !strings.Contains(fullHTML, want) {
+			t.Fatalf("fullpage packing list HTML missing %q", want)
+		}
+	}
+
+	thermalHTML := buildOrdoroConfiguredThermalPackingListHTML([]*ordoroLabelDoc{doc})
+	if !strings.Contains(thermalHTML, "100mm 150mm") || !strings.Contains(thermalHTML, "PLC-DIRECT") || !strings.Contains(thermalHTML, "@font-face") {
+		t.Fatalf("thermal packing list HTML missing 100x150 page size, profile name, or embedded CJK font")
+	}
+
+	a4HTML := buildA4CombinedOrdoroLabelsHTML([]*ordoroLabelDoc{doc})
+	if !strings.Contains(a4HTML, "国家：") || !strings.Contains(a4HTML, "墨西哥Cristian") || !strings.Contains(a4HTML, "@font-face") {
+		t.Fatalf("A4 combined packing slip HTML missing Chinese label or embedded CJK font")
+	}
+}

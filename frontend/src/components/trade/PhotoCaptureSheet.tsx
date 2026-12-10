@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Camera, ImagePlus, Images, Loader2, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { Camera, ImagePlus, Images, Loader2, RotateCcw, RotateCw, Trash2, UploadCloud, X } from "lucide-react";
+import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import { preparePhoto } from "@/lib/photoPrepare";
 
 interface PendingPhoto {
@@ -47,6 +48,7 @@ export function PhotoCaptureSheet({
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
+  const [dragging, setDragging] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
   const photosRef = useRef<PendingPhoto[]>([]);
@@ -54,19 +56,51 @@ export function PhotoCaptureSheet({
 
   useEffect(() => () => photosRef.current.forEach((photo) => URL.revokeObjectURL(photo.preview)), []);
 
-  const addFiles = (files: FileList | null) => {
-    const images = Array.from(files || []).filter((file) => file.type.toLowerCase().startsWith("image/"));
+  const addFileList = (files: File[]) => {
+    const images = files.filter((file) => file.type.toLowerCase().startsWith("image/"));
     if (images.length === 0) return;
     setPhotos((current) => [
       ...current,
       ...images.map((file, index) => ({
-        id: `${Date.now()}-${index}-${file.name}`,
+        id: `${Date.now()}-${index}-${file.name || "pasted.png"}`,
         file,
         preview: URL.createObjectURL(file),
         rotation: 0,
       })),
     ]);
     setError("");
+  };
+
+  const addFiles = (files: FileList | null) => {
+    if (!files) return;
+    addFileList(Array.from(files));
+  };
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (uploading) return;
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      const pastedImages: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f) pastedImages.push(f);
+        }
+      }
+      if (pastedImages.length > 0) {
+        addFileList(pastedImages);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [uploading]);
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    if (uploading) return;
+    addFiles(event.dataTransfer.files);
   };
 
   const rotate = (id: string, delta: number) =>
@@ -131,68 +165,97 @@ export function PhotoCaptureSheet({
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {(items.length > 0 || allowNote) && (
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2">
               {items.length > 0 && (
-                <label className="text-xs font-medium text-slate-600">
-                  对应产品
-                  <select
-                    value={itemID ?? ""}
-                    onChange={(event) => setItemID(event.target.value ? Number(event.target.value) : null)}
-                    className="mt-1 h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
-                  >
-                    {allowWholeOrder && <option value="">整单（不指定 SKU）</option>}
-                    {items.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="text-xs font-medium text-slate-600">
+                  <div className="mb-1">对应产品型号</div>
+                  <SelectDropdown
+                    value={itemID !== null ? String(itemID) : ""}
+                    onChange={(next) => setItemID(next ? Number(next) : null)}
+                    ariaLabel="对应产品型号"
+                    className="h-10 w-full"
+                    options={[
+                      ...(allowWholeOrder
+                        ? [{ value: "", label: "整单装箱 / 质检图（不指定 SKU）" }]
+                        : []),
+                      ...items.map((item) => ({
+                        value: String(item.id),
+                        label: item.label,
+                      })),
+                    ]}
+                  />
+                </div>
               )}
               {allowNote && (
                 <label className="text-xs font-medium text-slate-600">
-                  说明
+                  <div className="mb-1">照片说明</div>
                   <input
                     value={note}
                     onChange={(event) => setNote(event.target.value)}
-                    className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm"
-                    placeholder="问题、处理意见（可选）"
+                    className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10"
+                    placeholder="如：外箱封箱、称重磅单、细节核对（可选）"
                   />
                 </label>
               )}
             </div>
           )}
 
-          <div className={`grid gap-2 ${onPickFromGallery ? "grid-cols-3" : "grid-cols-2"}`}>
-            <button
-              type="button"
-              onClick={() => cameraRef.current?.click()}
-              disabled={uploading}
-              className="flex h-20 flex-col items-center justify-center gap-1 rounded-xl bg-teal-700 text-sm font-semibold text-white active:scale-[0.98] disabled:opacity-40"
-            >
-              <Camera className="h-6 w-6" />
-              拍照
-            </button>
-            <button
-              type="button"
-              onClick={() => albumRef.current?.click()}
-              disabled={uploading}
-              className="flex h-20 flex-col items-center justify-center gap-1 rounded-xl border border-teal-200 bg-teal-50 text-sm font-semibold text-teal-800 active:scale-[0.98] disabled:opacity-40"
-            >
-              <ImagePlus className="h-6 w-6" />
-              手机相册
-            </button>
-            {onPickFromGallery && (
-              <button
-                type="button"
-                onClick={() => onPickFromGallery(itemID, note.trim())}
-                disabled={uploading}
-                className="flex h-20 flex-col items-center justify-center gap-1 rounded-xl border border-sky-200 bg-sky-50 text-sm font-semibold text-sky-800 active:scale-[0.98] disabled:opacity-40"
-              >
-                <Images className="h-6 w-6" />
-                系统图库
-              </button>
-            )}
+          {/* Prominent Drag-and-Drop / Paste / Multi-Action Upload Zone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={handleDrop}
+            className={`rounded-xl border-2 border-dashed p-4 transition ${
+              dragging
+                ? "border-[#2F567E] bg-[#2F567E]/[0.08]"
+                : "border-[#2F567E]/30 bg-slate-50/70"
+            }`}
+          >
+            <div className="flex flex-col items-center text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#2F567E]/10 text-[#2F567E]">
+                <UploadCloud className="h-5 w-5" />
+              </div>
+              <p className="mt-2 text-sm font-semibold text-slate-800">
+                {dragging ? "松开鼠标即可添加到上传列表" : "拖拽照片到此处，或直接 Ctrl+V 粘贴截图"}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                支持连续添加多张高清图片，上传前可逐张旋转纠偏
+              </p>
+              <div className={`mt-3 grid w-full gap-2 ${onPickFromGallery ? "grid-cols-3" : "grid-cols-2"}`}>
+                <button
+                  type="button"
+                  onClick={() => albumRef.current?.click()}
+                  disabled={uploading}
+                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668] active:scale-[0.98] disabled:opacity-40 sm:text-sm"
+                >
+                  <ImagePlus className="h-4 w-4 shrink-0" />
+                  <span>选择图片</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cameraRef.current?.click()}
+                  disabled={uploading}
+                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-800 transition hover:bg-teal-100/80 active:scale-[0.98] disabled:opacity-40 sm:text-sm"
+                >
+                  <Camera className="h-4 w-4 shrink-0" />
+                  <span>拍照上传</span>
+                </button>
+                {onPickFromGallery && (
+                  <button
+                    type="button"
+                    onClick={() => onPickFromGallery(itemID, note.trim())}
+                    disabled={uploading}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-semibold text-[#2F567E] transition hover:bg-sky-100/80 active:scale-[0.98] disabled:opacity-40 sm:text-sm"
+                  >
+                    <Images className="h-4 w-4 shrink-0" />
+                    <span>系统图库</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
           <input
             ref={cameraRef}
@@ -274,7 +337,7 @@ export function PhotoCaptureSheet({
             type="button"
             onClick={() => void submit()}
             disabled={photos.length === 0 || uploading}
-            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 text-sm font-semibold text-white disabled:opacity-40"
+            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#2F567E] text-sm font-semibold text-white transition hover:bg-[#254668] disabled:opacity-40"
           >
             {uploading && <Loader2 className="h-4 w-4 animate-spin" />}
             {uploading ? `上传中 ${progress}/${photos.length}` : `上传 ${photos.length} 张照片`}

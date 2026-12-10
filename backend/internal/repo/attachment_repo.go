@@ -26,7 +26,7 @@ func (r *AttachmentRepo) Create(a *model.Attachment) error {
 func (r *AttachmentRepo) GetByID(id int64) (*model.Attachment, error) {
 	a := &model.Attachment{}
 	err := r.db.QueryRow(
-		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), a.uploader_id,
+		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0),
 		        COALESCE(u.username, ''), a.created_at
 		 FROM attachments a
 		 LEFT JOIN users u ON u.id = a.uploader_id
@@ -44,7 +44,7 @@ func (r *AttachmentRepo) GetByID(id int64) (*model.Attachment, error) {
 func (r *AttachmentRepo) GetByContentHash(contentHash string) (*model.Attachment, error) {
 	a := &model.Attachment{}
 	err := r.db.QueryRow(
-		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), a.uploader_id,
+		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0),
 		        COALESCE(u.username, ''), a.created_at
 		 FROM attachments a
 		 LEFT JOIN users u ON u.id = a.uploader_id
@@ -84,7 +84,7 @@ func (r *AttachmentRepo) UpdateContentHash(id int64, contentHash string) error {
 func (r *AttachmentRepo) ListGalleryAttachmentsMissingHash() ([]*model.Attachment, error) {
 	rows, err := r.db.Query(
 		`SELECT DISTINCT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key,
-		        COALESCE(a.content_hash, ''), a.uploader_id, COALESCE(u.username, ''), a.created_at
+		        COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0), COALESCE(u.username, ''), a.created_at
 		   FROM attachments a
 		   JOIN gallery_images gi ON gi.attachment_id = a.id
 		   LEFT JOIN users u ON u.id = a.uploader_id
@@ -193,7 +193,7 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFiltered(prefix string, page,
 	offset := (page - 1) * size
 	args = append(args, size, offset)
 	rows, err := r.db.Query(
-		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), a.uploader_id,
+		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0),
 		        COALESCE(u.username, ''), a.created_at
 		 FROM attachments a
 		 LEFT JOIN users u ON u.id = a.uploader_id`+where+fmt.Sprintf(` ORDER BY a.created_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)),
@@ -219,7 +219,7 @@ func (r *AttachmentRepo) Delete(id int64) (*model.Attachment, error) {
 	a := &model.Attachment{}
 	err := r.db.QueryRow(
 		`DELETE FROM attachments WHERE id = $1
-		 RETURNING id, filename, mime_type, size, bucket, object_key, COALESCE(content_hash, ''), uploader_id, created_at`, id,
+		 RETURNING id, filename, mime_type, size, bucket, object_key, COALESCE(content_hash, ''), COALESCE(uploader_id, 0), created_at`, id,
 	).Scan(&a.ID, &a.Filename, &a.MimeType, &a.Size, &a.Bucket, &a.ObjectKey, &a.ContentHash, &a.UploaderID, &a.CreatedAt)
 	if err != nil {
 		return nil, err

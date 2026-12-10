@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import type {
   TradeCustomer,
   TradeItemImage,
@@ -153,6 +154,9 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
   }, [customerID, debouncedSearch]);
 
   const canViewCost = Boolean(data?.can_view_cost);
+  const canViewProfit = Boolean(data?.can_view_profit ?? (data?.can_view_cost && data?.can_view_sell_price !== false));
+  const canViewSellPrice = data?.can_view_sell_price !== undefined ? Boolean(data.can_view_sell_price) : true;
+  const isBuyerCostOnly = canViewCost && !canViewSellPrice;
   const groups = useMemo(() => {
     const records = (data?.records || []).filter((record) => !acceptedOnly || (record.status === "accepted" && !record.declined));
     return groupRecords(records);
@@ -191,15 +195,19 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                         <thead className="bg-slate-50 text-left text-slate-500">
                           <tr>
                             <th className="px-3 py-2">日期</th>
-                            <th className="px-3 py-2">客户</th>
+                            {canViewSellPrice && <th className="px-3 py-2">客户</th>}
                             <th className="px-3 py-2">业务单 / 轮次</th>
                             <th className="px-3 py-2">状态</th>
                             <th className="px-3 py-2 text-right">数量</th>
-                            <th className="px-3 py-2 text-right">对客单价</th>
+                            {canViewSellPrice && <th className="px-3 py-2 text-right">对客单价</th>}
                             {canViewCost && (
                               <>
                                 <th className="px-3 py-2">供应商</th>
                                 <th className="px-3 py-2 text-right">采购价</th>
+                              </>
+                            )}
+                            {canViewProfit && (
+                              <>
                                 <th className="px-3 py-2 text-right">加价率</th>
                                 <th className="px-3 py-2 text-right">单件利润(¥)</th>
                                 <th className="px-3 py-2 text-right">利润率</th>
@@ -211,7 +219,9 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                           {group.records.map((record) => (
                             <tr key={`${record.quote_id}-${record.order_item_id}`} className="border-t border-slate-100">
                               <td className="px-3 py-2 tabular-nums text-slate-500">{dateText(record.quoted_at)}</td>
-                              <td className="px-3 py-2">{record.customer_name || <span className="text-slate-400">其他业务员客户</span>}</td>
+                              {canViewSellPrice && (
+                                <td className="px-3 py-2">{record.customer_name || <span className="text-slate-400">其他业务员客户</span>}</td>
+                              )}
                               <td className="px-3 py-2">
                                 <button
                                   type="button"
@@ -233,15 +243,21 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                               <td className="px-3 py-2 text-right tabular-nums">
                                 {record.quantity} {record.unit}
                               </td>
-                              <td className="px-3 py-2 text-right font-semibold tabular-nums text-sky-700">
-                                {money(record.currency, record.unit_price)}
-                              </td>
+                              {canViewSellPrice && (
+                                <td className="px-3 py-2 text-right font-semibold tabular-nums text-sky-700">
+                                  {money(record.currency, record.unit_price)}
+                                </td>
+                              )}
                               {canViewCost && (
                                 <>
                                   <td className="px-3 py-2">{record.supplier_name || "-"}</td>
-                                  <td className="px-3 py-2 text-right tabular-nums">
-                                    {record.purchase_price ? money(record.purchase_currency || "", record.purchase_price) : "-"}
+                                  <td className="px-3 py-2 text-right font-semibold tabular-nums text-slate-800">
+                                    {record.purchase_price ? money(record.purchase_currency || "CNY", record.purchase_price) : "-"}
                                   </td>
+                                </>
+                              )}
+                              {canViewProfit && (
+                                <>
                                   <td className="px-3 py-2 text-right tabular-nums">
                                     {record.profit_margin_percent ? percent(record.profit_margin_percent) : "-"}
                                   </td>
@@ -268,28 +284,53 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3">
-        <label className="flex h-9 min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-500 lg:max-w-md">
-          <Search className="h-4 w-4 shrink-0" />
+        <label
+          className={`flex h-9 min-w-[220px] flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition lg:max-w-md ${
+            search.trim()
+              ? "border-[#2F567E]/70 bg-white text-slate-800 ring-2 ring-[#2F567E]/10"
+              : "border-slate-200 bg-slate-50/70 text-slate-500 focus-within:border-[#2F567E] focus-within:bg-white"
+          }`}
+        >
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="搜索 SKU、规格、业务单号..."
-            className="min-w-0 flex-1 outline-none"
+            className="min-w-0 flex-1 bg-transparent text-slate-800 outline-none placeholder:text-slate-400"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="清空搜索"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </label>
         {customers.length > 0 && (
-          <select
-            value={customerID}
-            onChange={(event) => setCustomerID(Number(event.target.value))}
-            className="h-9 max-w-52 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600"
-          >
-            <option value={0}>全部客户</option>
-            {customers.map((customer) => (
-              <option key={customer.id} value={customer.id}>
-                {customer.name}
-              </option>
-            ))}
-          </select>
+          <SelectDropdown
+            value={String(customerID)}
+            onChange={(next) => setCustomerID(Number(next))}
+            ariaLabel="按客户筛选报价历史"
+            searchable
+            activeHighlight={customerID !== 0}
+            searchPlaceholder="搜索客户..."
+            className="w-44"
+            options={[
+              { value: "0", label: "全部客户", badge: `${customers.length}` },
+              ...customers.map((customer) => ({
+                value: String(customer.id),
+                label: customer.name,
+                description:
+                  customer.company_name &&
+                  customer.company_name !== customer.name
+                    ? customer.company_name
+                    : customer.customer_code,
+              })),
+            ]}
+          />
         )}
         <button
           type="button"
@@ -316,12 +357,22 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
           ))}
         </div>
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400">
-          {canViewCost ? (
-            "管理员视图：含采购成本与利润"
+          {canViewProfit ? (
+            "管理员视图：含对客报价、采购成本与利润"
+          ) : isBuyerCostOnly ? (
+            <>
+              <Lock className="h-3.5 w-3.5 text-[#2F567E]" />
+              <span className="text-[#2F567E]">采购视图：仅显示供应商与历史采购价（已隐藏客户卖价与利润）</span>
+            </>
+          ) : canViewSellPrice ? (
+            <>
+              <Lock className="h-3.5 w-3.5" />
+              显示对客报价（已隐藏采购底价与利润）
+            </>
           ) : (
             <>
               <Lock className="h-3.5 w-3.5" />
-              显示对客报价（已含利润）
+              产品图库视图（已隐藏价格与利润）
             </>
           )}
         </span>
@@ -386,17 +437,29 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                     <div className="truncate text-xs text-slate-400">{group.specification}</div>
                   )}
                   <div className="mt-auto flex items-baseline justify-between gap-2 pt-1">
-                    <span className="truncate font-semibold tabular-nums text-sky-700">
-                      {money(group.latest.currency, group.latest.unit_price)}
-                    </span>
+                    {canViewSellPrice ? (
+                      <span className="truncate font-semibold tabular-nums text-sky-700">
+                        {money(group.latest.currency, group.latest.unit_price)}
+                      </span>
+                    ) : isBuyerCostOnly ? (
+                      <span className="truncate font-semibold tabular-nums text-[#2F567E]">
+                        {group.latest.purchase_price
+                          ? money(group.latest.purchase_currency || "CNY", group.latest.purchase_price)
+                          : "待录采购价"}
+                      </span>
+                    ) : (
+                      <span className="truncate text-xs text-slate-400">价格已隐藏</span>
+                    )}
                     <span className="shrink-0 text-[11px] text-slate-400">{group.records.length} 次</span>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                     <span>{dateText(group.latest.quoted_at)}</span>
-                    {canViewCost && group.latest.cost_complete ? (
+                    {canViewProfit && group.latest.cost_complete ? (
                       <span className={(group.latest.unit_profit_cny || 0) < 0 ? "text-rose-600" : "text-emerald-700"}>
                         利润 {percent(group.latest.profit_margin || 0)}
                       </span>
+                    ) : isBuyerCostOnly ? (
+                      <span className="truncate text-slate-500">{group.latest.supplier_name || "未填供应商"}</span>
                     ) : (
                       <span className={`rounded px-1 ${STATUS_STYLES[group.latest.status] || ""}`}>
                         {STATUS_LABELS[group.latest.status] || group.latest.status}
@@ -413,10 +476,10 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
           <div className="hidden grid-cols-[64px_minmax(180px,1.4fr)_minmax(150px,1fr)_minmax(120px,0.8fr)_90px_minmax(150px,1fr)_28px] gap-3 bg-slate-50 px-4 py-2 text-xs text-slate-500 lg:grid">
             <span>图片</span>
             <span>SKU</span>
-            <span>最近报价</span>
-            <span>历史区间</span>
-            <span>报价次数</span>
-            <span>{canViewCost ? "最近成本 / 利润" : "最近客户"}</span>
+            <span>{isBuyerCostOnly ? "最近采购价" : canViewSellPrice ? "最近报价" : "最近记录"}</span>
+            <span>{isBuyerCostOnly ? "供应商" : canViewSellPrice ? "历史区间" : "状态"}</span>
+            <span>记录次数</span>
+            <span>{canViewProfit ? "最近成本 / 利润" : isBuyerCostOnly ? "关联业务单" : canViewSellPrice ? "最近客户" : "规格备注"}</span>
             <span />
           </div>
           {groups.map((group) => {
@@ -461,15 +524,42 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                     <div className="truncate font-semibold text-slate-900">{group.sku}</div>
                     <div className="truncate text-xs text-slate-400">{group.specification || "—"}</div>
                     <div className="mt-1 text-xs text-slate-500 lg:hidden">
-                      最近 <strong className="text-sky-700">{money(group.latest.currency, group.latest.unit_price)}</strong> ·{" "}
-                      {group.records.length} 次报价
+                      {canViewSellPrice ? (
+                        <>
+                          最近 <strong className="text-sky-700">{money(group.latest.currency, group.latest.unit_price)}</strong> ·{" "}
+                        </>
+                      ) : isBuyerCostOnly ? (
+                        <>
+                          最近采购{" "}
+                          <strong className="text-[#2F567E]">
+                            {group.latest.purchase_price
+                              ? money(group.latest.purchase_currency || "CNY", group.latest.purchase_price)
+                              : "待录入"}
+                          </strong>{" "}
+                          ·{" "}
+                        </>
+                      ) : null}
+                      {group.records.length} 次记录
                     </div>
                   </div>
                   <div className="hidden lg:block">
-                    <div className="font-semibold tabular-nums text-sky-700">
-                      {money(group.latest.currency, group.latest.unit_price)}
-                      <span className="ml-1 text-xs font-normal text-slate-400">/ {group.latest.unit}</span>
-                    </div>
+                    {canViewSellPrice ? (
+                      <div className="font-semibold tabular-nums text-sky-700">
+                        {money(group.latest.currency, group.latest.unit_price)}
+                        <span className="ml-1 text-xs font-normal text-slate-400">/ {group.latest.unit}</span>
+                      </div>
+                    ) : isBuyerCostOnly ? (
+                      <div className="font-semibold tabular-nums text-[#2F567E]">
+                        {group.latest.purchase_price
+                          ? money(group.latest.purchase_currency || "CNY", group.latest.purchase_price)
+                          : "未录采购价"}
+                        {group.latest.purchase_price ? (
+                          <span className="ml-1 text-xs font-normal text-slate-400">/ {group.latest.unit}</span>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-slate-400">价格已隐藏</div>
+                    )}
                     <div className="text-xs text-slate-400">
                       {dateText(group.latest.quoted_at)} ·{" "}
                       <span className={`rounded px-1 ${STATUS_STYLES[group.latest.status] || ""}`}>
@@ -478,10 +568,18 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                     </div>
                   </div>
                   <div className="hidden text-sm tabular-nums text-slate-600 lg:block">
-                    {group.minPrice === group.maxPrice
-                      ? money(group.latest.currency, group.minPrice)
-                      : `${group.minPrice} – ${group.maxPrice}`}
-                    {!group.sameCurrency && <div className="text-[11px] text-amber-600">含多币种</div>}
+                    {canViewSellPrice ? (
+                      <>
+                        {group.minPrice === group.maxPrice
+                          ? money(group.latest.currency, group.minPrice)
+                          : `${group.minPrice} – ${group.maxPrice}`}
+                        {!group.sameCurrency && <div className="text-[11px] text-amber-600">含多币种</div>}
+                      </>
+                    ) : isBuyerCostOnly ? (
+                      <div className="truncate text-xs text-slate-700">{group.latest.supplier_name || "未填供应商"}</div>
+                    ) : (
+                      <span className="text-xs text-slate-400">—</span>
+                    )}
                   </div>
                   <div className="hidden text-sm text-slate-600 lg:block">
                     {group.records.length} 次
@@ -490,7 +588,7 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                     )}
                   </div>
                   <div className="hidden min-w-0 text-sm lg:block">
-                    {canViewCost ? (
+                    {canViewProfit ? (
                       <>
                         <div className="truncate tabular-nums text-slate-600">
                           成本 {group.latest.purchase_price ? money(group.latest.purchase_currency || "", group.latest.purchase_price) : "未录入"}
@@ -503,11 +601,18 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
                             : "成本或汇率待补"}
                         </div>
                       </>
-                    ) : (
+                    ) : isBuyerCostOnly ? (
+                      <>
+                        <div className="truncate font-mono text-xs text-slate-700">{group.latest.order_no}</div>
+                        <div className="text-xs text-slate-400">数量 {group.latest.quantity} {group.latest.unit}</div>
+                      </>
+                    ) : canViewSellPrice ? (
                       <>
                         <div className="truncate text-slate-600">{group.latest.customer_name || "其他业务员客户"}</div>
                         <div className="text-xs text-slate-400">{group.customerCount} 个客户询过</div>
                       </>
+                    ) : (
+                      <div className="truncate text-xs text-slate-400">{group.specification || "—"}</div>
                     )}
                   </div>
                   <span className="text-slate-400">
@@ -534,9 +639,23 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
               <div className="min-w-0">
                 <h2 className="truncate font-semibold">{detailGroup.sku}</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  {detailGroup.specification || "—"} · 最近报价{" "}
-                  <strong className="text-sky-700">{money(detailGroup.latest.currency, detailGroup.latest.unit_price)}</strong>
-                  {" "}· 共 {detailGroup.records.length} 次报价
+                  {detailGroup.specification || "—"}
+                  {canViewSellPrice ? (
+                    <>
+                      {" "}· 最近报价{" "}
+                      <strong className="text-sky-700">{money(detailGroup.latest.currency, detailGroup.latest.unit_price)}</strong>
+                    </>
+                  ) : isBuyerCostOnly ? (
+                    <>
+                      {" "}· 最近采购价{" "}
+                      <strong className="text-[#2F567E]">
+                        {detailGroup.latest.purchase_price
+                          ? money(detailGroup.latest.purchase_currency || "CNY", detailGroup.latest.purchase_price)
+                          : "未录入"}
+                      </strong>
+                    </>
+                  ) : null}
+                  {" "}· 共 {detailGroup.records.length} 条记录
                 </p>
               </div>
               <button

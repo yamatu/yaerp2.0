@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -31,7 +31,7 @@ import {
   getStoredUser,
   isAuthenticated,
   isRealAdmin,
-  setActAsUser,
+  switchActAsUser,
 } from '@/lib/auth'
 import type { AuthUser, ImpersonationTarget } from '@/types'
 import {
@@ -64,11 +64,65 @@ export default function AppShellNav() {
   }, [])
 
   if (!mounted) return null
-  if (!isAuthenticated() || isAppTopBarHidden(pathname)) {
+  if (!isAuthenticated() || pathname === '/login') {
     return null
+  }
+  if (isAppTopBarHidden(pathname)) {
+    return <FullscreenImpersonationBanner />
   }
 
   return <AppShellNavInner pathname={pathname} />
+}
+
+function FullscreenImpersonationBanner() {
+  const [actAs, setActAs] = useState<ImpersonationTarget | null>(() => getActAsUser())
+  const [user, setUser] = useState<AuthUser | null>(() => getStoredUser())
+  const [exiting, setExiting] = useState(false)
+
+  useEffect(() => {
+    const sync = () => {
+      setActAs(getActAsUser())
+      setUser(getStoredUser())
+    }
+    window.addEventListener(ACT_AS_CHANGED_EVENT, sync)
+    return () => window.removeEventListener(ACT_AS_CHANGED_EVENT, sync)
+  }, [])
+
+  useEffect(() => {
+    document.body.classList.toggle('has-impersonation-banner', Boolean(actAs))
+    return () => {
+      document.body.classList.remove('has-impersonation-banner')
+    }
+  }, [actAs])
+
+  if (!actAs) return null
+  const readOnly = user?.impersonation_can_edit === false || actAs.can_edit === false
+
+  return (
+    <div className="print:hidden sticky top-0 z-[65] flex min-h-9 items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-1.5 text-xs text-amber-950 backdrop-blur">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+        <span className="truncate">
+          正在附着：<strong className="font-semibold">{actAs.username}</strong>
+        </span>
+        <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
+          {readOnly ? '只读查看' : '完全编辑'}
+        </span>
+      </div>
+      <button
+        type="button"
+        disabled={exiting}
+        onClick={() => {
+          setExiting(true)
+          void switchActAsUser(null, { reload: true }).catch(() => setExiting(false))
+        }}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#2F567E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#254566] disabled:opacity-50"
+      >
+        <X className="h-3 w-3" />
+        退出附着
+      </button>
+    </div>
+  )
 }
 
 function AppShellNavInner({ pathname }: { pathname: string }) {
@@ -78,6 +132,8 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const [targets, setTargets] = useState<ImpersonationTarget[]>([])
   const [targetsLoaded, setTargetsLoaded] = useState(false)
   const [impersonateOpen, setImpersonateOpen] = useState(false)
+  const [impersonateError, setImpersonateError] = useState('')
+  const [switchingActAs, setSwitchingActAs] = useState(false)
   const [targetSearch, setTargetSearch] = useState('')
   const [profileOpen, setProfileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
@@ -177,7 +233,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     }
   }, [loadBadges, refreshShellState])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.body.classList.add('has-app-topbar')
     document.body.classList.toggle('has-impersonation-banner', Boolean(actAs))
     document.body.classList.toggle('has-sidebar-collapsed', collapsed)
@@ -227,12 +283,18 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     )
   }, [targetSearch, targets])
 
-  const switchToTarget = (target: ImpersonationTarget | null) => {
-    setImpersonateOpen(false)
-    setTargetSearch('')
-    setActAsUser(target)
-    router.refresh()
-    window.location.reload()
+  const switchToTarget = async (target: ImpersonationTarget | null) => {
+    if (switchingActAs) return
+    setSwitchingActAs(true)
+    setImpersonateError('')
+    try {
+      await switchActAsUser(target, { reload: true })
+      setImpersonateOpen(false)
+      setTargetSearch('')
+    } catch (err) {
+      setImpersonateError(err instanceof Error ? err.message : '切换附着业务员视角失败')
+      setSwitchingActAs(false)
+    }
   }
 
   const handleLogout = async () => {
@@ -464,7 +526,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                 )}
               </Link>
 
-              {canImpersonate && targetsLoaded && (
+              {canImpersonate && (targetsLoaded || Boolean(actAs)) && (
                 <div ref={impersonateRef} className="relative">
                   <button
                     type="button"
@@ -500,11 +562,17 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                       </div>
 
                       <div className="app-scroll max-h-72 overflow-y-auto p-1.5">
+                        {impersonateError && (
+                          <div className="mb-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">
+                            {impersonateError}
+                          </div>
+                        )}
                         {actAs && (
                           <button
                             type="button"
-                            onClick={() => switchToTarget(null)}
-                            className="mb-1 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                            disabled={switchingActAs}
+                            onClick={() => void switchToTarget(null)}
+                            className="mb-1 flex w-full items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
                           >
                             <UserCheck className="h-4 w-4 text-emerald-600" />
                             <span>切回本人账号（{realDisplayName}）</span>
@@ -522,9 +590,10 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                               <button
                                 key={target.id}
                                 type="button"
-                                onClick={() => switchToTarget(target)}
-                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
-                                  selected ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-50'
+                                disabled={switchingActAs}
+                                onClick={() => void switchToTarget(target)}
+                                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition disabled:opacity-50 ${
+                                  selected ? 'bg-[#2F567E] text-white' : 'text-slate-700 hover:bg-slate-50'
                                 }`}
                               >
                                 <span
@@ -537,6 +606,15 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-1.5 truncate text-xs font-semibold">
                                     {target.username}
+                                    {!target.can_edit && (
+                                      <span
+                                        className={`rounded px-1 py-0.2 text-[10px] font-medium ${
+                                          selected ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-700'
+                                        }`}
+                                      >
+                                        只读
+                                      </span>
+                                    )}
                                     {target.ordoro_configured && (
                                       <span
                                         className={`rounded px-1 py-0.2 text-[10px] font-medium ${
@@ -573,7 +651,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   onClick={() => setProfileOpen((open) => !open)}
                   className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white pl-1.5 pr-2.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                 >
-                  <span className="flex h-5 w-5 items-center justify-center rounded bg-slate-900 text-[11px] font-semibold text-white">
+                  <span className="flex h-5 w-5 items-center justify-center rounded bg-[#2F567E] text-[11px] font-semibold text-white">
                     {(realDisplayName || 'U').slice(0, 1).toUpperCase()}
                   </span>
                   <span className="max-w-24 truncate">{realDisplayName}</span>
@@ -621,15 +699,20 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
           </div>
         </div>
 
-        {/* Impersonation Status Banner */}
+        {/* Impersonation Status Banner (Desktop) */}
         {actAs && (
           <div className="h-9 border-b border-amber-300/80 bg-amber-50/95 px-4 text-xs text-amber-950 backdrop-blur">
             <div className="flex h-full items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-amber-500" />
                 <span className="truncate">
-                  正在附着操控业务员 <strong className="font-semibold">{actAs.username}</strong> 的账号 ·
-                  当前订单、客户、Ordoro 与邮箱操作均直接作用于该账号
+                  正在附着操控业务员 <strong className="font-semibold">{actAs.username}</strong> 的账号
+                </span>
+                <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
+                  {user?.impersonation_can_edit === false || actAs.can_edit === false ? '只读查看' : '完全编辑'}
+                </span>
+                <span className="hidden truncate text-amber-800/90 lg:inline">
+                  · 当前订单、客户、表格、Ordoro 与邮箱操作均作用于该账号
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -642,8 +725,9 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => switchToTarget(null)}
-                  className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-700"
+                  disabled={switchingActAs}
+                  onClick={() => void switchToTarget(null)}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#2F567E] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#254566] disabled:opacity-50"
                 >
                   <X className="h-3 w-3" />
                   退出附着
@@ -653,6 +737,38 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
           </div>
         )}
       </div>
+
+      {/* Mobile Impersonation Banner & Quick Switcher (< md) */}
+      {actAs && (
+        <div className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-xs text-amber-950 backdrop-blur md:hidden">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+            <span className="truncate">
+              附着：<strong className="font-semibold">{actAs.username}</strong>
+            </span>
+            <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
+              {user?.impersonation_can_edit === false || actAs.can_edit === false ? '只读' : '编辑'}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Link
+              href="/settings"
+              className="rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900"
+            >
+              切换
+            </Link>
+            <button
+              type="button"
+              disabled={switchingActAs}
+              onClick={() => void switchToTarget(null)}
+              className="inline-flex items-center gap-1 rounded-md bg-[#2F567E] px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+            >
+              <X className="h-3 w-3" />
+              退出
+            </button>
+          </div>
+        </div>
+      )}
     </>
   )
 }

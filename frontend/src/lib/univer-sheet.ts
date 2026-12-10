@@ -339,23 +339,29 @@ export function deriveColumnsFromUniverSheet(
     }
   })
 
-  Object.values(cellData).forEach((row) => {
-    if (!row) return
-    Object.entries(row).forEach(([key, cell]) => {
-      const index = Number(key)
-      if (Number.isFinite(index) && index >= 0 && hasWorksheetCellState(cell)) {
-        maxMeaningfulIndex = Math.max(maxMeaningfulIndex, index)
+  const cellDataMap = cellData as Record<string, Record<string, Record<string, unknown> | undefined> | undefined>
+  for (const rowKey in cellDataMap) {
+    const row = cellDataMap[rowKey]
+    if (!row) continue
+    for (const colKey in row) {
+      const index = Number(colKey)
+      if (index <= maxMeaningfulIndex || !Number.isInteger(index) || index < 0) continue
+      if (hasWorksheetCellState(row[colKey])) {
+        maxMeaningfulIndex = index
       }
-    })
-  })
-
-  Object.entries(columnData).forEach(([key, meta]) => {
-    const index = Number(key)
-    if (!Number.isFinite(index) || index < 0 || !meta) return
-    if ((meta.w && meta.w !== defaultColumnWidth) || meta.s !== undefined) {
-      maxMeaningfulIndex = Math.max(maxMeaningfulIndex, index)
     }
-  })
+  }
+
+  const columnDataMap = columnData as Record<string, { w?: number; s?: unknown } | undefined>
+  for (const colKey in columnDataMap) {
+    const index = Number(colKey)
+    if (index <= maxMeaningfulIndex || !Number.isInteger(index) || index < 0) continue
+    const meta = columnDataMap[colKey]
+    if (!meta) continue
+    if ((meta.w && meta.w !== defaultColumnWidth) || meta.s !== undefined) {
+      maxMeaningfulIndex = index
+    }
+  }
 
   const columnCount = Math.max(maxMeaningfulIndex + 1, 1)
 
