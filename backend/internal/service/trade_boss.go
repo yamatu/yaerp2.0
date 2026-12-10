@@ -270,9 +270,15 @@ func buildTradeBossReport(
 		bucket.CompletedOrders++
 		currency := strings.ToUpper(firstNonEmptyTrade(profit.Currency, "未设置"))
 		for _, item := range orderItems {
-			sp.TotalQuantity += item.Quantity
-			if skuKey := strings.ToUpper(strings.TrimSpace(firstNonEmptyTrade(item.SKU, item.ProductName))); skuKey != "" {
-				salespersonSKUs[spKey][skuKey] = true
+			effQty := item.Quantity - item.CancelledQuantity
+			if effQty < 0 {
+				effQty = 0
+			}
+			sp.TotalQuantity += effQty
+			if effQty > 0 {
+				if skuKey := strings.ToUpper(strings.TrimSpace(firstNonEmptyTrade(item.SKU, item.ProductName))); skuKey != "" {
+					salespersonSKUs[spKey][skuKey] = true
+				}
 			}
 		}
 		if len(report.Orders) < tradeBossOrderLimit {

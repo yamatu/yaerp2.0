@@ -39,10 +39,18 @@ func tradeItemDeclined(item *model.TradeOrderItem) bool {
 	return value
 }
 
+func tradeItemFullyCancelled(item *model.TradeOrderItem) bool {
+	if item == nil {
+		return false
+	}
+	return item.Quantity > 0 && item.CancelledQuantity >= item.Quantity &&
+		(item.CancelSettlement == model.TradeShortageSettlementRefunded || item.CancelSettlement == model.TradeShortageSettlementCredit)
+}
+
 // tradeItemExcluded items take no further part in purchasing, receiving,
 // inspection, packing, shipment and profit.
 func tradeItemExcluded(item *model.TradeOrderItem) bool {
-	return tradeItemUnavailable(item) || tradeItemDeclined(item)
+	return tradeItemUnavailable(item) || tradeItemDeclined(item) || tradeItemFullyCancelled(item)
 }
 
 func tradeActiveItems(items []model.TradeOrderItem) []model.TradeOrderItem {

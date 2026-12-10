@@ -108,19 +108,20 @@ func TestConfirmedOrderProfitUsesCNYCostAndRate(t *testing.T) {
 }
 
 func TestProfitCountsLineFreightAndPaymentFee(t *testing.T) {
-	// Customer pays goods 1000 + freight 80 + PayPal fee 20 = 1100 USD.
-	order := &model.TradeOrder{Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 20, TotalAmount: 1100}
+	// Customer pays goods 1000 + freight 80 + PayPal fee 20 = 1100 USD gross.
+	// PayPal deducts the 20 USD fee, so our net revenue is 1080 USD (goods + customer freight).
+	order := &model.TradeOrder{Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 20, TotalAmount: 1080}
 	items := []model.TradeOrderItem{
 		{ID: 1, LineNo: 1, SKU: "A", Quantity: 10, QuotedPrice: 80, FreightAmount: 50, PurchaseCurrency: "CNY", PurchasePrice: 300},
 		{ID: 2, LineNo: 2, SKU: "B", Quantity: 1, QuotedPrice: 200, FreightAmount: 30, PurchaseCurrency: "CNY", PurchasePrice: 900},
 	}
 	summary := buildTradeProfitSummary(order, items)
-	if !near(summary.FreightRevenue, 80) || !near(summary.FeeRevenue, 20) || !near(summary.Revenue, 1100) {
-		t.Fatalf("revenue parts = goods %v freight %v fee %v total %v", summary.GoodsRevenue, summary.FreightRevenue, summary.FeeRevenue, summary.Revenue)
+	if !near(summary.FreightRevenue, 80) || !near(summary.FeeRevenue, 20) || !near(summary.Revenue, 1080) || !near(summary.GrossPayment, 1100) {
+		t.Fatalf("revenue parts = goods %v freight %v fee %v net %v gross %v", summary.GoodsRevenue, summary.FreightRevenue, summary.FeeRevenue, summary.Revenue, summary.GrossPayment)
 	}
-	// Freight is charged but its real cost is only known once parcels ship.
-	if !near(summary.ProfitAmountCNY, 1100*7-3900) || summary.CostComplete {
-		t.Fatalf("profit CNY = %v (complete %v, %v), want %v", summary.ProfitAmountCNY, summary.CostComplete, summary.Warnings, 1100*7-3900)
+	// Freight is charged but domestic forwarder actual cost is not entered yet.
+	if !near(summary.ProfitAmountCNY, 1080*7-3900) || summary.CostComplete {
+		t.Fatalf("profit CNY = %v (complete %v, %v), want %v", summary.ProfitAmountCNY, summary.CostComplete, summary.Warnings, 1080*7-3900)
 	}
 }
 
@@ -239,5 +240,66 @@ func TestParcelFreightCountsAsCost(t *testing.T) {
 	items := []model.TradeOrderItem{{ID: 1, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 100, PurchaseCurrency: "CNY", PurchasePrice: 300}}
 	if summary := buildTradeProfitSummary(order, items); !near(summary.ProfitAmountCNY, 700-300-140) {
 		t.Fatalf("parcel freight must reduce profit, got %v", summary.ProfitAmountCNY)
+	}
+}
+
+func TestDirectForwarderFreightAndShortageRefundProfit(t *testing.T) {
+	// Two SKUs: SKU A qty 2 @ 500 + freight 40 (purchase 2000 CNY each); SKU B qty 1 @ 200 + freight 20 (out of stock -> refunded).
+	// Forwarder actual freight = 210 CNY entered directly on order without parcels.
+	order := &model.TradeOrder{
+		Currency: "USD", QuoteExchangeRateCNY: 7,
+		ActualFreightCurrency: "CNY", ActualFreightAmount: 210, ActualFreightToCNYRate: 1,
+		Stage: model.TradeStagePurchase,
+	}
+	items := []model.TradeOrderItem{
+		{ID: 1, LineNo: 1, SKU: "A", Quantity: 2, QuotedPrice: 500, FreightAmount: 40, PurchaseCurrency: "CNY", PurchasePrice: 2000, Status: "已采购", WorkflowData: map[string]any{"purchase_status": "已采购"}},
+		{ID: 2, LineNo: 2, SKU: "B", Quantity: 1, QuotedPrice: 200, FreightAmount: 20, CancelledQuantity: 1, CancelSettlement: model.TradeShortageSettlementRefunded, CancelFreightRefund: 20},
+	}
+	summary := buildTradeProfitSummary(order, items)
+	if !summary.CostComplete || !near(summary.GoodsRevenue, 1000) || !near(summary.FreightRevenue, 40) || !near(summary.Revenue, 1040) {
+		t.Fatalf("unexpected shortage refund summary: %#v", summary)
+	}
+	if !near(summary.ShortageRefunded, 220) || !near(summary.TotalQuantity, 3) || !near(summary.EffectiveQuantity, 2) || !near(summary.CancelledQuantity, 1) {
+		t.Fatalf("shortage counters wrong: %#v", summary)
+	}
+	// Revenue 1040*7 = 7280 CNY; Cost = 2*2000 + 210 = 4210 CNY; Profit = 3070 CNY; FreightProfit = 40 - 30 = 10 USD.
+	if !near(summary.ProfitAmountCNY, 3070) || !near(summary.FreightProfit, 10) {
+		t.Fatalf("profit=%v freightProfit=%v want 3070 / 10", summary.ProfitAmountCNY, summary.FreightProfit)
+	}
+	// Fully refunded line must NOT block purchase stage advancement.
+	order.Items = items
+	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+		t.Fatalf("refunded item must not block stage advance: %#v", blockers)
+	}
+}
+
+func TestShortageCreditAndNextOrderOffsetAccounting(t *testing.T) {
+	// Order #1: Customer paid 520 USD (500 goods + 20 shipping), item out of stock -> held as store credit.
+	order1 := &model.TradeOrder{Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 26}
+	items1 := []model.TradeOrderItem{
+		{ID: 1, LineNo: 1, SKU: "OUT", Quantity: 1, QuotedPrice: 500, FreightAmount: 20, CancelledQuantity: 1, CancelSettlement: model.TradeShortageSettlementCredit, CancelFreightRefund: 20},
+	}
+	s1 := buildTradeProfitSummary(order1, items1)
+	if !near(s1.Revenue, 0) || !near(s1.ProfitAmountCNY, 0) || !near(s1.ShortageCredited, 520) {
+		t.Fatalf("full credited shortage must zero out order1 profit: %#v", s1)
+	}
+
+	// Order #2: Customer buys 500 goods + 40 shipping + 27 PayPal fee (= 567 gross), deducts 520 credit -> CashDue = 47,
+	// while real revenue stays 540 USD (3780 CNY) and profit calculates on full 540 USD!
+	order2 := &model.TradeOrder{
+		Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 27,
+		CreditAppliedAmount: 520,
+		ActualFreightCurrency: "CNY", ActualFreightAmount: 140, ActualFreightToCNYRate: 1,
+	}
+	items2 := []model.TradeOrderItem{
+		{ID: 2, LineNo: 1, SKU: "NEXT", Quantity: 2, QuotedPrice: 250, FreightAmount: 40, PurchaseCurrency: "CNY", PurchasePrice: 1200},
+	}
+	s2 := buildTradeProfitSummary(order2, items2)
+	if !near(s2.Revenue, 540) || !near(s2.GrossPayment, 567) || !near(s2.CreditApplied, 520) || !near(s2.CashDue, 47) {
+		t.Fatalf("order2 reconciliation wrong: rev=%v gross=%v credit=%v cashDue=%v", s2.Revenue, s2.GrossPayment, s2.CreditApplied, s2.CashDue)
+	}
+	// Real profit = 540*7 - 2*1200 - 140 = 3780 - 2540 = 1240 CNY (unaffected by credit deduction!)
+	if !near(s2.ProfitAmountCNY, 1240) {
+		t.Fatalf("order2 real profit CNY = %v, want 1240", s2.ProfitAmountCNY)
 	}
 }

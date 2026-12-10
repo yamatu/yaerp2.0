@@ -22,6 +22,7 @@ import {
   ClipboardCheck,
   Clock3,
   CloudDownload,
+  Compass,
   Copy,
   Download,
   Eye,
@@ -57,6 +58,7 @@ import {
   UserPlus,
   UserRound,
   Users,
+  Wallet,
   Warehouse,
   X,
   type LucideIcon,
@@ -92,6 +94,12 @@ import {
   ConfirmedOrderModal,
   OrderPricingModal,
 } from "@/components/trade/TradePricingEditor";
+import { TradeShortageModal } from "@/components/trade/TradeShortageModal";
+import { TradeCustomerCreditModal } from "@/components/trade/TradeCustomerCreditModal";
+import {
+  TradeInteractiveGuide,
+  type TradeGuideRoleId,
+} from "@/components/trade/TradeInteractiveGuide";
 import { ProfitWarnings } from "@/components/trade/ProfitWarnings";
 import { EditableCell } from "@/components/trade/EditableCell";
 import { TradeParcelsPanel } from "@/components/trade/TradeParcelsPanel";
@@ -987,6 +995,13 @@ export default function TradeWorkspacePage() {
     order: TradeOrder;
     convert: boolean;
   } | null>(null);
+  const [shortageItem, setShortageItem] = useState<TradeOrderItem | null>(null);
+  const [creditModalCustomer, setCreditModalCustomer] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideInitialRole, setGuideInitialRole] = useState<TradeGuideRoleId | undefined>(undefined);
   const [savingModules, setSavingModules] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1487,9 +1502,24 @@ export default function TradeWorkspacePage() {
       } else if (actionParam === "sheet-import") {
         setSheetImportOpen(true);
       }
-      if (actionParam) {
+      const tourParam = params.get("tour");
+      const tourRoleParam = params.get("role") as TradeGuideRoleId | null;
+      if (tourParam === "1") {
+        if (
+          tourRoleParam &&
+          ["boss", "sales", "buyer", "receiving", "inspection", "packing", "shipment"].includes(
+            tourRoleParam,
+          )
+        ) {
+          setGuideInitialRole(tourRoleParam);
+        }
+        setGuideOpen(true);
+      }
+      if (actionParam || tourParam) {
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete("action");
+        cleanUrl.searchParams.delete("tour");
+        cleanUrl.searchParams.delete("role");
         window.history.replaceState({}, "", cleanUrl.toString());
       }
     };
@@ -4160,13 +4190,25 @@ export default function TradeWorkspacePage() {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setGuideInitialRole(undefined);
+                  setGuideOpen(true);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12"
+                title="开启浏览器分岗位实景操作引导"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">实景引导</span>
+              </button>
               <Link
                 href="/trade/guide"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                title="外贸 ERP 使用教程"
+                title="外贸 ERP 完整岗位使用手册"
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">教程</span>
+                <span className="hidden lg:inline">岗位手册</span>
               </Link>
               <button
                 type="button"
@@ -4182,6 +4224,7 @@ export default function TradeWorkspacePage() {
               {adminMode && (
                 <button
                   type="button"
+                  data-tour="trade-settings-btn"
                   onClick={() => setSettingsOpen(true)}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   title="职位、权限与 Ordoro 设置"
@@ -4201,7 +4244,8 @@ export default function TradeWorkspacePage() {
                 </button>
               )}
               {tradeAccess?.can_create_orders && (
-                <div ref={importMenuRef} className="relative">
+                <div data-tour="trade-create-actions" className="flex items-center gap-2">
+                  <div ref={importMenuRef} className="relative">
                   <button
                     type="button"
                     onClick={() => setImportMenuOpen((open) => !open)}
@@ -4287,27 +4331,26 @@ export default function TradeWorkspacePage() {
                       </button>
                     </div>
                   )}
+                  </div>
+                  {modules.quotation && (
+                    <button
+                      type="button"
+                      onClick={() => openOrderModal()}
+                      className="hidden h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 text-xs font-medium leading-none text-slate-700 transition hover:border-sky-200 hover:bg-sky-50/40 hover:text-sky-800 sm:inline-flex"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-sky-600/80" />
+                      <span>新建询价</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmedOrderOpen(true)}
+                    className="hidden h-8 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold leading-none text-white shadow-2xs transition hover:bg-[#254668] sm:inline-flex"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>录入成交订单</span>
+                  </button>
                 </div>
-              )}
-              {tradeAccess?.can_create_orders && modules.quotation && (
-                <button
-                  type="button"
-                  onClick={() => openOrderModal()}
-                  className="hidden h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 text-xs font-medium leading-none text-slate-700 transition hover:border-sky-200 hover:bg-sky-50/40 hover:text-sky-800 sm:inline-flex"
-                >
-                  <Plus className="h-3.5 w-3.5 text-sky-600/80" />
-                  <span>新建询价</span>
-                </button>
-              )}
-              {tradeAccess?.can_create_orders && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmedOrderOpen(true)}
-                  className="hidden h-8 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold leading-none text-white shadow-2xs transition hover:bg-[#254668] sm:inline-flex"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>录入成交订单</span>
-                </button>
               )}
             </div>
           </div>
@@ -4346,11 +4389,13 @@ export default function TradeWorkspacePage() {
             </div>
           )}
 
-          <TradeKpiStrip items={metrics} />
+          <div data-tour="trade-kpi">
+            <TradeKpiStrip items={metrics} />
+          </div>
 
           <section className="mt-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex flex-col gap-3 border-b border-slate-200 p-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+              <div data-tour="trade-view-tabs" className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
                 <button
                   type="button"
                   onClick={() => switchTradeView("orders")}
@@ -4371,6 +4416,7 @@ export default function TradeWorkspacePage() {
                 {tradeAccess?.can_view_customers && (
                   <button
                     type="button"
+                    data-tour="trade-tab-customers"
                     onClick={() => switchTradeView("customers")}
                     className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "customers" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                   >
@@ -4380,6 +4426,7 @@ export default function TradeWorkspacePage() {
                 {tradeAccess?.can_view_suppliers && (
                   <button
                     type="button"
+                    data-tour="trade-tab-suppliers"
                     onClick={() => switchTradeView("suppliers")}
                     className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "suppliers" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                   >
@@ -4389,6 +4436,7 @@ export default function TradeWorkspacePage() {
                 {tradeAccess?.can_view_all_orders && (
                   <button
                     type="button"
+                    data-tour="trade-tab-boss"
                     onClick={() => switchTradeView("boss")}
                     className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "boss" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                   >
@@ -5878,6 +5926,20 @@ export default function TradeWorkspacePage() {
                                   {customer.customer_level}
                                 </span>
                               )}
+                              {(customer.credit_balances || []).map((cb) => (
+                                <button
+                                  key={cb.currency}
+                                  type="button"
+                                  onClick={() =>
+                                    setCreditModalCustomer({ id: customer.id, name: customer.name })
+                                  }
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 transition hover:bg-amber-100"
+                                  title="点击查看客户挂账余额账本与抵扣流水"
+                                >
+                                  <Wallet className="h-3 w-3" />
+                                  挂账 {cb.currency} {cb.balance.toFixed(2)}
+                                </button>
+                              ))}
                             </div>
                             <div className="mt-1 truncate text-xs text-slate-500">
                               {contactBits.length > 0 ? (
@@ -5943,6 +6005,21 @@ export default function TradeWorkspacePage() {
                               待审批
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCreditModalCustomer({ id: customer.id, name: customer.name })
+                            }
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                              (customer.credit_balances || []).length > 0
+                                ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                            }`}
+                            title="查看客户挂账余额与历史抵扣流水"
+                          >
+                            <Wallet className="h-3.5 w-3.5" />
+                            挂账余额
+                          </button>
                           <button
                             type="button"
                             onClick={() => viewCustomerOrders(customer)}
@@ -7789,6 +7866,52 @@ export default function TradeWorkspacePage() {
           />
         )}
 
+        {shortageItem && detailOrder && (
+          <TradeShortageModal
+            order={detailOrder}
+            item={shortageItem}
+            onClose={() => setShortageItem(null)}
+            onUpdated={async (updated) => {
+              setDetailOrder(updated);
+              setNotice(`已更新 ${updated.order_no} 的缺货处理与实时利润核算。`);
+              await loadData(true);
+            }}
+          />
+        )}
+
+        {creditModalCustomer && (
+          <TradeCustomerCreditModal
+            customerId={creditModalCustomer.id}
+            customerName={creditModalCustomer.name}
+            onClose={() => setCreditModalCustomer(null)}
+            onChanged={async () => {
+              await loadData(true);
+              if (detailOrder) {
+                void loadOrderDetail(detailOrder.id, false);
+              }
+            }}
+            onOpenOrder={(orderId) => {
+              void loadOrderDetail(orderId);
+            }}
+          />
+        )}
+
+        <TradeInteractiveGuide
+          open={guideOpen}
+          initialRole={guideInitialRole}
+          tradeAccess={tradeAccess}
+          hasOrderDetailOpen={Boolean(detailOrder)}
+          onSwitchView={(view) => switchTradeView(view)}
+          onOpenSampleOrder={
+            filteredOrders.length > 0
+              ? () => {
+                  void openOrderDetail(filteredOrders[0]);
+                }
+              : undefined
+          }
+          onClose={() => setGuideOpen(false)}
+        />
+
         {settingsOpen && (
           <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
             <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
@@ -8821,14 +8944,17 @@ export default function TradeWorkspacePage() {
                       }}
                     />
                     <div className="p-4">
-                      {/* Decluttered Layered Order Action Bar: Primary CTAs + Secondary More Menu */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5">
+                      {/* Decluttered Layered Order Action Bar: Unified Primary CTAs + Secondary More Menu */}
+                      <div
+                        data-tour="trade-detail-actions"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5"
+                      >
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setOrdoroLabelOrder(detailOrder)}
                             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                            title="绑定 Ordoro 单号、打印物流面单及对应产品配货单"
+                            title="绑定 Ordoro 单号、打印物流面单及原版/自定义装箱单"
                           >
                             <Printer className="h-3.5 w-3.5" />
                             Ordoro 面单与装箱单
@@ -8847,29 +8973,24 @@ export default function TradeWorkspacePage() {
                               SKU 标签
                             </button>
                           )}
-                          {canEditDetailPricing && (
+                          {(canEditDetailPricing || detailOrder.access?.can_view_profit) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setPricingOrder({
-                                  order: detailOrder,
-                                  convert: false,
-                                })
-                              }
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                              onClick={() => {
+                                if (canEditDetailPricing) {
+                                  setPricingOrder({
+                                    order: detailOrder,
+                                    convert: false,
+                                  });
+                                } else {
+                                  openProfitSettings();
+                                }
+                              }}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                              title="统一编辑产品售价、客户付运费、采购单价、国内货代实际运费、汇率与客户挂账抵扣"
                             >
-                              <Pencil className="h-3.5 w-3.5" />
-                              编辑价格
-                            </button>
-                          )}
-                          {detailOrder.access?.can_view_profit && (
-                            <button
-                              type="button"
-                              onClick={openProfitSettings}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
-                            >
-                              <CircleDollarSign className="h-3.5 w-3.5" />
-                              成本与汇率
+                              <Calculator className="h-3.5 w-3.5 text-[#2F567E]" />
+                              价格与成本核算
                             </button>
                           )}
                           {(detailOrder.access?.can_manage_inspection_photos ||
@@ -8921,7 +9042,24 @@ export default function TradeWorkspacePage() {
                             />
                           </button>
                           {detailMoreActionsOpen && (
-                            <div className="absolute right-0 top-full z-40 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/12 ring-1 ring-slate-900/[0.04]">
+                            <div className="absolute right-0 top-full z-40 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/12 ring-1 ring-slate-900/[0.04]">
+                              {detailOrder.customer_id > 0 &&
+                                detailOrder.access?.can_view_customer_pricing && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDetailMoreActionsOpen(false);
+                                      setCreditModalCustomer({
+                                        id: detailOrder.customer_id,
+                                        name: detailOrder.customer_name || "客户",
+                                      });
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-amber-800 transition hover:bg-amber-50"
+                                  >
+                                    <Wallet className="h-3.5 w-3.5 text-amber-700" />
+                                    查看客户挂账余额账本
+                                  </button>
+                                )}
                               {canEditDetailPricing &&
                                 !modules.quotation &&
                                 QUOTE_STAGES.includes(detailOrder.stage) && (
@@ -8988,15 +9126,19 @@ export default function TradeWorkspacePage() {
                       </div>
                       {detailOrder.access?.can_view_profit &&
                         detailOrder.profit_summary && (
-                          <section id="trade-drawer-profit" className="mt-6 scroll-mt-14 overflow-hidden rounded-lg border border-slate-200 bg-slate-50/60">
+                          <section
+                            id="trade-drawer-profit"
+                            data-tour="trade-detail-profit"
+                            className="mt-5 scroll-mt-14 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60"
+                          >
                             <div className="flex flex-col gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                              <div>
+                              <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <h3 className="text-sm font-semibold">
-                                    订单利润汇总
+                                  <h3 className="text-sm font-semibold text-slate-900">
+                                    订单利润与收支核算
                                   </h3>
                                   <span
-                                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${detailOrder.profit_summary.finalized ? "bg-emerald-50 text-emerald-700" : detailOrder.profit_summary.cost_complete ? "bg-sky-50 text-sky-700" : "bg-amber-50 text-amber-700"}`}
+                                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${detailOrder.profit_summary.finalized ? "bg-emerald-50 text-emerald-700" : detailOrder.profit_summary.cost_complete ? "bg-sky-50 text-[#2F567E]" : "bg-amber-50 text-amber-700"}`}
                                   >
                                     {detailOrder.profit_summary.finalized
                                       ? "最终利润"
@@ -9004,18 +9146,71 @@ export default function TradeWorkspacePage() {
                                         ? "实时暂估"
                                         : "成本待补"}
                                   </span>
+                                  {(detailOrder.profit_summary.total_quantity || 0) > 0 && (
+                                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                                      有效 {detailOrder.profit_summary.effective_quantity ?? detailOrder.profit_summary.total_quantity} 件
+                                      {(detailOrder.profit_summary.cancelled_quantity || 0) > 0
+                                        ? ` / 缺货 ${detailOrder.profit_summary.cancelled_quantity} 件`
+                                        : ""}
+                                    </span>
+                                  )}
+                                  {(detailOrder.customer?.credit_balances || []).map((cb) => (
+                                    <button
+                                      key={cb.currency}
+                                      type="button"
+                                      onClick={() =>
+                                        setCreditModalCustomer({
+                                          id: detailOrder.customer_id,
+                                          name: detailOrder.customer_name || "客户",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                      title="点击打开客户挂账余额账本"
+                                    >
+                                      <Wallet className="h-3 w-3" />
+                                      客户可用挂账 {cb.currency} {cb.balance.toFixed(2)}
+                                    </button>
+                                  ))}
                                 </div>
-                                <p className="mt-0.5 text-xs text-slate-400">
-                                  客户付款 = 卖价 + 运费 + 手续费（PayPal 付款才有手续费），按汇率折合人民币；减去人民币采购成本和实际快递费即为利润。客户付的运费是收入，不是成本。
+                                <p className="mt-1 text-xs text-slate-500">
+                                  我方净收入 = 有效产品卖价 + 客户付运费（客户代付的 PayPal 手续费由平台扣除，不计入利润）；真实利润 = 净收入折 CNY − 采购成本 − 国内货代实际运费 − 附加成本。
                                 </p>
                               </div>
-                              <button
-                                type="button"
-                                onClick={openProfitSettings}
-                                className="h-8 self-start rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:self-auto"
-                              >
-                                编辑成本
-                              </button>
+                              <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
+                                {detailOrder.customer_id > 0 &&
+                                  !(detailOrder.customer?.credit_balances || []).length && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCreditModalCustomer({
+                                          id: detailOrder.customer_id,
+                                          name: detailOrder.customer_name || "客户",
+                                        })
+                                      }
+                                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                    >
+                                      <Wallet className="h-3.5 w-3.5" />
+                                      挂账账本
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (canEditDetailPricing) {
+                                      setPricingOrder({
+                                        order: detailOrder,
+                                        convert: false,
+                                      });
+                                    } else {
+                                      openProfitSettings();
+                                    }
+                                  }}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.05] px-3 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/10"
+                                >
+                                  <Calculator className="h-3.5 w-3.5" />
+                                  核算 / 录货代运费
+                                </button>
+                              </div>
                             </div>
                             {(() => {
                               const summary = detailOrder.profit_summary!;
@@ -9023,37 +9218,81 @@ export default function TradeWorkspacePage() {
                               const rate = summary.exchange_rate_cny;
                               const cny = (value: number) =>
                                 rate > 0 ? formatFinancialMoney("CNY", value * rate) : "汇率待补";
+                              const grossPayment = summary.gross_payment ?? summary.revenue + (summary.fee_revenue || 0);
+                              const creditApplied = summary.credit_applied || 0;
+                              const cashDue = summary.cash_due ?? Math.max(0, grossPayment - creditApplied);
                               const cells: Array<{ label: string; value: string; sub?: string; tone?: string }> = [
-                                { label: "卖价（产品金额）", value: formatFinancialMoney(currency, summary.goods_revenue) },
-                                { label: "运费（客户付）", value: formatFinancialMoney(currency, summary.freight_revenue) },
                                 {
-                                  label: "手续费（客户付）",
-                                  value: formatFinancialMoney(currency, summary.fee_revenue || 0),
-                                  sub: (summary.fee_revenue || 0) > 0 ? undefined : "银行转账无手续费",
+                                  label: "有效产品卖价",
+                                  value: formatFinancialMoney(currency, summary.goods_revenue),
+                                  sub:
+                                    (summary.total_quantity || 0) > 0
+                                      ? `有效 ${summary.effective_quantity ?? summary.total_quantity} 件${
+                                          (summary.cancelled_quantity || 0) > 0
+                                            ? `（原 ${summary.total_quantity} 件）`
+                                            : ""
+                                        }`
+                                      : undefined,
                                 },
                                 {
-                                  label: "客户付款合计",
+                                  label: "客户付运费（收入）",
+                                  value: formatFinancialMoney(currency, summary.freight_revenue),
+                                  sub:
+                                    summary.freight_cost_cny > 0 || summary.freight_revenue > 0
+                                      ? `运费毛利 ${summary.freight_profit_cny >= 0 ? "+" : ""}${formatFinancialMoney("CNY", summary.freight_profit_cny)}`
+                                      : undefined,
+                                },
+                                {
+                                  label: "我方净收入（计利润）",
                                   value: formatFinancialMoney(currency, summary.revenue),
                                   sub: currency === "CNY" ? undefined : `≈ ${cny(summary.revenue)}`,
-                                  tone: "text-sky-800",
+                                  tone: "text-[#2F567E]",
                                 },
+                                creditApplied > 0
+                                  ? {
+                                      label: "本次需实付（已抵挂账）",
+                                      value: formatFinancialMoney(currency, cashDue),
+                                      sub: `应付 ${formatFinancialMoney(currency, grossPayment)} − 抵扣 ${formatFinancialMoney(currency, creditApplied)}`,
+                                      tone: "text-amber-800",
+                                    }
+                                  : {
+                                      label: "客户打款总额（含手续费）",
+                                      value: formatFinancialMoney(currency, grossPayment),
+                                      sub:
+                                        (summary.fee_revenue || 0) > 0
+                                          ? `含代付手续费 ${formatFinancialMoney(currency, summary.fee_revenue || 0)}（平台扣走）`
+                                          : "无平台代付手续费",
+                                    },
                                 { label: "采购成本（人民币）", value: cny(summary.product_cost) },
+                                {
+                                  label: "国内货代实际运费（CNY）",
+                                  value:
+                                    summary.freight_cost_cny > 0
+                                      ? formatFinancialMoney("CNY", summary.freight_cost_cny)
+                                      : "待录入",
+                                  sub:
+                                    summary.freight_cost_cny > 0
+                                      ? detailOrder.actual_freight_notes || "已从利润扣减"
+                                      : "点右上角「核算 / 录货代运费」填写",
+                                  tone: summary.freight_cost_cny > 0 ? "text-slate-900" : "text-amber-600",
+                                },
                               ];
-                              if (summary.actual_freight_cost > 0)
-                                cells.push({ label: "实际快递费（人民币）", value: formatFinancialMoney("CNY", summary.freight_cost_cny) });
-                              else if (summary.freight_revenue > 0)
-                                cells.push({ label: "实际快递费（人民币）", value: "待发货录入", sub: "录入前不扣运费", tone: "text-slate-400" });
-                              if (summary.additional_cost > 0)
-                                cells.push({ label: "附加成本（人民币）", value: cny(summary.additional_cost) });
+                              if (summary.additional_cost > 0) {
+                                cells.push({
+                                  label: "附加成本（人民币）",
+                                  value: cny(summary.additional_cost),
+                                  sub: summary.additional_cost_notes || undefined,
+                                });
+                              }
                               cells.push(
                                 {
-                                  label: "利润（人民币）",
+                                  label: "真实利润（人民币）",
                                   value: summary.cny_complete ? formatFinancialMoney("CNY", summary.profit_amount_cny) : "汇率待补",
                                   tone: summary.profit_amount_cny < 0 ? "text-rose-700" : "text-emerald-700",
                                 },
-                                { label: "利润率", value: formatPercent(summary.profit_margin) },
+                                { label: "真实净利率", value: formatPercent(summary.profit_margin) },
                                 {
-                                  label: "汇率",
+                                  label: "结汇汇率",
                                   value: currency === "CNY" ? "人民币订单" : rate > 0 ? `1 ${currency} = ${rate} CNY` : "汇率待补",
                                 },
                               );
@@ -9061,16 +9300,55 @@ export default function TradeWorkspacePage() {
                                 <div className="grid grid-cols-2 gap-px bg-slate-200 sm:grid-cols-3 xl:grid-cols-5" data-order-profit>
                                   {cells.map((cell) => (
                                     <div key={cell.label} className="bg-white px-4 py-3">
-                                      <div className="text-xs text-slate-400">{cell.label}</div>
+                                      <div className="text-xs text-slate-500">{cell.label}</div>
                                       <div className={`mt-1 text-sm font-semibold tabular-nums ${cell.tone || "text-slate-900"}`}>
                                         {cell.value}
                                       </div>
-                                      {cell.sub && <div className="text-xs tabular-nums text-slate-400">{cell.sub}</div>}
+                                      {cell.sub && <div className="mt-0.5 text-[11px] tabular-nums text-slate-400">{cell.sub}</div>}
                                     </div>
                                   ))}
                                 </div>
                               );
                             })()}
+                            {((detailOrder.profit_summary.shortage_credited || 0) > 0 ||
+                              (detailOrder.profit_summary.shortage_refunded || 0) > 0 ||
+                              (detailOrder.profit_summary.credit_applied || 0) > 0) && (
+                              <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-amber-50/50 px-4 py-2.5 text-xs text-amber-900">
+                                {(detailOrder.profit_summary.shortage_credited || 0) > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-white px-2 py-0.5 font-medium">
+                                    <Wallet className="h-3.5 w-3.5 text-amber-700" />
+                                    本单缺货转客户挂账：
+                                    {formatFinancialMoney(
+                                      detailOrder.profit_summary.currency || detailOrder.currency,
+                                      detailOrder.profit_summary.shortage_credited || 0,
+                                    )}
+                                    （已扣减本单收入，下次下单自动提示抵扣）
+                                  </span>
+                                )}
+                                {(detailOrder.profit_summary.shortage_refunded || 0) > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 font-medium text-rose-800">
+                                    <RotateCcw className="h-3.5 w-3.5 text-rose-600" />
+                                    本单缺货原路退款：
+                                    {formatFinancialMoney(
+                                      detailOrder.profit_summary.currency || detailOrder.currency,
+                                      detailOrder.profit_summary.shortage_refunded || 0,
+                                    )}
+                                    （不计入本单收入与利润）
+                                  </span>
+                                )}
+                                {(detailOrder.profit_summary.credit_applied || 0) > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 font-medium text-[#2F567E]">
+                                    <Wallet className="h-3.5 w-3.5" />
+                                    已抵扣历史挂账：
+                                    {formatFinancialMoney(
+                                      detailOrder.profit_summary.currency || detailOrder.currency,
+                                      detailOrder.profit_summary.credit_applied || 0,
+                                    )}
+                                    （仅减少本次实付，本单真实利润仍按全额核算）
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {(detailOrder.profit_summary.warnings.length > 0 ||
                               detailOrder.profit_summary
                                 .additional_cost_notes) && (
@@ -9094,13 +9372,13 @@ export default function TradeWorkspacePage() {
                             )}
                           </section>
                         )}
-                      <div id="trade-drawer-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
+                      <div id="trade-drawer-items" data-tour="trade-detail-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold">
                             产品与流程数据
                           </h3>
-                          <p className="mt-0.5 text-xs text-slate-400">
-                            新增产品后会自动进入当前业务单的全部后续环节。
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            售价与采购价显示「单价 + 有效数量小计」；缺货型号可点行末「缺货/退款」一键原路退或转客户挂账余额。
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-end gap-2">
@@ -9119,6 +9397,10 @@ export default function TradeWorkspacePage() {
                       <div className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 md:hidden">
                         {(detailOrder.items || []).map((item) => {
                           const cover = (item.images || [])[0];
+                          const cancelledQty = item.cancelled_quantity || 0;
+                          const effQty = Math.max(0, (item.quantity || 0) - cancelledQty);
+                          const isFullyCancelled = cancelledQty > 0 && effQty <= 0;
+                          const effFreight = Math.max(0, (item.freight_amount || 0) - (item.cancel_freight_refund || 0));
                           const extras: string[] = [];
                           if (detailViewStage === "quotation" && detailOrder.access?.can_view_customer_pricing)
                             extras.push(`报价 ${formatMoney(detailOrder.currency, item.quoted_price)}`);
@@ -9127,7 +9409,7 @@ export default function TradeWorkspacePage() {
                           const canInspect = detailOrder.stage === "inspection" && detailOrder.can_operate_stage;
                           const canInquiryImage = !canInspect && detailOrder.access?.can_manage_item_images;
                           return (
-                            <div key={item.id} className="p-3">
+                            <div key={item.id} className={`p-3 ${isFullyCancelled ? "bg-slate-50/75" : ""}`}>
                               <div className="flex items-start gap-3">
                               <button
                                 type="button"
@@ -9155,24 +9437,43 @@ export default function TradeWorkspacePage() {
                               </button>
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate font-semibold text-slate-900">
+                                  <span className={`truncate font-semibold ${isFullyCancelled ? "text-slate-400 line-through" : "text-slate-900"}`}>
                                     {item.line_no}. {itemSKU(item)}
                                     {tradeItemDeclined(item) && (
-                                    <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 no-underline">
                                       客户未采购
                                     </span>
                                   )}
                                     {tradeItemUnavailable(item) && (
                                     <span
-                                      className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                                      className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 no-underline"
                                       title={tradeItemUnavailableReason(item) || "无法报价"}
                                     >
                                       {tradeItemUnavailableReason(item) === "没买到" ? "没买到" : "无法报价"}
                                     </span>
                                   )}
+                                    {cancelledQty > 0 && (
+                                      <span
+                                        className={`ml-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold no-underline ${
+                                          item.cancel_settlement === "credit"
+                                            ? "bg-amber-100 text-amber-800"
+                                            : "bg-rose-100 text-rose-700"
+                                        }`}
+                                      >
+                                        {item.cancel_settlement === "credit"
+                                          ? `缺货转挂账 ${cancelledQty} 件`
+                                          : `已原路退 ${cancelledQty} 件`}
+                                      </span>
+                                    )}
                                   </span>
                                   <span className="shrink-0 text-xs tabular-nums text-slate-600">
-                                    {item.quantity} {item.unit}
+                                    {cancelledQty > 0 ? (
+                                      <>
+                                        <strong className="text-slate-900">有效 {effQty}</strong> / {item.quantity} {item.unit}
+                                      </>
+                                    ) : (
+                                      `${item.quantity} ${item.unit}`
+                                    )}
                                   </span>
                                 </div>
                                 {(item.specification || itemExtraName(item)) && (
@@ -9190,7 +9491,9 @@ export default function TradeWorkspacePage() {
                                         value={item.quoted_price ? String(item.quoted_price) : ""}
                                         display={
                                           item.quoted_price > 0
-                                            ? `售价 ${formatMoney(detailOrder.currency, item.quoted_price)}`
+                                            ? `单价 ${formatMoney(detailOrder.currency, item.quoted_price)}${
+                                                effQty > 0 ? ` · 小计 ${formatMoney(detailOrder.currency, item.quoted_price * effQty)}` : ""
+                                              }`
                                             : <span className="text-amber-600">售价未填</span>
                                         }
                                         disabled={!canEditDetailPricing}
@@ -9200,11 +9503,38 @@ export default function TradeWorkspacePage() {
                                       />
                                     </span>
                                   )}
+                                  {detailOrder.access?.can_view_customer_pricing && effFreight > 0 && (
+                                    <span className="text-slate-500">
+                                      运费 {formatMoney(detailOrder.currency, effFreight)}
+                                    </span>
+                                  )}
+                                  {showPurchaseColumn && item.purchase_price > 0 && (
+                                    <span className="text-slate-500">
+                                      采购 {formatMoney(item.purchase_currency || "CNY", item.purchase_price)}
+                                      {effQty > 1
+                                        ? ` (×${effQty}=${formatMoney(item.purchase_currency || "CNY", item.purchase_price * effQty)})`
+                                        : ""}
+                                    </span>
+                                  )}
                                   {extras.map((extra) => (
                                     <span key={extra} className="text-slate-500">
                                       {extra}
                                     </span>
                                   ))}
+                                  {canEditDetailPricing && detailOrder.stage !== "cancelled" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShortageItem(item)}
+                                      className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium ${
+                                        cancelledQty > 0
+                                          ? "border-amber-300 bg-amber-50 text-amber-800"
+                                          : "border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:text-amber-800"
+                                      }`}
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                      {cancelledQty > 0 ? "调整缺货" : "缺货/退款"}
+                                    </button>
+                                  )}
                                   {canEditDetailPricing && tradeItemUnavailableReason(item) === "没买到" && (
                                     <button
                                       type="button"
@@ -9246,10 +9576,10 @@ export default function TradeWorkspacePage() {
                               {detailOrder.access?.can_view_customer_pricing && (
                                 <>
                                   <th className="px-3 py-2 text-right">
-                                    售价（{detailOrder.currency}）
+                                    单件售价 / 小计（{detailOrder.currency}）
                                   </th>
                                   <th className="px-3 py-2 text-right">
-                                    运费（{detailOrder.currency}）
+                                    客户付运费（{detailOrder.currency}）
                                   </th>
                                 </>
                               )}
@@ -9257,7 +9587,7 @@ export default function TradeWorkspacePage() {
                                 <th className="px-3 py-2">供应商</th>
                               )}
                               {showPurchaseColumn && (
-                                <th className="px-3 py-2 text-right">采购单价</th>
+                                <th className="px-3 py-2 text-right">采购单价 / 小计</th>
                               )}
                               {stageColumns.map((field) => (
                                 <th
@@ -9268,27 +9598,36 @@ export default function TradeWorkspacePage() {
                                 </th>
                               ))}
                               {(canEditDetailPricing || canDeleteEarlyItems) && (
-                                <th className="w-10 px-1 py-2" />
+                                <th className="px-2 py-2 text-right">操作</th>
                               )}
                             </tr>
                           </thead>
                           <tbody>
-                            {(detailOrder.items || []).map((item) => (
+                            {(detailOrder.items || []).map((item) => {
+                              const cancelledQty = item.cancelled_quantity || 0;
+                              const effQty = Math.max(0, (item.quantity || 0) - cancelledQty);
+                              const isFullyCancelled = cancelledQty > 0 && effQty <= 0;
+                              const effFreight = Math.max(0, (item.freight_amount || 0) - (item.cancel_freight_refund || 0));
+                              const salesSubtotal = effQty * (item.quoted_price || 0);
+                              const purchaseSubtotal = effQty * (item.purchase_price || 0);
+                              return (
                               <tr
                                 key={item.id}
-                                className="border-t border-slate-100"
+                                className={`border-t border-slate-100 ${isFullyCancelled ? "bg-slate-50/70" : ""}`}
                               >
-                                <td className="sticky left-0 z-[1] bg-white px-3 py-2 shadow-[1px_0_0_#e2e8f0]">
+                                <td className={`sticky left-0 z-[1] px-3 py-2 shadow-[1px_0_0_#e2e8f0] ${isFullyCancelled ? "bg-slate-50" : "bg-white"}`}>
                                   <div className="flex items-center gap-2 font-medium">
                                     <span className="w-5 shrink-0 text-xs font-normal tabular-nums text-slate-400">{item.line_no}</span>
-                                    <EditableCell
-                                      label={`第 ${item.line_no} 行 SKU`}
-                                      value={itemSKU(item)}
-                                      disabled={!canEditDetailPricing}
-                                      onSave={(value) =>
-                                        savePricingCell(item, { sku: value })
-                                      }
-                                    />
+                                    <span className={isFullyCancelled ? "text-slate-400 line-through" : ""}>
+                                      <EditableCell
+                                        label={`第 ${item.line_no} 行 SKU`}
+                                        value={itemSKU(item)}
+                                        disabled={!canEditDetailPricing}
+                                        onSave={(value) =>
+                                          savePricingCell(item, { sku: value })
+                                        }
+                                      />
+                                    </span>
                                     {tradeItemDeclined(item) && (
                                     <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                                       客户未采购
@@ -9302,6 +9641,20 @@ export default function TradeWorkspacePage() {
                                       {tradeItemUnavailableReason(item) === "没买到" ? "没买到" : "无法报价"}
                                     </span>
                                   )}
+                                    {cancelledQty > 0 && (
+                                      <span
+                                        className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                          item.cancel_settlement === "credit"
+                                            ? "bg-amber-100 text-amber-800"
+                                            : "bg-rose-100 text-rose-700"
+                                        }`}
+                                        title={item.cancel_reason || "已登记缺货处理"}
+                                      >
+                                        {item.cancel_settlement === "credit"
+                                          ? `缺货转挂账 ${cancelledQty} 件`
+                                          : `已原路退 ${cancelledQty} 件`}
+                                      </span>
+                                    )}
                                   </div>
                                   {itemExtraName(item) && (
                                     <div className="pl-7 text-xs text-slate-400">
@@ -9404,6 +9757,11 @@ export default function TradeWorkspacePage() {
                                       savePricingCell(item, { quantity: Number(value) })
                                     }
                                   />
+                                  {cancelledQty > 0 && (
+                                    <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                                      有效 {effQty} {item.unit}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-3 py-2">
                                   {renderStatusCell(item)}
@@ -9428,6 +9786,13 @@ export default function TradeWorkspacePage() {
                                           savePricingCell(item, { sales_price: Number(value) })
                                         }
                                       />
+                                      {item.quoted_price > 0 && (
+                                        <div className="mt-0.5 text-[11px] text-slate-400">
+                                          {isFullyCancelled
+                                            ? "已扣减 · 小计 0.00"
+                                            : `× ${effQty} = ${formatMoney(detailOrder.currency, salesSubtotal)}`}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="px-3 py-2 text-right tabular-nums">
                                       <EditableCell
@@ -9437,7 +9802,7 @@ export default function TradeWorkspacePage() {
                                         value={item.freight_amount ? String(item.freight_amount) : ""}
                                         display={
                                           item.freight_amount
-                                            ? formatMoney(detailOrder.currency, item.freight_amount)
+                                            ? formatMoney(detailOrder.currency, effFreight)
                                             : "-"
                                         }
                                         disabled={!canEditDetailPricing}
@@ -9445,6 +9810,11 @@ export default function TradeWorkspacePage() {
                                           savePricingCell(item, { freight_amount: Number(value) })
                                         }
                                       />
+                                      {(item.cancel_freight_refund || 0) > 0 && (
+                                        <div className="mt-0.5 text-[11px] text-amber-700">
+                                          原 {formatMoney(detailOrder.currency, item.freight_amount || 0)} · 退 {formatMoney(detailOrder.currency, item.cancel_freight_refund || 0)}
+                                        </div>
+                                      )}
                                     </td>
                                   </>
                                 )}
@@ -9481,6 +9851,13 @@ export default function TradeWorkspacePage() {
                                           : saveStageCell(item, "purchase_price", value)
                                       }
                                     />
+                                    {item.purchase_price > 0 && (
+                                      <div className="mt-0.5 text-[11px] text-slate-400">
+                                        {isFullyCancelled
+                                          ? "已取消 · 成本 0"
+                                          : `× ${effQty} = ${formatMoney(item.purchase_currency || "CNY", purchaseSubtotal)}`}
+                                      </div>
+                                    )}
                                   </td>
                                 )}
                                 {stageColumns.map((field) => (
@@ -9492,32 +9869,50 @@ export default function TradeWorkspacePage() {
                                   </td>
                                 ))}
                                 {(canEditDetailPricing || canDeleteEarlyItems) && (
-                                  <td className="px-1 py-2 text-center">
-                                    {canEditDetailPricing && tradeItemUnavailableReason(item) === "没买到" ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => void removeNotBoughtItem(item)}
-                                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50"
-                                        title="没买到，退款给客户后删除这个产品"
-                                        aria-label={`删除第 ${item.line_no} 行`}
-                                      >
-                                        <Trash2 className="h-4 w-4" />
-                                      </button>
-                                    ) : canDeleteEarlyItems && (detailOrder.items || []).length > 1 ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => setOrderItemDeleteTarget(item)}
-                                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                        title="从订单中删除这个产品"
-                                        aria-label={`删除第 ${item.line_no} 行`}
-                                      >
-                                        <Trash2 className="h-4 w-4" />
-                                      </button>
-                                    ) : null}
+                                  <td className="px-2 py-2 text-right">
+                                    <div className="inline-flex items-center justify-end gap-1">
+                                      {canEditDetailPricing && detailOrder.stage !== "cancelled" && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setShortageItem(item)}
+                                          className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition ${
+                                            cancelledQty > 0
+                                              ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                              : "border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-800"
+                                          }`}
+                                          title="登记缺货退款或转为客户挂账余额（支持部分数量）"
+                                        >
+                                          <RotateCcw className="h-3 w-3" />
+                                          {cancelledQty > 0 ? "调整缺货" : "缺货/退款"}
+                                        </button>
+                                      )}
+                                      {canEditDetailPricing && tradeItemUnavailableReason(item) === "没买到" ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void removeNotBoughtItem(item)}
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50"
+                                          title="没买到，删除这个产品"
+                                          aria-label={`删除第 ${item.line_no} 行`}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      ) : canDeleteEarlyItems && (detailOrder.items || []).length > 1 && cancelledQty === 0 ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setOrderItemDeleteTarget(item)}
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                          title="从订单中删除这个产品"
+                                          aria-label={`删除第 ${item.line_no} 行`}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      ) : null}
+                                    </div>
                                   </td>
                                 )}
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

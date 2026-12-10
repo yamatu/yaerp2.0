@@ -1327,6 +1327,35 @@ export interface TradeSupplier {
   updated_at: string;
 }
 
+export type TradeShortageSettlement = "" | "refunded" | "credit";
+
+export interface TradeCustomerCreditBalance {
+  currency: string;
+  balance: number;
+}
+
+export interface TradeCustomerCreditEntry {
+  id: number;
+  customer_id: number;
+  order_id?: number;
+  order_no?: string;
+  order_item_id?: number;
+  entry_type: "shortage_credit" | "order_apply" | "refund_payout" | "manual_adjust";
+  currency: string;
+  amount: number;
+  note: string;
+  created_by?: number;
+  created_by_name?: string;
+  created_at: string;
+}
+
+export interface TradeCustomerCreditLedger {
+  customer_id: number;
+  customer_name: string;
+  balances: TradeCustomerCreditBalance[];
+  entries: TradeCustomerCreditEntry[];
+}
+
 export interface TradeCustomer {
   id: number;
   customer_code: string;
@@ -1359,6 +1388,7 @@ export interface TradeCustomer {
   notes: string;
   order_count: number;
   open_order_count: number;
+  credit_balances?: TradeCustomerCreditBalance[];
   integration_warning?: string;
   created_at: string;
   updated_at: string;
@@ -1407,6 +1437,10 @@ export interface TradeOrderItem {
   status: string;
   workflow_data?: Record<string, unknown>;
   freight_amount?: number;
+  cancelled_quantity?: number;
+  cancel_settlement?: TradeShortageSettlement;
+  cancel_freight_refund?: number;
+  cancel_reason?: string;
   images?: TradeItemImage[];
   created_at: string;
   updated_at: string;
@@ -1779,9 +1813,13 @@ export interface TradeProfitLine {
   line_no: number;
   sku: string;
   product_name: string;
+  original_quantity?: number;
+  cancelled_quantity?: number;
+  cancel_settlement?: TradeShortageSettlement;
   quantity: number;
   sales_unit_price: number;
   revenue: number;
+  freight_amount?: number;
   purchase_currency: string;
   purchase_unit_price: number;
   cost_exchange_rate: number;
@@ -1797,6 +1835,14 @@ export interface TradeProfitSummary {
   goods_revenue: number;
   freight_revenue: number;
   fee_revenue?: number;
+  gross_payment?: number;
+  credit_applied?: number;
+  cash_due?: number;
+  shortage_refunded?: number;
+  shortage_credited?: number;
+  total_quantity?: number;
+  effective_quantity?: number;
+  cancelled_quantity?: number;
   product_cost: number;
   actual_freight_cost: number;
   additional_cost: number;
@@ -2032,6 +2078,7 @@ export interface TradeOrder {
   additional_cost_amount: number;
   additional_cost_notes: string;
   payment_fee_amount?: number;
+  credit_applied_amount?: number;
   channel_id?: number;
   notes: string;
   source: "manual" | "ai_import" | "excel_import" | "ordoro";

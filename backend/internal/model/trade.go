@@ -17,6 +17,15 @@ const (
 	TradePaymentRecordAccessNone = "none"
 	TradePaymentRecordAccessOwn  = "own"
 	TradePaymentRecordAccessAll  = "all"
+
+	TradeShortageSettlementNone     = ""
+	TradeShortageSettlementRefunded = "refunded"
+	TradeShortageSettlementCredit   = "credit"
+
+	TradeCreditEntryShortage     = "shortage_credit"
+	TradeCreditEntryOrderApply   = "order_apply"
+	TradeCreditEntryRefundPayout = "refund_payout"
+	TradeCreditEntryManualAdjust = "manual_adjust"
 )
 
 type TradeSupplier struct {
@@ -61,11 +70,56 @@ type TradeCustomer struct {
 	ChannelID          *int64    `json:"channel_id,omitempty"`
 	Tags               []string  `json:"tags"`
 	Notes              string    `json:"notes"`
-	OrderCount         int64     `json:"order_count"`
-	OpenOrderCount     int64     `json:"open_order_count"`
-	IntegrationWarning string    `json:"integration_warning,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	OrderCount         int64                        `json:"order_count"`
+	OpenOrderCount     int64                        `json:"open_order_count"`
+	CreditBalances     []TradeCustomerCreditBalance `json:"credit_balances,omitempty"`
+	IntegrationWarning string                       `json:"integration_warning,omitempty"`
+	CreatedAt          time.Time                    `json:"created_at"`
+	UpdatedAt          time.Time                    `json:"updated_at"`
+}
+
+type TradeCustomerCreditBalance struct {
+	Currency string  `json:"currency"`
+	Balance  float64 `json:"balance"`
+}
+
+type TradeCustomerCreditEntry struct {
+	ID            int64     `json:"id"`
+	CustomerID    int64     `json:"customer_id"`
+	OrderID       *int64    `json:"order_id,omitempty"`
+	OrderNo       string    `json:"order_no,omitempty"`
+	OrderItemID   *int64    `json:"order_item_id,omitempty"`
+	SKU           string    `json:"sku,omitempty"`
+	EntryType     string    `json:"entry_type"`
+	Currency      string    `json:"currency"`
+	Amount        float64   `json:"amount"`
+	Note          string    `json:"note"`
+	CreatedBy     int64     `json:"created_by"`
+	CreatedByName string    `json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+type TradeCustomerCreditLedger struct {
+	CustomerID   int64                        `json:"customer_id"`
+	CustomerName string                       `json:"customer_name"`
+	Balances     []TradeCustomerCreditBalance `json:"balances"`
+	Entries      []TradeCustomerCreditEntry   `json:"entries"`
+}
+
+type SettleTradeItemShortageRequest struct {
+	CancelledQuantity float64 `json:"cancelled_quantity" binding:"gte=0"`
+	// "" (restore) | "refunded" (refunded directly to customer) | "credit" (keep as customer balance for next order)
+	Settlement    string  `json:"settlement"`
+	FreightRefund float64 `json:"freight_refund" binding:"gte=0"`
+	Reason        string  `json:"reason"`
+}
+
+type CreateTradeCustomerCreditEntryRequest struct {
+	// "refund_payout" (payout credit back to customer) | "manual_adjust" (+ or - balance)
+	EntryType string  `json:"entry_type" binding:"required"`
+	Currency  string  `json:"currency"`
+	Amount    float64 `json:"amount" binding:"required"`
+	Note      string  `json:"note"`
 }
 
 type TradeCustomerDeleteRequest struct {
@@ -111,10 +165,15 @@ type TradeOrderItem struct {
 	Status           string         `json:"status"`
 	WorkflowData     map[string]any `json:"workflow_data,omitempty"`
 	// Freight charged to the customer for this line, in the order currency.
-	FreightAmount float64          `json:"freight_amount"`
-	Images        []TradeItemImage `json:"images,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
+	FreightAmount float64 `json:"freight_amount"`
+	// Out-of-stock / cancelled quantity on this line (excluded from active revenue, cost, and profit).
+	CancelledQuantity   float64          `json:"cancelled_quantity"`
+	CancelSettlement    string           `json:"cancel_settlement,omitempty"`
+	CancelFreightRefund float64          `json:"cancel_freight_refund"`
+	CancelReason        string           `json:"cancel_reason,omitempty"`
+	Images              []TradeItemImage `json:"images,omitempty"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
 }
 
 type TradeItemImage struct {
@@ -643,8 +702,10 @@ type TradeOrder struct {
 	ActualFreightNotes     string     `json:"actual_freight_notes"`
 	AdditionalCostAmount   float64    `json:"additional_cost_amount"`
 	AdditionalCostNotes    string     `json:"additional_cost_notes"`
-	// Fee charged to the customer for paying by PayPal or similar.
-	PaymentFeeAmount             float64                   `json:"payment_fee_amount"`
+	// Fee charged to the customer for paying by PayPal or similar (pass-through platform fee, not profit).
+	PaymentFeeAmount float64 `json:"payment_fee_amount"`
+	// Previous customer credit balance applied against this order's cash payment (reduces cash due, NOT real revenue/profit).
+	CreditAppliedAmount          float64                   `json:"credit_applied_amount"`
 	ChannelID                    *int64                    `json:"channel_id,omitempty"`
 	Notes                        string                    `json:"notes"`
 	Source                       string                    `json:"source"`
@@ -705,6 +766,9 @@ type TradeProfitLine struct {
 	LineNo            int     `json:"line_no"`
 	SKU               string  `json:"sku"`
 	ProductName       string  `json:"product_name"`
+	OriginalQuantity  float64 `json:"original_quantity"`
+	CancelledQuantity float64 `json:"cancelled_quantity,omitempty"`
+	CancelSettlement  string  `json:"cancel_settlement,omitempty"`
 	Quantity          float64 `json:"quantity"`
 	SalesUnitPrice    float64 `json:"sales_unit_price"`
 	Revenue           float64 `json:"revenue"`
@@ -724,6 +788,14 @@ type TradeProfitSummary struct {
 	GoodsRevenue        float64           `json:"goods_revenue"`
 	FreightRevenue      float64           `json:"freight_revenue"`
 	FeeRevenue          float64           `json:"fee_revenue"`
+	GrossPayment        float64           `json:"gross_payment"`
+	CreditApplied       float64           `json:"credit_applied"`
+	CashDue             float64           `json:"cash_due"`
+	ShortageRefunded    float64           `json:"shortage_refunded"`
+	ShortageCredited    float64           `json:"shortage_credited"`
+	TotalQuantity       float64           `json:"total_quantity"`
+	EffectiveQuantity   float64           `json:"effective_quantity"`
+	CancelledQuantity   float64           `json:"cancelled_quantity"`
 	ProductCost         float64           `json:"product_cost"`
 	ActualFreightCost   float64           `json:"actual_freight_cost"`
 	AdditionalCost      float64           `json:"additional_cost"`
@@ -1081,12 +1153,17 @@ type TradeOrderPricingItem struct {
 // UpdateTradeOrderPricingRequest edits only the lines it lists; order-level
 // values left nil keep their current value.
 type UpdateTradeOrderPricingRequest struct {
-	Currency         string                  `json:"currency"`
-	ExchangeRateCNY  *float64                `json:"exchange_rate_cny"`
-	PaymentFeeAmount *float64                `json:"payment_fee_amount"`
-	PaymentMethod    *string                 `json:"payment_method"`
-	Items            []TradeOrderPricingItem `json:"items"`
-	RemovedItemIDs   []int64                 `json:"removed_item_ids"`
+	Currency             string                  `json:"currency"`
+	ExchangeRateCNY      *float64                `json:"exchange_rate_cny"`
+	PaymentFeeAmount     *float64                `json:"payment_fee_amount"`
+	PaymentMethod        *string                 `json:"payment_method"`
+	CreditAppliedAmount  *float64                `json:"credit_applied_amount"`
+	ActualFreightAmount  *float64                `json:"actual_freight_amount"`
+	ActualFreightNotes   *string                 `json:"actual_freight_notes"`
+	AdditionalCostAmount *float64                `json:"additional_cost_amount"`
+	AdditionalCostNotes  *string                 `json:"additional_cost_notes"`
+	Items                []TradeOrderPricingItem `json:"items"`
+	RemovedItemIDs       []int64                 `json:"removed_item_ids"`
 }
 
 type UpdateTradeProfitSettingsRequest struct {
@@ -1111,9 +1188,14 @@ type CreateTradeOrderRequest struct {
 	Items              []CreateTradeOrderItemRequest `json:"items" binding:"required,min=1,dive"`
 	// A confirmed order is one the customer already accepted and paid: it
 	// skips quoting and starts at the first enabled stage after it.
-	Confirmed        bool    `json:"confirmed"`
-	ExchangeRateCNY  float64 `json:"exchange_rate_cny"`
-	PaymentFeeAmount float64 `json:"payment_fee_amount"`
+	Confirmed           bool    `json:"confirmed"`
+	ExchangeRateCNY     float64 `json:"exchange_rate_cny"`
+	PaymentFeeAmount    float64 `json:"payment_fee_amount"`
+	CreditAppliedAmount float64 `json:"credit_applied_amount"`
+	ActualFreightAmount float64 `json:"actual_freight_amount"`
+	ActualFreightNotes  string  `json:"actual_freight_notes"`
+	AdditionalCostAmount float64 `json:"additional_cost_amount"`
+	AdditionalCostNotes string  `json:"additional_cost_notes"`
 	// YYYY-MM-DD; confirmed orders default to today.
 	DealDate string `json:"deal_date"`
 	// YYYY-MM; empty derives it from the deal date and the cycle start day.

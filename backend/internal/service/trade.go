@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime/multipart"
 	"regexp"
 	"sort"
@@ -116,7 +117,12 @@ func (s *TradeService) ListCustomers(userID int64, search string) ([]model.Trade
 	if !access.profile.CanViewCustomers {
 		return []model.TradeCustomer{}, nil
 	}
-	return s.repo.ListCustomers(userID, access.profile.CanViewAllOrders, search)
+	customers, err := s.repo.ListCustomers(userID, access.profile.CanViewAllOrders, search)
+	if err != nil {
+		return nil, err
+	}
+	s.hydrateCustomerCreditBalances(customers)
+	return customers, nil
 }
 
 func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCustomerRequest) (*model.TradeCustomer, error) {
@@ -516,6 +522,7 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 	if err != nil {
 		return nil, err
 	}
+	s.hydrateSingleCustomerCreditBalances(customer)
 	if err := s.loadOrderItemImages(items); err != nil {
 		return nil, err
 	}
@@ -1148,13 +1155,50 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 		addWarning("订单没有产品明细")
 	}
 	lineFreight := 0.0
+	activeLineCount := 0
 	for _, item := range items {
-		if tradeItemExcluded(&item) {
+		if (tradeItemUnavailable(&item) || tradeItemDeclined(&item)) && item.CancelledQuantity <= 0 {
 			continue
 		}
-		lineFreight += nonNegativeTradeValue(item.FreightAmount)
+		origQty := nonNegativeTradeValue(item.Quantity)
+		cancelQty := math.Min(origQty, nonNegativeTradeValue(item.CancelledQuantity))
+		effQty := origQty - cancelQty
+		origFreight := nonNegativeTradeValue(item.FreightAmount)
+		refundFreight := math.Min(origFreight, nonNegativeTradeValue(item.CancelFreightRefund))
+		effFreight := origFreight - refundFreight
+
+		summary.TotalQuantity += origQty
+		summary.EffectiveQuantity += effQty
+		summary.CancelledQuantity += cancelQty
+
+		if cancelQty > 0 || refundFreight > 0 {
+			shortageAmt := cancelQty*nonNegativeTradeValue(item.QuotedPrice) + refundFreight
+			switch item.CancelSettlement {
+			case model.TradeShortageSettlementCredit:
+				summary.ShortageCredited += shortageAmt
+			case model.TradeShortageSettlementRefunded:
+				summary.ShortageRefunded += shortageAmt
+			}
+		}
+
+		// Fully cancelled/refunded/credited line: exclude from active revenue,
+		// purchase cost, and cost-completeness warnings so it never inflates
+		// revenue or blocks profit finalization.
+		if effQty <= 0 && cancelQty > 0 {
+			summary.Lines = append(summary.Lines, model.TradeProfitLine{
+				OrderItemID: item.ID, LineNo: item.LineNo, SKU: item.SKU, ProductName: item.ProductName,
+				OriginalQuantity: origQty, CancelledQuantity: cancelQty, CancelSettlement: item.CancelSettlement,
+				Quantity: 0, SalesUnitPrice: item.QuotedPrice, Revenue: 0, FreightAmount: 0,
+				PurchaseCurrency: tradePurchaseCurrency(&item), PurchaseUnitPrice: item.PurchasePrice,
+				CostExchangeRate: 0, PurchaseCost: 0, ProfitAmount: 0, ProfitMargin: 0, CostComplete: true,
+			})
+			continue
+		}
+
+		activeLineCount++
+		lineFreight += effFreight
 		lineComplete := true
-		quantity := nonNegativeTradeValue(item.Quantity)
+		quantity := effQty
 		revenue := quantity * nonNegativeTradeValue(item.QuotedPrice)
 		if quantity <= 0 {
 			lineComplete = false
@@ -1191,47 +1235,60 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 		summary.CostComplete = summary.CostComplete && lineComplete
 		summary.Lines = append(summary.Lines, model.TradeProfitLine{
 			OrderItemID: item.ID, LineNo: item.LineNo, SKU: item.SKU, ProductName: item.ProductName,
+			OriginalQuantity: origQty, CancelledQuantity: cancelQty, CancelSettlement: item.CancelSettlement,
 			Quantity: quantity, SalesUnitPrice: item.QuotedPrice, Revenue: revenue,
-			FreightAmount: nonNegativeTradeValue(item.FreightAmount),
+			FreightAmount: effFreight,
 			PurchaseCurrency: purchaseCurrency, PurchaseUnitPrice: item.PurchasePrice,
 			CostExchangeRate: rate, PurchaseCost: purchaseCost, ProfitAmount: lineProfit,
 			ProfitMargin: lineMargin, CostComplete: lineComplete,
 		})
 	}
-	if order.QuotedGoodsAmount > 0 {
+	// Only fall back to stored QuotedGoodsAmount when no active item lines carry
+	// pricing (legacy rows); otherwise always trust effective line totals so
+	// partial shortages/refunds reflect immediately.
+	if summary.GoodsRevenue == 0 && activeLineCount == 0 && summary.CancelledQuantity == 0 && order.QuotedGoodsAmount > 0 {
 		summary.GoodsRevenue = order.QuotedGoodsAmount
 	}
 	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
-	if freightMode == "quoted" {
+	if freightMode == "quoted" && (activeLineCount > 0 || summary.CancelledQuantity == 0) {
 		summary.FreightRevenue = nonNegativeTradeValue(order.QuotedFreightAmount)
 		if summary.FreightRevenue <= 0 && lineFreight <= 0 {
 			summary.CostComplete = false
 			addWarning("已选择我方报价运费，但尚未填写报价运费")
 		}
 	}
-	// Freight charged per line and the payment fee are part of what the
-	// customer pays.
+	// Customer-paid shipping is part of our net revenue (may contain shipping
+	// margin). PayPal/platform payment fee is paid by the customer to cover
+	// PayPal's deduction (pass-through), so it is tracked for gross transfer
+	// reconciliation but excluded from our net revenue and profit.
 	summary.FreightRevenue += lineFreight
 	summary.FeeRevenue = nonNegativeTradeValue(order.PaymentFeeAmount)
-	summary.Revenue = summary.GoodsRevenue + summary.FreightRevenue + summary.FeeRevenue
-	if order.TotalAmount > 0 {
-		summary.Revenue = order.TotalAmount
+	summary.Revenue = summary.GoodsRevenue + summary.FreightRevenue
+	if summary.Revenue == 0 && summary.CancelledQuantity == 0 && order.TotalAmount > 0 {
+		summary.Revenue = math.Max(0, order.TotalAmount-summary.FeeRevenue)
 	}
+	summary.GrossPayment = summary.Revenue + summary.FeeRevenue
+	summary.CreditApplied = nonNegativeTradeValue(order.CreditAppliedAmount)
+	summary.CashDue = math.Max(0, summary.GrossPayment-summary.CreditApplied)
+
 	actualFreightCNY := 0.0
-	// Shipping is a cost whenever we charge for it, and also when parcels we
-	// sent record what we paid. A customer forwarder costs us nothing.
-	if freightMode == "quoted" || lineFreight > 0 || (len(order.Parcels) > 0 && order.ActualFreightAmount > 0) {
+	// Always deduct domestic/forwarder actual freight whenever entered (> 0),
+	// even if parcels were not created yet; warn if shipping was charged to the
+	// customer on active goods but forwarder cost is not filled yet.
+	hasActualFreight := order.ActualFreightAmount > 0
+	expectsFreightCost := (freightMode == "quoted" || lineFreight > 0) && (activeLineCount > 0 || summary.CancelledQuantity == 0)
+	if hasActualFreight || expectsFreightCost {
 		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
 		actualRate := nonNegativeTradeValue(order.ActualFreightToCNYRate)
 		if strings.EqualFold(actualCurrency, "CNY") {
 			actualRate = 1
 		}
-		if order.ActualFreightAmount <= 0 {
+		if !hasActualFreight {
 			summary.CostComplete = false
 			if tradeStageAtOrAfter(order.Stage, model.TradeStageShipment) {
-				addWarning("尚未录入最终实际运费")
+				addWarning("尚未录入国内货代/实际快递费")
 			} else {
-				addWarning("实际运费将在发货环节录入，当前运费利润为暂估")
+				addWarning("实际货代运费尚未录入，当前运费利润为暂估")
 			}
 		} else if actualRate <= 0 {
 			summary.CostComplete = false
@@ -1245,6 +1302,12 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 				summary.CostComplete = false
 			}
 		}
+	}
+	if activeLineCount == 0 && summary.CancelledQuantity > 0 {
+		// Entire order was refunded or converted to customer credit -> zero revenue, zero cost, zero profit.
+		summary.AdditionalCost = 0
+		summary.ActualFreightCost = 0
+		actualFreightCNY = 0
 	}
 	summary.TotalCost = summary.ProductCost + summary.AdditionalCost + summary.ActualFreightCost
 	summary.GoodsProfit = summary.GoodsRevenue - summary.ProductCost - summary.AdditionalCost
@@ -3045,7 +3108,8 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}
 	case model.TradeStageReceiving:
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
-			return item.ReceivedQuantity < item.Quantity
+			effectiveQty := math.Max(0, item.Quantity-item.CancelledQuantity)
+			return item.ReceivedQuantity < effectiveQty
 		}); labels != "" {
 			blockers = append(blockers, "尚未登记全部到货数量："+labels)
 		}
@@ -3060,7 +3124,8 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}
 	case model.TradeStagePacking:
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
-			expected := firstNonZeroTrade(item.AcceptedQuantity, item.ReceivedQuantity, item.Quantity)
+			effectiveQty := math.Max(0, item.Quantity-item.CancelledQuantity)
+			expected := firstNonZeroTrade(item.AcceptedQuantity, item.ReceivedQuantity, effectiveQty)
 			return item.PackedQuantity < expected || item.CartonCount <= 0
 		}); labels != "" {
 			blockers = append(blockers, "尚未完成装箱数量或箱数："+labels)

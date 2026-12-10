@@ -1429,3 +1429,72 @@ func (h *TradeHandler) DeleteLabelTemplate(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"deleted": true})
 }
+
+func (h *TradeHandler) SettleOrderItemShortage(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	itemID, err := parseIDParam(c, "itemId")
+	if err != nil {
+		response.BadRequest(c, "无效的产品行编号")
+		return
+	}
+	var request model.SettleTradeItemShortageRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "缺货处理参数无效")
+		return
+	}
+	order, err := h.service.SettleOrderItemShortage(c.GetInt64("user_id"), orderID, itemID, &request)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "业务单不存在或无权访问")
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, order)
+}
+
+func (h *TradeHandler) GetCustomerCreditLedger(c *gin.Context) {
+	customerID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的客户编号")
+		return
+	}
+	ledger, err := h.service.GetCustomerCreditLedger(c.GetInt64("user_id"), customerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "客户不存在或无权访问")
+		return
+	}
+	if err != nil {
+		response.Forbidden(c, err.Error())
+		return
+	}
+	response.OK(c, ledger)
+}
+
+func (h *TradeHandler) CreateCustomerCreditEntry(c *gin.Context) {
+	customerID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的客户编号")
+		return
+	}
+	var request model.CreateTradeCustomerCreditEntryRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "客户余额调整参数无效")
+		return
+	}
+	ledger, err := h.service.CreateCustomerCreditEntry(c.GetInt64("user_id"), customerID, &request)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "客户不存在或无权访问")
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, ledger)
+}
