@@ -9310,6 +9310,59 @@ export default function TradeWorkspacePage() {
                                 </div>
                               );
                             })()}
+                            {(() => {
+                              const summary = detailOrder.profit_summary!;
+                              const isOrdoro =
+                                detailOrder.source === "ordoro" ||
+                                Boolean(detailOrder.ordoro_order_number) ||
+                                Boolean(detailOrder.import_key?.startsWith("ordoro:"));
+                              if (!isOrdoro || !canEditDetailPricing) return null;
+                              const goods = summary.goods_revenue || 0;
+                              const freight = summary.freight_revenue || 0;
+                              const fee = summary.fee_revenue || 0;
+                              if (!(goods > 0)) return null;
+                              const netIfPayPal = Math.round((goods / 1.05) * 100) / 100;
+                              const recon = Math.round(netIfPayPal * 1.05 * 100) / 100;
+                              const divisibleBy105 = Math.abs(recon - goods) < 0.015;
+                              if (!divisibleBy105) return null;
+                              const feeIfPayPal = Math.round((goods - netIfPayPal) * 100) / 100;
+                              const cur = summary.currency || detailOrder.currency;
+                              const unstripped = fee === 0 && freight === 0;
+                              const doubleStacked = fee > 0 && freight === 0;
+                              if (!unstripped && !doubleStacked) return null;
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900">
+                                  <span>
+                                    {doubleStacked ? (
+                                      <>
+                                        <strong>检测到疑似重复计入 PayPal 手续费：</strong>
+                                        当前产品金额 {formatFinancialMoney(cur, goods)} 本身已可按 1.05 反推（净收{" "}
+                                        <strong>{formatFinancialMoney(cur, netIfPayPal)}</strong> + PayPal 5%{" "}
+                                        {formatFinancialMoney(cur, feeIfPayPal)}），而本单又额外叠加了{" "}
+                                        {formatFinancialMoney(cur, fee)} 手续费。
+                                      </>
+                                    ) : (
+                                      <>
+                                        <strong>Ordoro 总价提示：</strong>
+                                        当前产品金额 {formatFinancialMoney(cur, goods)} 疑似为 Ordoro 备注中的含 PayPal 5% 客户打款总和
+                                        （反推我方净收 <strong>{formatFinancialMoney(cur, netIfPayPal)}</strong>，PayPal 扣走{" "}
+                                        {formatFinancialMoney(cur, feeIfPayPal)}）。
+                                      </>
+                                    )}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPricingOrder({ order: detailOrder, convert: false })
+                                    }
+                                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-amber-700 px-2.5 text-[11px] font-semibold text-white hover:bg-amber-800"
+                                  >
+                                    <Calculator className="h-3 w-3" />
+                                    一键反推剥离手续费 / 拆运费
+                                  </button>
+                                </div>
+                              );
+                            })()}
                             {((detailOrder.profit_summary.shortage_credited || 0) > 0 ||
                               (detailOrder.profit_summary.shortage_refunded || 0) > 0 ||
                               (detailOrder.profit_summary.credit_applied || 0) > 0) && (

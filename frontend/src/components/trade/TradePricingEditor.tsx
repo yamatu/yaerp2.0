@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Plus, Save, Trash2, UserPlus, Wallet, X } from "lucide-react";
+import { Calculator, Loader2, Plus, Save, Trash2, UserPlus, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
@@ -236,6 +236,261 @@ function useCustomerCreditBalance(customerID: number, currency: string, existing
   return { ledger, loading, availableForOrder: currentCurrencyBalance };
 }
 
+function looksLikePayPalGross(amount: number, feePercent = 5) {
+  if (!(amount > 0) || !(feePercent > 0)) return false;
+  const net = Math.round((amount / (1 + feePercent / 100)) * 100) / 100;
+  const reconstructed = Math.round(net * (1 + feePercent / 100) * 100) / 100;
+  return Math.abs(reconstructed - amount) < 0.015;
+}
+
+function OrdoroGrossReverseBar({
+  currency,
+  lines,
+  defaultExpanded,
+  initialGross,
+  initialFreight,
+  doubleFeeSuspected,
+  onApply,
+}: {
+  currency: string;
+  lines: PricingLine[];
+  defaultExpanded: boolean;
+  initialGross: number;
+  initialFreight: number;
+  doubleFeeSuspected: boolean;
+  onApply: (result: {
+    lines: PricingLine[];
+    feeText: string;
+    paymentMethod?: string;
+  }) => void;
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [grossText, setGrossText] = useState(() => (initialGross > 0 ? String(Math.round(initialGross * 100) / 100) : ""));
+  const [feeIncluded, setFeeIncluded] = useState(true);
+  const [feePctText, setFeePctText] = useState("5");
+  const [freightText, setFreightText] = useState(() => (initialFreight > 0 ? String(Math.round(initialFreight * 100) / 100) : ""));
+  const [appliedMsg, setAppliedMsg] = useState("");
+
+  const activeLines = useMemo(
+    () => lines.filter((l) => lineUsed(l) && effectiveQtyOf(l) > 0),
+    [lines],
+  );
+  const totalEffQty = useMemo(
+    () => activeLines.reduce((sum, l) => sum + effectiveQtyOf(l), 0),
+    [activeLines],
+  );
+
+  const preview = useMemo(() => {
+    const gross = amountValue(grossText);
+    const pct = feeIncluded ? amountValue(feePctText) : 0;
+    const net = pct > 0 ? Math.round((gross / (1 + pct / 100)) * 100) / 100 : Math.round(gross * 100) / 100;
+    const fee = Math.max(0, Math.round((gross - net) * 100) / 100);
+    const freight = Math.round(amountValue(freightText) * 100) / 100;
+    const invalidFreight = freight > net + 0.005;
+    const goods = Math.max(0, Math.round((net - Math.min(freight, net)) * 100) / 100);
+    const avgUnit = totalEffQty > 0 ? Math.round((goods / totalEffQty) * 10000) / 10000 : 0;
+    return { gross, pct, net, fee, freight, goods, avgUnit, invalidFreight };
+  }, [grossText, feeIncluded, feePctText, freightText, totalEffQty]);
+
+  const handleApply = () => {
+    if (preview.gross <= 0 || preview.invalidFreight || activeLines.length === 0) return;
+
+    const currentGoodsWeightSum = activeLines.reduce(
+      (sum, l) => sum + effectiveQtyOf(l) * amountValue(l.sales_price),
+      0,
+    );
+    // Preserve relative price ratios across multi-SKU lines when they already
+    // have different unit prices; otherwise distribute evenly by quantity.
+    const distinctPrices = new Set(activeLines.map((l) => amountValue(l.sales_price)).filter((p) => p > 0));
+    const preserveRatio = activeLines.length > 1 && distinctPrices.size > 1 && currentGoodsWeightSum > 0;
+
+    let remainingFreight = preview.freight;
+    const activeKeys = activeLines.map((l) => l.key);
+    const lastActiveKey = activeKeys[activeKeys.length - 1];
+
+    const updatedLines = lines.map((line) => {
+      if (!activeKeys.includes(line.key)) return line;
+      const qty = effectiveQtyOf(line);
+      let lineGoods = 0;
+      if (preserveRatio) {
+        const lineWeight = qty * amountValue(line.sales_price);
+        lineGoods = preview.goods * (lineWeight / currentGoodsWeightSum);
+      } else {
+        lineGoods = totalEffQty > 0 ? preview.goods * (qty / totalEffQty) : 0;
+      }
+      const unitPrice = qty > 0 ? Math.round((lineGoods / qty) * 10000) / 10000 : 0;
+
+      let lineFreight = 0;
+      if (preview.freight > 0 && totalEffQty > 0) {
+        if (line.key === lastActiveKey) {
+          lineFreight = Math.max(0, Math.round(remainingFreight * 100) / 100);
+        } else {
+          lineFreight = Math.round(preview.freight * (qty / totalEffQty) * 100) / 100;
+          remainingFreight = Math.max(0, Math.round((remainingFreight - lineFreight) * 100) / 100);
+        }
+      }
+
+      return {
+        ...line,
+        sales_price: unitPrice > 0 ? String(unitPrice) : "0",
+        freight_amount: lineFreight > 0 ? String(lineFreight) : "",
+      };
+    });
+
+    onApply({
+      lines: updatedLines,
+      feeText: preview.fee > 0 && preview.pct > 0 ? `${preview.pct}%` : "",
+      paymentMethod: preview.fee > 0 ? "PayPal" : undefined,
+    });
+    setAppliedMsg(
+      `已按客户总付 ${money(preview.gross, currency)} 反推：货款 ${money(preview.goods, currency)}` +
+        (preview.freight > 0 ? ` + 运费 ${money(preview.freight, currency)}` : "") +
+        (preview.fee > 0 ? ` + PayPal 手续费 ${money(preview.fee, currency)}（不计利润）` : "") +
+        `，请确认后点右下角「保存核算」。`,
+    );
+  };
+
+  if (!expanded) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[#2F567E]/30 bg-[#2F567E]/[0.03] px-3 py-2 text-xs">
+        <span className="text-slate-600">
+          手头只有 <strong>Ordoro 备注总价 / 客户实付总和</strong>（如含 5% PayPal 手续费和运费的 $667.80）？
+        </span>
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 font-semibold text-[#2F567E] ring-1 ring-[#2F567E]/30 hover:bg-[#2F567E]/10"
+        >
+          <Calculator className="h-3.5 w-3.5" />
+          展开总价一键反推 / 拆运费
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.04] p-3.5 text-xs" data-ordoro-reverse-calc>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+          <Calculator className="h-4 w-4 text-[#2F567E]" />
+          Ordoro / 客户打款总和一键反推（自动剥离 PayPal 手续费 &amp; 拆分客户付运费）
+        </div>
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="text-slate-500 hover:text-slate-800"
+        >
+          收起
+        </button>
+      </div>
+
+      {doubleFeeSuspected && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+          <strong>防重复计费提示：</strong>当前产品金额本身已疑似是含 PayPal 5% 手续费的客户打款总和，已为您默认填入该总和以便一次性剥离手续费。
+        </div>
+      )}
+
+      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="block">
+          <span className="mb-1 block font-medium text-slate-600">客户实际打款总和（{currency}）</span>
+          <input
+            value={grossText}
+            inputMode="decimal"
+            placeholder="例如 Ordoro 备注 667.80"
+            onChange={(e) => {
+              const clean = sanitizeTypedNumber(e.target.value);
+              if (clean !== null) setGrossText(clean);
+            }}
+            className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm tabular-nums outline-none focus:border-[#2F567E]"
+          />
+        </label>
+
+        <div className="block">
+          <span className="mb-1 block font-medium text-slate-600">是否已含 PayPal 手续费</span>
+          <div className="flex h-8 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={feeIncluded}
+                onChange={(e) => setFeeIncluded(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              已含手续费
+            </label>
+            <input
+              value={feePctText}
+              disabled={!feeIncluded}
+              inputMode="decimal"
+              onChange={(e) => {
+                const clean = sanitizeTypedNumber(e.target.value);
+                if (clean !== null) setFeePctText(clean);
+              }}
+              className="h-6 w-12 rounded border border-slate-200 px-1 text-right text-xs tabular-nums disabled:bg-slate-50"
+            />
+            <span className="text-slate-500">%</span>
+          </div>
+        </div>
+
+        <label className="block">
+          <span className="mb-1 block font-medium text-slate-600">其中客户付运费（{currency}，选填）</span>
+          <input
+            value={freightText}
+            inputMode="decimal"
+            placeholder="如 PI 运费 276（留空不拆）"
+            onChange={(e) => {
+              const clean = sanitizeTypedNumber(e.target.value);
+              if (clean !== null) setFreightText(clean);
+            }}
+            className={`h-8 w-full rounded-lg border bg-white px-2.5 text-sm tabular-nums outline-none focus:border-[#2F567E] ${
+              preview.invalidFreight ? "border-rose-400 bg-rose-50" : "border-slate-200"
+            }`}
+          />
+        </label>
+
+        <div className="flex items-end">
+          <button
+            type="button"
+            disabled={preview.gross <= 0 || preview.invalidFreight || activeLines.length === 0}
+            onClick={handleApply}
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white hover:bg-[#254668] disabled:opacity-40"
+          >
+            <Calculator className="h-3.5 w-3.5" />
+            一键应用到下方明细
+          </button>
+        </div>
+      </div>
+
+      {preview.gross > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white/90 px-3 py-2 text-slate-700 ring-1 ring-slate-200/80 tabular-nums">
+          <span>
+            实收净额：<strong className="text-[#2F567E]">{money(preview.net, currency)}</strong>
+          </span>
+          {preview.fee > 0 && (
+            <span>
+              剥离 PayPal {preview.pct}%：<strong>{money(preview.fee, currency)}</strong>（不计利润）
+            </span>
+          )}
+          {preview.invalidFreight ? (
+            <span className="font-semibold text-rose-600">拆出运费不能大于实收净额！</span>
+          ) : (
+            <span>
+              产品总货款：<strong>{money(preview.goods, currency)}</strong>
+              {totalEffQty > 0 && <>（{totalEffQty} 件均价 <strong>{money(preview.avgUnit, currency)}/件</strong>）</>}
+              {preview.freight > 0 && <> + 客户付运费 <strong>{money(preview.freight, currency)}</strong></>}
+            </span>
+          )}
+        </div>
+      )}
+
+      {appliedMsg && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-medium text-emerald-800">
+          {appliedMsg}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const fieldClass =
   "h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/15";
 
@@ -253,11 +508,17 @@ function PricingGrid({
   const gridRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState("");
   const [rejected, setRejected] = useState<string | null>(null);
+  const [priceEntryMode, setPriceEntryMode] = useState<"unit" | "line_total">("unit");
   const columns = useMemo<GridColumn[]>(
     () => [
       { key: "sku", label: "SKU / 型号", numeric: false, width: "min-w-[180px]" },
       { key: "quantity", label: "数量", numeric: true, width: "w-20" },
-      { key: "sales_price", label: `单件售价（${currency}）`, numeric: true, width: "w-32" },
+      {
+        key: "sales_price",
+        label: priceEntryMode === "line_total" ? `行货款总价（${currency}，自动÷数量）` : `单件售价（${currency}）`,
+        numeric: true,
+        width: priceEntryMode === "line_total" ? "w-44" : "w-32",
+      },
       { key: "freight_amount", label: `客户付运费（${currency}，行总计）`, numeric: true, width: "w-36" },
       ...(showCost
         ? ([
@@ -266,7 +527,7 @@ function PricingGrid({
           ] as GridColumn[])
         : []),
     ],
-    [currency, showCost],
+    [currency, showCost, priceEntryMode],
   );
 
   const focusCell = (row: number, column: number, attempts = 6) => {
@@ -367,6 +628,29 @@ function PricingGrid({
 
   return (
     <div>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-slate-500">产品明细与单价/运费录入</span>
+        <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+          <button
+            type="button"
+            onClick={() => setPriceEntryMode("unit")}
+            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+              priceEntryMode === "unit" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            按单件售价填
+          </button>
+          <button
+            type="button"
+            onClick={() => setPriceEntryMode("line_total")}
+            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+              priceEntryMode === "line_total" ? "bg-white text-[#2F567E] shadow-2xs" : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            按行货款总价填（自动÷数量）
+          </button>
+        </div>
+      </div>
       <div ref={gridRef} className="overflow-x-auto rounded-lg border border-slate-200" data-pricing-grid>
         <table className="w-full min-w-[820px] border-collapse text-sm">
           <thead className="bg-slate-50 text-left text-xs text-slate-600">
@@ -401,10 +685,29 @@ function PricingGrid({
                     {row + 1}
                   </td>
                   {columns.map((column, columnIndex) => {
-                    const value = line[column.key];
+                    const isLineTotalCell = column.key === "sales_price" && priceEntryMode === "line_total";
+                    const rawQtyForTotal = amountValue(line.quantity) > 0 ? amountValue(line.quantity) : 1;
+                    const value = isLineTotalCell
+                      ? amountValue(line.sales_price) > 0
+                        ? String(Math.round(amountValue(line.sales_price) * rawQtyForTotal * 100) / 100)
+                        : ""
+                      : line[column.key];
                     const flagged = rejected === `${row}:${column.key}`;
                     const priceMissing =
-                      column.key === "sales_price" && lineUsed(line) && effQty > 0 && amountValue(value) <= 0;
+                      column.key === "sales_price" && lineUsed(line) && effQty > 0 && amountValue(line.sales_price) <= 0;
+                    const applyNumericCell = (clean: string) => {
+                      if (!isLineTotalCell) {
+                        setCell(row, column.key, clean);
+                        return;
+                      }
+                      if (!clean) {
+                        setCell(row, "sales_price", "");
+                        return;
+                      }
+                      const totalNum = amountValue(clean);
+                      const computedUnit = Math.round((totalNum / rawQtyForTotal) * 10000) / 10000;
+                      setCell(row, "sales_price", String(computedUnit));
+                    };
                     return (
                       <td
                         key={column.key}
@@ -426,7 +729,7 @@ function PricingGrid({
                             }
                             const clean = sanitizeTypedNumber(event.target.value);
                             if (clean === null) reject(row, column, event.target.value);
-                            else setCell(row, column.key, clean);
+                            else applyNumericCell(clean);
                           }}
                           onPaste={(event) => {
                             const text = event.clipboardData.getData("text");
@@ -439,7 +742,7 @@ function PricingGrid({
                             event.preventDefault();
                             const parsed = parseAmountText(text);
                             if (parsed === null) reject(row, column, text);
-                            else setCell(row, column.key, parsed);
+                            else applyNumericCell(parsed);
                           }}
                           onKeyDown={(event) => onKeyDown(event, row, columnIndex)}
                           placeholder={row === 0 && column.key === "sku" ? "可直接粘贴 Excel 多行多列" : undefined}
@@ -447,6 +750,11 @@ function PricingGrid({
                             column.numeric ? "text-right tabular-nums" : ""
                           } ${isFullyCancelled ? "text-slate-400 line-through" : "text-slate-900"}`}
                         />
+                        {isLineTotalCell && amountValue(line.sales_price) > 0 && (
+                          <div className="px-2 pb-1 text-right text-[10px] text-slate-400 tabular-nums">
+                            单价 {amountValue(line.sales_price).toFixed(2)}
+                          </div>
+                        )}
                         {column.key === "quantity" && cancelledQty > 0 && (
                           <div className="px-1.5 pb-1 text-right text-[10px] font-medium text-amber-700">
                             有效 {effQty} / 缺货 {cancelledQty}
@@ -577,7 +885,7 @@ function ProfitSummary({
     const netRevenueCNY = cnyRate > 0 ? netRevenue * cnyRate : 0;
     const freightRevCNY = cnyRate > 0 ? freight * cnyRate : 0;
     const realFreightCNY = activeLines > 0 ? Math.max(0, actualFreightCNY) : 0;
-    const realAddCNY = activeLines > 0 ? Math.max(0, additionalCostCNY) : 0;
+    const realAddCNY = activeLines > 0 && cnyRate > 0 ? Math.max(0, additionalCostCNY) * cnyRate : 0;
     const totalCostCNY = productCostCNY + realFreightCNY + realAddCNY;
     const freightProfitCNY = freightRevCNY - realFreightCNY;
     const profitCNY = netRevenueCNY - totalCostCNY;
@@ -910,7 +1218,7 @@ function CostAndCreditSection({
               />
             </label>
             <NumberField
-              label="附加成本（CNY，选填）"
+              label={`附加成本（${currency}，选填）`}
               value={additionalCostCNY}
               onChange={onAdditionalCostChange}
               placeholder="包装 / 报关 / 杂费"
@@ -1410,6 +1718,44 @@ export function OrderPricingModal({
           </div>
         </div>
       )}
+
+      {(() => {
+        const isOrdoroOrder =
+          order.source === "ordoro" ||
+          Boolean(order.ordoro_order_number) ||
+          Boolean(order.import_key?.startsWith("ordoro:"));
+        const initGoods = tradeActiveItems(order.items || []).reduce((s, i) => {
+          const eq = Math.max(0, (i.quantity || 0) - (i.cancelled_quantity || 0));
+          return s + eq * (i.quoted_price || 0);
+        }, 0);
+        const initFreight = tradeActiveItems(order.items || []).reduce(
+          (s, i) => s + Math.max(0, (i.freight_amount || 0) - (i.cancel_freight_refund || 0)),
+          0,
+        );
+        const initFee = order.payment_fee_amount || 0;
+        const doubleFeeSuspected =
+          isOrdoroOrder && initFee > 0 && initFreight === 0 && looksLikePayPalGross(initGoods, 5);
+        const defaultGross = doubleFeeSuspected
+          ? initGoods
+          : initFee === 0
+            ? initGoods + initFreight
+            : initGoods + initFreight + initFee;
+        return (
+          <OrdoroGrossReverseBar
+            currency={currency}
+            lines={lines}
+            defaultExpanded={isOrdoroOrder || doubleFeeSuspected}
+            initialGross={defaultGross}
+            initialFreight={initFreight}
+            doubleFeeSuspected={doubleFeeSuspected}
+            onApply={({ lines: nextLines, feeText, paymentMethod: nextPM }) => {
+              setLines(nextLines);
+              setFee(feeText);
+              if (nextPM) setPaymentMethod(nextPM);
+            }}
+          />
+        );
+      })()}
 
       <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} />
 

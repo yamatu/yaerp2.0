@@ -15,11 +15,15 @@ import (
 )
 
 // Ordoro (ordoro.com) holds the orders a reseller forwards for drop-shipping.
-// Line prices are empty there; the amount the order is worth is written in
-// the internal note ($1,262.10). Only shipped orders count as deals: other
-// orders are kept as records without prices or payments.
+// Line prices are empty there; the gross customer PayPal total is written in
+// the internal note (e.g. $667.80 = ($360 goods + $276 shipping) * 1.05).
+// Only shipped orders count as deals: other orders are kept as records without
+// prices or payments.
 
-const ordoroImportPrefix = "ordoro:"
+const (
+	ordoroImportPrefix            = "ordoro:"
+	ordoroDefaultPayPalFeePercent = 5.0
+)
 
 var (
 	ordoroAmountPattern = regexp.MustCompile(`\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)`)
@@ -334,10 +338,10 @@ func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdor
 		case !ok:
 			err = fmt.Errorf("Ordoro 中找不到这个订单，请重新预览")
 		case row.Action == model.TradeOrdoroActionDeal || row.Action == model.TradeOrdoroActionRecord:
-			order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, row, input, createdCustomers)
+			order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input, createdCustomers)
 			outcome.Status = "created"
 		case row.Action == model.TradeOrdoroActionUpgrade:
-			order, err = s.upgradeOrdoroOrder(userID, access, request.ExchangeRate, row, input)
+			order, err = s.upgradeOrdoroOrder(userID, access, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input)
 			outcome.Status = "updated"
 		case row.Action == model.TradeOrdoroActionCancel:
 			order, err = s.cancelOrdoroRecord(userID, access, row)
@@ -384,22 +388,150 @@ func ordoroUnitPrice(amount, quantity float64) float64 {
 	return math.Round(amount/quantity*10000) / 10000
 }
 
-func ordoroDealInput(row model.TradeOrdoroRow, input model.TradeOrdoroApplyOrder) (time.Time, float64, error) {
+type ordoroDealAmounts struct {
+	DealDate      time.Time
+	GrossAmount   float64
+	GoodsAmount   float64
+	FreightAmount float64
+	PaymentFee    float64
+	FeePercent    float64
+}
+
+// splitOrdoroGrossAmount separates Ordoro's gross customer payment
+// (e.g. $667.80 = (goods + shipping) * 1.05) into net goods, optional
+// customer-paid shipping, and pass-through PayPal payment fee.
+func splitOrdoroGrossAmount(gross, feePercent, freight float64) (goodsTotal, freightOut, paymentFee, netTotal float64, err error) {
+	gross = math.Round(nonNegativeTradeValue(gross)*100) / 100
+	feePercent = nonNegativeTradeValue(feePercent)
+	freight = math.Round(nonNegativeTradeValue(freight)*100) / 100
+	if gross <= 0 {
+		return 0, 0, 0, 0, fmt.Errorf("已发货订单的金额必须大于零")
+	}
+	if feePercent > 0 {
+		netTotal = math.Round((gross/(1+feePercent/100))*100) / 100
+		paymentFee = math.Round((gross-netTotal)*100) / 100
+	} else {
+		netTotal = gross
+		paymentFee = 0
+	}
+	if freight > netTotal+0.005 {
+		return 0, 0, 0, 0, fmt.Errorf("拆分运费（%.2f）不能大于扣手续费后的实收净额（%.2f）", freight, netTotal)
+	}
+	if freight > netTotal {
+		freight = netTotal
+	}
+	goodsTotal = math.Round((netTotal-freight)*100) / 100
+	return goodsTotal, freight, paymentFee, netTotal, nil
+}
+
+func resolveOrdoroFeePercent(reqIncluded *bool, reqPercent *float64, row model.TradeOrdoroRow, input model.TradeOrdoroApplyOrder) float64 {
+	included := row.FeeIncluded
+	if reqIncluded != nil {
+		included = *reqIncluded
+	}
+	if input.FeeIncluded != nil {
+		included = *input.FeeIncluded
+	}
+	if !included {
+		return 0
+	}
+	pct := ordoroDefaultPayPalFeePercent
+	if reqPercent != nil {
+		pct = nonNegativeTradeValue(*reqPercent)
+	}
+	if input.FeePercent != nil {
+		pct = nonNegativeTradeValue(*input.FeePercent)
+	}
+	return pct
+}
+
+func ordoroDealInput(
+	row model.TradeOrdoroRow,
+	reqIncluded *bool,
+	reqPercent *float64,
+	input model.TradeOrdoroApplyOrder,
+) (ordoroDealAmounts, error) {
 	dealDate, err := parseTradeDate(firstNonEmptyTrade(strings.TrimSpace(input.DealDate), row.PlacedDate))
 	if err != nil || dealDate == nil {
-		return time.Time{}, 0, fmt.Errorf("缺少成交日期")
+		return ordoroDealAmounts{}, fmt.Errorf("缺少成交日期")
 	}
+	freight := nonNegativeTradeValue(input.FreightAmount)
+	feePct := resolveOrdoroFeePercent(reqIncluded, reqPercent, row, input)
+	if input.GrossAmount > 0 {
+		goods, frt, fee, _, err := splitOrdoroGrossAmount(input.GrossAmount, feePct, freight)
+		if err != nil {
+			return ordoroDealAmounts{}, err
+		}
+		return ordoroDealAmounts{
+			DealDate:      *dealDate,
+			GrossAmount:   math.Round(input.GrossAmount*100) / 100,
+			GoodsAmount:   goods,
+			FreightAmount: frt,
+			PaymentFee:    fee,
+			FeePercent:    feePct,
+		}, nil
+	}
+	// Backwards-compatible caller sending goods_amount directly.
+	// If it matches the raw gross note amount (and fee is included), split off the PayPal fee automatically.
 	amount := nonNegativeTradeValue(input.GoodsAmount)
 	if amount <= 0 {
-		return time.Time{}, 0, fmt.Errorf("已发货订单的货款必须大于零")
+		return ordoroDealAmounts{}, fmt.Errorf("已发货订单的货款必须大于零")
 	}
-	return *dealDate, amount, nil
+	if row.GrossAmount > 0 && feePct > 0 && math.Abs(amount-row.GrossAmount) < 0.015 {
+		goods, frt, fee, _, err := splitOrdoroGrossAmount(amount, feePct, freight)
+		if err != nil {
+			return ordoroDealAmounts{}, err
+		}
+		return ordoroDealAmounts{
+			DealDate:      *dealDate,
+			GrossAmount:   math.Round(amount*100) / 100,
+			GoodsAmount:   goods,
+			FreightAmount: frt,
+			PaymentFee:    fee,
+			FeePercent:    feePct,
+		}, nil
+	}
+	fee := 0.0
+	if feePct > 0 {
+		fee = math.Round((amount+freight)*feePct) / 100
+	}
+	return ordoroDealAmounts{
+		DealDate:      *dealDate,
+		GrossAmount:   math.Round((amount+freight+fee)*100) / 100,
+		GoodsAmount:   math.Round(amount*100) / 100,
+		FreightAmount: math.Round(freight*100) / 100,
+		PaymentFee:    fee,
+		FeePercent:    feePct,
+	}, nil
+}
+
+func distributeOrdoroFreight(totalFreight float64, quantities []float64, totalQuantity float64) []float64 {
+	out := make([]float64, len(quantities))
+	if totalFreight <= 0 || totalQuantity <= 0 || len(quantities) == 0 {
+		return out
+	}
+	remaining := math.Round(totalFreight*100) / 100
+	for i, qty := range quantities {
+		if i == len(quantities)-1 {
+			out[i] = math.Max(0, math.Round(remaining*100)/100)
+			break
+		}
+		share := math.Round(totalFreight*(qty/totalQuantity)*100) / 100
+		if share > remaining {
+			share = remaining
+		}
+		out[i] = share
+		remaining = math.Round((remaining-share)*100) / 100
+	}
+	return out
 }
 
 func (s *TradeService) importOrdoroOrder(
 	userID, ownerID int64,
 	mode string,
 	rate float64,
+	reqIncluded *bool,
+	reqPercent *float64,
 	row model.TradeOrdoroRow,
 	input model.TradeOrdoroApplyOrder,
 	createdCustomers map[string]int64,
@@ -408,11 +540,10 @@ func (s *TradeService) importOrdoroOrder(
 	if len(row.Lines) == 0 {
 		return nil, fmt.Errorf("Ordoro 订单没有产品")
 	}
-	var dealDate time.Time
-	var amount float64
+	var amounts ordoroDealAmounts
 	if deal {
 		var err error
-		if dealDate, amount, err = ordoroDealInput(row, input); err != nil {
+		if amounts, err = ordoroDealInput(row, reqIncluded, reqPercent, input); err != nil {
 			return nil, err
 		}
 	}
@@ -423,17 +554,21 @@ func (s *TradeService) importOrdoroOrder(
 	}
 
 	totalQuantity := 0.0
-	for _, line := range row.Lines {
+	lineQtys := make([]float64, len(row.Lines))
+	for i, line := range row.Lines {
 		totalQuantity += line.Quantity
+		lineQtys[i] = line.Quantity
 	}
 	if totalQuantity <= 0 {
 		return nil, fmt.Errorf("Ordoro 订单的产品数量为零")
 	}
+	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	items := make([]model.CreateTradeOrderItemRequest, 0, len(row.Lines))
-	for _, line := range row.Lines {
+	for i, line := range row.Lines {
 		item := model.CreateTradeOrderItemRequest{SKU: line.SKU, ProductName: line.ProductName, Quantity: line.Quantity}
 		if deal {
-			item.SalesPrice = ordoroUnitPrice(amount, totalQuantity)
+			item.SalesPrice = ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
+			item.FreightAmount = lineFreights[i]
 		}
 		items = append(items, item)
 	}
@@ -443,7 +578,12 @@ func (s *TradeService) importOrdoroOrder(
 		title = shipTo + " · " + row.OrderNumber
 	}
 	notes := []string{fmt.Sprintf("Ordoro 订单 %s（渠道单号 %s）", row.OrderNumber, firstNonEmptyTrade(row.CartOrderID, "-"))}
-	if !deal {
+	if deal {
+		if amounts.PaymentFee > 0 {
+			notes = append(notes, fmt.Sprintf("Ordoro 客户打款总额 USD %.2f（已剥离 PayPal %g%% 手续费 USD %.2f，我方净收 USD %.2f）",
+				amounts.GrossAmount, amounts.FeePercent, amounts.PaymentFee, amounts.GoodsAmount+amounts.FreightAmount))
+		}
+	} else {
 		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"，未成交，不含金额和付款")
 	}
 	if row.CustomerNotes != "" {
@@ -456,7 +596,11 @@ func (s *TradeService) importOrdoroOrder(
 	}
 	if deal {
 		request.Confirmed, request.ExchangeRateCNY = true, rate
-		request.DealDate = dealDate.Format("2006-01-02")
+		request.DealDate = amounts.DealDate.Format("2006-01-02")
+		request.PaymentFeeAmount = amounts.PaymentFee
+		if amounts.PaymentFee > 0 {
+			request.PaymentMethod = "PayPal"
+		}
 		request.ImportStage = model.TradeStageCompleted
 	} else if placed, err := parseTradeDate(row.PlacedDate); err == nil && placed != nil {
 		// Listed under the month it was placed in, without a deal date.
@@ -546,8 +690,16 @@ func (s *TradeService) loadOrdoroRecord(userID int64, access *tradeUserAccess, r
 
 // upgradeOrdoroOrder turns a record imported before into a deal order once
 // its Ordoro order has shipped: prices, deal date, completion and tracking.
-func (s *TradeService) upgradeOrdoroOrder(userID int64, access *tradeUserAccess, rate float64, row model.TradeOrdoroRow, input model.TradeOrdoroApplyOrder) (*model.TradeOrder, error) {
-	dealDate, amount, err := ordoroDealInput(row, input)
+func (s *TradeService) upgradeOrdoroOrder(
+	userID int64,
+	access *tradeUserAccess,
+	rate float64,
+	reqIncluded *bool,
+	reqPercent *float64,
+	row model.TradeOrdoroRow,
+	input model.TradeOrdoroApplyOrder,
+) (*model.TradeOrder, error) {
+	amounts, err := ordoroDealInput(row, reqIncluded, reqPercent, input)
 	if err != nil {
 		return nil, err
 	}
@@ -560,29 +712,40 @@ func (s *TradeService) upgradeOrdoroOrder(userID int64, access *tradeUserAccess,
 		return nil, err
 	}
 	totalQuantity := 0.0
-	for _, item := range items {
+	lineQtys := make([]float64, len(items))
+	for i, item := range items {
 		totalQuantity += item.Quantity
+		lineQtys[i] = item.Quantity
 	}
 	if totalQuantity <= 0 {
 		return nil, fmt.Errorf("记录 %s 没有产品数量", order.OrderNo)
 	}
-	unitPrice := ordoroUnitPrice(amount, totalQuantity)
+	unitPrice := ordoroUnitPrice(amounts.GoodsAmount, totalQuantity)
+	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	for index := range items {
 		item := &items[index]
 		item.Status = "客户确认"
-		applyTradeItemPricing(item, model.TradeOrderPricingItem{SalesPrice: unitPrice}, false, order.Stage)
+		applyTradeItemPricing(item, model.TradeOrderPricingItem{
+			SalesPrice:    unitPrice,
+			FreightAmount: lineFreights[index],
+		}, false, order.Stage)
 		if err := s.repo.SaveOrderItem(item); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), 0, nil); err != nil {
+	var pmPtr *string
+	if amounts.PaymentFee > 0 {
+		pm := "PayPal"
+		pmPtr = &pm
+	}
+	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, pmPtr); err != nil {
 		return nil, err
 	}
 	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
 		return nil, err
 	}
-	month := s.Modules().SettlementMonthFor(dealDate)
-	if err := s.repo.UpdateOrderDeal(order.ID, &dealDate, month, nil); err != nil {
+	month := s.Modules().SettlementMonthFor(amounts.DealDate)
+	if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
 		return nil, err
 	}
 	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCompleted, "Ordoro 已发货，转为成交订单"); err != nil {
@@ -654,9 +817,18 @@ func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrd
 		}
 	}
 	if amount, ok := ordoroNoteAmount(order.InternalNotes); ok {
-		row.GoodsAmount, row.AmountSource = amount, "notes"
+		netTotal := math.Round((amount/(1+ordoroDefaultPayPalFeePercent/100))*100) / 100
+		row.GrossAmount = math.Round(amount*100) / 100
+		row.GoodsAmount = netTotal
+		row.PaymentFeeAmount = math.Round((row.GrossAmount-netTotal)*100) / 100
+		row.FeeIncluded = true
+		row.AmountSource = "notes"
 	} else if lineTotal > 0 {
-		row.GoodsAmount, row.AmountSource = math.Round(lineTotal*100)/100, "lines"
+		rounded := math.Round(lineTotal*100) / 100
+		row.GrossAmount = rounded
+		row.GoodsAmount = rounded
+		row.FeeIncluded = false
+		row.AmountSource = "lines"
 	}
 	if tracking := strings.TrimSpace(order.ShippingInfo.TrackingNumber); tracking != "" {
 		row.TrackingNumber = tracking
@@ -694,14 +866,18 @@ func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrd
 func flagOrdoroSplitAmounts(rows []model.TradeOrdoroRow) {
 	groups := map[string][]int{}
 	for index, row := range rows {
-		if row.Skip || row.GoodsAmount <= 0 {
+		checkAmount := row.GrossAmount
+		if checkAmount <= 0 {
+			checkAmount = row.GoodsAmount
+		}
+		if row.Skip || checkAmount <= 0 {
 			continue
 		}
 		base := row.OrderNumber
 		if match := ordoroSplitPattern.FindStringSubmatch(base); match != nil {
 			base = match[1]
 		}
-		key := fmt.Sprintf("%s|%.2f", base, row.GoodsAmount)
+		key := fmt.Sprintf("%s|%.2f", base, checkAmount)
 		groups[key] = append(groups[key], index)
 	}
 	for _, indexes := range groups {

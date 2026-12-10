@@ -2295,7 +2295,11 @@ export interface TradeOrdoroRow {
   country: string;
   shipping_address: string;
   lines: { sku: string; product_name: string; quantity: number }[];
+  gross_amount?: number;
   goods_amount: number;
+  freight_amount?: number;
+  payment_fee_amount?: number;
+  fee_included?: boolean;
   amount_source: "notes" | "lines" | "";
   carrier: string;
   tracking_number: string;

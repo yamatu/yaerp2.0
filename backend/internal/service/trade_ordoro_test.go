@@ -55,8 +55,8 @@ func TestBuildOrdoroRowReadsNoteAmountAndShipping(t *testing.T) {
 	channels := map[int64]string{128630: "PLC Direct LLC"}
 
 	open := buildOrdoroRow(orders[0], channels)
-	if open.GoodsAmount != 1262.10 || open.AmountSource != "notes" {
-		t.Fatalf("amount = %v from %q", open.GoodsAmount, open.AmountSource)
+	if open.GrossAmount != 1262.10 || open.GoodsAmount != 1202.00 || open.PaymentFeeAmount != 60.10 || !open.FeeIncluded || open.AmountSource != "notes" {
+		t.Fatalf("amount = gross %v net %v fee %v feeInc %v from %q", open.GrossAmount, open.GoodsAmount, open.PaymentFeeAmount, open.FeeIncluded, open.AmountSource)
 	}
 	if open.ImportKey != "ordoro:1-1-32597" || open.CartOrderID != "1-32597" || open.SalesChannel != "PLC Direct LLC" {
 		t.Fatalf("identity = %q %q %q", open.ImportKey, open.CartOrderID, open.SalesChannel)
@@ -171,6 +171,44 @@ func TestOrdoroNoteAmount(t *testing.T) {
 	}
 	if _, ok := ordoroNoteAmount("4200007775-ADC"); ok {
 		t.Fatal("PO number read as amount")
+	}
+}
+
+func TestSplitOrdoroGrossAmountRealPI1062540(t *testing.T) {
+	// Real PI 1-1-32649 (Part # 1062540, qty 5):
+	// Goods 5 * $72 = $360, Shipping = $276, Net = $636, PayPal 5% = $31.80, Gross = $667.80.
+	goods, freight, fee, net, err := splitOrdoroGrossAmount(667.80, 5, 276.00)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(net, 636.00) || !near(fee, 31.80) || !near(freight, 276.00) || !near(goods, 360.00) {
+		t.Fatalf("got goods=%v freight=%v fee=%v net=%v, want 360/276/31.80/636", goods, freight, fee, net)
+	}
+	if unit := ordoroUnitPrice(goods, 5); !near(unit, 72.00) {
+		t.Fatalf("unit price = %v, want 72.00", unit)
+	}
+
+	// Without splitting shipping: net is still $636.00 and PayPal fee $31.80 is excluded from profit!
+	goodsBundled, freightZero, fee2, net2, err := splitOrdoroGrossAmount(667.80, 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(net2, 636.00) || !near(goodsBundled, 636.00) || !near(freightZero, 0) || !near(fee2, 31.80) {
+		t.Fatalf("bundled got goods=%v freight=%v fee=%v net=%v", goodsBundled, freightZero, fee2, net2)
+	}
+
+	// Real order 1-1-32505-2 ($1,745.10 gross): net $1,662.00 + PayPal 5% $83.10.
+	goods3, _, fee3, net3, err := splitOrdoroGrossAmount(1745.10, 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !near(net3, 1662.00) || !near(goods3, 1662.00) || !near(fee3, 83.10) {
+		t.Fatalf("1-1-32505-2 got goods=%v fee=%v net=%v, want 1662/83.10/1662", goods3, fee3, net3)
+	}
+
+	// Freight exceeding net total must be rejected.
+	if _, _, _, _, err := splitOrdoroGrossAmount(667.80, 5, 700); err == nil {
+		t.Fatal("freight exceeding net total should error")
 	}
 }
 
