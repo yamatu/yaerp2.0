@@ -948,6 +948,12 @@ export default function TradeWorkspacePage() {
   const detailOrderIDRef = useRef<number | null>(null);
   const realtimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restoredRef = useRef(false);
+  const initialRestoredRef = useRef(false);
+  const listScrollYRef = useRef<number | null>(null);
+  const scrollPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const detailDrawerScrollRef = useRef<HTMLDivElement | null>(null);
   const pendingOrderRef = useRef(false);
   const [workspaceRestored, setWorkspaceRestored] = useState(false);
 
@@ -1382,6 +1388,9 @@ export default function TradeWorkspacePage() {
       setMonthChoice(saved.monthChoice);
       orderMonthRef.current = saved.monthChoice;
     }
+    if (typeof saved?.scrollY === "number" && saved.scrollY > 0) {
+      listScrollYRef.current = Math.round(saved.scrollY);
+    }
     const queryOrderID = Number(
       new URLSearchParams(window.location.search).get("order"),
     );
@@ -1556,16 +1565,27 @@ export default function TradeWorkspacePage() {
   }, [activeView, tradeAccess, settings.modules]);
 
   useEffect(() => {
-    if (loading || !restoredRef.current) return;
+    if (loading || !restoredRef.current || initialRestoredRef.current) return;
+    initialRestoredRef.current = true;
     const orderID = detailOrderIDRef.current;
-    if (orderID && !detailOrder) void loadOrderDetail(orderID, true, true);
-    const saved = readTradeWorkspaceState();
-    if (typeof saved?.scrollY === "number")
-      requestAnimationFrame(() => window.scrollTo({ top: saved.scrollY }));
-  }, [detailOrder, loadOrderDetail, loading]);
+    if (orderID) void loadOrderDetail(orderID, true, true);
+    const savedScrollY = listScrollYRef.current;
+    if (typeof savedScrollY === "number" && savedScrollY > 0) {
+      requestAnimationFrame(() => {
+        window.scrollTo({
+          top: savedScrollY,
+          behavior: "instant" as ScrollBehavior,
+        });
+      });
+    }
+  }, [loadOrderDetail, loading]);
 
   const persistWorkspaceState = useCallback(() => {
     if (!restoredRef.current || !workspaceRestored) return;
+    const effectiveScrollY =
+      !initialRestoredRef.current || detailOrderIDRef.current
+        ? (listScrollYRef.current ?? Math.round(window.scrollY))
+        : Math.round(window.scrollY);
     window.localStorage.setItem(
       TRADE_STATE_KEY,
       JSON.stringify({
@@ -1578,7 +1598,7 @@ export default function TradeWorkspacePage() {
         monthChoice,
         monthChosenIn: calendarMonthKey(),
         detailOrderId: detailOrderIDRef.current || undefined,
-        scrollY: window.scrollY,
+        scrollY: effectiveScrollY,
       }),
     );
   }, [
@@ -1595,6 +1615,29 @@ export default function TradeWorkspacePage() {
   useEffect(() => {
     persistWorkspaceState();
   }, [persistWorkspaceState]);
+
+  useEffect(() => {
+    if (!workspaceRestored) return;
+    const handleScroll = () => {
+      if (!initialRestoredRef.current || detailOrderIDRef.current) return;
+      listScrollYRef.current = Math.round(window.scrollY);
+      if (scrollPersistTimerRef.current) {
+        clearTimeout(scrollPersistTimerRef.current);
+      }
+      scrollPersistTimerRef.current = setTimeout(() => {
+        scrollPersistTimerRef.current = null;
+        persistWorkspaceState();
+      }, 180);
+    };
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      if (scrollPersistTimerRef.current) {
+        clearTimeout(scrollPersistTimerRef.current);
+        scrollPersistTimerRef.current = null;
+      }
+    };
+  }, [persistWorkspaceState, workspaceRestored]);
 
   useEffect(() => {
     window.addEventListener("pagehide", persistWorkspaceState);
@@ -2685,7 +2728,14 @@ export default function TradeWorkspacePage() {
     }
   };
 
+  const captureListScrollY = useCallback(() => {
+    if (!detailOrderIDRef.current) {
+      listScrollYRef.current = Math.round(window.scrollY);
+    }
+  }, []);
+
   const openOrderDetail = async (order: TradeOrder) => {
+    captureListScrollY();
     setDetailOrder(order);
     setDetailViewStage(order.stage as Exclude<TradeStage, "cancelled">);
     detailOrderIDRef.current = order.id;
@@ -2693,6 +2743,12 @@ export default function TradeWorkspacePage() {
     setInspectionItemID(null);
     setInspectionNote("");
     setTimelineExpanded(false);
+    persistWorkspaceState();
+    requestAnimationFrame(() => {
+      if (detailDrawerScrollRef.current) {
+        detailDrawerScrollRef.current.scrollTop = 0;
+      }
+    });
     await loadOrderDetail(order.id);
   };
 
@@ -2702,15 +2758,60 @@ export default function TradeWorkspacePage() {
       await openOrderDetail(order);
       return;
     }
+    captureListScrollY();
+    detailOrderIDRef.current = orderID;
+    persistWorkspaceState();
+    requestAnimationFrame(() => {
+      if (detailDrawerScrollRef.current) {
+        detailDrawerScrollRef.current.scrollTop = 0;
+      }
+    });
     await loadOrderDetail(orderID);
   };
 
   const closeOrderDetail = useCallback(() => {
+    const targetScrollY = listScrollYRef.current;
     setDetailOrder(null);
     detailOrderIDRef.current = null;
     setInspectionItemID(null);
     setTimelineExpanded(false);
+    if (targetScrollY !== null && Math.abs(window.scrollY - targetScrollY) > 2) {
+      window.scrollTo({
+        top: targetScrollY,
+        behavior: "instant" as ScrollBehavior,
+      });
+    }
     persistWorkspaceState();
+    if (targetScrollY !== null) {
+      let userInteracted = false;
+      const markUserInteracted = () => {
+        userInteracted = true;
+      };
+      const cleanupInteractionListeners = () => {
+        window.removeEventListener("wheel", markUserInteracted);
+        window.removeEventListener("touchstart", markUserInteracted);
+        window.removeEventListener("keydown", markUserInteracted);
+      };
+      window.addEventListener("wheel", markUserInteracted, { passive: true });
+      window.addEventListener("touchstart", markUserInteracted, { passive: true });
+      window.addEventListener("keydown", markUserInteracted, { passive: true });
+
+      const restoreIfDrifted = () => {
+        if (userInteracted) return;
+        if (Math.abs(window.scrollY - targetScrollY) > 2) {
+          window.scrollTo({
+            top: targetScrollY,
+            behavior: "instant" as ScrollBehavior,
+          });
+        }
+      };
+      requestAnimationFrame(restoreIfDrifted);
+      // Guard against browser history scroll restoration after useHistoryLayer's queued history.go(-1).
+      window.setTimeout(() => {
+        restoreIfDrifted();
+        cleanupInteractionListeners();
+      }, 60);
+    }
   }, [persistWorkspaceState]);
 
   const closeMobileFilter = useCallback(() => setMobileFilterOpen(false), []);
@@ -7893,7 +7994,7 @@ export default function TradeWorkspacePage() {
               }
             }}
             onOpenOrder={(orderId) => {
-              void loadOrderDetail(orderId);
+              void openOrderByID(orderId);
             }}
           />
         )}
@@ -8600,7 +8701,10 @@ export default function TradeWorkspacePage() {
                   </button>
                 </div>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+              <div
+                ref={detailDrawerScrollRef}
+                className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
+              >
                 {detailLoading ? (
                   <div className="flex h-72 items-center justify-center text-sm text-slate-400">
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
