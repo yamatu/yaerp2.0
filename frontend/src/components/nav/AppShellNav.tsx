@@ -428,7 +428,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       </aside>
 
       {/* Desktop Top Utility Bar + Impersonation Banner */}
-      <div className="sticky top-0 z-30 hidden flex-col md:flex md:pl-[var(--app-sidebar-width)]">
+      <div className="fixed inset-x-0 top-0 z-30 hidden flex-col transition-[padding-left] duration-200 md:flex md:pl-[var(--app-sidebar-width)] print:hidden">
         <div className="h-[48px] border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
           <div className="flex h-full items-center justify-between gap-3 px-4">
             {/* Left: Collapse Toggle + Enterprise Breadcrumb */}
@@ -740,7 +740,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
       {/* Mobile Impersonation Banner & Quick Switcher (< md) */}
       {actAs && (
-        <div className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-xs text-amber-950 backdrop-blur md:hidden">
+        <div className="fixed inset-x-0 top-0 z-40 flex min-h-[42px] items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-xs text-amber-950 backdrop-blur md:hidden print:hidden">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
             <span className="truncate">

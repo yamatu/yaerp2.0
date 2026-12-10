@@ -388,7 +388,7 @@ export default function TradeGuidePage() {
     <AuthGuard>
       <div className="min-h-screen bg-[#f5f7fa] text-slate-900">
         {/* Sticky Top Header */}
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
             <div className="flex items-center gap-3">
               <Link

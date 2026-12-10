@@ -421,6 +421,7 @@ body.has-sheet-tabbar {
   }
   body.has-app-topbar > .app-shell-main {
     padding-left: var(--app-sidebar-width);
+    padding-top: var(--app-topbar-height);
   }
 }
 
@@ -450,6 +451,10 @@ body.has-sheet-tabbar {
 
   body.has-impersonation-banner {
     --mobile-impersonation-offset: 42px;
+  }
+
+  body.has-app-topbar.has-impersonation-banner > .app-shell-main {
+    padding-top: var(--mobile-impersonation-offset);
   }
 
   /*
