@@ -26,21 +26,48 @@ function readPosition(): FloatingDragPosition | null {
 export default function AIChatFAB({ onClick, onContextDrop, isOpen }: AIChatFABProps) {
   const [dropActive, setDropActive] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const wasDraggingRef = useRef(false)
   const drag = useFloatingDrag({ elementRef: buttonRef, ignoreInteractive: false })
-  const { moveTo, position } = drag
+  const { moveTo, position, reset, dragging } = drag
 
   useEffect(() => {
-    const saved = readPosition()
-    if (saved) moveTo(saved.x, saved.y)
-  }, [moveTo])
+    const syncBreakpoint = () => {
+      const desktop = window.innerWidth >= 768
+      if (!desktop) {
+        reset()
+        return
+      }
+      const saved = readPosition()
+      if (saved && saved.x >= 0 && saved.x <= window.innerWidth - 40 && saved.y >= 0 && saved.y <= window.innerHeight - 40) {
+        // Guard against stale positions saved from a narrow mobile viewport
+        if (saved.x < window.innerWidth * 0.45 && saved.y > window.innerHeight * 0.55) {
+          reset()
+          try { window.localStorage.removeItem(POSITION_KEY) } catch { /* ignore */ }
+          return
+        }
+        moveTo(saved.x, saved.y)
+      } else {
+        reset()
+      }
+    }
+    syncBreakpoint()
+    const mq = window.matchMedia('(min-width: 768px)')
+    mq.addEventListener('change', syncBreakpoint)
+    return () => mq.removeEventListener('change', syncBreakpoint)
+  }, [moveTo, reset])
 
   useEffect(() => {
-    if (!position) return
-    const timeout = window.setTimeout(() => {
+    if (dragging) {
+      wasDraggingRef.current = true
+      return
+    }
+    if (wasDraggingRef.current && position && window.innerWidth >= 768) {
+      wasDraggingRef.current = false
       try { window.localStorage.setItem(POSITION_KEY, JSON.stringify(position)) } catch { /* session only */ }
-    }, 300)
-    return () => window.clearTimeout(timeout)
-  }, [position])
+    } else {
+      wasDraggingRef.current = false
+    }
+  }, [dragging, position])
 
   return (
     <button

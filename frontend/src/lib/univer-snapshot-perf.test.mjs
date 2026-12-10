@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deepEqualSnapshotValue, diffRealtimeCellChanges, hasSharedFormulaMembers } from './univer-snapshot-perf.ts'
+import {
+  deepEqualSnapshotValue,
+  diffRealtimeCellChanges,
+  extractCellHyperlinkUrl,
+  extractCellRichTextDisplay,
+  hasSharedFormulaMembers,
+} from './univer-snapshot-perf.ts'
 
 test('diffRealtimeCellChanges detects additions, updates, removals and cached formula shifts', () => {
   const columns = [
@@ -45,4 +51,48 @@ test('deepEqualSnapshotValue compares nested objects regardless of key order', (
 test('hasSharedFormulaMembers detects si-only cells accurately', () => {
   assert.equal(hasSharedFormulaMembers({ '1': { '0': { f: '=A1', si: 's1' } } }), false)
   assert.equal(hasSharedFormulaMembers({ '1': { '0': { f: '=A1', si: 's1' } }, '2': { '0': { v: 1, si: 's1' } } }), true)
+})
+
+test('diffRealtimeCellChanges detects hyperlink-only additions, URL edits, and removals', () => {
+  const columns = [{ key: 'link', name: '链接', type: 'text' }]
+  const linkDocA = {
+    id: 'd',
+    body: {
+      dataStream: '查看官网\r\n',
+      customRanges: [{ rangeId: 'r1', rangeType: 0, startIndex: 0, endIndex: 3, properties: { url: 'https://example.com/a' } }],
+    },
+  }
+  const linkDocB = {
+    id: 'd',
+    body: {
+      dataStream: '查看官网\r\n',
+      customRanges: [{ rangeId: 'r1', rangeType: 0, startIndex: 0, endIndex: 3, properties: { url: 'https://example.com/b' } }],
+    },
+  }
+
+  // Addition of p-only hyperlink cell
+  const added = diffRealtimeCellChanges(1, { cellData: {} }, { cellData: { '1': { '0': { p: linkDocA } } } }, columns)
+  assert.deepEqual(added, [{ sheet_id: 1, row: 0, col: 'link', value: '查看官网' }])
+
+  // URL change with identical display text
+  const edited = diffRealtimeCellChanges(
+    1,
+    { cellData: { '1': { '0': { p: linkDocA } } } },
+    { cellData: { '1': { '0': { p: linkDocB } } } },
+    columns
+  )
+  assert.deepEqual(edited, [{ sheet_id: 1, row: 0, col: 'link', value: '查看官网' }])
+
+  // Removal of hyperlink while keeping plain text
+  const removed = diffRealtimeCellChanges(
+    1,
+    { cellData: { '1': { '0': { v: '查看官网', p: linkDocB } } } },
+    { cellData: { '1': { '0': { v: '查看官网' } } } },
+    columns
+  )
+  assert.deepEqual(removed, [{ sheet_id: 1, row: 0, col: 'link', value: '查看官网' }])
+
+  assert.equal(extractCellRichTextDisplay({ p: linkDocA }), '查看官网')
+  assert.equal(extractCellHyperlinkUrl({ p: linkDocA }), 'https://example.com/a')
+  assert.equal(extractCellHyperlinkUrl({ f: '=HYPERLINK("https://example.com/f", "链接")' }), 'https://example.com/f')
 })

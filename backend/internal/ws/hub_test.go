@@ -48,3 +48,32 @@ func assertClientPayload(t *testing.T, client *Client, expected string) {
 		t.Fatalf("client %d did not receive a payload", client.UserID)
 	}
 }
+
+func TestRegisterEvictsDuplicateClientIDAndCleansPresence(t *testing.T) {
+	hub := NewHub()
+	stale := NewClient(hub, 1, "alice", "tab-1")
+	if !hub.Register(stale) {
+		t.Fatalf("expected stale client registration to succeed")
+	}
+	hub.JoinSheet(stale, 42)
+	// Drain initial join presence from stale client.
+	<-stale.Send
+
+	fresh := NewClient(hub, 1, "alice", "tab-1")
+	if !hub.Register(fresh) {
+		t.Fatalf("expected fresh client registration to succeed")
+	}
+	if hub.ClientCount() != 1 {
+		t.Fatalf("expected 1 active client after duplicate eviction, got %d", hub.ClientCount())
+	}
+	if hub.CurrentSheetID(stale) != 0 {
+		t.Fatalf("expected evicted client sheet to be cleared, got %d", hub.CurrentSheetID(stale))
+	}
+	if _, open := <-stale.Send; open {
+		t.Fatalf("expected evicted client Send channel to be closed")
+	}
+	hub.JoinSheet(fresh, 42)
+	if hub.CurrentSheetID(fresh) != 42 {
+		t.Fatalf("expected fresh client to join sheet 42, got %d", hub.CurrentSheetID(fresh))
+	}
+}

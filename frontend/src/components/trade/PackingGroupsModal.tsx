@@ -387,7 +387,7 @@ export function PackingGroupsModal({
               type="button"
               onClick={() => void save()}
               disabled={saving}
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white transition hover:bg-[#254668] disabled:opacity-40"
             >
               {saving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

@@ -135,7 +135,7 @@ type existingOrderFingerprint struct {
 	ItemSig     string
 }
 
-func (s *AIService) loadExistingERPOrderIndex(orders []erpCompletedOrderDraft) (*existingERPOrderIndex, error) {
+func (s *AIService) loadExistingERPOrderIndex(userID int64, orders []erpCompletedOrderDraft) (*existingERPOrderIndex, error) {
 	idx := &existingERPOrderIndex{
 		byImportKey: map[string]model.TradeImportedOrder{},
 		byTracking:  map[string]model.TradeImportedOrder{},
@@ -143,6 +143,12 @@ func (s *AIService) loadExistingERPOrderIndex(orders []erpCompletedOrderDraft) (
 	}
 	if s.tradeService == nil || s.tradeService.repo == nil {
 		return idx, nil
+	}
+	canViewAll := false
+	if userID > 0 {
+		if profile, err := s.tradeService.AccessProfile(userID); err == nil && profile != nil {
+			canViewAll = profile.CanViewAllOrders
+		}
 	}
 	keys := make([]string, 0, len(orders)*2)
 	trackings := make([]string, 0, len(orders))
@@ -179,6 +185,11 @@ func (s *AIService) loadExistingERPOrderIndex(orders []erpCompletedOrderDraft) (
 		}
 		for _, ord := range existingOrders {
 			if ord.Stage == model.TradeStageCancelled {
+				continue
+			}
+			// Non-manager users may only deduplicate against their own orders so
+			// other colleagues' customers/amounts are never disclosed.
+			if !canViewAll && userID > 0 && ord.OwnerID != userID {
 				continue
 			}
 			dealDate := ""
@@ -706,7 +717,7 @@ func (s *AIService) extractCompletedOrdersFromSheet(
 		computeCompletedOrderProfitMetrics(&orders[i], detectedRate)
 	}
 
-	existingIdx, err := s.loadExistingERPOrderIndex(orders)
+	existingIdx, err := s.loadExistingERPOrderIndex(userID, orders)
 	if err != nil {
 		return nil, err
 	}
@@ -838,6 +849,15 @@ func summarizeAISheetProfit(
 }
 
 func (s *AIService) toolAnalyzeSheetProfit(userID int64, args map[string]any) (*toolExecutionResult, error) {
+	if s.tradeService != nil {
+		profile, err := s.tradeService.AccessProfile(userID)
+		if err != nil {
+			return nil, err
+		}
+		if !profile.CanViewProfit && !profile.CanCreateOrders {
+			return nil, fmt.Errorf("当前岗位没有销售利润核算权限（采购/仓配岗位不可查看或核算客户卖价与毛利）")
+		}
+	}
 	sheetID, err := int64Arg(args, "sheet_id")
 	if err != nil || sheetID <= 0 {
 		return nil, fmt.Errorf("请先打开或指定需要核算利润的工作表 sheet_id")
@@ -923,7 +943,7 @@ func (s *AIService) prepareERPImportCompletedOrders(userID int64, raw map[string
 			}
 			computeCompletedOrderProfitMetrics(ord, overrideRate)
 		}
-		existingIdx, err := s.loadExistingERPOrderIndex(orders)
+		existingIdx, err := s.loadExistingERPOrderIndex(userID, orders)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1033,7 +1053,7 @@ func (s *AIService) executeERPImportCompletedOrders(userID int64, payload erpBat
 	}
 
 	// Re-run deduplication atomically at apply time so concurrent or repeated confirmations never create duplicates.
-	existingIdx, err := s.loadExistingERPOrderIndex(payload.Orders)
+	existingIdx, err := s.loadExistingERPOrderIndex(userID, payload.Orders)
 	if err != nil {
 		return nil, err
 	}

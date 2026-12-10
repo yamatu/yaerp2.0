@@ -498,31 +498,8 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
 
   return (
     <>
-      <button
-        ref={launcherRef}
-        type="button"
-        {...drag.handleProps}
-        style={drag.style}
-        onClick={() => setOpen(true)}
-        title={`快捷导航（${isMac ? '⌘' : 'Ctrl'} + K）· 可拖动`}
-        aria-label="打开快捷导航"
-        className={`fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] left-3 z-[70] h-10 touch-none select-none items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 text-xs font-medium text-slate-600 shadow-lg shadow-slate-900/5 backdrop-blur transition hover:border-slate-300 hover:text-slate-900 md:bottom-[calc(var(--sheet-tabbar-offset)+1rem)] md:left-4 md:h-9 ${
-          hideLauncherOnPhone ? 'hidden' : 'inline-flex'
-        } ${
-          isMobileTabBarHidden(pathname || '/') ? 'md:inline-flex' : 'md:hidden'
-        } ${
-          drag.dragging
-            ? 'cursor-grabbing opacity-100'
-            : 'cursor-grab opacity-85 hover:opacity-100'
-        }`}
-      >
-        <Search className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">快捷导航</span>
-        <kbd className="hidden rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline">
-          {shortcutLabel}
-        </kbd>
-      </button>
-
+      {/* Floating launcher removed to prevent duplicate search buttons on spreadsheets & mobile;
+          command palette remains accessible via AppShellNav topbar search and Ctrl/⌘ + K. */}
       {open && (
         <div
           className="fixed inset-0 z-[80] bg-slate-900/40 backdrop-blur-sm"

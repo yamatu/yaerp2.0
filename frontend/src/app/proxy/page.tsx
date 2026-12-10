@@ -258,7 +258,7 @@ export default function ProxyPage() {
                 type="button"
                 onClick={() => void toggleConnection()}
                 disabled={busy !== '' || !coreOnline || (status.source_type === 'none' && !status.enabled)}
-                className={`inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-40 ${status.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800'}`}
+                className={`inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-40 ${status.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-[#2F567E] hover:bg-[#254566]'}`}
               >
                 {busy === 'connect' || busy === 'disconnect' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}
                 {status.enabled ? '断开代理' : '连接代理'}
@@ -326,8 +326,8 @@ export default function ProxyPage() {
               <Link2 className="h-5 w-5 text-slate-500" />
               <h2 className="text-base font-semibold text-slate-900">订阅导入</h2>
               <div className="ml-auto flex rounded-lg border border-slate-200 p-0.5 text-xs">
-                <button type="button" onClick={() => setUseRawPayload(false)} className={`h-10 rounded-md px-3 sm:h-auto sm:px-2.5 sm:py-1 ${!useRawPayload ? 'bg-slate-900 text-white' : 'text-slate-600'}`}>订阅链接</button>
-                <button type="button" onClick={() => setUseRawPayload(true)} className={`h-10 rounded-md px-3 sm:h-auto sm:px-2.5 sm:py-1 ${useRawPayload ? 'bg-slate-900 text-white' : 'text-slate-600'}`}>粘贴内容</button>
+                <button type="button" onClick={() => setUseRawPayload(false)} className={`h-10 rounded-md px-3 sm:h-auto sm:px-2.5 sm:py-1 ${!useRawPayload ? 'bg-[#2F567E] text-white' : 'text-slate-600'}`}>订阅链接</button>
+                <button type="button" onClick={() => setUseRawPayload(true)} className={`h-10 rounded-md px-3 sm:h-auto sm:px-2.5 sm:py-1 ${useRawPayload ? 'bg-[#2F567E] text-white' : 'text-slate-600'}`}>粘贴内容</button>
               </div>
             </div>
             <p className="mt-1 text-sm text-slate-500">支持 XTLS/Clash.Meta 订阅、base64 节点列表（vless / vmess / trojan / ss / hysteria2 / tuic）。导入后会重建规则，全部流量走所选节点。</p>

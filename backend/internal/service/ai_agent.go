@@ -123,6 +123,9 @@ func (s *AIService) buildToolRegistry() map[string]ToolFunc {
 		// Advanced spreadsheet editing: range based tools that replace hundreds
 		// of single-cell turns with one validated call.
 		"inspect_sheet_range":        s.toolInspectSheetRange,
+		"inspect_sheet_cells":        s.toolInspectSheetCells,
+		"set_cell_hyperlink":         s.toolSetCellHyperlink,
+		"copy_sheet_range":           s.toolCopySheetRange,
 		"batch_update_cells":         s.toolBatchUpdateCells,
 		"run_sheet_formulas":         s.toolRunSheetFormulas,
 		"recalculate_sheet_formulas": s.toolRecalculateSheetFormulas,
@@ -552,7 +555,7 @@ func (s *AIService) buildAgentMessages(userID int64, assistant *activeAIAssistan
 	result := []map[string]any{
 		{
 			"role": "system",
-			"content": fmt.Sprintf(agentSystemPrompt+"\n\n%s%s\n\n当前用户可访问的数据摘要如下：\n\n%s",
+			"content": agentSystemPrompt + fmt.Sprintf("\n\n%s%s\n\n当前用户可访问的数据摘要如下：\n\n%s",
 				roleHint,
 				customPrompt,
 				context,
@@ -936,7 +939,7 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 			},
 			"required": []string{"sheet_id", "name", "column_keys", "approval_steps"},
 		}),
-		buildToolDefinition("format_cell_range", "Design spreadsheet cell presentation. Rows are 0-based data rows; the header is controlled by scope=header/all. Use this for colors, typography, alignment, wrapping, borders, row height and column width.", map[string]any{
+		buildToolDefinition("format_cell_range", "Design spreadsheet cell presentation and number formats. Rows are 0-based data rows; the header is controlled by scope=header/all. Use this for number_format (currency, percentage, thousands, date, text '@', etc.), colors, typography, alignment, wrapping, borders, row height and column width.", map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"sheet_id":             map[string]any{"type": "integer"},
@@ -944,10 +947,14 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 				"start_row":            map[string]any{"type": "integer", "description": "0-based first data row"},
 				"end_row":              map[string]any{"type": "integer", "description": "0-based last data row"},
 				"column_keys":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"number_format":        map[string]any{"type": "string", "description": "Number format pattern or alias, e.g. '¥#,##0.00', '$#,##0.00', '#,##0.00', '0.00%', 'yyyy-MM-dd', '@', 'General', or alias cny/usd/percent/thousands/date/text/integer/decimal."},
 				"background_color":     map[string]any{"type": "string", "description": "Hex color such as #E0F2FE"},
 				"text_color":           map[string]any{"type": "string", "description": "Hex color such as #0F172A"},
 				"bold":                 map[string]any{"type": "boolean"},
 				"italic":               map[string]any{"type": "boolean"},
+				"underline":            map[string]any{"type": "boolean"},
+				"strikethrough":        map[string]any{"type": "boolean"},
+				"font_family":          map[string]any{"type": "string"},
 				"font_size":            map[string]any{"type": "number"},
 				"horizontal_alignment": map[string]any{"type": "string", "enum": []string{"left", "center", "right"}},
 				"vertical_alignment":   map[string]any{"type": "string", "enum": []string{"top", "middle", "bottom"}},
@@ -1001,7 +1008,64 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 			},
 			"required": []string{"sheet_id"},
 		}),
-		buildToolDefinition("batch_update_cells", "Write many cells in one call. This is the preferred way to edit a range: use it instead of calling update_cell repeatedly. Accepts either rows:[{row, values:{column_key: value}}] or updates:[{row, column_key, value}]. Rows are 0-based data rows (first data row = 0).", map[string]any{
+		buildToolDefinition("inspect_sheet_cells", "Inspect exact cell values, formulas, clickable hyperlinks (url/text/tooltip), and resolved cell formatting (number_format, colors, bold/italic/underline, alignment, borders) for a range. Read only and strictly permission-filtered.", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sheet_id":      map[string]any{"type": "integer"},
+				"start_row":     map[string]any{"type": "integer", "description": "0-based first data row, default 0."},
+				"end_row":       map[string]any{"type": "integer", "description": "0-based last data row, inclusive."},
+				"column_keys":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional column keys, names, or letters (e.g. ['A','B'])."},
+				"include_empty": map[string]any{"type": "boolean", "description": "Whether to include completely empty unformatted cells."},
+			},
+			"required": []string{"sheet_id"},
+		}),
+		buildToolDefinition("set_cell_hyperlink", "Add, update, or remove native clickable hyperlinks on one or more cells without losing existing cell formatting. Pass either a single (row, column_key, url, text) or batch links:[{row, column_key, url, text, tooltip, remove}].", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sheet_id":   map[string]any{"type": "integer"},
+				"row":        map[string]any{"type": "integer", "description": "0-based data row for single-cell edit."},
+				"column_key": map[string]any{"type": "string", "description": "Column key, exact name, or Excel letter."},
+				"url":        map[string]any{"type": "string", "description": "Target hyperlink URL (https://..., mailto:..., etc.)."},
+				"text":       map[string]any{"type": "string", "description": "Optional visible link text; defaults to existing cell text or URL."},
+				"tooltip":    map[string]any{"type": "string", "description": "Optional hover tooltip."},
+				"remove":     map[string]any{"type": "boolean", "description": "Set true to strip the hyperlink while keeping plain text."},
+				"links": map[string]any{
+					"type":        "array",
+					"description": "Batch mode: up to 500 hyperlink edits in one call.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"row":        map[string]any{"type": "integer"},
+							"column_key": map[string]any{"type": "string"},
+							"url":        map[string]any{"type": "string"},
+							"text":       map[string]any{"type": "string"},
+							"tooltip":    map[string]any{"type": "string"},
+							"remove":     map[string]any{"type": "boolean"},
+						},
+						"required": []string{"row", "column_key"},
+					},
+				},
+			},
+			"required": []string{"sheet_id"},
+		}),
+		buildToolDefinition("copy_sheet_range", "Copy a rectangular range of cells (within the same sheet or to another authorized sheet) while preserving numeric values (never prefixing '='), number formats, colors/styles, clickable hyperlinks, and relative-shifted formulas.", map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sheet_id":           map[string]any{"type": "integer", "description": "Source sheet ID."},
+				"target_sheet_id":    map[string]any{"type": "integer", "description": "Optional destination sheet ID; defaults to sheet_id."},
+				"source_start_row":   map[string]any{"type": "integer", "description": "0-based first source data row."},
+				"source_end_row":     map[string]any{"type": "integer", "description": "0-based last source data row, inclusive."},
+				"source_column_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional source column keys/names/letters; omit for all columns."},
+				"target_start_row":   map[string]any{"type": "integer", "description": "0-based destination start data row."},
+				"target_column_keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional destination column keys/names/letters (same count as source, or single starting column)."},
+				"copy_values":        map[string]any{"type": "boolean", "description": "Default true."},
+				"copy_formats":       map[string]any{"type": "boolean", "description": "Copy cell styles and number formats. Default true."},
+				"copy_hyperlinks":    map[string]any{"type": "boolean", "description": "Copy native hyperlinks. Default true."},
+				"copy_formulas":      map[string]any{"type": "boolean", "description": "Copy and shift relative formulas; set false to paste cached values only. Default true."},
+			},
+			"required": []string{"sheet_id", "source_start_row", "target_start_row"},
+		}),
+		buildToolDefinition("batch_update_cells", "Write many cells in one call. This is the preferred way to edit a range: use it instead of calling update_cell repeatedly. Accepts either rows:[{row, values:{column_key: value}}] or updates:[{row, column_key, value, hyperlink, tooltip, number_format}]. Rows are 0-based data rows (first data row = 0). Never prefix plain numbers with '='; use number_format or format_cell_range for currency/percent/thousands/date/text formatting.", map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"sheet_id": map[string]any{"type": "integer"},
@@ -1012,7 +1076,7 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 						"type": "object",
 						"properties": map[string]any{
 							"row":    map[string]any{"type": "integer"},
-							"values": map[string]any{"type": "object", "description": "Map of column key (or exact column name) to new value."},
+							"values": map[string]any{"type": "object", "description": "Map of column key (or exact column name) to new value (or {text, url} for hyperlink)."},
 						},
 						"required": []string{"row", "values"},
 					},
@@ -1023,9 +1087,12 @@ func (s *AIService) buildToolDefinitions() []openAIToolDefinition {
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"row":        map[string]any{"type": "integer"},
-							"column_key": map[string]any{"type": "string"},
-							"value":      map[string]any{},
+							"row":           map[string]any{"type": "integer"},
+							"column_key":    map[string]any{"type": "string"},
+							"value":         map[string]any{},
+							"hyperlink":     map[string]any{"type": "string", "description": "Optional clickable URL to attach to this cell."},
+							"tooltip":       map[string]any{"type": "string", "description": "Optional hyperlink tooltip."},
+							"number_format": map[string]any{"type": "string", "description": "Optional number format pattern or alias (e.g. '¥#,##0.00', '0.00%', '@')."},
 						},
 						"required": []string{"row", "column_key", "value"},
 					},
@@ -1531,16 +1598,43 @@ func (s *AIService) toolQuerySheet(userID int64, args map[string]any) (*toolExec
 
 	pageRows := make([]map[string]any, 0, limit)
 	pageEndIndex := len(projectedRows)
+	metaIdx := extractSnapshotCellMetaIndex(sheet.Config, columns)
+	cellFilter, _ := s.buildSheetCellFilter(userID, sheet)
 	for index, row := range projectedRows {
 		if row.Row < startRow {
 			continue
 		}
-		pageRows = append(pageRows, map[string]any{
+		rowEntry := map[string]any{
 			"row":         row.Row,
 			"source_row":  row.SourceRow,
 			"display_row": row.DisplayRow,
 			"data":        row.Data,
-		})
+		}
+		rowLinks := map[string]*CellHyperlinkMeta{}
+		rowFormats := map[string]*CellFormatMeta{}
+		rowFormulas := map[string]string{}
+		for key := range row.Data {
+			if link := metaIdx.hyperlink(row.Row, key); link != nil {
+				rowLinks[key] = link
+			}
+			if fmtMeta := metaIdx.format(row.Row, key); fmtMeta != nil {
+				rowFormats[key] = fmtMeta
+			}
+			if f := metaIdx.formula(row.Row, key); f != "" &&
+				(cellFilter.matrix == nil || !protectionHidesFormula(cellFilter.protections, row.Row, key, userID, cellFilter.isAdmin, cellFilter.departmentSet)) {
+				rowFormulas[key] = f
+			}
+		}
+		if len(rowLinks) > 0 {
+			rowEntry["hyperlinks"] = rowLinks
+		}
+		if len(rowFormats) > 0 {
+			rowEntry["formats"] = rowFormats
+		}
+		if len(rowFormulas) > 0 {
+			rowEntry["formulas"] = rowFormulas
+		}
+		pageRows = append(pageRows, rowEntry)
 		if len(pageRows) >= limit {
 			pageEndIndex = index + 1
 			break
@@ -2409,7 +2503,9 @@ func (s *AIService) toolSetCellFormat(userID int64, args map[string]any) (*toolE
 	}
 
 	found := false
+	foundColIndex := -1
 	finalSearchable := false
+	finalCurrencyCode := ""
 	for i, col := range columns {
 		if strings.EqualFold(strings.TrimSpace(col.Key), strings.TrimSpace(columnKey)) || strings.EqualFold(strings.TrimSpace(col.Name), strings.TrimSpace(columnKey)) {
 			columns[i].Type = format
@@ -2433,12 +2529,78 @@ func (s *AIService) toolSetCellFormat(userID int64, args map[string]any) (*toolE
 			}
 			columnKey = columns[i].Key
 			finalSearchable = columns[i].Searchable
+			finalCurrencyCode = columns[i].CurrencyCode
+			foundColIndex = i
 			found = true
 			break
 		}
 	}
 	if !found {
 		return nil, fmt.Errorf("列 %s 不存在", columnKey)
+	}
+
+	// Also apply the column's visual number format into Univer snapshot styles
+	// so currency/percentage/date/number/text formatting takes immediate visual effect.
+	if foundColIndex >= 0 && (format == "currency" || format == "percentage" || format == "date" || format == "number" || format == "text") {
+		if rows, rowErr := s.loadAgentRows(sheet); rowErr == nil {
+			if configPayload, worksheet, cellData, snapErr := ensureAgentWorksheetSnapshot(sheet, columns, rows); snapErr == nil {
+				styles, _ := configPayload["univerStyles"].(map[string]any)
+				pattern := defaultNumberFormatForColumnType(format, finalCurrencyCode)
+				colData, _ := worksheet["columnData"].(map[string]any)
+				if colData == nil {
+					colData = make(map[string]any)
+				}
+				colIdxStr := strconv.Itoa(foundColIndex)
+				colMeta, _ := colData[colIdxStr].(map[string]any)
+				if colMeta == nil {
+					colMeta = make(map[string]any)
+				}
+				colStyle := resolveAgentInlineStyle(colMeta["s"], styles)
+				if pattern == "" {
+					delete(colStyle, "n")
+				} else {
+					colStyle["n"] = map[string]any{"pattern": pattern}
+				}
+				if len(colStyle) > 0 {
+					colMeta["s"] = colStyle
+				} else {
+					delete(colMeta, "s")
+				}
+				colData[colIdxStr] = colMeta
+				worksheet["columnData"] = colData
+
+				for rowKeyStr, rawRow := range cellData {
+					wsRow, convErr := strconv.Atoi(rowKeyStr)
+					if convErr != nil || wsRow < 1 {
+						continue
+					}
+					rowCells, _ := rawRow.(map[string]any)
+					if rowCells == nil {
+						continue
+					}
+					cell, _ := rowCells[colIdxStr].(map[string]any)
+					if cell == nil {
+						continue
+					}
+					cellStyle := resolveAgentInlineStyle(cell["s"], styles)
+					if pattern == "" {
+						delete(cellStyle, "n")
+					} else {
+						cellStyle["n"] = map[string]any{"pattern": pattern}
+					}
+					if len(cellStyle) > 0 {
+						cell["s"] = cellStyle
+					} else {
+						delete(cell, "s")
+					}
+				}
+				worksheet["cellData"] = cellData
+				configPayload["univerSheetData"] = worksheet
+				if nextConfig, marshalErr := json.Marshal(configPayload); marshalErr == nil {
+					sheet.Config = nextConfig
+				}
+			}
+		}
 	}
 
 	nextColumns, err := json.Marshal(columns)
@@ -2603,7 +2765,11 @@ func (s *AIService) toolFormatCellRange(userID int64, args map[string]any) (*too
 	if err != nil {
 		return nil, err
 	}
-	endRow, err := intArgWithDefault(args, "end_row", maxDataRow)
+	defaultEndRow := maxDataRow
+	if defaultEndRow < startRow {
+		defaultEndRow = startRow
+	}
+	endRow, err := intArgWithDefault(args, "end_row", defaultEndRow)
 	if err != nil {
 		return nil, err
 	}
@@ -2612,11 +2778,10 @@ func (s *AIService) toolFormatCellRange(userID int64, args map[string]any) (*too
 			return nil, fmt.Errorf("数据行范围无效")
 		}
 	}
-	if maxDataRow >= 0 && endRow > maxDataRow {
-		endRow = maxDataRow
-	}
-	if scope == "data" && (maxDataRow < 0 || startRow > endRow) {
-		return nil, fmt.Errorf("数据行范围无效：工作表只有第 0-%d 行数据", maxDataRow)
+	// Cap formatting to a sane ceiling while allowing pre-formatting blank rows
+	// explicitly selected by the user beyond the last currently filled row.
+	if endRow-startRow > 5000 {
+		return nil, fmt.Errorf("单次最多格式化 5000 行，请缩小范围")
 	}
 
 	backgroundColor, err := optionalAgentColor(args, "background_color")
@@ -2633,8 +2798,12 @@ func (s *AIService) toolFormatCellRange(userID int64, args map[string]any) (*too
 	}
 	bold, hasBold := optionalBoolArg(args, "bold")
 	italic, hasItalic := optionalBoolArg(args, "italic")
+	underline, hasUnderline := optionalBoolArg(args, "underline")
+	strikethrough, hasStrikethrough := optionalBoolArg(args, "strikethrough")
 	wrap, hasWrap := optionalBoolArg(args, "wrap")
 	clearFormat, _ := optionalBoolArg(args, "clear_format")
+	fontFamily := strings.TrimSpace(firstStringValue(args, "font_family"))
+	numberFormat := normalizeAgentNumberFormatPattern(firstStringValue(args, "number_format", "numberFormat", "num_fmt"))
 	fontSize, hasFontSize, err := optionalNumberArg(args, "font_size", 8, 72)
 	if err != nil {
 		return nil, err
@@ -2665,16 +2834,16 @@ func (s *AIService) toolFormatCellRange(userID int64, args map[string]any) (*too
 	if borderStyle != "" && agentBorderStyleValue(borderStyle) == 0 {
 		return nil, fmt.Errorf("border_style 必须是 thin、dotted、dashed、double 或 thick")
 	}
-	styleRequested := clearFormat || backgroundColor != "" || textColor != "" || hasBold || hasItalic || hasWrap || hasFontSize || horizontal != "" || vertical != "" || borderColor != ""
+	styleRequested := clearFormat || numberFormat != "" || backgroundColor != "" || textColor != "" || hasBold || hasItalic || hasUnderline || hasStrikethrough || fontFamily != "" || hasWrap || hasFontSize || horizontal != "" || vertical != "" || borderColor != ""
 	if !styleRequested && !hasColumnWidth && !hasRowHeight {
-		return nil, fmt.Errorf("请至少提供一种颜色、字体、对齐、边框、行高或列宽设置")
+		return nil, fmt.Errorf("请至少提供一种数字格式、颜色、字体、对齐、边框、行高或列宽设置")
 	}
 
 	worksheetRows := make([]int, 0)
 	if scope == "header" || scope == "all" {
 		worksheetRows = append(worksheetRows, 0)
 	}
-	if (scope == "data" || scope == "all") && maxDataRow >= 0 {
+	if (scope == "data" || scope == "all") && endRow >= startRow {
 		for row := startRow; row <= endRow; row++ {
 			worksheetRows = append(worksheetRows, row+1)
 		}
@@ -2724,6 +2893,22 @@ func (s *AIService) toolFormatCellRange(userID int64, args map[string]any) (*too
 				} else {
 					style := resolveAgentInlineStyle(cell["s"], styles)
 					applyAgentStylePatch(style, backgroundColor, textColor, borderColor, borderStyle, horizontal, vertical, bold, hasBold, italic, hasItalic, wrap, hasWrap, fontSize, hasFontSize)
+					if hasUnderline {
+						style["ul"] = map[string]any{"s": map[bool]int{true: 1, false: 0}[underline]}
+					}
+					if hasStrikethrough {
+						style["st"] = map[string]any{"s": map[bool]int{true: 1, false: 0}[strikethrough]}
+					}
+					if fontFamily != "" {
+						style["ff"] = fontFamily
+					}
+					if numberFormat != "" {
+						if strings.EqualFold(numberFormat, "General") {
+							delete(style, "n")
+						} else {
+							style["n"] = map[string]any{"pattern": numberFormat}
+						}
+					}
 					cell["s"] = style
 				}
 			}
@@ -2793,9 +2978,10 @@ func resolveFormatColumnIndexes(columns []sheetColumnPayload, requested []string
 	keys := make([]string, 0, len(requested))
 	seen := make(map[int]struct{})
 	for _, reference := range requested {
+		resolvedKey, _ := resolveColumnReference(reference, columns)
 		found := -1
 		for index, column := range columns {
-			if strings.EqualFold(strings.TrimSpace(reference), strings.TrimSpace(column.Key)) || strings.EqualFold(strings.TrimSpace(reference), strings.TrimSpace(column.Name)) {
+			if (resolvedKey != "" && column.Key == resolvedKey) || strings.EqualFold(strings.TrimSpace(reference), strings.TrimSpace(column.Key)) || strings.EqualFold(strings.TrimSpace(reference), strings.TrimSpace(column.Name)) {
 				found = index
 				break
 			}

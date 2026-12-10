@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,11 +34,50 @@ type SheetHistoryService struct {
 	sheetRepo   *repo.SheetRepo
 	permService *PermissionService
 	normalized  normalizedSnapshotCache
+	diffCache   versionDiffCache
 
 	// pending serialises deferred history recording per sheet, so a mutation
 	// only starts once the previous one of the same sheet has been recorded.
 	pendingMu sync.Mutex
 	pending   map[int64]*sync.Mutex
+}
+
+const versionDiffCacheSize = 128
+
+type versionDiffCacheKey struct {
+	sheetID         int64
+	versionID       int64
+	currentChecksum string
+}
+
+type versionDiffCache struct {
+	mu      sync.Mutex
+	entries map[versionDiffCacheKey]*model.SheetVersionDiff
+}
+
+func (c *versionDiffCache) get(key versionDiffCacheKey) (*model.SheetVersionDiff, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	value, ok := c.entries[key]
+	return value, ok
+}
+
+func (c *versionDiffCache) put(key versionDiffCacheKey, value *model.SheetVersionDiff) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[versionDiffCacheKey]*model.SheetVersionDiff)
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= versionDiffCacheSize {
+		for k := range c.entries {
+			delete(c.entries, k)
+			break
+		}
+	}
+	c.entries[key] = value
 }
 
 func (s *SheetHistoryService) sheetLock(sheetID int64) *sync.Mutex {
@@ -325,25 +365,54 @@ func (s *SheetHistoryService) VersionDiff(userID, sheetID, versionID int64) (*mo
 	if err != nil {
 		return nil, err
 	}
-	_, versionSnapshot, _, err := normalizeSheetVersionSnapshot(version.Snapshot)
-	if err != nil {
-		return nil, err
-	}
 	currentRaw, err := s.historyRepo.LoadSheetSnapshot(sheetID)
 	if err != nil {
 		return nil, err
 	}
-	_, currentSnapshot, _, err := normalizeSheetVersionSnapshot(currentRaw)
+	currentNorm, err := s.normalized.normalize(sheetID, currentRaw)
 	if err != nil {
 		return nil, err
 	}
 	version.CanViewDetails = true
 	version.CanRestore = true
+
+	// Fast path 1: identical checksum means zero diff, skip decoding historical snapshot entirely.
+	if version.Checksum != "" && version.Checksum == currentNorm.Checksum {
+		version.Snapshot = nil
+		return &model.SheetVersionDiff{
+			Version:      *version,
+			FieldChanges: make([]model.SheetVersionFieldChange, 0),
+			CellChanges:  make([]model.SheetVersionCellChange, 0),
+			ColumnLabels: extractSnapshotColumnLabels(currentNorm.Snapshot),
+		}, nil
+	}
+
+	// Fast path 2: in-memory diff cache keyed by (sheetID, versionID, currentChecksum).
+	cacheKey := versionDiffCacheKey{
+		sheetID:         sheetID,
+		versionID:       versionID,
+		currentChecksum: currentNorm.Checksum,
+	}
+	if cached, ok := s.diffCache.get(cacheKey); ok {
+		version.Snapshot = nil
+		copied := *cached
+		copied.Version = *version
+		return &copied, nil
+	}
+
+	versionNorm, err := normalizeSheetSnapshot(version.Snapshot)
+	if err != nil {
+		return nil, err
+	}
 	version.Snapshot = nil
-	diff := buildSheetVersionDiff(versionSnapshot, currentSnapshot, sheetVersionDiffCellLimit)
+	oldRows, oldConfig := versionNorm.diffParts()
+	newRows, newConfig := currentNorm.diffParts()
+	diff := diffSheetVersionParts(versionNorm.Snapshot, currentNorm.Snapshot, oldRows, newRows, oldConfig, newConfig, sheetVersionDiffCellLimit)
 	diff.FieldChanges = compactFieldChanges(diff.FieldChanges, operationFieldValueLimit)
 	diff.Version = *version
-	return diff, nil
+	s.diffCache.put(cacheKey, diff)
+	copied := *diff
+	return &copied, nil
 }
 
 func (s *SheetHistoryService) RestoreVersion(userID, sheetID, versionID int64, reason string) (*model.SheetVersion, error) {
@@ -670,7 +739,17 @@ func buildSheetVersionDiff(version, current *model.SheetVersionSnapshot, limit i
 // diffSheetVersionParts is buildSheetVersionDiff with the rows and cell-free
 // configs of both versions already derived.
 func diffSheetVersionParts(version, current *model.SheetVersionSnapshot, oldRows, newRows map[int]json.RawMessage, oldConfig, newConfig json.RawMessage, limit int) *model.SheetVersionDiff {
-	diff := &model.SheetVersionDiff{FieldChanges: make([]model.SheetVersionFieldChange, 0), CellChanges: make([]model.SheetVersionCellChange, 0)}
+	columnLabels := extractSnapshotColumnLabels(current)
+	for key, label := range extractSnapshotColumnLabels(version) {
+		if _, exists := columnLabels[key]; !exists {
+			columnLabels[key] = label
+		}
+	}
+	diff := &model.SheetVersionDiff{
+		FieldChanges: make([]model.SheetVersionFieldChange, 0),
+		CellChanges:  make([]model.SheetVersionCellChange, 0),
+		ColumnLabels: columnLabels,
+	}
 	fields := []struct {
 		name string
 		old  any
@@ -752,7 +831,7 @@ func diffSheetVersionParts(version, current *model.SheetVersionSnapshot, oldRows
 				kind = "removed"
 			}
 			diff.CellChanges = append(diff.CellChanges, model.SheetVersionCellChange{
-				Row: rowIndex, Column: column, OldValue: oldValue, NewValue: newValue, Kind: kind,
+				Row: rowIndex, Column: column, ColumnLabel: columnLabels[column], OldValue: oldValue, NewValue: newValue, Kind: kind,
 			})
 		}
 	}
@@ -765,6 +844,62 @@ func snapshotRowsByIndex(rows []model.SheetVersionRowSnapshot) map[int]json.RawM
 		result[row.RowIndex] = row.Data
 	}
 	return result
+}
+
+func extractSnapshotColumnLabels(snapshot *model.SheetVersionSnapshot) map[string]string {
+	labels := make(map[string]string)
+	if snapshot == nil {
+		return labels
+	}
+	columns, _ := parseSheetColumns(snapshot.Sheet.Columns)
+	for index, col := range columns {
+		key := strings.TrimSpace(col.Key)
+		name := strings.TrimSpace(col.Name)
+		letter := spreadsheetColumnLetter(index)
+		if name != "" && name != key {
+			if key != "" {
+				labels[key] = name
+			}
+			labels[letter] = name
+		}
+	}
+	// Supplement from row 0 headers in Univer snapshot when present.
+	if len(snapshot.Sheet.Config) > 0 {
+		var configPayload struct {
+			UniverSheetData struct {
+				CellData map[string]map[string]struct {
+					V any `json:"v"`
+				} `json:"cellData"`
+			} `json:"univerSheetData"`
+		}
+		if json.Unmarshal(snapshot.Sheet.Config, &configPayload) == nil {
+			if headerRow, ok := configPayload.UniverSheetData.CellData["0"]; ok {
+				for colIdxStr, cell := range headerRow {
+					colIdx, err := strconv.Atoi(colIdxStr)
+					if err != nil || colIdx < 0 {
+						continue
+					}
+					text := strings.TrimSpace(fmt.Sprint(cell.V))
+					if cell.V == nil || text == "" || text == "<nil>" {
+						continue
+					}
+					letter := spreadsheetColumnLetter(colIdx)
+					if _, exists := labels[letter]; !exists {
+						labels[letter] = text
+					}
+					if colIdx < len(columns) {
+						key := strings.TrimSpace(columns[colIdx].Key)
+						if key != "" {
+							if existing, exists := labels[key]; !exists || existing == key || existing == letter {
+								labels[key] = text
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return labels
 }
 
 func rawObject(raw json.RawMessage) map[string]json.RawMessage {

@@ -27,7 +27,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
-import { getStoredUser, setActAsUser } from '@/lib/auth'
+import { getStoredUser, switchActAsUser } from '@/lib/auth'
 import type { AuthUser, PageData, Role } from '@/types'
 
 interface CreateUserForm {
@@ -366,16 +366,20 @@ export default function UsersManagementPage() {
                 variant="secondary"
                 icon={ArrowRightLeft}
                 onClick={() => {
-                  setActAsUser({
-                    id: user.id,
-                    username: user.username,
-                    email: user.email,
-                    avatar: user.avatar,
-                    trade_positions: [],
-                    ordoro_configured: false,
-                    can_edit: true,
+                  void switchActAsUser(
+                    {
+                      id: user.id,
+                      username: user.username,
+                      email: user.email,
+                      avatar: user.avatar,
+                      trade_positions: [],
+                      ordoro_configured: false,
+                      can_edit: true,
+                    },
+                    { redirectTo: '/trade' },
+                  ).catch((err) => {
+                    toast.error(err instanceof Error ? err.message : '附着操控该账号失败')
                   })
-                  router.push('/trade')
                 }}
               >
                 附着操控

@@ -486,6 +486,23 @@ func setSheetExportCell(file *excelize.File, sheetName, axis string, cell univer
 		}
 	}
 
+	if cell.P != nil {
+		if link := extractRichTextHyperlink(cell.P); link != nil && strings.TrimSpace(link.URL) != "" {
+			label := strings.TrimSpace(link.Text)
+			if label == "" {
+				label = strings.TrimSpace(link.URL)
+			}
+			if err := file.SetCellValue(sheetName, axis, sanitizeExcelString(label)); err != nil {
+				return err
+			}
+			_ = file.SetCellHyperLink(sheetName, axis, strings.TrimSpace(link.URL), "External")
+			return nil
+		}
+		if text := richTextCellValue(cell.P); text != "" && cell.Value == nil {
+			return file.SetCellValue(sheetName, axis, sanitizeExcelString(text))
+		}
+	}
+
 	value := normalizeSheetPDFValue(cell.Value)
 	if normalized, ok := normalizeExcelExportValue(value, column); ok {
 		return file.SetCellValue(sheetName, axis, normalized)

@@ -4,13 +4,16 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
+  ArrowRight,
   Bell,
   BriefcaseBusiness,
   Check,
+  CheckCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock3,
+  ExternalLink,
   FileSpreadsheet,
   Inbox,
   Loader2,
@@ -27,7 +30,14 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import {
   MOBILE_QUERY,
@@ -50,6 +60,13 @@ import type {
 type TaskTab = "sheetApprovals" | "erpTasks" | "notifications" | "runs";
 type ReadFilter = "all" | "unread" | "read";
 
+interface CachedTabData {
+  approvals?: ApprovalRequest[];
+  notifications?: UserNotification[];
+  runs?: AutomationRun[];
+  total: number;
+}
+
 const RUN_STATUS_FILTERS = [
   "running",
   "waiting_approval",
@@ -60,9 +77,9 @@ const RUN_STATUS_FILTERS = [
 ];
 
 // Phones: every list row is its own card; from md up rows share one panel.
-const LIST_CLASS = "space-y-2 md:space-y-0 md:divide-y md:divide-slate-100";
+const LIST_CLASS = "space-y-2.5 md:space-y-0 md:divide-y md:divide-slate-100";
 const CARD_CLASS =
-  "rounded-xl border border-slate-200 bg-white shadow-sm md:rounded-none md:border-0 md:shadow-none";
+  "rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:rounded-none md:border-0 md:shadow-none";
 
 const statusLabels: Record<string, string> = {
   running: "执行中",
@@ -77,15 +94,15 @@ const statusLabels: Record<string, string> = {
 };
 
 const statusStyles: Record<string, string> = {
-  running: "bg-sky-50 text-sky-700",
-  waiting_approval: "bg-amber-50 text-amber-700",
-  completed: "bg-emerald-50 text-emerald-700",
-  approved: "bg-emerald-50 text-emerald-700",
-  rejected: "bg-rose-50 text-rose-700",
-  failed: "bg-rose-50 text-rose-700",
-  cancelled: "bg-slate-100 text-slate-600",
-  queued: "bg-slate-100 text-slate-600",
-  pending: "bg-amber-50 text-amber-700",
+  running: "border-sky-200/80 bg-sky-50 text-sky-700",
+  waiting_approval: "border-amber-200/80 bg-amber-50 text-amber-700",
+  completed: "border-emerald-200/80 bg-emerald-50 text-emerald-700",
+  approved: "border-emerald-200/80 bg-emerald-50 text-emerald-700",
+  rejected: "border-rose-200/80 bg-rose-50 text-rose-700",
+  failed: "border-rose-200/80 bg-rose-50 text-rose-700",
+  cancelled: "border-slate-200 bg-slate-100 text-slate-600",
+  queued: "border-slate-200 bg-slate-100 text-slate-600",
+  pending: "border-amber-200/80 bg-amber-50 text-amber-700",
 };
 
 function formatTime(value?: string) {
@@ -93,12 +110,24 @@ function formatTime(value?: string) {
   return new Date(value).toLocaleString("zh-CN", { hour12: false });
 }
 
+function formatRelativeTime(value?: string) {
+  if (!value) return "-";
+  const ts = new Date(value).getTime();
+  if (Number.isNaN(ts)) return "-";
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(ts).toLocaleDateString("zh-CN");
+}
+
 function rowLabel(run?: AutomationRun) {
   return run?.row_index === undefined ? "" : `第 ${run.row_index + 2} 行`;
 }
 
 function formatApprovalValue(value: unknown) {
-  if (value === null || value === undefined || value === "") return "空";
+  if (value === null || value === undefined || value === "") return "（空）";
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value === "object") {
     try {
@@ -111,7 +140,9 @@ function formatApprovalValue(value: unknown) {
 }
 
 function approvalFieldLabel(run: AutomationRun, key: string) {
-  return run.trigger_context.field_labels?.[key] || key;
+  const label = run.trigger_context.field_labels?.[key];
+  if (label && label !== key) return `${label} (${key})`;
+  return key;
 }
 
 function isERPNotification(notification: UserNotification) {
@@ -119,6 +150,11 @@ function isERPNotification(notification: UserNotification) {
     notification.notification_type === "trade_workflow" ||
     notification.entity_type === "trade_order"
   );
+}
+
+function sheetHrefForRun(run?: AutomationRun) {
+  if (!run?.workbook_id || !run?.sheet_id) return null;
+  return `/sheets/${run.workbook_id}/${run.sheet_id}`;
 }
 
 function ApprovalContent({
@@ -134,6 +170,7 @@ function ApprovalContent({
       ? Object.entries(run.trigger_context.changed_values || {}).map(
           ([col, proposed_value]) => ({
             col,
+            row: run.row_index,
             proposed_value,
             original_value: undefined,
           }),
@@ -152,48 +189,95 @@ function ApprovalContent({
   if (fallbackChanges.length === 0 && relatedEntries.length === 0) return null;
 
   return (
-    <div className="mt-3 border-l-2 border-amber-300 bg-amber-50/60 px-3 py-2.5">
-      <div className="text-xs font-semibold text-amber-900">具体审批内容</div>
+    <div className="mt-3 rounded-xl border border-amber-200/70 bg-amber-50/40 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold tracking-wide text-amber-800">
+          待审变更内容 ({fallbackChanges.length})
+        </span>
+        {run.row_index !== undefined && (
+          <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">
+            第 {run.row_index + 2} 行
+          </span>
+        )}
+      </div>
       {fallbackChanges.length > 0 && (
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          {fallbackChanges.map((change, index) => (
-            <div key={`${change.col}-${index}`} className="min-w-0">
-              <div className="truncate text-xs font-semibold text-slate-700">
-                {approvalFieldLabel(run, change.col)}
-                {run.row_index !== undefined
-                  ? ` · 第 ${run.row_index + 2} 行`
-                  : ""}
+          {fallbackChanges.map((change, index) => {
+            const cellRow =
+              typeof change.row === "number"
+                ? change.row + 2
+                : run.row_index !== undefined
+                  ? run.row_index + 2
+                  : undefined;
+            return (
+              <div
+                key={`${change.col}-${index}`}
+                className="min-w-0 rounded-lg border border-amber-200/60 bg-white px-2.5 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-slate-700">
+                    {approvalFieldLabel(run, change.col)}
+                  </span>
+                  {cellRow !== undefined && (
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                      {change.col}
+                      {cellRow}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="max-w-full break-all rounded bg-rose-50 px-1.5 py-0.5 text-rose-700 line-through decoration-rose-400">
+                    {formatApprovalValue(change.original_value)}
+                  </span>
+                  <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
+                  <span className="max-w-full break-all rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
+                    {formatApprovalValue(change.proposed_value)}
+                  </span>
+                </div>
               </div>
-              <div className="mt-1 text-xs leading-5 text-slate-600">
-                <span className="text-slate-400">原值：</span>
-                {formatApprovalValue(change.original_value)}
-                <span className="mx-1.5 text-amber-400">→</span>
-                <span className="text-slate-400">待审值：</span>
-                <strong className="text-amber-800">
-                  {formatApprovalValue(change.proposed_value)}
-                </strong>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
       {relatedEntries.length > 0 && (
-        <div className="mt-2 border-t border-amber-100 pt-2">
-          <div className="mb-1 text-[11px] font-semibold text-slate-500">
-            关联业务信息
+        <div className="mt-2.5 border-t border-amber-200/50 pt-2">
+          <div className="mb-1 text-[11px] font-medium text-slate-500">
+            同条记录上下文
           </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+          <div className="flex flex-wrap gap-1.5 text-xs">
             {relatedEntries.map(([key, value]) => (
-              <span key={key}>
+              <span
+                key={key}
+                className="inline-flex max-w-full items-center gap-1 rounded-md border border-slate-200/70 bg-white/90 px-2 py-0.5 text-slate-700"
+              >
                 <span className="text-slate-400">
-                  {approvalFieldLabel(run, key)}：
+                  {run.trigger_context.field_labels?.[key] || key}:
                 </span>
-                {formatApprovalValue(value)}
+                <span className="truncate max-w-[180px]">
+                  {formatApprovalValue(value)}
+                </span>
               </span>
             ))}
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div className="divide-y divide-slate-100">
+      {[0, 1, 2, 3].map((idx) => (
+        <div key={idx} className="flex items-start gap-3.5 p-4 md:px-5">
+          <div className="h-10 w-10 shrink-0 animate-pulse rounded-lg bg-slate-100" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="h-4 w-48 animate-pulse rounded bg-slate-100" />
+            <div className="h-3 w-72 max-w-full animate-pulse rounded bg-slate-100/80" />
+            <div className="h-3 w-36 animate-pulse rounded bg-slate-100/60" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -226,12 +310,14 @@ function TaskCenterContent() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [decisionTarget, setDecisionTarget] = useState<{
     request: ApprovalRequest;
     decision: "approve" | "reject";
   } | null>(null);
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [quickApprovingId, setQuickApprovingId] = useState<number | null>(null);
   const [detail, setDetail] = useState<AutomationRunDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -243,18 +329,27 @@ function TaskCenterContent() {
   const [canManageAutomation] = useState(() => isAdmin(getStoredUser()));
   const pageSize = 20;
 
+  // Stale-while-revalidate per-tab cache + request ordering guard
+  const tabCacheRef = useRef<Map<string, CachedTabData>>(new Map());
+  const loadSeqRef = useRef(0);
+  const wsDebounceRef = useRef<number | null>(null);
+
   const closeFilter = useCallback(() => setFilterOpen(false), []);
   const closeCreate = useCallback(() => setCreateOpen(false), []);
   const closeDetail = useCallback(() => setDetail(null), []);
   const closeDecision = useCallback(() => setDecisionTarget(null), []);
-  // Sheets and the full-screen detail close with the phone's back button.
   useHistoryLayer(filterOpen, closeFilter);
   useHistoryLayer(createOpen, closeCreate);
   useHistoryLayer(Boolean(detail), closeDetail);
   useHistoryLayer(Boolean(decisionTarget), closeDecision);
-  // The create button takes the corner the AI launcher normally uses; the AI
-  // assistant stays reachable from the create sheet.
   useBodyClass("fab-hidden", isPhone);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      setNotice((curr) => (curr === msg ? "" : curr));
+    }, 3000);
+  }, []);
 
   const loadSummary = useCallback(async () => {
     const response = await api.get<TaskCenterSummary>("/tasks/summary");
@@ -263,46 +358,84 @@ function TaskCenterContent() {
 
   const loadCurrentTab = useCallback(
     async (silent = false) => {
-      if (silent) setRefreshing(true);
-      else setLoading(true);
+      const cacheKey = `${tab}:${page}`;
+      const cached = tabCacheRef.current.get(cacheKey);
+      const reqId = ++loadSeqRef.current;
+
+      if (cached && !silent) {
+        if (cached.approvals) setApprovals(cached.approvals);
+        if (cached.notifications) setNotifications(cached.notifications);
+        if (cached.runs) setRuns(cached.runs);
+        setTotal(cached.total);
+        setLoading(false);
+        setRefreshing(true);
+      } else if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
       setError("");
+
       try {
-        if (tab === "sheetApprovals") {
-          const response = await api.get<PageData<ApprovalRequest>>(
-            `/tasks/approvals?page=${page}&size=${pageSize}`,
-          );
-          if (response.code !== 0 || !response.data)
-            throw new Error(response.message);
-          setApprovals(response.data.list);
-          setTotal(response.data.total);
-        } else if (tab === "erpTasks" || tab === "notifications") {
-          const category = tab === "erpTasks" ? "erp" : "system";
-          const response = await api.get<PageData<UserNotification>>(
-            `/tasks/notifications?category=${category}&page=${page}&size=${pageSize}`,
-          );
-          if (response.code !== 0 || !response.data)
-            throw new Error(response.message);
-          setNotifications(response.data.list);
-          setTotal(response.data.total);
-        } else {
+        const fetchList = async () => {
+          if (tab === "sheetApprovals") {
+            const response = await api.get<PageData<ApprovalRequest>>(
+              `/tasks/approvals?page=${page}&size=${pageSize}`,
+            );
+            if (response.code !== 0 || !response.data) {
+              throw new Error(response.message);
+            }
+            return {
+              approvals: response.data.list,
+              total: response.data.total,
+            } as CachedTabData;
+          }
+          if (tab === "erpTasks" || tab === "notifications") {
+            const category = tab === "erpTasks" ? "erp" : "system";
+            const response = await api.get<PageData<UserNotification>>(
+              `/tasks/notifications?category=${category}&page=${page}&size=${pageSize}`,
+            );
+            if (response.code !== 0 || !response.data) {
+              throw new Error(response.message);
+            }
+            return {
+              notifications: response.data.list,
+              total: response.data.total,
+            } as CachedTabData;
+          }
           const response = await api.get<PageData<AutomationRun>>(
             `/automation/runs?page=${page}&size=${pageSize}`,
           );
-          if (response.code !== 0 || !response.data)
+          if (response.code !== 0 || !response.data) {
             throw new Error(response.message);
-          setRuns(response.data.list);
-          setTotal(response.data.total);
-        }
-        await loadSummary();
+          }
+          return {
+            runs: response.data.list,
+            total: response.data.total,
+          } as CachedTabData;
+        };
+
+        // Run list + summary concurrently instead of waterfall!
+        const [data] = await Promise.all([fetchList(), loadSummary()]);
+        if (loadSeqRef.current !== reqId) return;
+
+        tabCacheRef.current.set(cacheKey, data);
+        if (data.approvals) setApprovals(data.approvals);
+        if (data.notifications) setNotifications(data.notifications);
+        if (data.runs) setRuns(data.runs);
+        setTotal(data.total);
       } catch (loadError) {
+        if (loadSeqRef.current !== reqId) return;
         setError(
           loadError instanceof Error && loadError.message
             ? loadError.message
             : "加载任务失败",
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (loadSeqRef.current === reqId) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [loadSummary, page, tab],
@@ -330,16 +463,22 @@ function TaskCenterContent() {
   useEffect(() => {
     wsClient.connect();
     const unsubscribe = wsClient.on("task_notification", () => {
-      void loadSummary();
-      void loadCurrentTab(true);
+      if (wsDebounceRef.current) window.clearTimeout(wsDebounceRef.current);
+      wsDebounceRef.current = window.setTimeout(() => {
+        wsDebounceRef.current = null;
+        void loadCurrentTab(true);
+      }, 250);
     });
-    return () => unsubscribe();
-  }, [loadCurrentTab, loadSummary]);
+    return () => {
+      unsubscribe();
+      if (wsDebounceRef.current) window.clearTimeout(wsDebounceRef.current);
+    };
+  }, [loadCurrentTab]);
 
   const switchTab = (next: TaskTab) => {
+    if (next === tab) return;
     setTab(next);
     setPage(1);
-    setTotal(0);
     setReadFilter("all");
     setRunStatusFilter("");
   };
@@ -351,6 +490,7 @@ function TaskCenterContent() {
       values.some((value) => value?.toLowerCase().includes(normalizedKeyword)),
     [normalizedKeyword],
   );
+
   const visibleApprovals = useMemo(
     () =>
       approvals.filter((approval) =>
@@ -360,10 +500,19 @@ function TaskCenterContent() {
           approval.run?.workbook_name,
           approval.run?.sheet_name,
           approval.run?.triggered_by_name,
+          ...(approval.run?.trigger_context.pending_changes || []).flatMap(
+            (c) => [
+              c.col,
+              approval.run?.trigger_context.field_labels?.[c.col],
+              formatApprovalValue(c.original_value),
+              formatApprovalValue(c.proposed_value),
+            ],
+          ),
         ),
       ),
     [approvals, matchesKeyword],
   );
+
   const visibleNotifications = useMemo(
     () =>
       notifications.filter(
@@ -376,6 +525,7 @@ function TaskCenterContent() {
       ),
     [matchesKeyword, notifications, readFilter],
   );
+
   const visibleRuns = useMemo(
     () =>
       runs.filter(
@@ -386,16 +536,26 @@ function TaskCenterContent() {
             run.workbook_name,
             run.sheet_name,
             run.triggered_by_name,
+            run.error_message,
           ),
       ),
     [matchesKeyword, runStatusFilter, runs],
   );
+
+  const currentVisibleCount =
+    tab === "sheetApprovals"
+      ? visibleApprovals.length
+      : tab === "runs"
+        ? visibleRuns.length
+        : visibleNotifications.length;
+
   const activeFilterCount =
     (normalizedKeyword ? 1 : 0) +
     (readFilter !== "all" && (tab === "erpTasks" || tab === "notifications")
       ? 1
       : 0) +
     (runStatusFilter && tab === "runs" ? 1 : 0);
+
   const filteredOut =
     activeFilterCount > 0 &&
     (tab === "sheetApprovals"
@@ -403,19 +563,63 @@ function TaskCenterContent() {
       : tab === "runs"
         ? runs.length > 0 && visibleRuns.length === 0
         : notifications.length > 0 && visibleNotifications.length === 0);
+
   const resetFilters = () => {
     setKeyword("");
     setReadFilter("all");
     setRunStatusFilter("");
   };
 
+  const applyOptimisticApprovalRemoval = useCallback(
+    (requestId: number) => {
+      setApprovals((current) => {
+        const next = current.filter((item) => item.id !== requestId);
+        const cacheKey = `sheetApprovals:${page}`;
+        const prevCache = tabCacheRef.current.get(cacheKey);
+        if (prevCache) {
+          tabCacheRef.current.set(cacheKey, {
+            ...prevCache,
+            approvals: next,
+            total: Math.max(0, prevCache.total - 1),
+          });
+        }
+        return next;
+      });
+      setTotal((value) => Math.max(0, value - 1));
+      setSummary((prev) => ({
+        ...prev,
+        pending_approvals: Math.max(0, prev.pending_approvals - 1),
+      }));
+    },
+    [page],
+  );
+
+  const handleQuickApprove = async (approval: ApprovalRequest) => {
+    if (quickApprovingId !== null) return;
+    setQuickApprovingId(approval.id);
+    setError("");
+    const response = await api.post(
+      `/tasks/approvals/${approval.id}/decision`,
+      { decision: "approve", comment: "" },
+    );
+    setQuickApprovingId(null);
+    if (response.code !== 0) {
+      setError(response.message || "快速通过失败");
+      return;
+    }
+    applyOptimisticApprovalRemoval(approval.id);
+    showNotice(`已通过「${approval.rule_name}」审批`);
+    void loadCurrentTab(true);
+  };
+
   const submitDecision = async () => {
     if (!decisionTarget || submitting) return;
     setSubmitting(true);
+    const target = decisionTarget;
     const response = await api.post(
-      `/tasks/approvals/${decisionTarget.request.id}/decision`,
+      `/tasks/approvals/${target.request.id}/decision`,
       {
-        decision: decisionTarget.decision,
+        decision: target.decision,
         comment: comment.trim(),
       },
     );
@@ -426,26 +630,52 @@ function TaskCenterContent() {
     }
     setDecisionTarget(null);
     setComment("");
-    await loadCurrentTab(true);
+    applyOptimisticApprovalRemoval(target.request.id);
+    showNotice(
+      target.decision === "approve"
+        ? `已通过「${target.request.rule_name}」`
+        : `已拒绝「${target.request.rule_name}」`,
+    );
+    void loadCurrentTab(true);
   };
 
   const markRead = async (notification: UserNotification, openLink = false) => {
     if (!notification.read_at) {
+      const readAt = new Date().toISOString();
+      const erp = isERPNotification(notification);
+      setNotifications((current) => {
+        const next = current.map((item) =>
+          item.id === notification.id ? { ...item, read_at: readAt } : item,
+        );
+        const cacheKey = `${tab}:${page}`;
+        const prevCache = tabCacheRef.current.get(cacheKey);
+        if (prevCache) {
+          tabCacheRef.current.set(cacheKey, {
+            ...prevCache,
+            notifications: next,
+          });
+        }
+        return next;
+      });
+      setSummary((prev) => ({
+        ...prev,
+        unread_erp_tasks: erp
+          ? Math.max(0, prev.unread_erp_tasks - 1)
+          : prev.unread_erp_tasks,
+        unread_system_notifications: !erp
+          ? Math.max(0, prev.unread_system_notifications - 1)
+          : prev.unread_system_notifications,
+        unread_notifications: Math.max(0, prev.unread_notifications - 1),
+      }));
       const response = await api.put(
         `/tasks/notifications/${notification.id}/read`,
       );
       if (response.code === 0) {
-        setNotifications((current) =>
-          current.map((item) =>
-            item.id === notification.id
-              ? { ...item, read_at: new Date().toISOString() }
-              : item,
-          ),
-        );
         void loadSummary();
       }
     }
     if (
+      openLink &&
       notification.entity_type === "automation_run" &&
       notification.entity_id
     ) {
@@ -465,9 +695,22 @@ function TaskCenterContent() {
       return;
     }
     const readAt = new Date().toISOString();
-    setNotifications((current) =>
-      current.map((item) => ({ ...item, read_at: item.read_at || readAt })),
-    );
+    setNotifications((current) => {
+      const next = current.map((item) => ({
+        ...item,
+        read_at: item.read_at || readAt,
+      }));
+      const cacheKey = `${tab}:${page}`;
+      const prevCache = tabCacheRef.current.get(cacheKey);
+      if (prevCache) {
+        tabCacheRef.current.set(cacheKey, {
+          ...prevCache,
+          notifications: next,
+        });
+      }
+      return next;
+    });
+    showNotice("已将本分类全部标记为已读");
     await loadSummary();
   };
 
@@ -477,97 +720,135 @@ function TaskCenterContent() {
       {
         id: "sheetApprovals" as const,
         label: "表格审批",
+        shortLabel: "审批",
+        desc: "待我审阅的单元格变更",
         icon: FileSpreadsheet,
         count: summary.pending_approvals,
+        accent: "text-amber-700 bg-amber-50",
       },
       {
         id: "erpTasks" as const,
         label: "ERP 流程任务",
+        shortLabel: "ERP待办",
+        desc: "外贸订单交接与跟进待办",
         icon: BriefcaseBusiness,
         count: summary.unread_erp_tasks,
+        accent: "text-emerald-700 bg-emerald-50",
       },
       {
         id: "notifications" as const,
         label: "系统通知",
+        shortLabel: "通知",
+        desc: "审批反馈与自动化提醒",
         icon: Bell,
         count: summary.unread_system_notifications,
+        accent: "text-sky-700 bg-sky-50",
       },
-      { id: "runs" as const, label: "自动化记录", icon: ScrollText, count: 0 },
+      {
+        id: "runs" as const,
+        label: "自动化记录",
+        shortLabel: "记录",
+        desc: "规则触发与审批链路追踪",
+        icon: ScrollText,
+        count: 0,
+        accent: "text-slate-700 bg-slate-100",
+      },
     ],
     [summary],
   );
 
+  const unreadCountInPage = useMemo(
+    () => notifications.filter((item) => !item.read_at).length,
+    [notifications],
+  );
+
   return (
     <AuthGuard>
-      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-[#F8F9FB] pb-24 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5 md:pb-5">
-        <div className="mx-auto max-w-6xl space-y-2 md:space-y-3">
-          <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white px-3 pb-2 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
+      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] pb-24 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5 md:pb-8">
+        <div className="mx-auto max-w-6xl space-y-3">
+          {/* Header */}
+          <header className="sticky top-[var(--mobile-impersonation-offset)] z-30 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
             <div className="flex items-center justify-between gap-2 sm:gap-4">
-              <div className="flex min-w-0 items-center gap-2 md:gap-3">
+              <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
                 <Link
                   href="/"
-                  className="ui-tooltip inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
+                  className="ui-tooltip inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
                   title="返回工作台"
                   aria-label="返回工作台"
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </Link>
-                <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white md:flex">
+                <div className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E] md:flex">
                   <Inbox className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <h1 className="truncate text-lg font-semibold text-slate-950 md:text-xl">
-                    任务中心
-                  </h1>
-                  <p className="mt-0.5 hidden truncate text-sm text-slate-500 md:block">
-                    表格审批、ERP 交接任务和自动化记录分区处理
+                  <div className="flex items-center gap-2">
+                    <h1 className="truncate text-base font-semibold text-slate-900 md:text-lg">
+                      任务与审批中心
+                    </h1>
+                    {summary.pending_approvals +
+                      summary.unread_erp_tasks +
+                      summary.unread_system_notifications >
+                      0 && (
+                      <span className="inline-flex shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-600">
+                        {summary.pending_approvals +
+                          summary.unread_erp_tasks +
+                          summary.unread_system_notifications}{" "}
+                        项待处理
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 hidden truncate text-xs text-slate-500 md:block">
+                    集中处理表格数据审批、外贸 ERP 流程待办、系统提醒与自动化运行记录
                   </p>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFilterOpen(true)}
-                  className={`relative inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium md:h-9 ${activeFilterCount > 0 ? "border-sky-300 bg-sky-50 text-sky-700" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
-                  aria-label="筛选任务"
-                >
-                  <SlidersHorizontal className="h-4 w-4" />
-                  筛选
-                  {activeFilterCount > 0 && (
-                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] text-white">
-                      {activeFilterCount}
-                    </span>
-                  )}
-                </button>
+                {canManageAutomation && (
+                  <Link
+                    href="/admin/automation"
+                    className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 md:inline-flex"
+                  >
+                    <Workflow className="h-3.5 w-3.5 text-[#2F567E]" />
+                    规则配置
+                  </Link>
+                )}
                 <button
                   type="button"
                   onClick={() => void loadCurrentTab(true)}
                   disabled={refreshing}
-                  className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 md:h-9 md:w-auto md:px-3"
+                  className="inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 md:w-auto md:px-3"
                   aria-label="刷新"
                 >
                   <RefreshCw
-                    className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
+                    className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                   />
                   <span className="hidden md:inline">刷新</span>
                 </button>
               </div>
             </div>
-            <nav className="-mx-3 mt-2 flex gap-1 overflow-x-auto px-3 [scrollbar-width:none] md:mx-0 md:mt-4 md:border-t md:border-slate-100 md:px-0 md:pt-3">
+
+            {/* Mobile 4-column equal-width tabs (all 4 visible without horizontal clipping) */}
+            <nav className="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-100/90 p-1 md:hidden">
               {tabs.map((item) => {
-                const Icon = item.icon;
+                const active = tab === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => switchTab(item.id)}
-                    className={`relative inline-flex h-10 shrink-0 items-center gap-2 rounded-lg px-3 text-sm font-medium md:h-9 ${tab === item.id ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                    className={`relative flex h-9 min-w-0 items-center justify-center gap-1 rounded-lg px-1 text-xs font-semibold transition active:scale-[0.98] ${
+                      active
+                        ? "bg-[#2F567E] text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
                   >
-                    <Icon className="h-4 w-4" />
-                    {item.label}
+                    <span className="truncate">{item.shortLabel}</span>
                     {item.count > 0 && (
                       <span
-                        className={`flex min-h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] ${tab === item.id ? "bg-white text-slate-900" : "bg-rose-500 text-white"}`}
+                        className={`flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                          active ? "bg-white/25 text-white" : "bg-rose-500 text-white"
+                        }`}
                       >
                         {item.count > 99 ? "99+" : item.count}
                       </span>
@@ -578,50 +859,294 @@ function TaskCenterContent() {
             </nav>
           </header>
 
-          {error && (
-            <div className="mx-3 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700 md:mx-0 md:py-3">
-              <span className="min-w-0 break-words">{error}</span>
+          {/* Desktop 4-card KPI & Quick Switch Strip */}
+          <div className="hidden grid-cols-4 gap-3 md:grid">
+            {tabs.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => switchTab(item.id)}
+                  className={`group flex items-center gap-3 rounded-xl border bg-white p-3.5 text-left transition ${
+                    active
+                      ? "border-[#2F567E] ring-1 ring-[#2F567E]/15 shadow-xs"
+                      : "border-slate-200/80 hover:border-slate-300"
+                  }`}
+                >
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition ${
+                      active ? "bg-[#2F567E] text-white" : item.accent
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`truncate text-xs font-semibold ${active ? "text-[#2F567E]" : "text-slate-700"}`}
+                      >
+                        {item.label}
+                      </span>
+                      {item.id !== "runs" ? (
+                        <span
+                          className={`font-mono text-base font-bold leading-none ${
+                            item.count > 0 ? "text-slate-900" : "text-slate-400"
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">
+                          历史
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 truncate text-[11px] text-slate-400">
+                      {item.desc}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {notice && (
+            <div className="mx-3 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-700 md:mx-0">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                {notice}
+              </span>
               <button
                 type="button"
-                onClick={() => setError("")}
-                className="-mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
-                aria-label="关闭提示"
+                onClick={() => setNotice("")}
+                className="rounded p-1 hover:bg-emerald-100"
+                aria-label="关闭通知"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
+          {error && (
+            <div className="mx-3 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 md:mx-0">
+              <span className="min-w-0 break-words">{error}</span>
+              <button
+                type="button"
+                onClick={() => setError("")}
+                className="rounded p-1 hover:bg-rose-100"
+                aria-label="关闭提示"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Main Content Panel */}
           <section className="px-3 md:overflow-hidden md:rounded-xl md:border md:border-slate-200/80 md:bg-white md:px-0 md:shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            {(tab === "erpTasks" || tab === "notifications") &&
-              notifications.some((item) => !item.read_at) && (
-                <div className="flex justify-end pb-1 md:border-b md:border-slate-100 md:px-4 md:py-2">
-                  <button
-                    type="button"
-                    onClick={() => void markAllRead()}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-sky-700 hover:bg-sky-50 md:h-8"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    本分类全部已读
-                  </button>
+            {/* Inline Search & Quick Filters Toolbar */}
+            <div className="mb-2.5 flex flex-col gap-2 rounded-xl border border-slate-200/80 bg-white p-3 md:mb-0 md:flex-row md:items-center md:justify-between md:rounded-none md:border-0 md:border-b md:border-slate-100 md:px-5 md:py-3">
+              <div className="flex flex-1 flex-wrap items-center gap-2">
+                <div
+                  className={`relative flex h-9 w-full items-center rounded-lg border bg-slate-50/70 transition md:max-w-sm ${
+                    keyword.trim()
+                      ? "border-[#2F567E]/60 bg-white ring-2 ring-[#2F567E]/10"
+                      : "border-slate-200 focus-within:border-[#2F567E] focus-within:bg-white"
+                  }`}
+                >
+                  <Search className="ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <input
+                    type="text"
+                    value={keyword}
+                    onChange={(event) => setKeyword(event.target.value)}
+                    placeholder={
+                      tab === "sheetApprovals"
+                        ? "搜索审批规则、工作簿、提交人或变更值..."
+                        : tab === "runs"
+                          ? "搜索规则名称、工作簿或触发人..."
+                          : "搜索通知标题或任务内容..."
+                    }
+                    className="h-full min-w-0 flex-1 bg-transparent px-2 text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-xs"
+                  />
+                  {keyword && (
+                    <button
+                      type="button"
+                      onClick={() => setKeyword("")}
+                      className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                      title="清空搜索"
+                      aria-label="清空搜索"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
-              )}
-            {loading ? (
-              <div className="flex h-72 items-center justify-center text-sm text-slate-400">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                正在加载任务...
+
+                {/* Read filter chips for ERP / Notifications */}
+                {(tab === "erpTasks" || tab === "notifications") && (
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                    {(
+                      [
+                        ["all", "全部"],
+                        ["unread", "仅未读"],
+                        ["read", "已读"],
+                      ] as Array<[ReadFilter, string]>
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setReadFilter(value)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                          readFilter === value
+                            ? "bg-white text-[#2F567E] shadow-2xs"
+                            : "text-slate-500 hover:text-slate-700"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Run status chips — scrollable single row on phones, wrapped on desktop */}
+                {tab === "runs" && (
+                  <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:w-auto md:flex-wrap md:overflow-visible md:pb-0">
+                    <button
+                      type="button"
+                      onClick={() => setRunStatusFilter("")}
+                      className={`shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                        runStatusFilter === ""
+                          ? "border-[#2F567E] bg-[#2F567E] text-white"
+                          : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      全部状态
+                    </button>
+                    {RUN_STATUS_FILTERS.map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        onClick={() =>
+                          setRunStatusFilter((prev) =>
+                            prev === status ? "" : status,
+                          )
+                        }
+                        className={`shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                          runStatusFilter === status
+                            ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
+                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        {statusLabels[status]}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            ) : filteredOut ? (
-              <div className={`flex h-56 flex-col items-center justify-center gap-3 px-6 text-center ${CARD_CLASS}`}>
-                <Search className="h-6 w-6 text-slate-300" />
-                <p className="text-sm text-slate-500">
-                  本页没有符合筛选条件的内容
-                </p>
+
+              <div className="flex shrink-0 items-center justify-between gap-2 md:justify-end">
+                <span className="text-xs text-slate-400">
+                  本页显示 {currentVisibleCount} / 共 {total} 条
+                </span>
+                {(tab === "erpTasks" || tab === "notifications") &&
+                  unreadCountInPage > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void markAllRead()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/5 px-2.5 text-xs font-medium text-[#2F567E] transition hover:bg-[#2F567E]/10"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" />
+                      本分类全部已读 ({unreadCountInPage})
+                    </button>
+                  )}
+              </div>
+            </div>
+
+            {/* Active Filter Status Indicator Bar */}
+            {activeFilterCount > 0 && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2F567E]/20 bg-[#2F567E]/[0.04] px-3.5 py-2 text-xs text-[#2F567E] md:mb-0 md:rounded-none md:border-x-0 md:border-t-0 md:px-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span>正在筛选：</span>
+                  {normalizedKeyword && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-800 shadow-2xs ring-1 ring-slate-200">
+                      关键词「{keyword.trim()}」
+                      <button
+                        type="button"
+                        onClick={() => setKeyword("")}
+                        className="text-slate-400 hover:text-slate-700"
+                        aria-label="移除关键词"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  )}
+                  {readFilter !== "all" &&
+                    (tab === "erpTasks" || tab === "notifications") && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-800 shadow-2xs ring-1 ring-slate-200">
+                        {readFilter === "unread" ? "仅未读" : "仅已读"}
+                        <button
+                          type="button"
+                          onClick={() => setReadFilter("all")}
+                          className="text-slate-400 hover:text-slate-700"
+                          aria-label="移除已读筛选"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
+                  {runStatusFilter && tab === "runs" && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-800 shadow-2xs ring-1 ring-slate-200">
+                      状态：{statusLabels[runStatusFilter] || runStatusFilter}
+                      <button
+                        type="button"
+                        onClick={() => setRunStatusFilter("")}
+                        className="text-slate-400 hover:text-slate-700"
+                        aria-label="移除状态筛选"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  )}
+                  <span className="text-slate-500">
+                    · 当前页匹配 {currentVisibleCount} 条
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="h-10 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-600"
+                  className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-[#2F567E] ring-1 ring-[#2F567E]/25 transition hover:bg-[#2F567E] hover:text-white"
                 >
+                  <X className="h-3 w-3" />
+                  清空筛选
+                </button>
+              </div>
+            )}
+
+            {/* List Body */}
+            {loading ? (
+              <ListSkeleton />
+            ) : filteredOut ? (
+              <div
+                className={`flex h-60 flex-col items-center justify-center gap-3 px-6 text-center ${CARD_CLASS}`}
+              >
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+                  <Search className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-slate-700">
+                    当前页没有符合筛选条件的内容
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    尝试调整关键词或清除筛选查看全部任务
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <X className="h-3.5 w-3.5" />
                   清除筛选
                 </button>
               </div>
@@ -630,102 +1155,163 @@ function TaskCenterContent() {
                 <EmptyState
                   icon={CheckCircle2}
                   title="暂无待审批任务"
-                  description="新的审批任务会实时出现在这里。"
+                  description="所有需要你审批的表格变更都会实时推送到这里。"
                 />
               ) : (
                 <div className={LIST_CLASS}>
-                  {visibleApprovals.map((approval) => (
-                    <article key={approval.id} className={`p-4 md:p-5 ${CARD_CLASS}`}>
-                      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-                        <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700 lg:flex">
-                          <Workflow className="h-5 w-5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="text-sm font-semibold text-slate-900">
-                              {approval.rule_name}
-                            </h2>
-                            <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
-                              {approval.name}
-                            </span>
+                  {visibleApprovals.map((approval) => {
+                    const sheetHref = sheetHrefForRun(approval.run);
+                    const progressPercent =
+                      approval.required_approvals > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (approval.approved_count /
+                                approval.required_approvals) *
+                                100,
+                            ),
+                          )
+                        : 0;
+                    const busy = quickApprovingId === approval.id;
+                    return (
+                      <article
+                        key={approval.id}
+                        className={`p-4 transition hover:bg-slate-50/40 md:p-5 ${CARD_CLASS}`}
+                      >
+                        <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+                          <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-amber-200/70 bg-amber-50 text-amber-700 lg:flex">
+                            <Workflow className="h-5 w-5" />
                           </div>
-                          <p className="mt-2 text-sm text-slate-600">
-                            需要 {approval.required_approvals}{" "}
-                            人通过，当前已通过 {approval.approved_count} 人。
-                          </p>
-                          {approval.run && (
-                            <>
-                              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                                {approval.run.workbook_name && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <FileSpreadsheet className="h-3.5 w-3.5" />
-                                    {approval.run.workbook_name} /{" "}
-                                    {approval.run.sheet_name}
-                                    {rowLabel(approval.run)
-                                      ? ` · ${rowLabel(approval.run)}`
-                                      : ""}
-                                  </span>
-                                )}
-                                {approval.run.triggered_by_name && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <UserRound className="h-3.5 w-3.5" />
-                                    {approval.run.triggered_by_name}
-                                  </span>
-                                )}
-                                <span className="inline-flex items-center gap-1">
-                                  <Clock3 className="h-3.5 w-3.5" />
-                                  {formatTime(
-                                    approval.activated_at ||
-                                      approval.created_at,
-                                  )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h2 className="text-sm font-semibold text-slate-900">
+                                {approval.rule_name}
+                              </h2>
+                              <span className="rounded-md border border-amber-200/80 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                                {approval.name}
+                              </span>
+                              <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                审批进度 {approval.approved_count}/
+                                {approval.required_approvals}
+                                <span className="inline-block h-1.5 w-10 overflow-hidden rounded-full bg-slate-200">
+                                  <span
+                                    className="block h-full bg-emerald-500"
+                                    style={{ width: `${progressPercent}%` }}
+                                  />
                                 </span>
-                              </div>
-                              <ApprovalContent run={approval.run} compact />
-                            </>
-                          )}
+                              </span>
+                            </div>
+
+                            {approval.run && (
+                              <>
+                                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                                  {approval.run.workbook_name && (
+                                    <span className="inline-flex items-center gap-1 font-medium text-slate-600">
+                                      <FileSpreadsheet className="h-3.5 w-3.5 text-[#2F567E]" />
+                                      {approval.run.workbook_name} /{" "}
+                                      {approval.run.sheet_name}
+                                      {rowLabel(approval.run)
+                                        ? ` · ${rowLabel(approval.run)}`
+                                        : ""}
+                                    </span>
+                                  )}
+                                  {approval.run.triggered_by_name && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                                      提交人：{approval.run.triggered_by_name}
+                                    </span>
+                                  )}
+                                  <span
+                                    className="inline-flex items-center gap-1 text-slate-400"
+                                    title={formatTime(
+                                      approval.activated_at ||
+                                        approval.created_at,
+                                    )}
+                                  >
+                                    <Clock3 className="h-3.5 w-3.5" />
+                                    {formatRelativeTime(
+                                      approval.activated_at ||
+                                        approval.created_at,
+                                    )}
+                                  </span>
+                                  {sheetHref && (
+                                    <Link
+                                      href={sheetHref}
+                                      className="inline-flex items-center gap-1 font-medium text-[#2F567E] hover:underline"
+                                    >
+                                      打开工作表
+                                      <ExternalLink className="h-3 w-3" />
+                                    </Link>
+                                  )}
+                                </div>
+                                <ApprovalContent run={approval.run} compact />
+                              </>
+                            )}
+                          </div>
+
+                          {/* Crisp Action Cluster */}
+                          <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch lg:min-w-[148px]">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleQuickApprove(approval)}
+                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#264768] disabled:opacity-50 md:h-9 lg:flex-none"
+                            >
+                              {busy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <ThumbsUp className="h-3.5 w-3.5" />
+                              )}
+                              一键通过
+                            </button>
+                            <div className="flex flex-1 gap-1.5 lg:flex-none">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setDecisionTarget({
+                                    request: approval,
+                                    decision: "approve",
+                                  });
+                                  setComment("");
+                                }}
+                                className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 md:h-8"
+                                title="附审批意见通过"
+                              >
+                                写意见
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setDecisionTarget({
+                                    request: approval,
+                                    decision: "reject",
+                                  });
+                                  setComment("");
+                                }}
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 md:h-8"
+                              >
+                                <ThumbsDown className="h-3.5 w-3.5" />
+                                拒绝
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void openRunDetail(approval.run_id)
+                                }
+                                className="ui-tooltip inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50 md:h-8 md:w-8"
+                                title="查看审批链路与日志"
+                                aria-label="查看详情"
+                              >
+                                <ScrollText className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <div className="flex shrink-0 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDecisionTarget({
-                                request: approval,
-                                decision: "reject",
-                              });
-                              setComment("");
-                            }}
-                            className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-rose-200 px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 md:h-9 lg:flex-none"
-                          >
-                            <ThumbsDown className="h-4 w-4" />
-                            拒绝
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDecisionTarget({
-                                request: approval,
-                                decision: "approve",
-                              });
-                              setComment("");
-                            }}
-                            className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 md:h-9 lg:flex-none"
-                          >
-                            <ThumbsUp className="h-4 w-4" />
-                            通过
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void openRunDetail(approval.run_id)}
-                            className="ui-tooltip inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:h-9 md:w-9"
-                            title="查看详情"
-                            aria-label="查看详情"
-                          >
-                            <ScrollText className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  ))}
+                      </article>
+                    );
+                  })}
                 </div>
               )
             ) : tab === "erpTasks" || tab === "notifications" ? (
@@ -738,63 +1324,103 @@ function TaskCenterContent() {
               <EmptyState
                 icon={ScrollText}
                 title="暂无运行记录"
-                description="可查看由你触发、负责或参与审批的流程。"
+                description="由你触发、负责或参与审批的自动化流程将记录在这里。"
               />
             ) : (
               <div className={LIST_CLASS}>
-                {visibleRuns.map((run) => (
-                  <button
-                    key={run.id}
-                    type="button"
-                    onClick={() => void openRunDetail(run.id)}
-                    className={`relative flex w-full gap-3 px-4 py-4 text-left hover:bg-slate-50 active:bg-slate-50 sm:items-center md:px-5 ${CARD_CLASS}`}
-                  >
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
-                      <Workflow className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h2 className="truncate pr-16 text-sm font-semibold text-slate-900 sm:pr-0">
-                        {run.rule_name}
-                      </h2>
-                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                        {run.workbook_name && (
-                          <span>
-                            {run.workbook_name} / {run.sheet_name}
-                            {rowLabel(run) ? ` · ${rowLabel(run)}` : ""}
+                {visibleRuns.map((run) => {
+                  const sheetHref = sheetHrefForRun(run);
+                  return (
+                    <div
+                      key={run.id}
+                      onClick={() => void openRunDetail(run.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openRunDetail(run.id);
+                        }
+                      }}
+                      className={`group relative flex w-full cursor-pointer items-start gap-3.5 px-4 py-3.5 text-left transition hover:bg-slate-50/80 md:items-center md:px-5 ${CARD_CLASS}`}
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 transition group-hover:bg-[#2F567E]/10 group-hover:text-[#2F567E]">
+                        <Workflow className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 pr-20 sm:pr-0">
+                          <h2 className="truncate text-sm font-semibold text-slate-900">
+                            {run.rule_name}
+                          </h2>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            #{run.id}
                           </span>
-                        )}
-                        <span>{formatTime(run.created_at)}</span>
-                        {run.triggered_by_name && (
-                          <span>触发人：{run.triggered_by_name}</span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                          {run.workbook_name && (
+                            <span className="inline-flex items-center gap-1">
+                              <FileSpreadsheet className="h-3.5 w-3.5 text-slate-400" />
+                              {run.workbook_name} / {run.sheet_name}
+                              {rowLabel(run) ? ` · ${rowLabel(run)}` : ""}
+                            </span>
+                          )}
+                          {run.triggered_by_name && (
+                            <span className="inline-flex items-center gap-1">
+                              <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                              {run.triggered_by_name}
+                            </span>
+                          )}
+                          <span
+                            className="inline-flex items-center gap-1 text-slate-400"
+                            title={formatTime(run.created_at)}
+                          >
+                            <Clock3 className="h-3.5 w-3.5" />
+                            {formatRelativeTime(run.created_at)}
+                          </span>
+                        </div>
+                        {run.error_message && (
+                          <p className="mt-1.5 rounded-md bg-rose-50 px-2 py-1 text-xs text-rose-600">
+                            {run.error_message}
+                          </p>
                         )}
                       </div>
-                      {run.error_message && (
-                        <p className="mt-2 text-xs text-rose-600">
-                          {run.error_message}
-                        </p>
-                      )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        {sheetHref && (
+                          <Link
+                            href={sheetHref}
+                            onClick={(e) => e.stopPropagation()}
+                            className="hidden h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-600 hover:border-[#2F567E]/40 hover:text-[#2F567E] sm:inline-flex"
+                          >
+                            工作表
+                            <ExternalLink className="h-3 w-3" />
+                          </Link>
+                        )}
+                        <span
+                          className={`absolute right-3 top-3.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold sm:static ${statusStyles[run.status] || statusStyles.cancelled}`}
+                        >
+                          {statusLabels[run.status] || run.status}
+                        </span>
+                      </div>
                     </div>
-                    <span
-                      className={`absolute right-3 top-3 rounded-md px-2 py-1 text-xs font-semibold sm:static sm:self-start ${statusStyles[run.status] || statusStyles.cancelled}`}
-                    >
-                      {statusLabels[run.status] || run.status}
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             )}
 
+            {/* Pagination Footer */}
             {!loading && total > 0 && (
-              <footer className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500 md:mt-0 md:rounded-none md:border-0 md:border-t md:bg-slate-50 md:px-4 md:py-3">
+              <footer className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs text-slate-500 md:mt-0 md:rounded-none md:border-0 md:border-t md:border-slate-100 md:bg-slate-50/60 md:px-5 md:py-3">
                 <span>
-                  第 {page} / {totalPages} 页，共 {total} 条
+                  第 <strong className="text-slate-700">{page}</strong> /{" "}
+                  {totalPages} 页 · 共{" "}
+                  <strong className="text-slate-700">{total}</strong> 条
                 </span>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => setPage((value) => Math.max(1, value - 1))}
                     disabled={page <= 1}
-                    className="inline-flex h-10 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 disabled:opacity-40 md:h-8"
+                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-40 md:h-8"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     上一页
@@ -805,7 +1431,7 @@ function TaskCenterContent() {
                       setPage((value) => Math.min(totalPages, value + 1))
                     }
                     disabled={page >= totalPages}
-                    className="inline-flex h-10 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 disabled:opacity-40 md:h-8"
+                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-40 md:h-8"
                   >
                     下一页
                     <ChevronRight className="h-3.5 w-3.5" />
@@ -816,23 +1442,25 @@ function TaskCenterContent() {
           </section>
         </div>
 
+        {/* Approval Decision Modal */}
         {decisionTarget && (
           <div
-            data-movable-dialog className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
+            data-movable-dialog
+            className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !submitting)
                 setDecisionTarget(null);
             }}
           >
-            <div className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-lg sm:rounded-lg sm:p-5">
+            <div className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-lg sm:rounded-xl sm:p-5">
               <div className="flex items-start justify-between">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-950">
+                  <h3 className="text-base font-semibold text-slate-900">
                     {decisionTarget.decision === "approve"
-                      ? "通过审批"
+                      ? "填写意见并通过审批"
                       : "拒绝审批"}
                   </h3>
-                  <p className="mt-1 text-sm text-slate-500">
+                  <p className="mt-1 text-xs text-slate-500">
                     {decisionTarget.request.rule_name} ·{" "}
                     {decisionTarget.request.name}
                   </p>
@@ -841,7 +1469,7 @@ function TaskCenterContent() {
                   type="button"
                   onClick={() => setDecisionTarget(null)}
                   disabled={submitting}
-                  className="ui-tooltip -mr-1 -mt-1 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:h-8 sm:w-8"
+                  className="ui-tooltip -mr-1 -mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:h-8 sm:w-8"
                   title="关闭"
                   aria-label="关闭"
                 >
@@ -853,15 +1481,15 @@ function TaskCenterContent() {
               )}
               <label className="mt-4 block">
                 <span className="mb-1.5 block text-xs font-medium text-slate-600">
-                  审批意见（选填）
+                  审批意见（{decisionTarget.decision === "reject" ? "建议填写拒绝原因" : "选填"}）
                 </span>
                 <textarea
                   value={comment}
                   onChange={(event) => setComment(event.target.value)}
                   maxLength={1000}
-                  rows={4}
+                  rows={3}
                   placeholder="说明通过或拒绝原因"
-                  className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-base outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100 sm:text-sm"
+                  className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10"
                 />
               </label>
               <div className="mt-4 flex gap-2 sm:justify-end">
@@ -869,7 +1497,7 @@ function TaskCenterContent() {
                   type="button"
                   onClick={() => setDecisionTarget(null)}
                   disabled={submitting}
-                  className="h-11 flex-1 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-600 sm:h-9 sm:flex-none"
+                  className="h-10 flex-1 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-600 hover:bg-slate-50 sm:h-9 sm:flex-none"
                 >
                   取消
                 </button>
@@ -877,7 +1505,7 @@ function TaskCenterContent() {
                   type="button"
                   onClick={() => void submitDecision()}
                   disabled={submitting}
-                  className={`inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-9 sm:flex-none ${decisionTarget.decision === "approve" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-rose-600 hover:bg-rose-700"}`}
+                  className={`inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-9 sm:flex-none ${decisionTarget.decision === "approve" ? "bg-[#2F567E] hover:bg-[#264768]" : "bg-rose-600 hover:bg-rose-700"}`}
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                   确认{decisionTarget.decision === "approve" ? "通过" : "拒绝"}
@@ -895,11 +1523,11 @@ function TaskCenterContent() {
           />
         )}
 
-        {/* Floating create button, phones only (sits above the tab bar). */}
+        {/* Mobile Floating Action Button */}
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="fixed bottom-[calc(var(--mobile-tabbar-offset)+16px)] right-4 z-40 inline-flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg shadow-slate-900/30 transition active:scale-95 md:hidden"
+          className="fixed bottom-[calc(var(--mobile-tabbar-offset)+16px)] right-4 z-40 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[#2F567E] text-white shadow-lg shadow-[#2F567E]/30 transition active:scale-95 md:hidden"
           aria-label="新建"
         >
           <Plus className="h-6 w-6" />
@@ -907,18 +1535,21 @@ function TaskCenterContent() {
 
         {createOpen && (
           <div
-            data-movable-dialog className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/40 sm:items-center sm:p-4"
+            data-movable-dialog
+            className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/40 sm:items-center sm:p-4"
             onClick={() => setCreateOpen(false)}
           >
             <div
-              className="w-full rounded-t-2xl bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 shadow-2xl sm:max-w-md sm:rounded-lg sm:pb-3"
+              className="w-full rounded-t-2xl bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 shadow-2xl sm:max-w-md sm:rounded-xl sm:pb-3"
               onClick={(event) => event.stopPropagation()}
               role="dialog"
               aria-label="新建"
             >
               <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
               <div className="px-2 pb-2 pt-1">
-                <h3 className="text-base font-semibold text-slate-950">新建</h3>
+                <h3 className="text-base font-semibold text-slate-900">
+                  快捷发起
+                </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
                   任务由业务流程产生，选择一个入口开始
                 </p>
@@ -931,7 +1562,7 @@ function TaskCenterContent() {
                 }}
                 className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 py-2 text-left active:bg-slate-100"
               >
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2F567E] text-white">
                   <Sparkles className="h-5 w-5" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -1008,43 +1639,45 @@ function TaskCenterContent() {
           </div>
         )}
 
+        {/* Mobile Filter Drawer */}
         {filterOpen && (
           <div
-            data-movable-dialog className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/40 sm:items-center sm:p-4"
+            data-movable-dialog
+            className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/40 sm:items-center sm:p-4"
             onClick={() => setFilterOpen(false)}
           >
             <div
-              className="flex max-h-[88dvh] w-full flex-col rounded-t-2xl bg-white shadow-2xl sm:max-w-md sm:rounded-lg"
+              className="flex max-h-[88dvh] w-full flex-col rounded-t-2xl bg-white shadow-2xl sm:max-w-md sm:rounded-xl"
               onClick={(event) => event.stopPropagation()}
               role="dialog"
               aria-label="筛选任务"
             >
               <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-slate-200 sm:hidden" />
               <div className="flex shrink-0 items-center justify-between px-4 pb-2 pt-3">
-                <h3 className="text-base font-semibold text-slate-950">筛选</h3>
+                <h3 className="text-base font-semibold text-slate-900">筛选</h3>
                 <button
                   type="button"
                   onClick={resetFilters}
                   disabled={activeFilterCount === 0}
-                  className="h-10 rounded-lg px-3 text-sm font-medium text-sky-700 disabled:text-slate-300"
+                  className="h-9 rounded-lg px-3 text-sm font-medium text-[#2F567E] disabled:text-slate-300"
                 >
                   重置
                 </button>
               </div>
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pb-3">
-                <label className="flex h-11 items-center gap-2 rounded-xl bg-slate-100 px-3 text-slate-500 focus-within:ring-2 focus-within:ring-sky-200">
+                <label className="flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-500 focus-within:border-[#2F567E] focus-within:bg-white">
                   <Search className="h-4 w-4 shrink-0" />
                   <input
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value)}
                     placeholder="搜索标题、流程、工作簿或人员"
-                    className="min-w-0 flex-1 bg-transparent text-base text-slate-800 outline-none placeholder:text-slate-400 sm:text-sm"
+                    className="min-w-0 flex-1 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400"
                   />
                   {keyword && (
                     <button
                       type="button"
                       onClick={() => setKeyword("")}
-                      className="-mr-2 inline-flex h-10 w-10 items-center justify-center"
+                      className="-mr-2 inline-flex h-9 w-9 items-center justify-center"
                       aria-label="清除关键词"
                     >
                       <X className="h-4 w-4" />
@@ -1064,7 +1697,7 @@ function TaskCenterContent() {
                           key={item.id}
                           type="button"
                           onClick={() => switchTab(item.id)}
-                          className={`flex h-12 items-center gap-2 rounded-xl border px-3 text-left text-sm font-medium ${tab === item.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 text-slate-700"}`}
+                          className={`flex h-11 items-center gap-2 rounded-xl border px-3 text-left text-xs font-medium ${tab === item.id ? "border-[#2F567E] bg-[#2F567E] text-white" : "border-slate-200 text-slate-700"}`}
                         >
                           <Icon className="h-4 w-4 shrink-0" />
                           <span className="min-w-0 flex-1 truncate">
@@ -1072,7 +1705,7 @@ function TaskCenterContent() {
                           </span>
                           {item.count > 0 && (
                             <span
-                              className={`rounded-full px-1.5 text-[11px] ${tab === item.id ? "bg-white text-slate-900" : "bg-rose-500 text-white"}`}
+                              className={`rounded-full px-1.5 text-[10px] ${tab === item.id ? "bg-white/20 text-white" : "bg-rose-500 text-white"}`}
                             >
                               {item.count > 99 ? "99+" : item.count}
                             </span>
@@ -1100,7 +1733,7 @@ function TaskCenterContent() {
                           key={value}
                           type="button"
                           onClick={() => setReadFilter(value)}
-                          className={`h-11 rounded-xl border text-sm font-medium ${readFilter === value ? "border-sky-500 bg-sky-50 text-sky-700" : "border-slate-200 text-slate-600"}`}
+                          className={`h-10 rounded-xl border text-xs font-medium ${readFilter === value ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]" : "border-slate-200 text-slate-600"}`}
                         >
                           {label}
                         </button>
@@ -1118,7 +1751,7 @@ function TaskCenterContent() {
                       <button
                         type="button"
                         onClick={() => setRunStatusFilter("")}
-                        className={`h-11 rounded-xl border text-sm font-medium ${runStatusFilter === "" ? "border-sky-500 bg-sky-50 text-sky-700" : "border-slate-200 text-slate-600"}`}
+                        className={`h-10 rounded-xl border text-xs font-medium ${runStatusFilter === "" ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]" : "border-slate-200 text-slate-600"}`}
                       >
                         全部
                       </button>
@@ -1127,7 +1760,7 @@ function TaskCenterContent() {
                           key={status}
                           type="button"
                           onClick={() => setRunStatusFilter(status)}
-                          className={`h-11 rounded-xl border text-sm font-medium ${runStatusFilter === status ? "border-sky-500 bg-sky-50 text-sky-700" : "border-slate-200 text-slate-600"}`}
+                          className={`h-10 rounded-xl border text-xs font-medium ${runStatusFilter === status ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]" : "border-slate-200 text-slate-600"}`}
                         >
                           {statusLabels[status]}
                         </button>
@@ -1135,17 +1768,14 @@ function TaskCenterContent() {
                     </div>
                   </section>
                 )}
-                <p className="text-xs leading-5 text-slate-400">
-                  关键词和状态筛选作用于当前页已加载的内容。
-                </p>
               </div>
               <div className="shrink-0 border-t border-slate-100 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
                 <button
                   type="button"
                   onClick={() => setFilterOpen(false)}
-                  className="h-11 w-full rounded-xl bg-slate-900 text-sm font-semibold text-white"
+                  className="h-11 w-full rounded-xl bg-[#2F567E] text-sm font-semibold text-white"
                 >
-                  查看结果
+                  查看结果 ({currentVisibleCount})
                 </button>
               </div>
             </div>
@@ -1170,13 +1800,13 @@ function NotificationList({
       <EmptyState
         icon={BriefcaseBusiness}
         title="暂无 ERP 流程任务"
-        description="订单进入你的岗位后，会作为独立任务显示在这里。"
+        description="外贸订单流转到你的岗位时，会在这里实时提醒并支持一键直达。"
       />
     ) : (
       <EmptyState
         icon={Bell}
         title="暂无系统通知"
-        description="自动化提醒和系统消息会显示在这里。"
+        description="自动化规则提醒和审批结果通知会显示在这里。"
       />
     );
   }
@@ -1185,48 +1815,101 @@ function NotificationList({
       {notifications.map((notification) => {
         const erp = isERPNotification(notification);
         const Icon = erp ? BriefcaseBusiness : Bell;
+        const unread = !notification.read_at;
+        const hasActionTarget = Boolean(
+          notification.link_url ||
+            (notification.entity_type === "automation_run" &&
+              notification.entity_id),
+        );
         return (
-          <button
+          <div
             key={notification.id}
-            type="button"
-            onClick={() => void onOpen(notification, true)}
-            className={`flex w-full gap-3 px-4 py-4 text-left hover:bg-slate-50 md:px-5 ${CARD_CLASS} ${notification.read_at ? "" : erp ? "!bg-emerald-50/60" : "!bg-sky-50/50"}`}
+            className={`group flex flex-col gap-3 px-4 py-3.5 transition sm:flex-row sm:items-start md:px-5 ${CARD_CLASS} ${
+              unread
+                ? erp
+                  ? "border-l-[3px] border-l-emerald-500 bg-emerald-50/35 hover:bg-emerald-50/55"
+                  : "border-l-[3px] border-l-[#2F567E] bg-[#2F567E]/[0.03] hover:bg-[#2F567E]/[0.06]"
+                : "hover:bg-slate-50/80"
+            }`}
           >
-            <span
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${erp ? "bg-emerald-100 text-emerald-700" : "bg-sky-100 text-sky-700"}`}
-            >
-              <Icon className="h-5 w-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  {notification.title}
-                </h2>
-                <span
-                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${erp ? "bg-emerald-100 text-emerald-700" : "bg-sky-100 text-sky-700"}`}
-                >
-                  {erp
-                    ? "ERP 流程任务"
-                    : notification.notification_type === "approval"
-                      ? "审批通知"
-                      : "系统通知"}
-                </span>
-                {!notification.read_at && (
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <span
+                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                  erp
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70"
+                    : "bg-sky-50 text-[#2F567E] ring-1 ring-sky-200/70"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    className={`text-sm ${unread ? "font-semibold text-slate-900" : "font-medium text-slate-700"}`}
+                  >
+                    {notification.title}
+                  </h2>
                   <span
-                    className={`h-2 w-2 rounded-full ${erp ? "bg-emerald-500" : "bg-sky-500"}`}
-                  />
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                      erp
+                        ? "bg-emerald-100/80 text-emerald-700"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {erp
+                      ? "ERP 流程"
+                      : notification.notification_type === "approval"
+                        ? "审批动态"
+                        : "系统通知"}
+                  </span>
+                  {unread && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-600">
+                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                      未读
+                    </span>
+                  )}
+                </div>
+                {notification.content && (
+                  <p className="mt-1 break-words text-xs leading-5 text-slate-600">
+                    {notification.content}
+                  </p>
+                )}
+                <p
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-slate-400"
+                  title={formatTime(notification.created_at)}
+                >
+                  <Clock3 className="h-3 w-3" />
+                  {formatRelativeTime(notification.created_at)} ·{" "}
+                  {formatTime(notification.created_at)}
+                </p>
+              </div>
+            </div>
+
+            {(unread || hasActionTarget) && (
+              <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 pt-2.5 sm:self-center sm:border-0 sm:pt-0">
+                {unread && (
+                  <button
+                    type="button"
+                    onClick={() => void onOpen(notification, false)}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 sm:h-8 sm:flex-none sm:px-2.5"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    标为已读
+                  </button>
+                )}
+                {hasActionTarget && (
+                  <button
+                    type="button"
+                    onClick={() => void onOpen(notification, true)}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-lg bg-[#2F567E] px-3 text-xs font-medium text-white shadow-2xs transition hover:bg-[#264768] sm:h-8 sm:flex-none"
+                  >
+                    前往处理
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
                 )}
               </div>
-              {notification.content && (
-                <p className="mt-1 break-words text-sm leading-6 text-slate-600">
-                  {notification.content}
-                </p>
-              )}
-              <p className="mt-2 text-xs text-slate-400">
-                {formatTime(notification.created_at)}
-              </p>
-            </div>
-          </button>
+            )}
+          </div>
         );
       })}
     </div>
@@ -1243,12 +1926,14 @@ function EmptyState({
   description: string;
 }) {
   return (
-    <div className={`flex h-72 flex-col items-center justify-center px-6 text-center ${CARD_CLASS}`}>
-      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-lg bg-slate-100 text-slate-400">
+    <div
+      className={`flex h-64 flex-col items-center justify-center px-6 text-center ${CARD_CLASS}`}
+    >
+      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
         <Icon className="h-5 w-5" />
       </div>
       <h2 className="text-sm font-semibold text-slate-800">{title}</h2>
-      <p className="mt-1 text-sm text-slate-400">{description}</p>
+      <p className="mt-1 max-w-sm text-xs text-slate-400">{description}</p>
     </div>
   );
 }
@@ -1262,36 +1947,37 @@ function RunDetailDialog({
   loading: boolean;
   onClose: () => void;
 }) {
+  const sheetHref = sheetHrefForRun(detail?.run);
   return (
     <div
-      data-movable-dialog className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
+      data-movable-dialog
+      className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
       role="dialog"
       aria-modal="true"
     >
-      {/* Phones: a full-screen sheet with a back button; sm+: a centered dialog. */}
-      <div className="h-[100dvh] w-full overflow-y-auto overscroll-contain bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:h-auto sm:max-h-[92vh] sm:max-w-2xl sm:rounded-lg sm:pb-0">
+      <div className="h-[100dvh] w-full overflow-y-auto overscroll-contain bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:h-auto sm:max-h-[90vh] sm:max-w-2xl sm:rounded-xl sm:pb-0">
         {loading && !detail ? (
           <div className="flex h-full min-h-56 items-center justify-center text-sm text-slate-400">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            加载详情
+            加载详情...
           </div>
         ) : (
           detail && (
             <>
-              <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-200 bg-white px-2 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:items-start sm:justify-between sm:px-4 sm:py-4">
+              <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-200 bg-white px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:items-start sm:justify-between sm:px-5 sm:py-4">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 active:bg-slate-100 sm:hidden"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 active:bg-slate-100 sm:hidden"
                   aria-label="返回"
                 >
                   <ChevronLeft className="h-5 w-5" />
                 </button>
                 <div className="min-w-0 flex-1">
-                  <h3 className="truncate text-base font-semibold text-slate-950 sm:whitespace-normal">
+                  <h3 className="truncate text-base font-semibold text-slate-900 sm:whitespace-normal">
                     {detail.run.rule_name}
                   </h3>
                   <p className="mt-0.5 truncate text-xs text-slate-400 sm:mt-1">
@@ -1307,43 +1993,56 @@ function RunDetailDialog({
                   <X className="h-4 w-4" />
                 </button>
               </header>
-              <div className="space-y-5 p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`rounded-md px-2 py-1 text-xs font-semibold ${statusStyles[detail.run.status]}`}
-                  >
-                    {statusLabels[detail.run.status]}
-                  </span>
-                  {detail.run.workbook_name && (
-                    <span className="text-sm text-slate-500">
-                      {detail.run.workbook_name} / {detail.run.sheet_name}
-                      {rowLabel(detail.run) ? ` · ${rowLabel(detail.run)}` : ""}
+              <div className="space-y-5 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${statusStyles[detail.run.status] || statusStyles.cancelled}`}
+                    >
+                      {statusLabels[detail.run.status] || detail.run.status}
                     </span>
+                    {detail.run.workbook_name && (
+                      <span className="text-xs font-medium text-slate-600">
+                        {detail.run.workbook_name} / {detail.run.sheet_name}
+                        {rowLabel(detail.run)
+                          ? ` · ${rowLabel(detail.run)}`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
+                  {sheetHref && (
+                    <Link
+                      href={sheetHref}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#2F567E] hover:bg-slate-50"
+                    >
+                      打开工作表
+                      <ExternalLink className="h-3 w-3" />
+                    </Link>
                   )}
                 </div>
                 {detail.run.error_message && (
-                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                     {detail.run.error_message}
                   </div>
                 )}
                 <ApprovalContent run={detail.run} />
                 {detail.approvals.length > 0 && (
                   <section>
-                    <h4 className="mb-2 text-sm font-semibold text-slate-800">
+                    <h4 className="mb-2 text-xs font-semibold tracking-wide text-slate-500">
                       审批链路
                     </h4>
                     <div className="space-y-2">
                       {detail.approvals.map((approval) => (
                         <div
                           key={approval.id}
-                          className="rounded-lg border border-slate-200 p-3"
+                          className="rounded-lg border border-slate-200/80 p-3"
                         >
                           <div className="flex items-center justify-between gap-3">
-                            <span className="text-sm font-medium text-slate-800">
+                            <span className="text-xs font-semibold text-slate-800">
                               {approval.step_index + 1}. {approval.name}
                             </span>
                             <span
-                              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${statusStyles[approval.status] || statusStyles.cancelled}`}
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${statusStyles[approval.status] || statusStyles.cancelled}`}
                             >
                               {statusLabels[approval.status] || approval.status}
                             </span>
@@ -1352,12 +2051,12 @@ function RunDetailDialog({
                             {approval.assignees.map((assignee) => (
                               <div
                                 key={assignee.user_id}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-2 py-1.5 text-xs"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-xs"
                               >
-                                <span className="text-slate-600">
+                                <span className="font-medium text-slate-700">
                                   {assignee.username}
                                 </span>
-                                <span className="text-slate-400">
+                                <span className="text-slate-500">
                                   {statusLabels[assignee.status] ||
                                     assignee.status}
                                   {assignee.comment
@@ -1373,23 +2072,23 @@ function RunDetailDialog({
                   </section>
                 )}
                 <section>
-                  <h4 className="mb-2 text-sm font-semibold text-slate-800">
+                  <h4 className="mb-2 text-xs font-semibold tracking-wide text-slate-500">
                     执行日志
                   </h4>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {detail.logs.map((log) => (
                       <div
                         key={log.id}
-                        className="flex gap-3 rounded-lg bg-slate-50 px-3 py-2"
+                        className="flex gap-2.5 rounded-lg bg-slate-50 px-3 py-2"
                       >
                         <CheckCircle2
                           className={`mt-0.5 h-4 w-4 shrink-0 ${log.level === "error" ? "text-rose-500" : log.level === "warning" ? "text-amber-500" : "text-emerald-500"}`}
                         />
                         <div className="min-w-0">
-                          <div className="break-words text-sm text-slate-700">
+                          <div className="break-words text-xs text-slate-700">
                             {log.message || log.event}
                           </div>
-                          <div className="mt-0.5 text-xs text-slate-400">
+                          <div className="mt-0.5 text-[11px] text-slate-400">
                             {formatTime(log.created_at)}
                           </div>
                         </div>
@@ -1410,7 +2109,7 @@ export default function TaskCenterPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-slate-100 text-sm text-slate-400">
+        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-sm text-slate-400">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           正在加载任务中心...
         </div>

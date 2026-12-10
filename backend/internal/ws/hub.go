@@ -68,6 +68,7 @@ func NewClient(hub *Hub, userID int64, username, clientID string) *Client {
 
 type Hub struct {
 	clients    map[*Client]bool
+	byClientID map[string]*Client
 	sheets     map[int64]map[*Client]bool // sheetID -> clients
 	broadcast  chan *BroadcastMsg
 	register   chan *Client // retained for compatibility with older callers
@@ -93,6 +94,7 @@ type BroadcastMsg struct {
 func NewHub() *Hub {
 	return &Hub{
 		clients:    make(map[*Client]bool),
+		byClientID: make(map[string]*Client),
 		sheets:     make(map[int64]map[*Client]bool),
 		broadcast:  make(chan *BroadcastMsg, hubBroadcastBuffer),
 		register:   make(chan *Client),
@@ -104,7 +106,9 @@ func NewHub() *Hub {
 }
 
 // Register is synchronous so a connection cannot disconnect before its
-// registration event is processed by the hub loop.
+// registration event is processed by the hub loop. When the same client_id
+// reconnects before the previous socket's read deadline expires, the stale
+// connection is evicted immediately so zombie connections never pile up.
 func (h *Hub) Register(client *Client) bool {
 	if h == nil || client == nil {
 		return false
@@ -115,17 +119,45 @@ func (h *Hub) Register(client *Client) bool {
 	if client.Send == nil {
 		client.Send = make(chan []byte, clientSendBuffer)
 	}
+	var evictedSheetID int64
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	select {
 	case <-h.done:
+		h.mu.Unlock()
 		return false
 	default:
 	}
 	if client.closed {
+		h.mu.Unlock()
 		return false
 	}
+	if client.ClientID != "" {
+		if h.byClientID == nil {
+			h.byClientID = make(map[string]*Client)
+		}
+		if prev, exists := h.byClientID[client.ClientID]; exists && prev != nil && prev != client {
+			evictedSheetID = prev.SheetID
+			delete(h.clients, prev)
+			prev.closed = true
+			if evictedSheetID > 0 {
+				if room, ok := h.sheets[evictedSheetID]; ok {
+					delete(room, prev)
+					if len(room) == 0 {
+						delete(h.sheets, evictedSheetID)
+					}
+				}
+			}
+			prev.SheetID = 0
+			prev.closeSend()
+		}
+		h.byClientID[client.ClientID] = client
+	}
 	h.clients[client] = true
+	h.mu.Unlock()
+
+	if evictedSheetID > 0 {
+		h.publishPresence(evictedSheetID)
+	}
 	return true
 }
 
@@ -164,6 +196,9 @@ func (h *Hub) removeClient(client *Client) {
 	}
 	oldSheetID := client.SheetID
 	delete(h.clients, client)
+	if client.ClientID != "" && h.byClientID[client.ClientID] == client {
+		delete(h.byClientID, client.ClientID)
+	}
 	client.closed = true
 	if oldSheetID > 0 {
 		if clients, ok := h.sheets[oldSheetID]; ok {
@@ -508,8 +543,12 @@ func (h *Hub) closeAll() {
 		client.closeSend()
 	}
 	h.clients = make(map[*Client]bool)
+	h.byClientID = make(map[string]*Client)
 	h.sheets = make(map[int64]map[*Client]bool)
 	h.mu.Unlock()
+	h.presenceMu.Lock()
+	h.presenceCache = make(map[int64]string)
+	h.presenceMu.Unlock()
 }
 
 func (c *Client) closeSend() {

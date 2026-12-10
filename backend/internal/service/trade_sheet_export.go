@@ -88,6 +88,10 @@ func (s *TradeService) ExportERPToSheet(userID int64, req *ExportERPToSheetReque
 		}
 
 	case "orders":
+		profile, profileErr := s.AccessProfile(userID)
+		if profileErr != nil {
+			return nil, profileErr
+		}
 		orders, err := s.ListOrders(userID, model.TradeOrderFilter{
 			Search:          strings.TrimSpace(req.Search),
 			Stage:           strings.TrimSpace(req.Stage),
@@ -99,7 +103,7 @@ func (s *TradeService) ExportERPToSheet(userID int64, req *ExportERPToSheetReque
 		label := firstNonEmptyTrade(strings.TrimSpace(req.SettlementMonth), time.Now().Format("2006-01"))
 		workbookName = firstNonEmptyTrade(strings.TrimSpace(req.Title), fmt.Sprintf("ERP业务订单台账-%s", label))
 		description = fmt.Sprintf("由外贸 ERP 业务单列表同步生成（共 %d 单）", len(orders))
-		sheetNames, err = buildOrdersRegisterExcelSheet(f, orders)
+		sheetNames, err = buildOrdersRegisterExcelSheet(f, orders, profile)
 		if err != nil {
 			return nil, err
 		}
@@ -361,14 +365,63 @@ func buildBossProfitExcelSheets(f *excelize.File, report *model.TradeBossReport)
 	_ = f.SetColWidth(s2, "E", "G", 22)
 	_ = f.SetColWidth(s2, "J", "L", 16)
 
-	return []string{s1, s2}, nil
+	sheets := []string{s1, s2}
+	if len(report.Suppliers) > 0 {
+		s3 := "供应商采购汇总"
+		_, _ = f.NewSheet(s3)
+		h3 := []string{"供应商", "涉及订单数", "采购件数", "采购额(CNY)", "关联销售额(CNY)", "关联毛利(CNY)", "关联毛利率"}
+		for i, h := range h3 {
+			cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+			_ = f.SetCellValue(s3, cell, h)
+		}
+		_ = f.SetCellStyle(s3, "A1", "G1", headerStyle)
+		_ = f.SetRowHeight(s3, 1, 28)
+		for idx, sup := range report.Suppliers {
+			r := idx + 2
+			_ = f.SetCellValue(s3, fmt.Sprintf("A%d", r), sup.Label)
+			_ = f.SetCellValue(s3, fmt.Sprintf("B%d", r), sup.Orders)
+			_ = f.SetCellValue(s3, fmt.Sprintf("C%d", r), sup.Quantity)
+			_ = f.SetCellValue(s3, fmt.Sprintf("D%d", r), sup.CostCNY)
+			_ = f.SetCellValue(s3, fmt.Sprintf("E%d", r), sup.RevenueCNY)
+			_ = f.SetCellFormula(s3, fmt.Sprintf("F%d", r), fmt.Sprintf("E%d-D%d", r, r))
+			_ = f.SetCellFormula(s3, fmt.Sprintf("G%d", r), fmt.Sprintf("IF(E%d>0,F%d/E%d,0)", r, r, r))
+			_ = f.SetCellStyle(s3, fmt.Sprintf("A%d", r), fmt.Sprintf("C%d", r), bodyStyle)
+			_ = f.SetCellStyle(s3, fmt.Sprintf("D%d", r), fmt.Sprintf("F%d", r), moneyStyle)
+			_ = f.SetCellStyle(s3, fmt.Sprintf("G%d", r), fmt.Sprintf("G%d", r), pctStyle)
+			_ = f.SetRowHeight(s3, r, 24)
+		}
+		tr := len(report.Suppliers) + 2
+		last := tr - 1
+		_ = f.SetCellValue(s3, fmt.Sprintf("A%d", tr), "合计")
+		for _, col := range []string{"B", "C", "D", "E", "F"} {
+			_ = f.SetCellFormula(s3, fmt.Sprintf("%s%d", col, tr), fmt.Sprintf("SUM(%s2:%s%d)", col, col, last))
+		}
+		_ = f.SetCellFormula(s3, fmt.Sprintf("G%d", tr), fmt.Sprintf("IF(E%d>0,F%d/E%d,0)", tr, tr, tr))
+		_ = f.SetCellStyle(s3, fmt.Sprintf("A%d", tr), fmt.Sprintf("C%d", tr), totalStyle)
+		_ = f.SetCellStyle(s3, fmt.Sprintf("D%d", tr), fmt.Sprintf("F%d", tr), totalMoneyStyle)
+		_ = f.SetCellStyle(s3, fmt.Sprintf("G%d", tr), fmt.Sprintf("G%d", tr), pctStyle)
+		_ = f.SetRowHeight(s3, tr, 26)
+		_ = f.SetColWidth(s3, "A", "A", 24)
+		_ = f.SetColWidth(s3, "D", "F", 16)
+		sheets = append(sheets, s3)
+	}
+
+	return sheets, nil
 }
 
-func buildOrdersRegisterExcelSheet(f *excelize.File, orders []model.TradeOrder) ([]string, error) {
+func buildOrdersRegisterExcelSheet(f *excelize.File, orders []model.TradeOrder, profile *model.TradeAccessProfile) ([]string, error) {
 	headerStyle, bodyStyle, moneyStyle, _, totalStyle, totalMoneyStyle := makeERPExportStyles(f)
 	sheet := "ERP业务订单台账"
 	_ = f.SetSheetName("Sheet1", sheet)
-	headers := []string{"订单号", "来源", "阶段", "成交日期", "账期", "业务员", "客户", "目的国家", "SKU概览", "币种", "订单总额", "Ordoro单号", "标题/备注"}
+	canViewSell := profile == nil || profile.CanViewCustomerPricing
+	canViewCost := profile != nil && !canViewSell && profile.CanViewSupplierPricing
+	amountHeader := "订单总额"
+	if canViewCost {
+		amountHeader = "采购额"
+	} else if !canViewSell {
+		amountHeader = "金额(隐藏)"
+	}
+	headers := []string{"订单号", "来源", "阶段", "成交日期", "账期", "业务员", "客户", "目的国家", "SKU概览", "币种", amountHeader, "Ordoro单号", "标题/备注"}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
 		_ = f.SetCellValue(sheet, cell, h)
@@ -391,6 +444,22 @@ func buildOrdersRegisterExcelSheet(f *excelize.File, orders []model.TradeOrder) 
 		if ord.DealDate != nil {
 			dealStr = ord.DealDate.Format("2006-01-02")
 		}
+		currencyVal := ord.Currency
+		amountVal := ord.TotalAmount
+		if !canViewSell {
+			currencyVal = ""
+			amountVal = 0
+			if canViewCost {
+				for _, it := range ord.Items {
+					if it.PurchasePrice > 0 {
+						if currencyVal == "" {
+							currencyVal = firstNonEmptyTrade(it.PurchaseCurrency, "CNY")
+						}
+						amountVal += it.PurchasePrice * it.Quantity
+					}
+				}
+			}
+		}
 		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", r), ord.OrderNo)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("B%d", r), src)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("C%d", r), firstNonEmptyTrade(tradeStageLabels[ord.Stage], ord.Stage))
@@ -400,8 +469,8 @@ func buildOrdersRegisterExcelSheet(f *excelize.File, orders []model.TradeOrder) 
 		_ = f.SetCellValue(sheet, fmt.Sprintf("G%d", r), ord.CustomerName)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("H%d", r), ord.DestinationCountry)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("I%d", r), ord.SKUPreview)
-		_ = f.SetCellValue(sheet, fmt.Sprintf("J%d", r), ord.Currency)
-		_ = f.SetCellValue(sheet, fmt.Sprintf("K%d", r), ord.TotalAmount)
+		_ = f.SetCellValue(sheet, fmt.Sprintf("J%d", r), currencyVal)
+		_ = f.SetCellValue(sheet, fmt.Sprintf("K%d", r), amountVal)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("L%d", r), ord.OrdoroOrderNumber)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("M%d", r), ord.Title)
 		_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", r), fmt.Sprintf("J%d", r), bodyStyle)

@@ -134,8 +134,22 @@ function hasDraggedFiles(dataTransfer: DataTransfer) {
 }
 
 function authHeaders(): Record<string, string> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null
-  return token ? { Authorization: `Bearer ${token}` } : {}
+  if (typeof window === 'undefined') return {}
+  const headers: Record<string, string> = {}
+  const token = localStorage.getItem('access_token')
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  try {
+    const raw = localStorage.getItem('yaerp:act_as_user')
+    if (raw) {
+      const parsed = JSON.parse(raw) as { id?: number }
+      if (typeof parsed?.id === 'number' && parsed.id > 0) {
+        headers['X-Act-As-User-Id'] = String(parsed.id)
+      }
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return headers
 }
 
 function formatTime(value: string) {
@@ -2565,7 +2579,7 @@ export default function ChannelsPage() {
   return (
     <AuthGuard>
       <div
-        className={`overflow-hidden bg-[#ECECEC] p-0 md:bg-[#F3F4F6] md:p-3 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
+        className={`overflow-hidden bg-[#ECECEC] p-0 md:bg-[#F3F4F6] md:p-3 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
         // While the on-screen keyboard is up, pin the page to the visible part
         // of the viewport so the composer sits right on top of the keyboard.
         style={keyboardOpen ? { top: keyboardViewport.offsetTop, height: keyboardViewport.height } : undefined}

@@ -284,10 +284,23 @@ export default function AISummariesPage() {
       const formData = new FormData()
       formData.append('linked_summary_id', String(selectedPage.id))
       formData.append('content', `分享 AI 总结：${selectedPage.title}`)
+      const actAsRaw = typeof window !== 'undefined' ? localStorage.getItem('yaerp:act_as_user') : null
+      let actAsHeader: string | null = null
+      if (actAsRaw) {
+        try {
+          const parsed = JSON.parse(actAsRaw) as { id?: number }
+          if (typeof parsed?.id === 'number' && parsed.id > 0) actAsHeader = String(parsed.id)
+        } catch {
+          // ignore
+        }
+      }
+      const headers: Record<string, string> = {}
       const token = getAccessToken()
+      if (token) headers.Authorization = `Bearer ${token}`
+      if (actAsHeader) headers['X-Act-As-User-Id'] = actAsHeader
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || '/api'}/channels/${shareChannelId}/messages`, {
         method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers,
         body: formData,
       })
       const result = await response.json()
@@ -322,16 +335,16 @@ export default function AISummariesPage() {
 
   return (
     <AuthGuard>
-      <div className="h-[calc(100dvh-var(--mobile-tabbar-offset))] overflow-hidden bg-[#F8F9FB] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-4">
+      <div className="h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] overflow-hidden bg-[#F8F9FB] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-4">
         <div className="mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200/80 md:shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <header className={`${detailOpen && selectedPage ? 'hidden md:flex' : 'flex'} min-h-14 items-center justify-between gap-2 border-b border-slate-200 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:min-h-16 md:flex-wrap md:gap-3 md:px-5 md:py-3`}>
+          <header className={`${detailOpen && selectedPage ? 'hidden md:flex' : 'flex'} min-h-14 items-center justify-between gap-2 border-b border-slate-200/80 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:min-h-15 md:flex-wrap md:gap-3 md:px-5 md:py-3`}>
             <div className="flex min-w-0 items-center gap-2 md:gap-3">
               <button type="button" onClick={() => router.push('/')} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 md:hidden" title="返回工作台" aria-label="返回工作台">
                 <ArrowLeft className="h-4 w-4" />
               </button>
-              <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white md:flex"><BarChart3 className="h-4 w-4" /></span>
+              <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E] md:flex"><BarChart3 className="h-4 w-4" /></span>
               <div className="min-w-0">
-                <h1 className="truncate text-lg font-semibold text-slate-950">AI 数据总结</h1>
+                <h1 className="truncate text-base font-semibold text-slate-950 md:text-lg">AI 数据总结</h1>
                 <p className="hidden truncate text-xs text-slate-500 md:block">跨工作簿生成经营页面，并由智能助手持续编辑</p>
               </div>
             </div>
@@ -339,7 +352,7 @@ export default function AISummariesPage() {
               <button type="button" onClick={() => void loadData(selectedId || undefined)} disabled={loading || working} className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 disabled:opacity-40 md:h-9 md:w-9" title="刷新" aria-label="刷新">
                 <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
               </button>
-              <button type="button" onClick={() => { setGeneratorOpen(true); setError('') }} className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white transition hover:bg-slate-800 md:h-9">
+              <button type="button" onClick={() => { setGeneratorOpen(true); setError('') }} className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] md:h-9">
                 <Plus className="h-4 w-4" />
                 新建总结
               </button>
@@ -362,7 +375,7 @@ export default function AISummariesPage() {
                 ) : (
                   <div className="space-y-1">
                     {pages.map((page) => (
-                      <button key={page.id} type="button" onClick={() => selectPage(page)} className={`flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-3 text-left transition active:bg-slate-100 md:border-transparent md:bg-transparent ${selectedId === page.id ? 'md:!bg-slate-900 md:text-white' : 'text-slate-700 md:hover:bg-white'}`}>
+                      <button key={page.id} type="button" onClick={() => selectPage(page)} className={`flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-3 text-left transition active:bg-slate-100 md:border-transparent md:bg-transparent ${selectedId === page.id ? 'md:!bg-[#2F567E] md:text-white' : 'text-slate-700 md:hover:bg-white'}`}>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold">{page.title}</span>
                           <span className={`mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-400 ${selectedId === page.id ? 'md:text-slate-300' : ''}`}>
@@ -402,7 +415,7 @@ export default function AISummariesPage() {
                       {editing ? (
                         <>
                           <button type="button" onClick={() => { setEditing(false); setDraftTitle(selectedPage.title); setDraftContent(structuredClone(selectedPage.content)) }} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-600"><X className="h-4 w-4" />取消</button>
-                          <button type="button" onClick={() => void saveSummary()} disabled={working} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white disabled:opacity-50">{working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存</button>
+                          <button type="button" onClick={() => void saveSummary()} disabled={working} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white hover:bg-[#254566] disabled:opacity-50">{working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存</button>
                         </>
                       ) : (
                         <>

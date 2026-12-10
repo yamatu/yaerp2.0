@@ -456,7 +456,7 @@ export default function WhatsAppWorkspacePage() {
 
   return (
     <AuthGuard>
-      <div className="flex h-[calc(100dvh-var(--mobile-tabbar-offset))] flex-col overflow-hidden bg-[#EAE6DF] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-3">
+      <div className="flex h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] flex-col overflow-hidden bg-[#EAE6DF] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-3">
         {/* Authentic WhatsApp Web Frame */}
         <div className="mx-auto flex h-full w-full max-w-[1480px] flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200/90 md:shadow-[0_6px_28px_rgba(17,27,33,0.10)]">
           {/* Status alerts */}
@@ -477,26 +477,26 @@ export default function WhatsAppWorkspacePage() {
           ) : !connected ? (
             /* Authentic WhatsApp Web QR Login Onboarding Experience */
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#F0F2F5]">
-              <div className="bg-[#2B7A69] px-6 pb-20 pt-8 text-white">
-                <div className="mx-auto flex max-w-4xl items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/20 shadow-xs">
-                      <MessageCircle className="h-6 w-6" />
+              <div className="bg-[#2B7A69] px-4 pb-16 pt-5 text-white sm:px-6 sm:pb-20 sm:pt-8">
+                <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/20 shadow-xs sm:h-11 sm:w-11">
+                      <MessageCircle className="h-5 w-5 sm:h-6 sm:w-6" />
                     </span>
-                    <div>
-                      <h1 className="text-lg font-bold tracking-tight">WhatsApp Web 客户工作台</h1>
+                    <div className="min-w-0">
+                      <h1 className="text-base font-bold tracking-tight sm:text-lg">WhatsApp Web 客户工作台</h1>
                       <p className="mt-0.5 text-xs text-emerald-50">手机扫码登录后，即可直接在此与海外客户实时聊天，并一键转发记录到团队频道</p>
                     </div>
                   </div>
-                  <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-black/15 px-3 text-xs font-semibold leading-none">
+                  <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-black/15 px-3 text-xs font-semibold leading-none">
                     <WifiOff className="h-3.5 w-3.5" />
                     {accountStatusLabel(account?.status)}
                   </span>
                 </div>
               </div>
 
-              <div className="mx-auto -mt-14 mb-8 w-full max-w-4xl px-4">
-                <div className="grid gap-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl md:grid-cols-[minmax(0,1fr)_300px] md:p-8">
+              <div className="mx-auto -mt-12 mb-8 w-full max-w-4xl px-3 sm:-mt-14 sm:px-4">
+                <div className="grid gap-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:gap-6 sm:p-6 md:grid-cols-[minmax(0,1fr)_300px] md:p-8">
                   <div className="flex flex-col justify-between gap-5">
                     <div>
                       <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-[#008069]">
@@ -1030,7 +1030,7 @@ export default function WhatsAppWorkspacePage() {
                     )}
 
                     {/* Authentic WhatsApp Web Composer (#F0F2F5) */}
-                    <div className="flex shrink-0 items-end gap-2 border-t border-[#E9EDEF] bg-[#F0F2F5] px-3 py-2.5 sm:px-4 md:pr-28">
+                    <div className="flex shrink-0 items-end gap-2 border-t border-[#E9EDEF] bg-[#F0F2F5] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4 md:pr-28">
                       <input
                         ref={fileInputRef}
                         type="file"

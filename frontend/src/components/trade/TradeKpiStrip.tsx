@@ -36,7 +36,7 @@ export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
   return (
     <section
       aria-label="外贸业务关键指标"
-      className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+      className="flex snap-x snap-mandatory gap-2 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:grid md:grid-cols-3 md:gap-2.5 md:overflow-visible md:pb-0 lg:grid-cols-6"
     >
       {items.map((metric) => {
         const Icon = metric.icon;
@@ -48,7 +48,7 @@ export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
             type="button"
             disabled={!interactive}
             onClick={metric.onClick}
-            className={`group relative flex min-h-[74px] items-center gap-3 overflow-hidden rounded-xl border bg-white px-3.5 py-3 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition ${
+            className={`group relative flex min-w-[122px] shrink-0 snap-start items-center gap-2.5 overflow-hidden rounded-xl border bg-white px-3 py-2 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition md:min-h-[74px] md:min-w-0 md:shrink md:gap-3 md:px-3.5 md:py-3 ${
               metric.active
                 ? "border-[#2F567E] bg-slate-50/70 ring-1 ring-[#2F567E]/40"
                 : interactive
@@ -58,7 +58,7 @@ export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
           >
             <span className={`absolute inset-x-0 top-0 h-[2px] ${accent.bar}`} />
             <div
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition ${
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition md:h-9 md:w-9 ${
                 metric.active
                   ? "bg-[#2F567E] text-white"
                   : `${accent.bg}`
@@ -69,14 +69,14 @@ export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
               />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xl font-semibold tabular-nums leading-tight text-slate-900">
+              <div className="text-lg font-semibold tabular-nums leading-tight text-slate-900 md:text-xl">
                 {metric.value}
               </div>
-              <div className="mt-0.5 truncate text-xs font-medium text-slate-600">
+              <div className="mt-0.5 truncate text-[11px] font-medium text-slate-600 md:text-xs">
                 {metric.label}
               </div>
               {metric.hint && (
-                <div className="truncate text-[10px] text-slate-400">
+                <div className="hidden truncate text-[10px] text-slate-400 md:block">
                   {metric.hint}
                 </div>
               )}

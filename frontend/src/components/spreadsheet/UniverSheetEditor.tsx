@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, AlertTriangle, BadgeCheck, Bot, Building2, Check, CheckSquare2, ChevronDown, ChevronUp, ClipboardCheck, Columns3, Download, Eye, EyeOff, FileOutput, FileSpreadsheet, Files, Filter, FilterX, Hash, ImagePlus, ListChecks, LocateFixed, Lock, Plus, Printer, RemoveFormatting, Rows3, Save, Search, Shield, Sigma, Sparkles, Square, Trash2, Unlock, UserRoundCheck, Users, Wrench, X } from 'lucide-react'
-import { RANGE_TYPE, CommandType, VerticalAlign, getDisplayValueFromCell, type ICellData, type ILanguagePack, type IWorkbookData, type IWorksheetData } from '@univerjs/core'
+import { RANGE_TYPE, CommandType, ICommandService, IUniverInstanceService, UniverInstanceType, VerticalAlign, getDisplayValueFromCell, type ICellData, type ILanguagePack, type IWorkbookData, type IWorksheetData } from '@univerjs/core'
 import { createUniver, defaultTheme, LocaleType } from '@univerjs/presets'
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core'
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN'
@@ -41,8 +41,10 @@ import FormulaConsistencyBanner from '@/components/spreadsheet/FormulaConsistenc
 import {
   addPlainTextBadge,
   collectNonPlainTextMarkers,
+  collectNonPlainTextMarkersFromMatrix,
   convertMarkerToPlainText,
   createWorksheetCellReader,
+  getWorksheetRawCellMatrix,
   PLAIN_TEXT_BADGE_COMPONENT_KEY,
   registerPlainTextConvertMenu,
   resolveScanArea,
@@ -59,7 +61,7 @@ import {
 } from '@/lib/univer-shared-formula'
 import { registerInsertFunctionRefPicking } from '@/lib/univer-insert-function-ref'
 import { registerSpreadsheetContextMenuShortcuts } from '@/lib/univer-context-menu'
-import { deepEqualSnapshotValue, diffRealtimeCellChanges, hasSharedFormulaMembers } from '@/lib/univer-snapshot-perf'
+import { deepEqualSnapshotValue, diffRealtimeCellChanges, extractCellHyperlinkUrl, extractCellRichTextDisplay, getPatchCellValue, hasSharedFormulaMembers, isSamePatchCell } from '@/lib/univer-snapshot-perf'
 import { wsClient } from '@/lib/ws'
 import { createMarkLayer, watchMarkShapeWipes, type MarkLayer, type MarkShape } from '@/lib/univer-mark-layer'
 import {
@@ -1556,12 +1558,65 @@ function applyRealtimeCellChangesToWorksheetSnapshot(
   return nextSheet
 }
 
-function getWorksheetSyncCell(cell: unknown): ICellData {
-  if (!cell || typeof cell !== 'object') return { v: '' }
-  const data = cell as { f?: unknown; v?: unknown }
-  if (typeof data.f === 'string' && data.f.trim()) return { f: data.f }
-  if (typeof data.v === 'string' || typeof data.v === 'number' || typeof data.v === 'boolean') return { v: data.v }
-  return { v: '' }
+function normalizeResolvedCellStyle(style: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!style) return null
+  const cloned = cloneJsonSnapshot(style)
+  if (cloned.n && typeof cloned.n === 'object') {
+    const numfmtObj = cloned.n as Record<string, unknown>
+    if (typeof numfmtObj.pattern === 'string') {
+      numfmtObj.pattern = normalizeUniverNumberFormatPattern(numfmtObj.pattern)
+    }
+  }
+  return cloned
+}
+
+function resolveCellForWorksheetApply(
+  rawCell: unknown,
+  styles: Record<string, unknown> | undefined,
+  hadPreviousP = false,
+  hadPreviousStyle = false
+): ICellData {
+  if (!rawCell || typeof rawCell !== 'object') {
+    const empty: Record<string, unknown> = { v: '', f: null }
+    if (hadPreviousP) empty.p = null
+    if (hadPreviousStyle) empty.s = null
+    return empty as unknown as ICellData
+  }
+  const nextCell = cloneJsonSnapshot(rawCell as Record<string, unknown>)
+  const resolvedStyle = normalizeResolvedCellStyle(resolveSnapshotCellStyle(nextCell.s, styles))
+  if (resolvedStyle) {
+    nextCell.s = resolvedStyle
+  } else if (hadPreviousStyle) {
+    nextCell.s = null
+  } else {
+    delete nextCell.s
+  }
+
+  const hasP = Boolean(nextCell.p && typeof nextCell.p === 'object')
+  if (!hasP && hadPreviousP) {
+    nextCell.p = null
+  }
+
+  if (typeof nextCell.f === 'string' && nextCell.f.trim()) {
+    const trimmed = nextCell.f.trim()
+    nextCell.f = trimmed.startsWith('=') ? trimmed : `=${trimmed}`
+  } else if (!hasP && nextCell.t == null) {
+    if (typeof nextCell.v === 'number') nextCell.t = 2
+    else if (typeof nextCell.v === 'boolean') nextCell.t = 3
+  }
+  return nextCell as unknown as ICellData
+}
+
+function getWorksheetSyncCell(
+  cell: unknown,
+  styles?: Record<string, unknown>,
+  hadPreviousP = false,
+  hadPreviousStyle = false
+): ICellData {
+  if (!cell || typeof cell !== 'object') {
+    return resolveCellForWorksheetApply(null, styles, hadPreviousP, hadPreviousStyle)
+  }
+  return resolveCellForWorksheetApply(cell, styles, hadPreviousP, hadPreviousStyle)
 }
 
 function getWorksheetSnapshotExtent(...snapshots: Array<Partial<IWorksheetData> | null | undefined>) {
@@ -1587,20 +1642,35 @@ function getWorksheetSnapshotExtent(...snapshots: Array<Partial<IWorksheetData> 
   return { rowCount, columnCount }
 }
 
-function buildWorksheetSyncMatrix(snapshot: Partial<IWorksheetData>, rowCount: number, columnCount: number) {
-  const matrix: ICellData[][] = Array.from(
-    { length: rowCount },
-    () => Array.from({ length: columnCount }, () => ({ v: '' }))
-  )
+function buildWorksheetSyncMatrix(
+  snapshot: Partial<IWorksheetData>,
+  rowCount: number,
+  columnCount: number,
+  styles?: Record<string, unknown>,
+  previousSnapshot?: Partial<IWorksheetData> | null
+) {
+  const previousCellData = previousSnapshot?.cellData as Record<string, Record<string, unknown> | undefined> | undefined
+  const matrix: ICellData[][] = Array.from({ length: rowCount }, (_, rowIndex) => {
+    const prevRow = previousCellData?.[String(rowIndex)]
+    return Array.from({ length: columnCount }, (_, columnIndex) => {
+      const prevCell = prevRow?.[String(columnIndex)] as { p?: unknown; s?: unknown } | undefined
+      if (prevCell && (prevCell.p || prevCell.s)) {
+        return resolveCellForWorksheetApply(null, styles, Boolean(prevCell.p), Boolean(prevCell.s))
+      }
+      return { v: '' }
+    })
+  })
   const cellData = snapshot.cellData as Record<string, Record<string, unknown> | undefined> | undefined
 
   Object.entries(cellData || {}).forEach(([rowKey, row]) => {
     const rowIndex = Number(rowKey)
     if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= rowCount || !row) return
+    const prevRow = previousCellData?.[rowKey]
     Object.entries(row).forEach(([columnKey, cell]) => {
       const columnIndex = Number(columnKey)
       if (!Number.isInteger(columnIndex) || columnIndex < 0 || columnIndex >= columnCount) return
-      matrix[rowIndex][columnIndex] = getWorksheetSyncCell(cell)
+      const prevCell = prevRow?.[columnKey] as { p?: unknown; s?: unknown } | undefined
+      matrix[rowIndex][columnIndex] = getWorksheetSyncCell(cell, styles, Boolean(prevCell?.p), Boolean(prevCell?.s))
     })
   })
 
@@ -1637,20 +1707,46 @@ function applyWorksheetSnapshotPresentation(
       if (applied >= 20000 || !rawCell || typeof rawCell !== 'object') return
       const columnIndex = Number(columnKey)
       if (!Number.isInteger(columnIndex) || columnIndex < 0) return
-      const style = resolveSnapshotCellStyle((rawCell as { s?: unknown }).s, styles)
       const previousCell = previousCellData?.[rowKey]?.[columnKey]
       const rawStyle = (rawCell as { s?: unknown }).s
       const previousRawStyle = previousCell && typeof previousCell === 'object' ? (previousCell as { s?: unknown }).s : undefined
-      if (areJsonSnapshotsEqual(rawStyle, previousRawStyle)) return
-      const hadPreviousStyle = Boolean(previousCell && typeof previousCell === 'object' && (previousCell as { s?: unknown }).s)
-      if (!style && !hadPreviousStyle) return
-      const nextCell = cloneJsonSnapshot(rawCell as ICellData)
-      if (style) nextCell.s = style
-      else delete nextCell.s
+      const rawP = (rawCell as { p?: unknown }).p
+      const previousRawP = previousCell && typeof previousCell === 'object' ? (previousCell as { p?: unknown }).p : undefined
+      const styleChanged = !areJsonSnapshotsEqual(rawStyle, previousRawStyle)
+      const richTextChanged = !areJsonSnapshotsEqual(rawP, previousRawP)
+      if (!styleChanged && !richTextChanged) return
+
+      const style = normalizeResolvedCellStyle(resolveSnapshotCellStyle(rawStyle, styles))
+      const hadPreviousStyle = Boolean(previousRawStyle)
+      const hadPreviousP = Boolean(previousRawP)
+      if (!style && !hadPreviousStyle && !rawP && !hadPreviousP) return
+
+      const nextCell = resolveCellForWorksheetApply(rawCell, styles, hadPreviousP, hadPreviousStyle)
       sheetFacade.getRange(rowIndex, columnIndex, 1, 1).setValue(nextCell)
       applied += 1
     })
   })
+
+  if (previousCellData) {
+    Object.entries(previousCellData).forEach(([rowKey, prevRow]) => {
+      const rowIndex = Number(rowKey)
+      if (!Number.isInteger(rowIndex) || rowIndex < 0 || !prevRow) return
+      const nextRow = cellData?.[rowKey]
+      Object.entries(prevRow).forEach(([columnKey, prevCell]) => {
+        if (applied >= 20000 || !prevCell || typeof prevCell !== 'object') return
+        if (nextRow && nextRow[columnKey] !== undefined) return
+        const columnIndex = Number(columnKey)
+        if (!Number.isInteger(columnIndex) || columnIndex < 0) return
+        const hadPrevP = Boolean((prevCell as { p?: unknown }).p)
+        const hadPrevStyle = Boolean((prevCell as { s?: unknown }).s)
+        if (!hadPrevP && !hadPrevStyle) return
+        sheetFacade
+          .getRange(rowIndex, columnIndex, 1, 1)
+          .setValue(resolveCellForWorksheetApply(null, styles, hadPrevP, hadPrevStyle))
+        applied += 1
+      })
+    })
+  }
 
   const rowData = snapshot.rowData as Record<string, { h?: unknown; s?: unknown } | undefined> | undefined
   const previousRowData = previousSnapshot?.rowData as Record<string, { h?: unknown; s?: unknown } | undefined> | undefined
@@ -1659,18 +1755,85 @@ function applyWorksheetSnapshotPresentation(
     if (Number.isInteger(rowIndex) && rowIndex >= 0 && typeof row?.h === 'number' && row.h !== previousRowData?.[rowKey]?.h) {
       sheetFacade.setRowHeight(rowIndex, row.h)
     }
-    if (Number.isInteger(rowIndex) && rowIndex >= 0 && row?.s !== undefined && !areJsonSnapshotsEqual(row.s, previousRowData?.[rowKey]?.s)) {
-      sheetFacade.setRowDefaultStyle?.(rowIndex, resolveSnapshotCellStyle(row.s, styles) || null)
+    if (Number.isInteger(rowIndex) && rowIndex >= 0 && !areJsonSnapshotsEqual(row?.s, previousRowData?.[rowKey]?.s)) {
+      sheetFacade.setRowDefaultStyle?.(rowIndex, normalizeResolvedCellStyle(resolveSnapshotCellStyle(row?.s, styles)) || null)
     }
   })
 
   const columnData = snapshot.columnData as Record<string, { s?: unknown } | undefined> | undefined
   const previousColumnData = previousSnapshot?.columnData as Record<string, { s?: unknown } | undefined> | undefined
-  Object.entries(columnData || {}).forEach(([columnKey, column]) => {
+  const columnKeys = new Set([...Object.keys(columnData || {}), ...Object.keys(previousColumnData || {})])
+  columnKeys.forEach((columnKey) => {
     const columnIndex = Number(columnKey)
-    if (!Number.isInteger(columnIndex) || columnIndex < 0 || column?.s === undefined || areJsonSnapshotsEqual(column.s, previousColumnData?.[columnKey]?.s)) return
-    sheetFacade.setColumnDefaultStyle?.(columnIndex, resolveSnapshotCellStyle(column.s, styles) || null)
+    if (!Number.isInteger(columnIndex) || columnIndex < 0) return
+    const nextColStyle = columnData?.[columnKey]?.s
+    const prevColStyle = previousColumnData?.[columnKey]?.s
+    if (areJsonSnapshotsEqual(nextColStyle, prevColStyle)) return
+    sheetFacade.setColumnDefaultStyle?.(
+      columnIndex,
+      normalizeResolvedCellStyle(resolveSnapshotCellStyle(nextColStyle, styles)) || null
+    )
   })
+}
+
+let cachedMergedUniverZhCNLocale: ILanguagePack | null = null
+function getMergedUniverZhCNLocale(): ILanguagePack {
+  if (!cachedMergedUniverZhCNLocale) {
+    cachedMergedUniverZhCNLocale = mergeLocaleBundles(
+      UniverPresetSheetsCoreZhCN,
+      UniverPresetSheetsSortZhCN,
+      UniverPresetSheetsHyperLinkZhCN,
+      UniverPresetSheetsFilterZhCN,
+      UniverSheetsDrawingZhCN,
+      UniverPresetSheetsDataValidationZhCN,
+      UniverPresetSheetsConditionalFormattingZhCN,
+    )
+  }
+  return cachedMergedUniverZhCNLocale
+}
+
+const searchNumberFormatCache = new Map<string, Intl.NumberFormat>()
+function formatNumberWithCachedIntl(value: number, fractionDigits: number, useGrouping: boolean): string {
+  const key = `${fractionDigits}:${useGrouping ? 1 : 0}`
+  let formatter = searchNumberFormatCache.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+      useGrouping,
+    })
+    searchNumberFormatCache.set(key, formatter)
+  }
+  return formatter.format(value)
+}
+
+/**
+ * Formats common currency, percentage, and thousands patterns in pure JS so
+ * Ctrl+F indexing across 3,000+ formatted/formula rows never invokes Univer's
+ * expensive CELL_CONTENT interceptor chain per cell. Returns null for dates or
+ * exotic patterns so callers fall back to `model.getCell`.
+ */
+function fastFormatSearchNumber(value: number, rawPattern: string): string | null {
+  const pattern = rawPattern.split(';')[0]?.trim() || ''
+  if (!pattern || pattern.toLowerCase() === 'general' || pattern === '@') return String(value)
+  if (/[ymdhHsS]/.test(pattern)) return null
+
+  const pctMatch = /^0(?:\.(0+))?%$/.exec(pattern)
+  if (pctMatch) {
+    const digits = pctMatch[1]?.length ?? 0
+    return `${formatNumberWithCachedIntl(value * 100, digits, false)}%`
+  }
+
+  const numMatch = /^(?:"?([¥￥$€£]|HK\$|US\$)"?\s*)?(#,##0|0)(?:\.(0+))?$/.exec(pattern)
+  if (numMatch) {
+    const symbol = numMatch[1] ? (numMatch[1] === '￥' ? '¥' : numMatch[1]) : ''
+    const useGrouping = numMatch[2] === '#,##0'
+    const digits = numMatch[3]?.length ?? 0
+    const formatted = formatNumberWithCachedIntl(Math.abs(value), digits, useGrouping)
+    return value < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`
+  }
+
+  return null
 }
 
 function getYaerpProtectionContextMenuItem(target: EventTarget | null) {
@@ -1825,6 +1988,18 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const structuralGraceUntilRef = useRef(0)
   const resyncAfterPersistRef = useRef(false)
   const syncSheetSilentlyRef = useRef<() => Promise<void> | void>(() => undefined)
+  const applyIncomingChangesRef = useRef<(changes: Array<{ row: number; col: string; value: unknown }>) => void>(() => undefined)
+  const refreshApprovalStatesRef = useRef<() => Promise<void> | void>(() => undefined)
+  const refreshPermissionsRef = useRef<() => void>(() => undefined)
+  const sheetSyncCoalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingWsBatchChangesRef = useRef<Array<{ row: number; col: string; value: unknown }>>([])
+  const wsBatchFrameRef = useRef<number | null>(null)
+  // Incremental cell-patch save tracking: records exact touched (row, col)
+  // coordinates for cell-only edits so ordinary edits avoid cloning & uploading
+  // the entire 3,000+ row snapshot.
+  const dirtyCellCoordsRef = useRef<Set<string>>(new Set())
+  const fullSnapshotDirtyRef = useRef(false)
+  const plainTextScanTruncatedRef = useRef(false)
   const localReloadNonceRef = useRef(0)
   const appliedReloadNonceRef = useRef(0)
   const [localReloadNonce, setLocalReloadNonce] = useState(0)
@@ -2503,8 +2678,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           retryLater()
           return
         }
-        const reader = createWorksheetCellReader(univerResult.univer, workbook.getId(), worksheet.getSheetId())
-        if (!reader) {
+        const rawMatrix = getWorksheetRawCellMatrix(univerResult.univer, workbook.getId(), worksheet.getSheetId())
+        const reader = rawMatrix ? null : createWorksheetCellReader(univerResult.univer, workbook.getId(), worksheet.getSheetId())
+        if (!rawMatrix && !reader) {
           retryLater()
           return
         }
@@ -2512,7 +2688,10 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           rowCount: Math.max(worksheet.getMaxRows?.() || 1, 1),
           columnCount: Math.max(worksheet.getMaxColumns?.() || 1, 1),
         })
-        const markers = collectNonPlainTextMarkers(reader, area.range)
+        plainTextScanTruncatedRef.current = area.truncated
+        const markers = rawMatrix
+          ? collectNonPlainTextMarkersFromMatrix(rawMatrix, area.range)
+          : collectNonPlainTextMarkers(reader!, area.range)
         const previousKeys = new Set(plainTextMarkersRef.current.map((marker) => `${marker.row}:${marker.column}`))
         plainTextMarkersRef.current = markers
         plainTextRetryCountRef.current = 0
@@ -2750,27 +2929,71 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   }, [optionPickerTarget, showApprovalPanel, showFieldControlPanel, showImagePicker, showProtectionPanel, univerHasOverlay])
 
   // Watch Univer blocking dialogs and side panels separately.
+  // Coalesced per animation frame and gated on element node changes so hover
+  // popups, tooltips, and typing never trigger synchronous reflow storms.
   useEffect(() => {
-    const check = () => {
+    let checkFrame: number | null = null
+    let lastOverlay = false
+    let lastSidebar = false
+    const runCheck = () => {
+      checkFrame = null
       const overlays = document.querySelectorAll('[role="dialog"][class*="univer-"]')
       // Univer keeps its sidebar elements mounted with zero width while closed.
       const sidebars = document.querySelectorAll('[data-u-comp="sidebar"], [data-u-comp="right-sidebar"]')
       let hasVisible = false
-      overlays.forEach((el) => {
-        if ((el as HTMLElement).offsetParent !== null) hasVisible = true
-      })
+      for (let i = 0; i < overlays.length; i += 1) {
+        if ((overlays[i] as HTMLElement).offsetParent !== null) {
+          hasVisible = true
+          break
+        }
+      }
       let hasVisibleSidebar = false
-      sidebars.forEach((el) => {
-        if (el.getBoundingClientRect().width > 0) hasVisibleSidebar = true
-      })
-      setUniverHasOverlay(hasVisible)
-      setUniverSidebarOpen(hasVisibleSidebar)
+      for (let i = 0; i < sidebars.length; i += 1) {
+        const el = sidebars[i] as HTMLElement
+        if (el.offsetWidth > 0) {
+          hasVisibleSidebar = true
+          break
+        }
+      }
+      if (hasVisible !== lastOverlay) {
+        lastOverlay = hasVisible
+        setUniverHasOverlay(hasVisible)
+      }
+      if (hasVisibleSidebar !== lastSidebar) {
+        lastSidebar = hasVisibleSidebar
+        setUniverSidebarOpen(hasVisibleSidebar)
+      }
+    }
+    const scheduleCheck = (mutations?: MutationRecord[]) => {
+      if (mutations && mutations.length > 0) {
+        let touchesElement = false
+        for (let i = 0; i < mutations.length; i += 1) {
+          const m = mutations[i]
+          if (m.addedNodes.length > 0 || m.removedNodes.length > 0) {
+            for (let j = 0; j < m.addedNodes.length; j += 1) {
+              if (m.addedNodes[j].nodeType === Node.ELEMENT_NODE) { touchesElement = true; break }
+            }
+            if (!touchesElement) {
+              for (let j = 0; j < m.removedNodes.length; j += 1) {
+                if (m.removedNodes[j].nodeType === Node.ELEMENT_NODE) { touchesElement = true; break }
+              }
+            }
+            if (touchesElement) break
+          }
+        }
+        if (!touchesElement) return
+      }
+      if (checkFrame !== null) return
+      checkFrame = window.requestAnimationFrame(runCheck)
     }
 
-    const observer = new MutationObserver(check)
+    const observer = new MutationObserver(scheduleCheck)
     observer.observe(document.body, { childList: true, subtree: true })
-    check()
-    return () => observer.disconnect()
+    runCheck()
+    return () => {
+      observer.disconnect()
+      if (checkFrame !== null) window.cancelAnimationFrame(checkFrame)
+    }
   }, [])
 
   useEffect(() => {
@@ -3592,13 +3815,17 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       }
       applyingRemotePatchRef.current = true
 
+      const persistedCellData = persistedWorksheetDataRef.current?.cellData as Record<string, Record<string, { p?: unknown } | undefined> | undefined> | undefined
       changes.forEach((change) => {
         const columnIndex = columns.findIndex((column) => column.key === change.col)
         if (columnIndex < 0) return
 
+        const hadPreviousP = Boolean(persistedCellData?.[String(change.row + 1)]?.[String(columnIndex)]?.p)
         const range = worksheet.getRange(change.row + 1, columnIndex, 1, 1)
         if (typeof change.value === 'string' && change.value.startsWith('=')) {
-          range.setValue({ f: change.value })
+          range.setValue((hadPreviousP ? { f: change.value, p: null } : { f: change.value }) as unknown as ICellData)
+        } else if (hadPreviousP) {
+          range.setValue({ v: (change.value ?? '') as string | number | boolean, p: null } as unknown as ICellData)
         } else {
           range.setValue((change.value ?? '') as string | number | boolean)
         }
@@ -3664,13 +3891,24 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
         const previousSheet = latestSheetRef.current
         const previousColumns = previousSheet.columns || []
-        const savedWorkbook = workbook.save()
-        const savedSheetId = savedWorkbook.sheetOrder[0]
-        const localSnapshot = cloneJsonSnapshot(savedWorkbook.sheets[savedSheetId] as Partial<IWorksheetData>)
-        const baselineSnapshot = persistedWorksheetDataRef.current
-          ? cloneJsonSnapshot(persistedWorksheetDataRef.current)
-          : cloneJsonSnapshot(localSnapshot)
-        const localChanges = buildRealtimeCellChanges(sheetId, baselineSnapshot, localSnapshot, previousColumns)
+        const hasPendingLocalChanges =
+          dirtyCellCoordsRef.current.size > 0 ||
+          fullSnapshotDirtyRef.current ||
+          pendingLocalPersistRef.current ||
+          !persistedWorksheetDataRef.current
+        let localSnapshot: Partial<IWorksheetData> | null = null
+        let baselineSnapshot: Partial<IWorksheetData>
+        let localChanges: CellUpdate[] = []
+        if (hasPendingLocalChanges) {
+          const savedWorkbook = workbook.save()
+          const savedSheetId = savedWorkbook.sheetOrder[0]
+          // workbook.save() already returns a detached clone; no second clone needed.
+          localSnapshot = savedWorkbook.sheets[savedSheetId] as Partial<IWorksheetData>
+          baselineSnapshot = persistedWorksheetDataRef.current || localSnapshot
+          localChanges = buildRealtimeCellChanges(sheetId, baselineSnapshot, localSnapshot, previousColumns)
+        } else {
+          baselineSnapshot = persistedWorksheetDataRef.current!
+        }
 
         const sheetResponse = await api.get<Sheet>(`/sheets/${sheetId}`)
         if (sheetResponse.code !== 0 || !sheetResponse.data) {
@@ -3720,15 +3958,28 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           ? buildRealtimeCellChanges(sheetId, baselineSnapshot, serverSnapshot, nextColumns)
           : []
 
+        const serverStyles = normalizeUniverStyleMap(nextConfig.univerStyles as Record<string, unknown> | undefined)
+        const serverCellData = serverSnapshot.cellData as Record<string, Record<string, unknown> | undefined> | undefined
+        const baselineCellData = baselineSnapshot.cellData as Record<string, Record<string, unknown> | undefined> | undefined
+        const localCellData = localSnapshot?.cellData as Record<string, Record<string, unknown> | undefined> | undefined
+
         if (sameColumnLayout && serverChanges.length <= 100) {
           serverChanges.forEach((change) => {
             const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
             if (columnIndex < 0) return
-            worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(
-              typeof change.value === 'string' && change.value.startsWith('=')
-                ? { f: change.value }
-                : (change.value ?? '') as string | number | boolean
-            )
+            const rowKey = String(change.row + 1)
+            const colKey = String(columnIndex)
+            const serverCell = serverCellData?.[rowKey]?.[colKey]
+            const prevCell = baselineCellData?.[rowKey]?.[colKey] as { p?: unknown; s?: unknown } | undefined
+            if (serverCell && typeof serverCell === 'object') {
+              worksheet
+                .getRange(change.row + 1, columnIndex, 1, 1)
+                .setValue(resolveCellForWorksheetApply(serverCell, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
+              return
+            }
+            worksheet
+              .getRange(change.row + 1, columnIndex, 1, 1)
+              .setValue(resolveCellForWorksheetApply(null, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
           })
         } else {
           const extent = getWorksheetSnapshotExtent(baselineSnapshot, serverSnapshot)
@@ -3737,14 +3988,14 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           if (worksheet.getMaxRows() < targetRowCount) worksheet.setRowCount(targetRowCount)
           if (worksheet.getMaxColumns() < targetColumnCount) worksheet.setColumnCount(targetColumnCount)
           worksheet.getRange(0, 0, targetRowCount, targetColumnCount).setValues(
-            buildWorksheetSyncMatrix(serverSnapshot, targetRowCount, targetColumnCount)
+            buildWorksheetSyncMatrix(serverSnapshot, targetRowCount, targetColumnCount, serverStyles, baselineSnapshot)
           )
         }
 
         applyWorksheetSnapshotPresentation(
           worksheet,
           serverSnapshot,
-          normalizeUniverStyleMap(nextConfig.univerStyles as Record<string, unknown> | undefined),
+          serverStyles,
           baselineSnapshot
         )
 
@@ -3760,6 +4011,11 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         localChanges.forEach((change) => {
           const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
           if (columnIndex < 0) return
+          const localCell = localCellData?.[String(change.row + 1)]?.[String(columnIndex)] as { p?: unknown } | undefined
+          if (localCell && typeof localCell === 'object' && localCell.p) {
+            worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(cloneJsonSnapshot(localCell as ICellData))
+            return
+          }
           worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(
             typeof change.value === 'string' && change.value.startsWith('=')
               ? { f: change.value }
@@ -3769,7 +4025,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
         latestSheetRef.current = nextSheet
         structureRevisionRef.current = readStructureRevision(nextSheet.config)
-        persistedWorksheetDataRef.current = cloneJsonSnapshot(serverSnapshot)
+        persistedWorksheetDataRef.current = serverSnapshot
+        dirtyCellCoordsRef.current.clear()
+        fullSnapshotDirtyRef.current = localChanges.length > 0
         syncSelectionState()
         requestProtectionHighlightRefresh()
         await onExternalReload?.()
@@ -3882,6 +4140,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     }
   }, [sheetId])
 
+  applyIncomingChangesRef.current = applyIncomingChanges
+  refreshApprovalStatesRef.current = refreshApprovalStates
+  refreshPermissionsRef.current = refreshPermissions
+  refreshProtectionSnapshotRef.current = refreshProtectionSnapshot
+  syncSheetSilentlyRef.current = syncSheetSilently
+
   useEffect(() => {
     wsClient.connect()
     wsClient.joinSheet(sheetId)
@@ -3896,7 +4160,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         }))
         .filter((change): change is { row: number; col: string; value: unknown } => typeof change.row === 'number' && typeof change.col === 'string')
 
-      applyIncomingChanges(changes)
+      if (changes.length === 0) return
+      pendingWsBatchChangesRef.current.push(...changes)
+      if (wsBatchFrameRef.current !== null) return
+      wsBatchFrameRef.current = window.requestAnimationFrame(() => {
+        wsBatchFrameRef.current = null
+        const queued = pendingWsBatchChangesRef.current
+        pendingWsBatchChangesRef.current = []
+        if (queued.length > 0) applyIncomingChangesRef.current(queued)
+      })
     })
 
     const unsubscribePresence = wsClient.on('sheet_presence', (msg) => {
@@ -3914,18 +4186,22 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
     const unsubscribeProtection = wsClient.on('protection_updated', (msg) => {
       if (msg.sheetId !== sheetId) return
-      refreshPermissions()
-      void refreshProtectionSnapshot()
+      refreshPermissionsRef.current()
+      void refreshProtectionSnapshotRef.current()
     })
 
     const unsubscribeApproval = wsClient.on('approval_updated', (msg) => {
       if (msg.sheetId !== sheetId) return
-      void refreshApprovalStates()
+      void refreshApprovalStatesRef.current()
     })
 
     const unsubscribeSheetSync = wsClient.on('sheet_sync', (msg) => {
       if (msg.sheetId !== sheetId) return
-      void syncSheetSilently()
+      if (sheetSyncCoalesceTimerRef.current) clearTimeout(sheetSyncCoalesceTimerRef.current)
+      sheetSyncCoalesceTimerRef.current = setTimeout(() => {
+        sheetSyncCoalesceTimerRef.current = null
+        void syncSheetSilentlyRef.current()
+      }, 180)
     })
 
     return () => {
@@ -3934,6 +4210,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       unsubscribeProtection()
       unsubscribeApproval()
       unsubscribeSheetSync()
+      if (sheetSyncCoalesceTimerRef.current) {
+        clearTimeout(sheetSyncCoalesceTimerRef.current)
+        sheetSyncCoalesceTimerRef.current = null
+      }
+      if (wsBatchFrameRef.current !== null) {
+        window.cancelAnimationFrame(wsBatchFrameRef.current)
+        wsBatchFrameRef.current = null
+      }
+      pendingWsBatchChangesRef.current = []
       if (presenceFrameRef.current !== null) {
         window.cancelAnimationFrame(presenceFrameRef.current)
         presenceFrameRef.current = null
@@ -3942,7 +4227,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       wsClient.leaveSheet(sheetId)
       setSheetPresence([])
     }
-  }, [applyIncomingChanges, refreshApprovalStates, refreshPermissions, refreshProtectionSnapshot, sheetId, syncSheetSilently])
+  }, [sheetId])
 
   useEffect(() => subscribeDataChanged((detail) => {
     if (!detail.sheetIds.includes(sheetId)) return
@@ -4146,12 +4431,14 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
         // If this is a reload, re-fetch the sheet metadata first
         let currentSheet = latestSheetRef.current
+        let fetchedFreshSheet = false
         if (isReload || currentSheet.config_omitted) {
           try {
             const sheetRes = await api.get<Sheet>(`/sheets/${currentSheet.id}`)
             if (sheetRes.code === 0 && sheetRes.data) {
               currentSheet = sheetRes.data
               latestSheetRef.current = currentSheet
+              fetchedFreshSheet = true
             } else if (currentSheet.config_omitted) {
               throw new Error(sheetRes.message || '加载工作表数据失败')
             }
@@ -4169,12 +4456,17 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         structureRevisionRef.current = readStructureRevision(currentSheet.config)
         structuralChangePendingRef.current = false
         pendingStructureOpsRef.current = []
+        dirtyCellCoordsRef.current.clear()
+        fullSnapshotDirtyRef.current = false
         resyncAfterPersistRef.current = false
         const localeCode = 'zh-CN' as IWorkbookData['locale']
         let workbookData: IWorkbookData
 
         if (config.univerSheetData && typeof config.univerSheetData === 'object') {
-          const worksheetSnapshot = inferMissingCellTypes(cloneJsonSnapshot(config.univerSheetData as Partial<IWorksheetData>))
+          const rawSheetSnapshot = fetchedFreshSheet
+            ? (config.univerSheetData as Partial<IWorksheetData>)
+            : cloneJsonSnapshot(config.univerSheetData as Partial<IWorksheetData>)
+          const worksheetSnapshot = inferMissingCellTypes(rawSheetSnapshot)
           workbookData = wrapWorksheetData(
             workbookId, currentSheet,
             worksheetSnapshot,
@@ -4236,15 +4528,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           locale: localeKey,
           theme: defaultTheme,
           locales: {
-            [localeKey]: mergeLocaleBundles(
-              UniverPresetSheetsCoreZhCN,
-              UniverPresetSheetsSortZhCN,
-              UniverPresetSheetsHyperLinkZhCN,
-              UniverPresetSheetsFilterZhCN,
-              UniverSheetsDrawingZhCN,
-              UniverPresetSheetsDataValidationZhCN,
-              UniverPresetSheetsConditionalFormattingZhCN,
-            ),
+            [localeKey]: getMergedUniverZhCNLocale(),
           },
           presets: [
             UniverSheetsCorePreset({
@@ -4540,6 +4824,240 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 			while (persistQueuedRef.current && !disposed) {
               persistQueuedRef.current = false
               const snap = latestSheetRef.current
+              const currentConfig = parseSheetConfig(snap.config)
+              const baseStructureRevision = structureRevisionRef.current
+              const existingColumns = snap.columns || []
+              const existingPersisted = persistedWorksheetDataRef.current
+              const canTryIncrementalPatch =
+                !fullSnapshotDirtyRef.current &&
+                !structuralChangePendingRef.current &&
+                pendingStructureOpsRef.current.length === 0 &&
+                dirtyCellCoordsRef.current.size > 0 &&
+                dirtyCellCoordsRef.current.size <= 500 &&
+                Boolean(existingPersisted) &&
+                Boolean(currentConfig.univerSheetData && typeof currentConfig.univerSheetData === 'object')
+
+              if (canTryIncrementalPatch && existingPersisted) {
+                const touchedCoords = Array.from(dirtyCellCoordsRef.current)
+                dirtyCellCoordsRef.current.clear()
+                const activeSheetApi = workbookApi.getActiveSheet()
+                const sheetModel = activeSheetApi?.getSheet?.() as {
+                  getCellRaw?: (row: number, col: number) => Record<string, unknown> | null | undefined
+                  getRowCount?: () => number
+                  getColumnCount?: () => number
+                } | null | undefined
+                const modelRowCount = typeof sheetModel?.getRowCount === 'function' ? sheetModel.getRowCount() : undefined
+                const modelColCount = typeof sheetModel?.getColumnCount === 'function' ? sheetModel.getColumnCount() : undefined
+                const gridResized =
+                  (typeof existingPersisted.rowCount === 'number' && typeof modelRowCount === 'number' && existingPersisted.rowCount !== modelRowCount) ||
+                  (typeof existingPersisted.columnCount === 'number' && typeof modelColCount === 'number' && existingPersisted.columnCount !== modelColCount)
+
+                let fallbackToFull = !sheetModel?.getCellRaw || gridResized
+                const cellPatches: Record<string, Record<string, unknown>> = {}
+                const stylesPatch: Record<string, unknown> = {}
+                const deltaChanges: CellUpdate[] = []
+                const prevCellData = (existingPersisted.cellData || {}) as Record<string, Record<string, unknown> | undefined>
+                const existingStyles = (currentConfig.univerStyles || {}) as Record<string, unknown>
+                const injector = (univerResult.univer as { __getInjector?: () => { get: <T>(token: unknown) => T } } | null)?.__getInjector?.()
+                const instanceSvc = injector?.get<{
+                  getUnit?: (id: string, type?: unknown) => { getStyles?: () => { get?: (styleId: string) => unknown } } | null
+                } | null | undefined>(IUniverInstanceService)
+                const workbookStyles = instanceSvc?.getUnit?.(workbookApi.getId(), UniverInstanceType.UNIVER_SHEET)?.getStyles?.()
+                const activeSheetId = activeSheetApi?.getSheetId?.() || ''
+
+                if (!fallbackToFull && sheetModel?.getCellRaw) {
+                  for (let i = 0; i < touchedCoords.length; i += 1) {
+                    const [rowKey, colKey] = touchedCoords[i].split(':')
+                    const rowIdx = Number(rowKey)
+                    const colIdx = Number(colKey)
+                    if (!Number.isInteger(rowIdx) || !Number.isInteger(colIdx) || rowIdx < 0 || colIdx < 0) continue
+                    // Header row edits or writes past existing columns update sheet.columns via full save.
+                    if (rowIdx === 0 || colIdx >= existingColumns.length) {
+                      fallbackToFull = true
+                      break
+                    }
+
+                    const liveRaw = sheetModel.getCellRaw(rowIdx, colIdx)
+                    const prevRaw = prevCellData[rowKey]?.[colKey]
+                    let normalizedCell: Record<string, unknown> | null = null
+                    if (liveRaw && typeof liveRaw === 'object' && Object.keys(liveRaw).length > 0) {
+                      normalizedCell = cloneJsonSnapshot(liveRaw)
+                      if (
+                        normalizedCell.si !== undefined &&
+                        normalizedCell.si !== null &&
+                        !(typeof normalizedCell.f === 'string' && normalizedCell.f.trim())
+                      ) {
+                        const resolvedFormula = sharedFormulaResolverRef.current?.(rowIdx, colIdx, activeSheetId, workbookApi.getId())
+                        if (resolvedFormula) {
+                          normalizedCell.f = resolvedFormula
+                          delete normalizedCell.si
+                        } else {
+                          fallbackToFull = true
+                          break
+                        }
+                      }
+                      if (typeof normalizedCell.s === 'string' && normalizedCell.s) {
+                        const styleObj = workbookStyles?.get?.(normalizedCell.s)
+                        if (styleObj && typeof styleObj === 'object') {
+                          const normalizedStyle = normalizeResolvedCellStyle(styleObj as Record<string, unknown>)
+                          if (normalizedStyle && !areJsonSnapshotsEqual(normalizedStyle, existingStyles[normalizedCell.s])) {
+                            stylesPatch[normalizedCell.s] = normalizedStyle
+                          }
+                        }
+                      } else if (normalizedCell.s && typeof normalizedCell.s === 'object') {
+                        const normalizedStyle = normalizeResolvedCellStyle(normalizedCell.s as Record<string, unknown>)
+                        if (normalizedStyle) normalizedCell.s = normalizedStyle
+                      }
+                    }
+
+                    if (areJsonSnapshotsEqual(normalizedCell, prevRaw ?? null)) continue
+
+                    cellPatches[rowKey] = cellPatches[rowKey] || {}
+                    cellPatches[rowKey][colKey] = normalizedCell
+
+                    const colKeyName = existingColumns[colIdx]?.key
+                    if (colKeyName && !isSamePatchCell(prevRaw, normalizedCell)) {
+                      deltaChanges.push({
+                        sheet_id: snap.id,
+                        row: rowIdx - 1,
+                        col: colKeyName,
+                        value: getPatchCellValue(normalizedCell) ?? '',
+                      })
+                    }
+                  }
+                }
+
+                if (!fallbackToFull) {
+                  if (Object.keys(cellPatches).length === 0 && Object.keys(stylesPatch).length === 0) {
+                    continue
+                  }
+
+                  let res: Awaited<ReturnType<typeof api.put<CellUpdateResult>>>
+                  try {
+                    res = await api.put<CellUpdateResult>(`/sheets/${snap.id}`, {
+                      cell_patches: cellPatches,
+                      ...(Object.keys(stylesPatch).length > 0 ? { styles_patch: stylesPatch } : {}),
+                      cell_changes: deltaChanges,
+                      base_structure_revision: baseStructureRevision,
+                    })
+                  } catch (requestError) {
+                    touchedCoords.forEach((coord) => dirtyCellCoordsRef.current.add(coord))
+                    throw requestError
+                  }
+                  if (disposed) return
+
+                  if (res.code !== 0) {
+                    if ((res as { error_code?: string }).error_code === STRUCTURE_CONFLICT_ERROR_CODE) {
+                      persistQueuedRef.current = false
+                      setActionError(res.message || '表格的行列结构已被其他协作者修改，已为你同步最新内容，请重新操作。')
+                      localReloadNonceRef.current += 1
+                      setLocalReloadNonce(localReloadNonceRef.current)
+                      return
+                    }
+                    if ((res as { error_code?: string }).error_code === STRUCTURE_DENIED_ERROR_CODE) {
+                      persistQueuedRef.current = false
+                      setActionError('这次行列调整涉及你无权修改的内容，未能保存，已恢复为调整前的表格。')
+                      localReloadNonceRef.current += 1
+                      setLocalReloadNonce(localReloadNonceRef.current)
+                      return
+                    }
+                    touchedCoords.forEach((coord) => dirtyCellCoordsRef.current.add(coord))
+                    throw new Error(res.message || '保存工作表失败')
+                  }
+
+                  // Apply confirmed cell patches to the local baseline snapshot in O(K).
+                  const persistedCells = (existingPersisted.cellData || {}) as Record<string, Record<string, unknown>>
+                  existingPersisted.cellData = persistedCells as IWorksheetData['cellData']
+                  const revertedCoordSet = new Set<string>()
+                  const revertedChanges = Array.isArray(res.data?.reverted_changes) ? res.data.reverted_changes : []
+                  revertedChanges.forEach((change) => {
+                    const colIdx = existingColumns.findIndex((column) => column.key === change.col)
+                    if (colIdx >= 0 && change.row >= 0) revertedCoordSet.add(`${change.row + 1}:${colIdx}`)
+                  })
+
+                  Object.entries(cellPatches).forEach(([rowKey, cols]) => {
+                    Object.entries(cols).forEach(([colKey, cellVal]) => {
+                      if (revertedCoordSet.has(`${rowKey}:${colKey}`)) return
+                      if (cellVal === null) {
+                        if (persistedCells[rowKey]) {
+                          delete persistedCells[rowKey][colKey]
+                          if (Object.keys(persistedCells[rowKey]).length === 0) delete persistedCells[rowKey]
+                        }
+                      } else {
+                        persistedCells[rowKey] = persistedCells[rowKey] || {}
+                        persistedCells[rowKey][colKey] = cellVal
+                      }
+                    })
+                  })
+
+                  if (revertedChanges.length > 0) {
+                    applyingRemotePatchRef.current = true
+                    revertedChanges.forEach((change) => {
+                      const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
+                      if (columnIndex < 0 || change.row < 0) return
+                      workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
+                        typeof change.value === 'string' && change.value.startsWith('=')
+                          ? { f: change.value }
+                          : (change.value ?? '') as string | number | boolean
+                      )
+                    })
+                    const pendingStates = Array.isArray(res.data?.pending_states) ? res.data.pending_states : []
+                    if (pendingStates.length > 0) {
+                      setApprovalStates((current) => {
+                        const byID = new Map(current.map((item) => [item.id, item]))
+                        pendingStates.forEach((item) => byID.set(item.id, item))
+                        return Array.from(byID.values())
+                      })
+                      setApprovalNotice(`已提交 ${pendingStates.length} 个单元格审批，正式数据保持原值。`)
+                      window.setTimeout(() => setApprovalNotice(''), 4200)
+                    }
+                    if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
+                    remotePatchResetTimerRef.current = setTimeout(() => {
+                      applyingRemotePatchRef.current = false
+                      remotePatchResetTimerRef.current = null
+                    }, 200)
+                  }
+
+                  const computedChanges = Array.isArray(res.data?.computed_changes) ? res.data.computed_changes : []
+                  if (computedChanges.length > 0) {
+                    applyingRemotePatchRef.current = true
+                    computedChanges.forEach((change) => {
+                      const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
+                      if (columnIndex < 0 || change.row < 0) return
+                      workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
+                    })
+                    persistedWorksheetDataRef.current = applyRealtimeCellChangesToWorksheetSnapshot(
+                      existingPersisted,
+                      computedChanges,
+                      existingColumns
+                    )
+                    if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
+                    remotePatchResetTimerRef.current = setTimeout(() => {
+                      applyingRemotePatchRef.current = false
+                      remotePatchResetTimerRef.current = null
+                    }, 200)
+                  }
+
+                  if (Object.keys(stylesPatch).length > 0) {
+                    currentConfig.univerStyles = { ...existingStyles, ...stylesPatch }
+                  }
+                  currentConfig.univerSheetData = persistedWorksheetDataRef.current || existingPersisted
+                  latestSheetRef.current = {
+                    ...snap,
+                    config: currentConfig,
+                  }
+
+                  if (resyncAfterPersistRef.current && !structuralChangePendingRef.current) {
+                    resyncAfterPersistRef.current = false
+                    window.setTimeout(() => { void syncSheetSilentlyRef.current() }, 0)
+                  }
+                  continue
+                }
+              }
+
+              // Full snapshot path (structure edits, >500 dirty cells, header/column changes, drawings/merges/etc.).
+              dirtyCellCoordsRef.current.clear()
+              fullSnapshotDirtyRef.current = false
               const saved = workbookApi.save()
               const savedSheetId = saved.sheetOrder[0]
               // Workbook.save() already returns a deep clone of the live sheet, so
@@ -4549,8 +5067,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
               restoreSharedFormulaCells(savedSheet, savedSheetId)
 
-              const nextColumns = deriveColumnsFromUniverSheet(savedSheet, snap.columns || [], saved.styles as Record<string, unknown> | undefined)
-              const currentConfig = parseSheetConfig(snap.config)
+              const nextColumns = deriveColumnsFromUniverSheet(savedSheet, existingColumns, saved.styles as Record<string, unknown> | undefined)
               const previousSheet = persistedWorksheetDataRef.current ||
                 (currentConfig.univerSheetData && typeof currentConfig.univerSheetData === 'object'
                   ? cloneJsonSnapshot(currentConfig.univerSheetData as Partial<IWorksheetData>)
@@ -4564,7 +5081,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
               )
               const structureChanged = structuralChangePendingRef.current || gridResized || pendingStructureOpsRef.current.length > 0
               structuralChangePendingRef.current = false
-              const baseStructureRevision = structureRevisionRef.current
               const nextConfig: typeof currentConfig & { structureRevision?: number } = {
                 ...currentConfig,
                 univerSheetData: savedSheet,
@@ -4751,8 +5267,69 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         }
         schedulePersistRef.current = () => schedulePersist()
 
+        const markDirtyCellMatrix = (matrix: unknown) => {
+          if (!matrix || typeof matrix !== 'object' || fullSnapshotDirtyRef.current) return
+          const record = matrix as Record<string, Record<string, unknown> | undefined>
+          for (const rowKey in record) {
+            const row = record[rowKey]
+            if (!row || typeof row !== 'object') continue
+            for (const colKey in row) {
+              dirtyCellCoordsRef.current.add(`${rowKey}:${colKey}`)
+              if (dirtyCellCoordsRef.current.size > 500) {
+                fullSnapshotDirtyRef.current = true
+                return
+              }
+            }
+          }
+        }
+
+        // Capture formula-engine cached value updates so incremental saves keep
+        // computed formula results in sync without cloning the full workbook.
+        let formulaCalcDisposable: { dispose?: () => void } | null = null
+        try {
+          const injector = (univerResult.univer as { __getInjector?: () => { get: <T>(token: unknown) => T } } | null)?.__getInjector?.()
+          const rawCommandService = injector?.get<{
+            onCommandExecuted?: (cb: (info: { id?: string; params?: unknown }) => void) => { dispose?: () => void }
+          } | null | undefined>(ICommandService)
+          if (rawCommandService?.onCommandExecuted) {
+            const targetUnitId = workbookApi.getId()
+            formulaCalcDisposable = rawCommandService.onCommandExecuted((info) => {
+              if (info?.id !== 'formula.mutation.set-formula-calculation-result') return
+              if (applyingRemotePatchRef.current || fullSnapshotDirtyRef.current) return
+              const unitData = (info.params as { unitData?: Record<string, Record<string, unknown> | undefined> } | undefined)?.unitData
+              const sheetsMap = unitData?.[targetUnitId]
+              if (!sheetsMap) return
+              const activeSubUnitId = workbookApi.getActiveSheet()?.getSheetId?.()
+              if (!activeSubUnitId || !sheetsMap[activeSubUnitId]) return
+              markDirtyCellMatrix(sheetsMap[activeSubUnitId])
+            }) ?? null
+          }
+        } catch {
+          formulaCalcDisposable = null
+        }
+
         const disposable = workbookApi.onCommandExecuted((command) => {
           if (command.type === CommandType.MUTATION) {
+            if (!applyingRemotePatchRef.current && !fullSnapshotDirtyRef.current) {
+              if (command.id === 'sheet.mutation.set-range-values') {
+                const cellValue = (command.params as { cellValue?: unknown } | undefined)?.cellValue
+                if (cellValue && typeof cellValue === 'object') {
+                  markDirtyCellMatrix(cellValue)
+                } else {
+                  fullSnapshotDirtyRef.current = true
+                }
+              } else if (command.id === 'sheet.mutation.update-rich-hyper-link') {
+                const params = command.params as { row?: unknown; col?: unknown } | undefined
+                if (typeof params?.row === 'number' && typeof params?.col === 'number') {
+                  dirtyCellCoordsRef.current.add(`${params.row}:${params.col}`)
+                  if (dirtyCellCoordsRef.current.size > 500) fullSnapshotDirtyRef.current = true
+                } else {
+                  fullSnapshotDirtyRef.current = true
+                }
+              } else {
+                fullSnapshotDirtyRef.current = true
+              }
+            }
             if (searchDataTimerRef.current) clearTimeout(searchDataTimerRef.current)
             searchDataTimerRef.current = setTimeout(() => {
               searchDataTimerRef.current = null
@@ -4837,7 +5414,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           const row = activeRange?.getRow?.() ?? -1
           const column = activeRange?.getColumn?.() ?? -1
           if (row <= 0 || column < 0 || !latestSheetRef.current.columns?.[column]?.key) {
-            wsClient.sendCellPresence(sheetId, 'viewing')
+            sendPresenceForCell('selected', -1, -1)
             return
           }
           sendPresenceForCell('selected', row, column)
@@ -4874,7 +5451,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             if (showProtectionHighlightsRef.current) protectionHighlightRendererRef.current()
             approvalHighlightRendererRef.current()
             if (searchHighlightRef.current.hits.length) searchHighlightRendererRef.current()
-          }, 150)
+            if (plainTextScanTruncatedRef.current) refreshPlainTextBadgesRef.current({ scan: true })
+          }, 160)
         })
 
         const selectionRects = (): WorksheetRect[] => {
@@ -5022,6 +5600,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 		  disposed = true
           persistSheetViewMemory()
           disposable.dispose()
+          formulaCalcDisposable?.dispose?.()
+          dirtyCellCoordsRef.current.clear()
+          fullSnapshotDirtyRef.current = false
           cellShiftRepair?.dispose()
           insertFunctionRefPicking?.dispose()
           formulaErrorHintDisposable?.dispose()
@@ -5661,8 +6242,16 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                 continue
               }
               const cell = matrix.getValue(r, c)
-              const val = cell ? String(getDisplayValueFromCell(cell) ?? '').trim() : ''
-              if (val) snippets.push(val.slice(0, 40))
+              const rawVal = cell ? getDisplayValueFromCell(cell) : ''
+              const val = String(rawVal || extractCellRichTextDisplay(cell) || '').trim()
+              const linkUrl = cell ? extractCellHyperlinkUrl(cell) : ''
+              if (linkUrl) {
+                snippets.push(
+                  val && val !== linkUrl ? `${val.slice(0, 28)} (${linkUrl.slice(0, 72)})` : linkUrl.slice(0, 96)
+                )
+              } else if (val) {
+                snippets.push(val.slice(0, 40))
+              }
             }
           }
           selectedText = snippets.join(' · ').slice(0, 220)
@@ -6017,8 +6606,30 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             .map(Number)
             .filter((row) => Number.isInteger(row) && row >= 1 && row < maxRows && !hiddenRows.has(row - 1))
             .sort((a, b) => a - b)
-          // Cache column-level view visibility once instead of resolving per cell when unobstructed.
+          // Cache column-level view visibility and workbook styles once so styled
+          // text and hyperlink cells never invoke expensive model.getCell per cell.
           const columnDefs = columns.slice(0, maxColumns)
+          const workbookStyles = (
+            (univerApiRef.current?.univer as { __getInjector?: () => { get: <T>(token: unknown) => T } } | null)
+              ?.__getInjector?.()
+              ?.get<{ getUnit?: (id: string, type?: unknown) => { getStyles?: () => { get?: (id: string) => unknown } } | null } | null | undefined>(IUniverInstanceService)
+              ?.getUnit?.(workbook.getId(), UniverInstanceType.UNIVER_SHEET)
+              ?.getStyles?.()
+          )
+          const stylePatternCache = new Map<string, string>()
+          const getStylePattern = (rawStyle: unknown): string => {
+            if (!rawStyle) return ''
+            if (typeof rawStyle === 'string') {
+              const cached = stylePatternCache.get(rawStyle)
+              if (cached !== undefined) return cached
+              const resolved = workbookStyles?.get?.(rawStyle) as { n?: { pattern?: unknown } } | undefined
+              const pattern = typeof resolved?.n?.pattern === 'string' ? resolved.n.pattern.trim() : ''
+              stylePatternCache.set(rawStyle, pattern)
+              return pattern
+            }
+            const pattern = (rawStyle as { n?: { pattern?: unknown } }).n?.pattern
+            return typeof pattern === 'string' ? pattern.trim() : ''
+          }
           let sliceStart = performance.now()
           for (let r = 0; r < rowIndices.length; r += 1) {
             const row = rowIndices[r]
@@ -6034,17 +6645,37 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
               if (!raw) continue
               const definition = columnDefs[column]
               if (!definition || hiddenColumns.has(definition.key) || hiddenCells.has(`${row - 1}:${definition.key}`) || resolveCellPermission(currentPermissions, definition.key, row - 1) === 'none') continue
-              const value = raw.v ?? raw.p?.body?.dataStream ?? ''
+              const richText = raw.p ? extractCellRichTextDisplay(raw) : ''
+              const linkUrl = raw.p || raw.f ? extractCellHyperlinkUrl(raw) : ''
+              const value = raw.v ?? richText ?? ''
               if (value === '••••') continue
-              // Fast path: plain scalar cells without style/rich-text/formula skip expensive model.getCell resolution.
-              let displayed: unknown = raw.v
-              if (raw.s || raw.p || raw.f || raw.v === undefined || raw.v === null) {
+              // Fast path: resolve hyperlinks, strings, cached formulas, and
+              // standard currency/percent/thousands formats in pure JS without
+              // invoking Univer's CELL_CONTENT interceptor chain per cell.
+              let displayed: unknown = raw.p ? (richText || raw.v) : raw.v
+              let needsFallbackEval = false
+              if (!raw.p) {
+                if (raw.v === undefined || raw.v === null) {
+                  needsFallbackEval = Boolean(raw.f || raw.si)
+                } else if (typeof raw.v === 'number') {
+                  const pattern = getStylePattern(raw.s)
+                  if (pattern) {
+                    const fastFormatted = fastFormatSearchNumber(raw.v, pattern)
+                    if (fastFormatted !== null) displayed = fastFormatted
+                    else needsFallbackEval = true
+                  }
+                }
+              }
+              if (needsFallbackEval) {
                 displayed = getDisplayValueFromCell(model.getCell(row, column))
               }
               if (displayed === '••••') continue
               const shown = displayed === null || displayed === undefined ? '' : String(displayed).replace(/\r?\n$/, '')
               const stored = value === null || value === undefined ? '' : String(value).replace(/\r?\n$/, '')
-              const text = shown && stored && shown !== stored ? `${shown}\n${stored}` : shown || stored
+              let text = shown && stored && shown !== stored ? `${shown}\n${stored}` : shown || stored
+              if (linkUrl && !text.includes(linkUrl)) {
+                text = text ? `${text}\n${linkUrl}` : linkUrl
+              }
               if (text) result.push({ row, column, text, lower: text.toLocaleLowerCase() })
             }
             // Give the browser a frame every ~12ms so large sheets stay responsive.
@@ -6559,8 +7190,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                 onClick={() => setToolbarExpanded((v) => !v)}
                 className={`relative flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
                   toolbarExpanded
-                    ? 'bg-slate-700 text-white hover:bg-slate-600'
-                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                    ? 'bg-[#244363] text-white hover:bg-[#1e3854]'
+                    : 'bg-[#2F567E] text-white hover:bg-[#254566]'
                 }`}
                 aria-label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}
               >

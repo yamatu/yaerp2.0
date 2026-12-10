@@ -213,14 +213,14 @@ export default function RecycleBinPage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-[#F8F9FB] pb-4 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5">
+      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] pb-4 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5">
         <div className="mx-auto max-w-[1200px] space-y-2 md:space-y-3">
-          <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
+          <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
             <div className="flex min-w-0 items-center gap-3">
               <Link href="/" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden" title="返回工作台" aria-label="返回工作台"><ArrowLeft className="h-4 w-4" /></Link>
               <div className="min-w-0">
-                <h1 className="text-lg font-semibold text-slate-950 md:text-xl">回收站</h1>
-                <p className="mt-0.5 truncate text-xs text-slate-500 md:text-sm">删除内容保留 {retentionDays} 天，过期后自动清理</p>
+                <h1 className="text-base font-semibold text-slate-950 md:text-lg">回收站</h1>
+                <p className="mt-0.5 truncate text-xs text-slate-500">删除内容保留 {retentionDays} 天，过期后自动清理</p>
               </div>
             </div>
             <button type="button" onClick={() => void loadContents()} disabled={loading} className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 md:h-9 md:w-auto md:px-3" aria-label="刷新"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /><span className="hidden md:inline">刷新</span></button>
@@ -239,15 +239,15 @@ export default function RecycleBinPage() {
           {message && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div>}
 
           {loading ? (
-            <div className="flex h-56 items-center justify-center rounded-lg border border-slate-200 bg-white text-sm text-slate-500"><RefreshCw className="mr-2 h-4 w-4 animate-spin" />正在加载回收站</div>
+            <div className="flex h-56 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-sm text-slate-500"><RefreshCw className="mr-2 h-4 w-4 animate-spin" />正在加载回收站</div>
           ) : total === 0 ? (
-            <div className="flex h-64 flex-col items-center justify-center rounded-lg border border-slate-200 bg-white text-center shadow-sm"><Trash2 className="h-8 w-8 text-slate-300" /><div className="mt-3 text-sm font-semibold text-slate-700">回收站为空</div><div className="mt-1 text-xs text-slate-400">删除的业务订单、付款凭证、工作簿和文件夹会出现在这里</div></div>
+            <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-slate-200/80 bg-white text-center shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><Trash2 className="h-8 w-8 text-slate-300" /><div className="mt-3 text-sm font-semibold text-slate-700">回收站为空</div><div className="mt-1 text-xs text-slate-400">删除的业务订单、付款凭证、工作簿和文件夹会出现在这里</div></div>
           ) : (
             <div className="space-y-3">
-              {contents.trade_orders.length > 0 && <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除业务订单</div><div className="mt-0.5 text-xs text-slate-500">还原时会一并恢复产品、报价、流程记录和关联工作簿</div></div><span className="text-xs text-slate-500">{contents.trade_orders.length} 个</span></div>{contents.trade_orders.map(renderTradeOrder)}</section>}
-              {contents.trade_payment_proofs.length > 0 && <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除付款凭证</div><div className="mt-0.5 text-xs text-slate-500">仅管理员可恢复或永久删除，恢复后会回到原报价轮次</div></div><span className="text-xs text-slate-500">{contents.trade_payment_proofs.length} 个</span></div>{contents.trade_payment_proofs.map(renderPaymentProof)}</section>}
-              {contents.folders.length > 0 && <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除文件夹</span><span className="text-xs text-slate-500">{contents.folders.length} 个</span></div>{contents.folders.map(renderFolder)}</section>}
-              {contents.workbooks.length > 0 && <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"><div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除工作簿</span><span className="text-xs text-slate-500">{contents.workbooks.length} 个</span></div>{contents.workbooks.map(renderWorkbook)}</section>}
+              {contents.trade_orders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除业务订单</div><div className="mt-0.5 text-xs text-slate-500">还原时会一并恢复产品、报价、流程记录和关联工作簿</div></div><span className="text-xs text-slate-500">{contents.trade_orders.length} 个</span></div>{contents.trade_orders.map(renderTradeOrder)}</section>}
+              {contents.trade_payment_proofs.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除付款凭证</div><div className="mt-0.5 text-xs text-slate-500">仅管理员可恢复或永久删除，恢复后会回到原报价轮次</div></div><span className="text-xs text-slate-500">{contents.trade_payment_proofs.length} 个</span></div>{contents.trade_payment_proofs.map(renderPaymentProof)}</section>}
+              {contents.folders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除文件夹</span><span className="text-xs text-slate-500">{contents.folders.length} 个</span></div>{contents.folders.map(renderFolder)}</section>}
+              {contents.workbooks.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除工作簿</span><span className="text-xs text-slate-500">{contents.workbooks.length} 个</span></div>{contents.workbooks.map(renderWorkbook)}</section>}
             </div>
           )}
           </div>

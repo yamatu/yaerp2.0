@@ -1,0 +1,524 @@
+"use client";
+
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+} from "react";
+import {
+  Camera,
+  CheckCircle2,
+  ImagePlus,
+  Images,
+  Loader2,
+  PackageCheck,
+  UploadCloud,
+  ZoomIn,
+} from "lucide-react";
+import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import { preparePhoto } from "@/lib/photoPrepare";
+import type { TradeInspectionPhoto, TradeOrderItem } from "@/types";
+
+const QUICK_TAGS_PACKING = [
+  "外箱封箱",
+  "称重磅单",
+  "开箱清点",
+  "箱贴标签",
+  "打托装车",
+];
+
+const QUICK_TAGS_INSPECTION = [
+  "到货实拍",
+  "型号铭牌",
+  "外观细节",
+  "测试通电",
+  "异常问题",
+];
+
+interface PackingPhotoUploadCardProps {
+  mode: "packing" | "inspection" | "shipment";
+  photos: TradeInspectionPhoto[];
+  items: TradeOrderItem[];
+  canUpload: boolean;
+  uploading: boolean;
+  onDirectUpload: (
+    files: File[],
+    itemID: number | null,
+    note: string,
+    onProgress: (done: number) => void,
+  ) => Promise<void>;
+  onOpenCameraSheet: (itemID: number | null) => void;
+  onOpenGalleryPicker: (itemID: number | null, note: string) => void;
+  onPreviewPhoto: (photo: TradeInspectionPhoto) => void;
+}
+
+export function PackingPhotoUploadCard({
+  mode,
+  photos,
+  items,
+  canUpload,
+  uploading,
+  onDirectUpload,
+  onOpenCameraSheet,
+  onOpenGalleryPicker,
+  onPreviewPhoto,
+}: PackingPhotoUploadCardProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const directCameraInputRef = useRef<HTMLInputElement>(null);
+  const [selectedItemID, setSelectedItemID] = useState<string>("");
+  const [note, setNote] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [localProgress, setLocalProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [localError, setLocalError] = useState("");
+  const [filterKey, setFilterKey] = useState<string>("all");
+
+  const isPackingContext = mode === "packing" || mode === "shipment";
+  const quickTags = isPackingContext ? QUICK_TAGS_PACKING : QUICK_TAGS_INSPECTION;
+
+  const title = isPackingContext
+    ? "装箱与打包实拍照片"
+    : "到货与质检实拍照片";
+  const subtitle = isPackingContext
+    ? "集中上传外箱封箱、称重磅单、箱贴与内部装箱照片；自动同步到订单与公共图库，方便发给客户核对。"
+    : "上传到货实拍与质检细节图，自动关联对应型号 SKU 并在产品报价库中优先展示。";
+
+  const itemOptions = useMemo(
+    () => [
+      {
+        value: "",
+        label: isPackingContext
+          ? "整单装箱 / 外箱图（不限单个型号）"
+          : "整单质检图（不限单个型号）",
+      },
+      ...items.map((item) => ({
+        value: String(item.id),
+        label: `#${item.line_no} ${item.sku || item.product_name || "未填型号"}`,
+        description:
+          item.product_name && item.product_name !== item.sku
+            ? item.product_name
+            : undefined,
+        badge: `${item.quantity} ${item.unit || "PCS"}`,
+      })),
+    ],
+    [isPackingContext, items],
+  );
+
+  // Build SKU filter tabs when photos span multiple SKUs
+  const filterTabs = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const p of photos) {
+      const k = p.sku ? `sku:${p.sku}` : "whole";
+      const label = p.sku || (isPackingContext ? "整单装箱" : "整单质检");
+      const prev = counts.get(k);
+      if (prev) prev.count += 1;
+      else counts.set(k, { label, count: 1 });
+    }
+    return Array.from(counts.entries()).map(([key, val]) => ({
+      key,
+      label: val.label,
+      count: val.count,
+    }));
+  }, [isPackingContext, photos]);
+
+  const visiblePhotos = useMemo(() => {
+    if (filterKey === "all") return photos;
+    return photos.filter((p) =>
+      filterKey === "whole" ? !p.sku : `sku:${p.sku}` === filterKey,
+    );
+  }, [filterKey, photos]);
+
+  const handleFiles = async (rawFiles: File[]) => {
+    const images = rawFiles.filter((f) =>
+      f.type.toLowerCase().startsWith("image/"),
+    );
+    if (images.length === 0) {
+      setLocalError("请选择或拖入图片文件（PNG / JPG / WEBP / HEIC）");
+      return;
+    }
+    setLocalError("");
+    setLocalProgress({ done: 0, total: images.length });
+    try {
+      const prepared: File[] = [];
+      for (const file of images) {
+        prepared.push(await preparePhoto(file, 0));
+      }
+      const targetItemID = selectedItemID ? Number(selectedItemID) : null;
+      await onDirectUpload(prepared, targetItemID, note.trim(), (done) => {
+        setLocalProgress({ done, total: prepared.length });
+      });
+      setNote("");
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "上传图片失败");
+    } finally {
+      setLocalProgress(null);
+    }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    if (!canUpload || uploading || localProgress) return;
+    void handleFiles(Array.from(event.dataTransfer.files || []));
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (!canUpload || uploading || localProgress) return;
+    const clipItems = event.clipboardData?.items;
+    if (!clipItems) return;
+    const pasted: File[] = [];
+    for (const item of Array.from(clipItems)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) pasted.push(file);
+      }
+    }
+    if (pasted.length > 0) {
+      event.preventDefault();
+      void handleFiles(pasted);
+    }
+  };
+
+  const busy = uploading || Boolean(localProgress);
+
+  return (
+    <section
+      id="trade-drawer-photos"
+      className="mt-6 scroll-mt-14 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-2xs"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E]">
+            {isPackingContext ? (
+              <PackageCheck className="h-5 w-5" />
+            ) : (
+              <Images className="h-5 w-5" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                {photos.length} 张
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-4 p-4">
+        {/* Prominent Upload Studio Zone */}
+        {canUpload && (
+          <div
+            onPaste={onPaste}
+            className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5"
+          >
+            {/* Row 1: Target SKU selector + Quick Note Chips */}
+            <div className="grid gap-2.5 lg:grid-cols-[minmax(220px,280px)_minmax(0,1fr)]">
+              <div>
+                <div className="mb-1 text-[11px] font-semibold text-slate-500">
+                  关联型号（可选）
+                </div>
+                <SelectDropdown
+                  value={selectedItemID}
+                  onChange={setSelectedItemID}
+                  options={itemOptions}
+                  ariaLabel="选择图片关联型号"
+                  searchPlaceholder="搜索订单内 SKU..."
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+                  <span>照片标签 / 说明</span>
+                  <span className="font-normal text-slate-400">点选快捷标签或手动输入</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="如：第1箱封箱前、称重 12.5kg..."
+                    className="h-9 min-w-[160px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {quickTags.map((tag) => {
+                      const active = note === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setNote(active ? "" : tag)}
+                          className={`h-7 rounded-md border px-2 text-[11px] font-medium transition ${
+                            active
+                              ? "border-[#2F567E] bg-[#2F567E] text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Large Unmistakable Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!busy) setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+              tabIndex={0}
+              className={`group relative flex min-h-[146px] flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition focus:outline-none focus:ring-2 focus:ring-[#2F567E]/25 ${
+                dragging
+                  ? "border-[#2F567E] bg-[#2F567E]/[0.08] shadow-inner"
+                  : "border-[#2F567E]/35 bg-gradient-to-b from-[#2F567E]/[0.03] to-white hover:border-[#2F567E]/70 hover:bg-[#2F567E]/[0.04]"
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = "";
+                  if (files.length > 0) void handleFiles(files);
+                }}
+              />
+              <input
+                ref={directCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []);
+                  e.target.value = "";
+                  if (files.length > 0) void handleFiles(files);
+                }}
+              />
+
+              {busy ? (
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="h-8 w-8 animate-spin text-[#2F567E]" />
+                  <div className="text-sm font-semibold text-slate-800">
+                    {localProgress
+                      ? `正在上传装箱照片 (${localProgress.done} / ${localProgress.total})...`
+                      : "正在上传并归档图片..."}
+                  </div>
+                  {localProgress && localProgress.total > 0 && (
+                    <div className="h-1.5 w-48 overflow-hidden rounded-full bg-slate-200">
+                      <div
+                        className="h-full rounded-full bg-[#2F567E] transition-all"
+                        style={{
+                          width: `${Math.max(12, Math.round((localProgress.done / localProgress.total) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#2F567E]/10 text-[#2F567E] transition group-hover:scale-105 sm:h-12 sm:w-12">
+                    <UploadCloud className="h-5 w-5 sm:h-6 sm:w-6" />
+                  </div>
+                  <div className="mt-2 text-sm font-semibold text-slate-900">
+                    {dragging
+                      ? "松开鼠标，立即批量上传照片"
+                      : "上传装箱 / 实拍照片"}
+                  </div>
+                  <p className="mt-1 hidden text-xs text-slate-500 sm:block">
+                    支持拖拽多图上传、直接{" "}
+                    <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                      Ctrl + V
+                    </kbd>{" "}
+                    粘贴微信/电脑截图，自动优化清晰度并归档
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 sm:hidden">
+                    支持手机直接拍照或相册多选，自动压缩归档
+                  </p>
+
+                  {/* Phone 2-column primary camera + album touch buttons */}
+                  <div className="mt-3.5 grid w-full grid-cols-2 gap-2 sm:hidden">
+                    <button
+                      type="button"
+                      onClick={() => directCameraInputRef.current?.click()}
+                      className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-sm active:scale-[0.98]"
+                    >
+                      <Camera className="h-4 w-4" />
+                      直接拍照
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-3 text-xs font-semibold text-[#2F567E] active:scale-[0.98]"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                      相册多选
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenCameraSheet(
+                          selectedItemID ? Number(selectedItemID) : null,
+                        )
+                      }
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/70 px-3 text-xs font-medium text-teal-800 active:scale-[0.98]"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      旋转预处理
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenGalleryPicker(
+                          selectedItemID ? Number(selectedItemID) : null,
+                          note.trim(),
+                        )
+                      }
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 active:scale-[0.98]"
+                    >
+                      <Images className="h-3.5 w-3.5" />
+                      系统图库
+                    </button>
+                  </div>
+
+                  {/* Desktop inline action cluster */}
+                  <div className="mt-4 hidden flex-wrap items-center justify-center gap-2 sm:flex">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#254668] active:scale-[0.98]"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                      选择本地图片（支持多选）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenCameraSheet(
+                          selectedItemID ? Number(selectedItemID) : null,
+                        )
+                      }
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-3.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100/80 active:scale-[0.98]"
+                    >
+                      <Camera className="h-4 w-4" />
+                      拍照 / 旋转预处理
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenGalleryPicker(
+                          selectedItemID ? Number(selectedItemID) : null,
+                          note.trim(),
+                        )
+                      }
+                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition hover:border-[#2F567E]/40 hover:text-[#2F567E] active:scale-[0.98]"
+                    >
+                      <Images className="h-4 w-4" />
+                      从系统图库关联
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {localError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {localError}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Filter Chips when multiple groups exist */}
+        {filterTabs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFilterKey("all")}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                filterKey === "all"
+                  ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              全部照片 ({photos.length})
+            </button>
+            {filterTabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setFilterKey(tab.key)}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  filterKey === tab.key
+                    ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {tab.label} ({tab.count})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Uploaded Photos Grid */}
+        {visiblePhotos.length > 0 ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {visiblePhotos.map((photo) => (
+              <button
+                key={photo.id}
+                type="button"
+                onClick={() => onPreviewPhoto(photo)}
+                className="group overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left transition hover:border-[#2F567E]/50 hover:shadow-md"
+              >
+                <div className="relative aspect-[4/3] overflow-hidden bg-slate-100">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={photo.thumbnail_url || photo.attachment_url}
+                    alt={photo.filename}
+                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                  />
+                  <span className="absolute left-2 top-2 max-w-[85%] truncate rounded-md bg-slate-900/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white backdrop-blur-xs">
+                    {photo.sku || (isPackingContext ? "整单装箱" : "整单质检")}
+                  </span>
+                  <span className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-slate-700 opacity-0 shadow-sm transition group-hover:opacity-100">
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </span>
+                </div>
+                <div className="px-2.5 py-2">
+                  <div className="truncate text-xs font-medium text-slate-800">
+                    {photo.note || photo.filename || "实拍图片"}
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                    <span className="truncate">
+                      {photo.uploaded_by_name || "已归档"}
+                    </span>
+                    <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          !canUpload && (
+            <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-400">
+              暂未上传{isPackingContext ? "装箱" : "质检"}实拍照片
+            </div>
+          )
+        )}
+      </div>
+    </section>
+  );
+}

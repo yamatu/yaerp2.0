@@ -39,9 +39,17 @@ type SheetSaveOptions struct {
 }
 
 // SheetStructureRevision reads the structure revision stored in a sheet config.
+// Uses a zero-allocation top-level JSON scanner so reading a single integer from
+// a multi-megabyte worksheet snapshot does not decode every cell.
 func SheetStructureRevision(config json.RawMessage) int64 {
-	if len(config) == 0 {
+	if len(config) == 0 || !bytes.Contains(config, []byte(`"`+sheetStructureRevisionKey+`"`)) {
 		return 0
+	}
+	if rev, ok := scanTopLevelInt64Field(config, sheetStructureRevisionKey); ok {
+		if rev < 0 {
+			return 0
+		}
+		return rev
 	}
 	var payload struct {
 		Revision json.Number `json:"structureRevision"`
@@ -56,6 +64,136 @@ func SheetStructureRevision(config json.RawMessage) int64 {
 		return 0
 	}
 	return revision
+}
+
+// scanTopLevelInt64Field finds a top-level integer field inside a JSON object
+// without decoding nested objects/arrays (such as univerSheetData.cellData).
+func scanTopLevelInt64Field(data []byte, targetKey string) (int64, bool) {
+	n := len(data)
+	skipWS := func(i int) int {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+			i++
+		}
+		return i
+	}
+	skipString := func(i int) (int, bool) {
+		if i >= n || data[i] != '"' {
+			return i, false
+		}
+		i++
+		for i < n {
+			c := data[i]
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				return i + 1, true
+			}
+			i++
+		}
+		return n, false
+	}
+	skipValue := func(i int) (int, bool) {
+		i = skipWS(i)
+		if i >= n {
+			return n, false
+		}
+		switch data[i] {
+		case '"':
+			return skipString(i)
+		case '{', '[':
+			depth := 0
+			for i < n {
+				switch data[i] {
+				case '"':
+					var ok bool
+					i, ok = skipString(i)
+					if !ok {
+						return n, false
+					}
+					continue
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						return i + 1, true
+					}
+				}
+				i++
+			}
+			return n, false
+		default:
+			for i < n && data[i] != ',' && data[i] != '}' && data[i] != ']' && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r' {
+				i++
+			}
+			return i, true
+		}
+	}
+
+	i := skipWS(0)
+	if i >= n || data[i] != '{' {
+		return 0, false
+	}
+	i = skipWS(i + 1)
+	if i < n && data[i] == '}' {
+		return 0, true
+	}
+	targetBytes := []byte(targetKey)
+	for i < n {
+		i = skipWS(i)
+		if i >= n || data[i] != '"' {
+			return 0, false
+		}
+		keyStart := i + 1
+		keyEnd, ok := skipString(i)
+		if !ok {
+			return 0, false
+		}
+		keySlice := data[keyStart : keyEnd-1]
+		i = skipWS(keyEnd)
+		if i >= n || data[i] != ':' {
+			return 0, false
+		}
+		valStart := skipWS(i + 1)
+		if bytes.Equal(keySlice, targetBytes) {
+			valEnd := valStart
+			if valEnd < n && data[valEnd] == '-' {
+				valEnd++
+			}
+			for valEnd < n && data[valEnd] >= '0' && data[valEnd] <= '9' {
+				valEnd++
+			}
+			if valEnd > valStart {
+				after := skipWS(valEnd)
+				if after < n && (data[after] == ',' || data[after] == '}') {
+					v, err := strconv.ParseInt(string(data[valStart:valEnd]), 10, 64)
+					if err == nil {
+						return v, true
+					}
+				}
+			}
+			return 0, false
+		}
+		i, ok = skipValue(valStart)
+		if !ok {
+			return 0, false
+		}
+		i = skipWS(i)
+		if i >= n {
+			return 0, false
+		}
+		if data[i] == ',' {
+			i++
+			continue
+		}
+		if data[i] == '}' {
+			return 0, true
+		}
+		return 0, false
+	}
+	return 0, false
 }
 
 // WithSheetStructureRevision stores revision in config. The client echoes the

@@ -29,6 +29,10 @@ func NewTradeRepo(db *sql.DB) *TradeRepo {
 	return &TradeRepo{db: db}
 }
 
+func (r *TradeRepo) DB() *sql.DB {
+	return r.db
+}
+
 type tradeRowScanner interface {
 	Scan(dest ...any) error
 }
@@ -914,6 +918,29 @@ func (r *TradeRepo) ListOrderItems(orderID int64) ([]model.TradeOrderItem, error
 		items = append(items, *item)
 	}
 	return items, rows.Err()
+}
+
+func (r *TradeRepo) ListOrderItemsByOrderIDs(orderIDs []int64) (map[int64][]model.TradeOrderItem, error) {
+	result := make(map[int64][]model.TradeOrderItem, len(orderIDs))
+	if len(orderIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		tradeOrderItemSelect+` WHERE order_id = ANY($1) ORDER BY order_id, line_no, id`,
+		pq.Array(orderIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list trade order items by ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item, err := scanTradeOrderItem(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan trade order item: %w", err)
+		}
+		result[item.OrderID] = append(result[item.OrderID], *item)
+	}
+	return result, rows.Err()
 }
 
 func (r *TradeRepo) ListOrdersForProfit() ([]model.TradeOrder, error) {

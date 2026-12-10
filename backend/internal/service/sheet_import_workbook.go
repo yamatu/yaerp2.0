@@ -640,7 +640,18 @@ func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImp
 		if strings.TrimSpace(formula) != "" {
 			cell.Formula = normalizeUniverFormula(formula)
 		} else if !hasImportedImage {
-			if richRuns, rtErr := file.GetCellRichText(sheetName, axis); rtErr == nil && len(richRuns) > 1 {
+			if hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis); linkErr == nil && hasLink && strings.TrimSpace(linkTarget) != "" {
+				label := strings.TrimSpace(displayValue)
+				if label == "" {
+					label = strings.TrimSpace(rawValue)
+				}
+				if label == "" {
+					label = strings.TrimSpace(linkTarget)
+				}
+				cell.P = buildUniverHyperlinkDocument(label, strings.TrimSpace(linkTarget), "")
+				cell.Value = label
+				cell.T = intPtr(1)
+			} else if richRuns, rtErr := file.GetCellRichText(sheetName, axis); rtErr == nil && len(richRuns) > 1 {
 				if rtDoc := buildUniverRichTextDocument(richRuns, strings.ToLower(axis)); rtDoc != nil {
 					cell.P = rtDoc
 					cell.T = intPtr(1)
@@ -847,15 +858,23 @@ func buildWorkbookImportColumns(columnCount int, columnData map[string]univerExp
 			inferredTypes[index], currencyCodes[index] = inferWorkbookImportColumnFormat(pattern)
 		}
 	}
-	for _, row := range cellData {
+	formulaCounts := make([]int, columnCount)
+	nonEmptyDataCounts := make([]int, columnCount)
+	for rowKeyStr, row := range cellData {
+		rowIdx, rowErr := strconv.Atoi(rowKeyStr)
 		for columnKey, cell := range row {
 			index, err := strconv.Atoi(columnKey)
 			if err != nil || index < 0 || index >= columnCount {
 				continue
 			}
-			if strings.TrimSpace(cell.Formula) != "" {
-				inferredTypes[index] = "formula"
-				continue
+			isDataRow := rowErr == nil && rowIdx > 0
+			hasFormula := strings.TrimSpace(cell.Formula) != ""
+			hasValue := cell.Value != nil && strings.TrimSpace(fmt.Sprint(cell.Value)) != ""
+			if isDataRow && (hasFormula || hasValue || cell.P != nil) {
+				nonEmptyDataCounts[index]++
+				if hasFormula {
+					formulaCounts[index]++
+				}
 			}
 			candidate, currencyCode := inferWorkbookImportColumnFormat(workbookImportNumberPattern(cell.Style, styles))
 			if workbookImportColumnTypePriority(candidate) > workbookImportColumnTypePriority(inferredTypes[index]) {
@@ -864,6 +883,14 @@ func buildWorkbookImportColumns(columnCount int, columnData map[string]univerExp
 			if currencyCodes[index] == "" {
 				currencyCodes[index] = currencyCode
 			}
+		}
+	}
+	// Only classify a column as type="formula" when formulas make up at least
+	// half of its non-empty data rows; a single bottom `=SUM(...)` subtotal row
+	// must not turn a numeric/currency column into a formula-only column.
+	for index := 0; index < columnCount; index++ {
+		if formulaCounts[index] > 0 && formulaCounts[index]*2 >= nonEmptyDataCounts[index] {
+			inferredTypes[index] = "formula"
 		}
 	}
 

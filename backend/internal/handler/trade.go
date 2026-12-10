@@ -317,7 +317,7 @@ func (h *TradeHandler) ApplyOrderSheetImport(c *gin.Context) {
 }
 
 func (h *TradeHandler) OrdoroStatus(c *gin.Context) {
-	status, err := h.service.OrdoroStatus(c.GetInt64("user_id"))
+	status, err := h.service.OrdoroStatus(c.GetInt64("user_id"), realOperatorID(c))
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -379,8 +379,9 @@ func (h *TradeHandler) OrdoroLabel(c *gin.Context) {
 		response.BadRequest(c, "无效的业务单编号")
 		return
 	}
+	packingListID, _ := strconv.ParseInt(strings.TrimSpace(c.Query("packing_list_id")), 10, 64)
 	data, filename, source, err := h.service.OrdoroLabel(
-		c.GetInt64("user_id"), orderID, c.Query("type"), c.Query("order_number"),
+		c.GetInt64("user_id"), orderID, c.Query("type"), c.Query("order_number"), packingListID, realOperatorID(c),
 	)
 	if err != nil {
 		response.BadRequest(c, err.Error())
@@ -402,7 +403,7 @@ func (h *TradeHandler) OrdoroBatchLabels(c *gin.Context) {
 		response.BadRequest(c, "请选择需要打印面单的订单")
 		return
 	}
-	data, filename, source, err := h.service.OrdoroBatchLabels(c.GetInt64("user_id"), &request)
+	data, filename, source, err := h.service.OrdoroBatchLabels(c.GetInt64("user_id"), &request, realOperatorID(c))
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -414,7 +415,7 @@ func (h *TradeHandler) OrdoroBatchLabels(c *gin.Context) {
 }
 
 func (h *TradeHandler) SearchOrdoroOrders(c *gin.Context) {
-	hits, err := h.service.SearchOrdoroOrders(c.GetInt64("user_id"), c.Query("q"))
+	hits, err := h.service.SearchOrdoroOrders(c.GetInt64("user_id"), c.Query("q"), realOperatorID(c))
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -442,7 +443,7 @@ func (h *TradeHandler) GetOrderOrdoroInfo(c *gin.Context) {
 		response.BadRequest(c, "无效的业务单编号")
 		return
 	}
-	info, err := h.service.GetOrderOrdoroInfo(c.GetInt64("user_id"), orderID)
+	info, err := h.service.GetOrderOrdoroInfo(c.GetInt64("user_id"), orderID, realOperatorID(c))
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -461,7 +462,7 @@ func (h *TradeHandler) LinkOrderOrdoro(c *gin.Context) {
 		response.BadRequest(c, "Ordoro 单号格式无效")
 		return
 	}
-	order, err := h.service.LinkOrderOrdoro(c.GetInt64("user_id"), orderID, &request)
+	order, err := h.service.LinkOrderOrdoro(c.GetInt64("user_id"), orderID, &request, realOperatorID(c))
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -1084,7 +1085,7 @@ func (h *TradeHandler) UpdatePISellerProfile(c *gin.Context) {
 }
 
 func (h *TradeHandler) ListPositions(c *gin.Context) {
-	positions, err := h.service.ListPositions(c.GetInt64("user_id"))
+	positions, err := h.service.ListPositions(c.GetInt64("user_id"), realOperatorID(c))
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
@@ -1107,7 +1108,7 @@ func (h *TradeHandler) UpdatePositionAssignments(c *gin.Context) {
 }
 
 func (h *TradeHandler) GetSettings(c *gin.Context) {
-	settings, err := h.service.GetSettings(c.GetInt64("user_id"))
+	settings, err := h.service.GetSettings(c.GetInt64("user_id"), realOperatorID(c))
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
@@ -1364,4 +1365,67 @@ func (h *TradeHandler) UpdateLabelSettings(c *gin.Context) {
 		return
 	}
 	response.OK(c, order)
+}
+
+func (h *TradeHandler) ListLabelTemplates(c *gin.Context) {
+	list, err := h.service.ListLabelTemplates(c.GetInt64("user_id"))
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, list)
+}
+
+func (h *TradeHandler) CreateLabelTemplate(c *gin.Context) {
+	var request service.SaveTradeLabelTemplateRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "模板参数无效")
+		return
+	}
+	tpl, err := h.service.CreateLabelTemplate(c.GetInt64("user_id"), &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, tpl)
+}
+
+func (h *TradeHandler) UpdateLabelTemplate(c *gin.Context) {
+	templateID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的模板编号")
+		return
+	}
+	var request service.SaveTradeLabelTemplateRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "模板参数无效")
+		return
+	}
+	tpl, err := h.service.UpdateLabelTemplate(c.GetInt64("user_id"), templateID, &request, realOperatorID(c))
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "模板不存在")
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, tpl)
+}
+
+func (h *TradeHandler) DeleteLabelTemplate(c *gin.Context) {
+	templateID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的模板编号")
+		return
+	}
+	if err := h.service.DeleteLabelTemplate(c.GetInt64("user_id"), templateID, realOperatorID(c)); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			response.NotFound(c, "模板不存在")
+			return
+		}
+		response.Forbidden(c, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"deleted": true})
 }

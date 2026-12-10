@@ -28,13 +28,13 @@ func tradeBossFixture(now time.Time) ([]model.TradeOrder, []model.TradeOrderItem
 			QuoteExchangeRateCNY: 1, FreightMode: "customer_forwarder"},
 	}
 	items := []model.TradeOrderItem{
-		{OrderID: 1, ID: 11, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 100, PurchaseCurrency: "CNY", PurchasePrice: 420},
-		{OrderID: 2, ID: 21, LineNo: 1, SKU: "B", Quantity: 1, QuotedPrice: 500, PurchaseCurrency: "CNY", PurchasePrice: 300},
-		{OrderID: 2, ID: 22, LineNo: 2, SKU: "b", Quantity: 1, QuotedPrice: 500, PurchaseCurrency: "CNY", PurchasePrice: 300},
+		{OrderID: 1, ID: 11, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 100, SupplierName: "华南机电", PurchaseCurrency: "CNY", PurchasePrice: 420},
+		{OrderID: 2, ID: 21, LineNo: 1, SKU: "B", Quantity: 1, QuotedPrice: 500, SupplierName: "苏州精工", PurchaseCurrency: "CNY", PurchasePrice: 300},
+		{OrderID: 2, ID: 22, LineNo: 2, SKU: "b", Quantity: 1, QuotedPrice: 500, SupplierName: "苏州精工", PurchaseCurrency: "CNY", PurchasePrice: 300},
 		{OrderID: 3, ID: 31, LineNo: 1, Quantity: 1, QuotedPrice: 100, PurchaseCurrency: "USD", PurchasePrice: 1},
 		{OrderID: 4, ID: 41, LineNo: 1, Quantity: 1, QuotedPrice: 100, PurchaseCurrency: "EUR", PurchasePrice: 60},
 		{OrderID: 5, ID: 51, LineNo: 1, Quantity: 1, QuotedPrice: 99999, PurchaseCurrency: "CNY", PurchasePrice: 1},
-		{OrderID: 6, ID: 61, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 500, PurchaseCurrency: "CNY", PurchasePrice: 300},
+		{OrderID: 6, ID: 61, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 500, SupplierName: "华南机电", PurchaseCurrency: "CNY", PurchasePrice: 300},
 	}
 	return orders, items
 }
@@ -88,6 +88,17 @@ func TestTradeBossMonthReport(t *testing.T) {
 	}
 	if len(report.Currencies) != 2 || report.Currencies[0].Currency != "CNY" || report.Currencies[1].Currency != "USD" {
 		t.Fatalf("currency summaries must only contain finalized orders: %#v", report.Currencies)
+	}
+	if len(report.Suppliers) != 2 || report.Suppliers[0].Label != "苏州精工" || !closeTo(report.Suppliers[0].CostCNY, 600) ||
+		report.Suppliers[1].Label != "华南机电" || !closeTo(report.Suppliers[1].CostCNY, 420) {
+		t.Fatalf("suppliers should rank by purchase spend CNY: %#v", report.Suppliers)
+	}
+	if len(report.PipelineStages) != 1 || report.PipelineStages[0].Stage != model.TradeStagePurchase ||
+		report.PipelineStages[0].Orders != 1 || !closeTo(report.PipelineStages[0].RevenueCNY, 700) {
+		t.Fatalf("pipeline stages should summarize active orders: %#v", report.PipelineStages)
+	}
+	if !closeTo(report.Salespersons[0].AvgOrderProfitCNY, 340) {
+		t.Fatalf("expected Lily avg order profit 340, got %#v", report.Salespersons[0])
 	}
 }
 

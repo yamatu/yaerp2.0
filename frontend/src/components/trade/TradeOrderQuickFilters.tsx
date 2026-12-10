@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ChevronsDownUp,
+  ChevronsUpDown,
   Download,
   FileSpreadsheet,
   Filter,
@@ -47,6 +49,8 @@ interface TradeOrderQuickFiltersProps {
   onSyncToSheet?: () => void;
   syncingSheet?: boolean;
   onAskAI?: () => void;
+  allModelsExpanded?: boolean;
+  onToggleAllModels?: () => void;
 }
 
 export default function TradeOrderQuickFilters({
@@ -64,6 +68,8 @@ export default function TradeOrderQuickFilters({
   onSyncToSheet,
   syncingSheet,
   onAskAI,
+  allModelsExpanded,
+  onToggleAllModels,
 }: TradeOrderQuickFiltersProps) {
   const pills: Array<{
     id: OrderQuickFilter;
@@ -116,9 +122,9 @@ export default function TradeOrderQuickFilters({
   ];
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="mr-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+    <div className="hidden flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 md:flex">
+      <div className="flex min-w-0 w-full flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
+        <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-slate-500">
           <Filter className="h-3 w-3 text-indigo-500" />
           快捷视图
         </span>
@@ -129,7 +135,7 @@ export default function TradeOrderQuickFilters({
               key={pill.id}
               type="button"
               onClick={() => onChange(pill.id)}
-              className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium leading-none transition ${
+              className={`inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium leading-none transition ${
                 active
                   ? pill.activeClass
                   : "border-slate-200/85 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
@@ -152,7 +158,7 @@ export default function TradeOrderQuickFilters({
           <button
             type="button"
             onClick={onResetAllFilters}
-            className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold leading-none text-blue-700 transition hover:bg-blue-100"
+            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold leading-none text-blue-700 transition hover:bg-blue-100"
           >
             <RotateCcw className="h-3 w-3" />
             <span>重置筛选</span>
@@ -160,14 +166,14 @@ export default function TradeOrderQuickFilters({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
-        <span className="hidden text-xs font-medium tabular-nums text-slate-500 sm:inline">
+      <div className="flex w-full flex-wrap items-center justify-between gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end sm:gap-2">
+        <span className="text-xs font-medium tabular-nums text-slate-500">
           共 <strong className="text-slate-900">{filteredCount}</strong> 单
         </span>
 
         {/* Table vs Kanban Pipeline Switcher */}
         <div
-          className="hidden items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 md:inline-flex"
+          className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
           role="group"
           aria-label="订单展示视图"
         >
@@ -233,6 +239,26 @@ export default function TradeOrderQuickFilters({
           </div>
         )}
 
+        {viewMode === "table" && onToggleAllModels && filteredCount > 0 && (
+          <button
+            type="button"
+            onClick={onToggleAllModels}
+            className={`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-medium leading-none transition ${
+              allModelsExpanded
+                ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
+                : "border-slate-200/90 bg-white text-slate-600 hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+            }`}
+            title={allModelsExpanded ? "收起全部订单型号明细" : "一键展开全部订单的型号明细"}
+          >
+            {allModelsExpanded ? (
+              <ChevronsDownUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronsUpDown className="h-3.5 w-3.5" />
+            )}
+            <span>{allModelsExpanded ? "收起全部型号" : "展开全部型号"}</span>
+          </button>
+        )}
+
         {onAskAI && (
           <button
             type="button"
@@ -257,7 +283,7 @@ export default function TradeOrderQuickFilters({
             ) : (
               <FileSpreadsheet className="h-3.5 w-3.5" />
             )}
-            <span>同步到在线表格</span>
+            <span>同步表格</span>
           </button>
         )}
         <button
@@ -268,7 +294,7 @@ export default function TradeOrderQuickFilters({
           title="将当前筛选订单清单导出为 Excel 兼容的 CSV"
         >
           <Download className="h-3.5 w-3.5 text-emerald-600/80" />
-          <span>导出 CSV</span>
+          <span>CSV</span>
         </button>
       </div>
     </div>

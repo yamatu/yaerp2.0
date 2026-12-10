@@ -1366,7 +1366,11 @@ func (s *SheetService) UpdateCellsWithSourceOptions(userID int64, changes []mode
 	// values appear lost" incident. Reject it unless the caller explicitly opts
 	// out (agent disable_formula=true).
 	for _, change := range changes {
-		if err := validateFormulaColumnWrite(columnsBySheet[change.SheetID], change.SheetID, change.Col, change.Value, options.AllowFormulaLiteral); err != nil {
+		var sheetCfg json.RawMessage
+		if loaded := loadedSheets[change.SheetID]; loaded != nil {
+			sheetCfg = loaded.Config
+		}
+		if err := validateFormulaColumnWriteWithSnapshot(columnsBySheet[change.SheetID], sheetCfg, change.SheetID, change.Row, change.Col, change.Value, options.AllowFormulaLiteral); err != nil {
 			return nil, err
 		}
 	}
@@ -1531,9 +1535,15 @@ func patchSnapshotCells(config, columns json.RawMessage, changes []model.CellUpd
 			cell["f"] = value
 			delete(cell, "v")
 			delete(cell, "t")
+			delete(cell, "si")
+			delete(cell, "p")
 		} else {
 			cell["v"] = value
 			delete(cell, "f")
+			delete(cell, "si")
+			// Drop stale rich-text/hyperlink document `p` so Univer immediately
+			// renders the newly written value instead of hiding it behind old `p`.
+			delete(cell, "p")
 			if cellType := univerCellValueType(value); cellType != "" {
 				cell["t"] = json.RawMessage(cellType)
 			} else {

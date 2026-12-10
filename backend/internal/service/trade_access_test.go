@@ -255,3 +255,155 @@ func TestRedactTradeWorkflowDataByStageScope(t *testing.T) {
 		}
 	}
 }
+
+func TestProcurementBuyerRetainsSupplierCostAcrossPostPurchaseStages(t *testing.T) {
+	buyerCodes := map[string]bool{"sourcing": true, "purchasing": true}
+	for _, stage := range []string{
+		model.TradeStageSupplierQuote,
+		model.TradeStageQuotation,
+		model.TradeStagePurchase,
+		model.TradeStageReceiving,
+		model.TradeStageInspection,
+		model.TradeStagePacking,
+		model.TradeStageShipment,
+		model.TradeStageCompleted,
+	} {
+		canView, canViewPricing := tradeSupplierAccessScope(false, stage, buyerCodes)
+		if !canView || !canViewPricing {
+			t.Fatalf("procurement buyer must retain supplier and purchase cost visibility in stage %q", stage)
+		}
+	}
+}
+
+func TestRedactTradeOrderHidesProfitSellPriceAndPaymentsFromBuyer(t *testing.T) {
+	svc := &TradeService{}
+	channelID := int64(42)
+	modules := model.AllTradeModules()
+	access := &tradeUserAccess{
+		profile: model.TradeAccessProfile{
+			UserID:                 20,
+			PositionCodes:          []string{"sourcing", "purchasing"},
+			PositionNames:          []string{"供应商询价", "采购下单"},
+			AllowedStages:          []string{model.TradeStageSupplierQuote, model.TradeStagePurchase},
+			CanViewOrderProgress:   true,
+			CanViewSuppliers:       true,
+			CanManageSuppliers:     true,
+			CanViewSupplierPricing: true,
+			IsProcurementOnly:      true,
+			PaymentRecordAccess:    model.TradePaymentRecordAccessNone,
+		},
+		positionCodes: map[string]bool{"sourcing": true, "purchasing": true},
+		stageAccess:   map[string]bool{model.TradeStageSupplierQuote: true, model.TradeStagePurchase: true},
+		stageLookup: &tradeStageLookup{
+			svc: svc,
+			admins: map[int64]tradeLookupBool{
+				20: {value: false},
+			},
+			positions: map[string]tradeLookupPosition{
+				model.TradeStagePurchase:   {position: &model.TradePosition{ID: 4, Code: "purchasing", Stage: model.TradeStagePurchase, Enabled: true}},
+				model.TradeStageInspection: {position: &model.TradePosition{ID: 6, Code: "quality", Stage: model.TradeStageInspection, Enabled: true}},
+				model.TradeStagePacking:    {position: &model.TradePosition{ID: 7, Code: "packing", Stage: model.TradeStagePacking, Enabled: true}},
+				model.TradeStageCompleted:  {position: &model.TradePosition{ID: 9, Code: "manager", Stage: model.TradeStageCompleted, Enabled: true}},
+			},
+			memberships: map[[2]int64]tradeLookupBool{
+				{20, 4}: {value: true},
+				{20, 6}: {value: false},
+				{20, 7}: {value: false},
+				{20, 9}: {value: false},
+			},
+			members: map[int64]tradeLookupUserIDs{
+				4: {userIDs: []int64{20}},
+				6: {userIDs: []int64{30}},
+				7: {userIDs: []int64{31}},
+				9: {userIDs: []int64{1}},
+			},
+			modules: &modules,
+		},
+	}
+	for _, stage := range []string{model.TradeStagePurchase, model.TradeStageCompleted} {
+		order := &model.TradeOrder{
+			ID:                   100,
+			OrderNo:              "TRD-2026-001",
+			OwnerID:              7,
+			Stage:                stage,
+			CustomerID:           88,
+			CustomerName:         "Acme Global",
+			CustomerCompany:      "Acme Inc.",
+			ChannelID:            &channelID,
+			Notes:                "VIP customer private margin 45%",
+			AISourceText:         "sell 1000 buy 400",
+			Currency:             "USD",
+			TotalAmount:          1000,
+			QuotedGoodsAmount:    900,
+			QuoteExchangeRateCNY: 7.2,
+			QuotedFreightAmount:  100,
+			PaymentMethod:        "T/T",
+			ActualFreightAmount:  300,
+			AdditionalCostAmount: 50,
+			Customer:             &model.TradeCustomer{ID: 88, Name: "Acme Global", Email: "ceo@acme.com", Phone: "+1-555-0100"},
+			ProfitSummary:        &model.TradeProfitSummary{ProfitAmountCNY: 3200, ProfitMargin: 44.4},
+			CustomerQuotes: []model.TradeCustomerQuoteRound{{
+				ID: 1, Status: "accepted", Currency: "USD", TotalAmount: 1000, ProfitMarginPercent: 45,
+				PaymentStatus: "paid", PaidAmount: 1000,
+				PaymentProofs: []model.TradePaymentProof{{ID: 9, UploadedBy: 7}},
+			}},
+			Items: []model.TradeOrderItem{{
+				ID: 10, SKU: "A660-2005", ProductName: "Servo Drive", Quantity: 2,
+				TargetPrice: 400, QuotedPrice: 450, FreightAmount: 50,
+				SupplierName: "华东工控厂", PurchaseCurrency: "CNY", PurchasePrice: 1100,
+			}},
+		}
+		if err := svc.redactTradeOrder(20, order, access); err != nil {
+			t.Fatalf("stage %s redact failed: %v", stage, err)
+		}
+		if order.TotalAmount != 0 || order.QuotedGoodsAmount != 0 || order.QuoteExchangeRateCNY != 0 ||
+			order.ProfitSummary != nil || len(order.CustomerQuotes) != 0 ||
+			order.CustomerID != 0 || order.CustomerName != "受限客户" || order.Customer != nil ||
+			order.ChannelID != nil || order.Notes != "" || order.AISourceText != "" {
+			t.Fatalf("stage %s leaked customer/pricing/profit data to buyer: %#v", stage, order)
+		}
+		item := order.Items[0]
+		if item.QuotedPrice != 0 || item.TargetPrice != 0 || item.FreightAmount != 0 {
+			t.Fatalf("stage %s leaked item sell price to buyer: %#v", stage, item)
+		}
+		if item.SupplierName != "华东工控厂" || item.PurchasePrice != 1100 || item.PurchaseCurrency != "CNY" {
+			t.Fatalf("stage %s stripped buyer's own supplier/purchase cost: %#v", stage, item)
+		}
+		if !order.Access.CanViewSupplier || !order.Access.CanViewSupplierPricing ||
+			!order.Access.CanViewReceiving || !order.Access.CanViewInspection ||
+			order.Access.CanViewProfit || order.Access.CanViewCustomerPricing || order.Access.CanViewPaymentRecords {
+			t.Fatalf("stage %s unexpected buyer order access flags: %#v", stage, order.Access)
+		}
+	}
+}
+
+func TestQuoteHistoryBuyerAndWarehouseRedaction(t *testing.T) {
+	item := &model.TradeOrderItem{
+		SupplierName:     "深圳精密配件",
+		PurchaseCurrency: "CNY",
+		PurchasePrice:    320,
+	}
+	buyerRec := model.TradeQuoteHistoryRecord{
+		SKU: "SKU-1", CustomerID: 5, CustomerName: "MegaCorp", Currency: "USD",
+		UnitPrice: 120, Amount: 240, FreightAmount: 30, ExchangeRateCNY: 7.2,
+		ProfitMarginPercent: 45, UnitPriceCNY: 864, UnitProfitCNY: 544, ProfitMargin: 62.9, CostComplete: true,
+	}
+	applyTradeHistoryBuyerCostOnly(&buyerRec, item)
+	if buyerRec.UnitPrice != 0 || buyerRec.Amount != 0 || buyerRec.Currency != "" ||
+		buyerRec.CustomerID != 0 || buyerRec.CustomerName != "" ||
+		buyerRec.ProfitMargin != 0 || buyerRec.UnitProfitCNY != 0 || buyerRec.CostComplete {
+		t.Fatalf("buyer quote history must redact all selling prices, customer names, and profit: %#v", buyerRec)
+	}
+	if buyerRec.SupplierName != "深圳精密配件" || buyerRec.PurchasePrice != 320 || buyerRec.PurchaseCurrency != "CNY" {
+		t.Fatalf("buyer quote history must preserve supplier and purchase price: %#v", buyerRec)
+	}
+
+	warehouseRec := model.TradeQuoteHistoryRecord{
+		SKU: "SKU-1", CustomerID: 5, CustomerName: "MegaCorp", Currency: "USD",
+		UnitPrice: 120, Amount: 240, SupplierName: "深圳精密配件", PurchasePrice: 320,
+	}
+	redactTradeHistoryCostAndProfit(&warehouseRec, 99, false)
+	if warehouseRec.UnitPrice != 0 || warehouseRec.PurchasePrice != 0 || warehouseRec.SupplierName != "" || warehouseRec.CustomerName != "" {
+		t.Fatalf("warehouse quote history must hide both selling price and purchase cost: %#v", warehouseRec)
+	}
+}

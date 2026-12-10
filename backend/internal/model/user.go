@@ -11,9 +11,10 @@ type User struct {
 	Status        int          `json:"status" db:"status"`
 	CreatedAt     time.Time    `json:"created_at" db:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at" db:"updated_at"`
-	Roles         []Role       `json:"roles"`
-	Impersonating bool         `json:"impersonating,omitempty"`
-	RealUser      *UserSummary `json:"real_user,omitempty"`
+	Roles                []Role       `json:"roles"`
+	Impersonating        bool         `json:"impersonating,omitempty"`
+	ImpersonationCanEdit *bool        `json:"impersonation_can_edit,omitempty"`
+	RealUser             *UserSummary `json:"real_user,omitempty"`
 }
 
 type LoginRequest struct {

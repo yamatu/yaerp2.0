@@ -21,10 +21,17 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import { encodeCode128B } from "@/lib/code128";
 import type { TradeOrder, TradeOrdoroOrderInfo, TradeOrdoroSearchHit } from "@/types";
 
-type LabelFormat = "single_page" | "multi_page" | "combined" | "additional_docs";
+type LabelFormat =
+  | "ordoro_packing_list"
+  | "ordoro_packing_list_thermal"
+  | "single_page"
+  | "multi_page"
+  | "combined"
+  | "additional_docs";
 
 function escapeHtml(text: string): string {
   return text
@@ -57,7 +64,9 @@ export function OrdoroLabelModal({
   const router = useRouter();
   const [info, setInfo] = useState<TradeOrdoroOrderInfo | null>(null);
   const [infoLoading, setInfoLoading] = useState(true);
-  const [pdfType, setPdfType] = useState<LabelFormat>("single_page");
+  const [pdfType, setPdfType] = useState<LabelFormat>("ordoro_packing_list");
+  const [packingListId, setPackingListId] = useState<number>(0);
+  const [mobileTab, setMobileTab] = useState<"preview" | "details">("preview");
   const [ordoroNoInput, setOrdoroNoInput] = useState(
     order.ordoro_order_number || (order.import_key || "").replace(/^ordoro:/, ""),
   );
@@ -66,7 +75,7 @@ export function OrdoroLabelModal({
   const [pdfUrl, setPdfUrl] = useState<string>("");
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState("");
-  const [labelSource, setLabelSource] = useState<"" | "ordoro" | "smart_generated">("");
+  const [labelSource, setLabelSource] = useState<"" | "ordoro" | "ordoro_packing_list" | "smart_generated">("");
   const [selectedLines, setSelectedLines] = useState<Record<number, boolean>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -103,6 +112,9 @@ export function OrdoroLabelModal({
         if (res.data.ordoro_order_number) {
           setOrdoroNoInput(res.data.ordoro_order_number);
         }
+        if (res.data.default_packing_list_id) {
+          setPackingListId((prev) => prev || res.data!.default_packing_list_id || 0);
+        }
         const initial: Record<number, boolean> = {};
         res.data.lines.forEach((_, idx) => {
           initial[idx] = true;
@@ -117,16 +129,18 @@ export function OrdoroLabelModal({
   }, [order.id]);
 
   const loadLabelPdf = useCallback(
-    async (numberOverride?: string, format: LabelFormat = pdfType) => {
+    async (numberOverride?: string, format: LabelFormat = pdfType, profileIdOverride?: number) => {
       const targetNo = (numberOverride ?? ordoroNoInput).trim();
+      const targetProfileId = profileIdOverride ?? packingListId;
       setPdfLoading(true);
       setPdfError("");
       try {
         const params = new URLSearchParams({ type: format });
         if (targetNo) params.set("order_number", targetNo);
+        if (targetProfileId > 0) params.set("packing_list_id", String(targetProfileId));
         const response = await api.download(`/trade/orders/${order.id}/ordoro-label?${params.toString()}`);
         if (!response.ok) {
-          let message = "读取面单 PDF 失败";
+          let message = "读取面单或装箱单 PDF 失败";
           try {
             const payload = (await response.json()) as { message?: string };
             if (payload.message) message = payload.message;
@@ -136,7 +150,13 @@ export function OrdoroLabelModal({
           throw new Error(message);
         }
         const srcHeader = response.headers.get("X-Label-Source");
-        setLabelSource(srcHeader === "ordoro" ? "ordoro" : "smart_generated");
+        setLabelSource(
+          srcHeader === "ordoro"
+            ? "ordoro"
+            : srcHeader === "ordoro_packing_list"
+              ? "ordoro_packing_list"
+              : "smart_generated",
+        );
         const blob = await response.blob();
         revokePdf();
         const url = window.URL.createObjectURL(blob);
@@ -145,12 +165,12 @@ export function OrdoroLabelModal({
       } catch (err) {
         revokePdf();
         setLabelSource("");
-        setPdfError(err instanceof Error ? err.message : "读取面单 PDF 失败");
+        setPdfError(err instanceof Error ? err.message : "读取面单或装箱单 PDF 失败");
       } finally {
         setPdfLoading(false);
       }
     },
-    [order.id, ordoroNoInput, pdfType, revokePdf],
+    [order.id, ordoroNoInput, packingListId, pdfType, revokePdf],
   );
 
   useEffect(() => {
@@ -159,9 +179,9 @@ export function OrdoroLabelModal({
 
   useEffect(() => {
     const initialNo = order.ordoro_order_number || (order.import_key || "").replace(/^ordoro:/, "");
-    void loadLabelPdf(initialNo, pdfType);
+    void loadLabelPdf(initialNo, pdfType, packingListId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order.id, pdfType]);
+  }, [order.id, pdfType, packingListId]);
 
   const saveLink = async (overrideNumber?: string) => {
     const targetNo = (overrideNumber ?? ordoroNoInput).trim();
@@ -332,6 +352,15 @@ export function OrdoroLabelModal({
                   Ordoro 官方承运商面单
                 </span>
               )}
+              {labelSource === "ordoro_packing_list" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  <FileCheck2 className="h-3 w-3" />
+                  Ordoro 原版配置装箱单
+                  {info?.packing_lists?.find((p) => p.id === (packingListId || info.default_packing_list_id))?.name
+                    ? ` · ${info.packing_lists.find((p) => p.id === (packingListId || info.default_packing_list_id))?.name}`
+                    : ""}
+                </span>
+              )}
               {labelSource === "smart_generated" && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-[#2F567E]">
                   <Sparkles className="h-3 w-3" />
@@ -353,9 +382,71 @@ export function OrdoroLabelModal({
           </button>
         </div>
 
+        {/* Mobile tab switch between PDF Preview and Order/Product Binding */}
+        <div className="flex shrink-0 border-b border-slate-200 bg-slate-50 px-3 py-1.5 lg:hidden">
+          <div className="grid w-full grid-cols-2 rounded-lg bg-slate-200/70 p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setMobileTab("preview")}
+              className={`rounded-md py-1.5 transition ${mobileTab === "preview" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+            >
+              装箱单 / 面单预览
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab("details")}
+              className={`rounded-md py-1.5 transition ${mobileTab === "details" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}
+            >
+              Ordoro 绑定与商品 ({lines.length})
+            </button>
+          </div>
+        </div>
+
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[440px_minmax(0,1fr)] lg:overflow-hidden">
           {/* Left: Product Verification & Ordoro Binding */}
-          <div className="flex min-h-0 flex-col gap-3.5 border-b border-slate-200/80 bg-[#F8F9FB] p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+          <div className={`${mobileTab === "details" ? "flex" : "hidden lg:flex"} min-h-0 flex-col gap-3.5 border-b border-slate-200/80 bg-[#F8F9FB] p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r`}>
+            {info?.packing_lists && info.packing_lists.length > 0 && (
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-900">
+                    Ordoro 后台装箱单模板（已同步）
+                  </span>
+                  {info.packing_lists.length > 1 ? (
+                    <SelectDropdown
+                      size="sm"
+                      align="right"
+                      value={String(packingListId || info.default_packing_list_id || info.packing_lists[0].id)}
+                      onChange={(next) => setPackingListId(Number(next))}
+                      ariaLabel="Ordoro 装箱单模板"
+                      className="max-w-[200px] border-emerald-300 text-emerald-900"
+                      options={info.packing_lists.map((p) => ({
+                        value: String(p.id),
+                        label: p.name,
+                        badge: p.is_default ? "默认" : undefined,
+                      }))}
+                    />
+                  ) : (
+                    <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                      {info.packing_lists[0].name}
+                    </span>
+                  )}
+                </div>
+                {(() => {
+                  const activeProfile =
+                    info.packing_lists.find((p) => p.id === (packingListId || info.default_packing_list_id)) ||
+                    info.packing_lists[0];
+                  return (
+                    <div className="mt-1.5 space-y-0.5 text-[11px] text-emerald-900/80">
+                      {activeProfile.custom_text && <div className="truncate">{activeProfile.custom_text}</div>}
+                      <div className="truncate">
+                        {[activeProfile.phone, activeProfile.email, activeProfile.website].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
             <div className="rounded-xl border border-slate-200/90 bg-white p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-slate-800">Ordoro 订单号绑定</div>
@@ -609,15 +700,17 @@ export function OrdoroLabelModal({
             </div>
           </div>
 
-          {/* Right: Shipping Label PDF Preview */}
-          <div className="flex min-h-[460px] flex-col bg-white p-4">
+          {/* Right: Shipping Label & Packing List PDF Preview */}
+          <div className={`${mobileTab === "preview" ? "flex" : "hidden lg:flex"} min-h-[460px] flex-col bg-white p-3 sm:p-4`}>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              <div className="inline-flex max-w-full flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
                 {(
                   [
-                    ["single_page", "热敏单联 (4×6)"],
+                    ["ordoro_packing_list", "Ordoro 原版装箱单"],
+                    ["ordoro_packing_list_thermal", "Ordoro 装箱单 (4×6)"],
+                    ["single_page", "热敏面单 (4×6)"],
                     ["multi_page", "A4 排版"],
-                    ["combined", "面单 + 装箱单合打"],
+                    ["combined", "面单 + 箱贴合打"],
                     ...(info?.has_additional_docs ? [["additional_docs", "报关单据"] as const] : []),
                   ] as ReadonlyArray<readonly [LabelFormat, string]>
                 ).map(([val, label]) => (

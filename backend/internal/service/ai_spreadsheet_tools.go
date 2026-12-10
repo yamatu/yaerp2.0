@@ -30,11 +30,15 @@ const (
 	maxSortRangeRows = 20000
 )
 
-// batchCellUpdate is one row/column/value triple of a batch write.
+// batchCellUpdate is one row/column/value triple of a batch write, optionally
+// carrying a native hyperlink and/or cell number format pattern.
 type batchCellUpdate struct {
-	Row       *int
-	ColumnKey string
-	Value     any
+	Row          *int
+	ColumnKey    string
+	Value        any
+	Hyperlink    string
+	Tooltip      string
+	NumberFormat string
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +87,7 @@ func (s *AIService) toolBatchUpdateCells(userID int64, args map[string]any) (*to
 
 	cellUpdates := make([]model.CellUpdate, 0, len(updates))
 	applied := make([]map[string]any, 0, len(updates))
+	extrasByCoord := make(map[string]snapshotCellExtra)
 	for index, update := range updates {
 		if update.Row == nil || *update.Row < 0 {
 			return nil, fmt.Errorf("第 %d 项必须提供非负的 row", index+1)
@@ -94,17 +99,55 @@ func (s *AIService) toolBatchUpdateCells(userID int64, args map[string]any) (*to
 		if err := s.validateCellWriteAccess(userID, sheetID, *update.Row, key); err != nil {
 			return nil, fmt.Errorf("第 %d 项（第 %d 行 %s）：%w", index+1, *update.Row+1, key, err)
 		}
-		raw, err := json.Marshal(update.Value)
+		colDef, _ := findSheetColumn(columns, key)
+		sanitized := sanitizeAgentCellValue(update.Value, isFormulaColumn(colDef))
+		finalValue := sanitized.Value
+		raw, err := json.Marshal(finalValue)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 项的值无法序列化: %w", index+1, err)
 		}
 		cellUpdates = append(cellUpdates, model.CellUpdate{SheetID: sheetID, Row: *update.Row, Col: key, Value: raw})
-		applied = append(applied, map[string]any{"row": *update.Row, "column_key": key, "value": update.Value})
+		applied = append(applied, map[string]any{"row": *update.Row, "column_key": key, "value": finalValue})
+
+		extra := snapshotCellExtra{Row: *update.Row, Col: key}
+		if sanitized.Hyperlink != nil {
+			extra.Hyperlink = sanitized.Hyperlink
+		}
+		if linkURL := strings.TrimSpace(update.Hyperlink); linkURL != "" {
+			lowerURL := strings.ToLower(linkURL)
+			if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") && !strings.HasPrefix(lowerURL, "mailto:") && !strings.HasPrefix(lowerURL, "#") {
+				linkURL = "https://" + linkURL
+			}
+			linkText := strings.TrimSpace(fmt.Sprint(finalValue))
+			if linkText == "" || linkText == "<nil>" {
+				linkText = linkURL
+			}
+			extra.Hyperlink = &CellHyperlinkMeta{URL: linkURL, Text: linkText, Tooltip: strings.TrimSpace(update.Tooltip)}
+		}
+		nf := normalizeAgentNumberFormatPattern(update.NumberFormat)
+		if nf == "" {
+			nf = sanitized.NumberFormat
+		}
+		extra.NumberFormat = nf
+		if extra.Hyperlink != nil || extra.NumberFormat != "" {
+			extrasByCoord[fmt.Sprintf("%d:%s", *update.Row, key)] = extra
+		}
 	}
 
 	writeResult, err := s.sheetService.UpdateCellsWithSourceOptions(userID, cellUpdates, "ai", CellUpdateOptions{AllowFormulaLiteral: disableFormula})
 	if err != nil {
 		return nil, err
+	}
+	if len(extrasByCoord) > 0 && len(writeResult.AppliedChanges) > 0 {
+		appliedExtras := make([]snapshotCellExtra, 0, len(extrasByCoord))
+		for _, change := range writeResult.AppliedChanges {
+			if extra, ok := extrasByCoord[fmt.Sprintf("%d:%s", change.Row, change.Col)]; ok {
+				appliedExtras = append(appliedExtras, extra)
+			}
+		}
+		if len(appliedExtras) > 0 {
+			_, _ = s.sheetService.ApplySnapshotCellExtras(userID, sheetID, appliedExtras, "cell.update.rich", "AI 同步写入超链接与数字格式")
+		}
 	}
 
 	var recalcReport *FormulaRecalcReport
@@ -205,7 +248,14 @@ func parseBatchCellUpdates(args map[string]any) ([]batchCellUpdate, error) {
 				return nil, fmt.Errorf("updates[%d] 缺少 value", index)
 			}
 			rowCopy := row
-			updates = append(updates, batchCellUpdate{Row: &rowCopy, ColumnKey: columnKey, Value: value})
+			updates = append(updates, batchCellUpdate{
+				Row:          &rowCopy,
+				ColumnKey:    columnKey,
+				Value:        value,
+				Hyperlink:    firstStringValue(entry, "hyperlink", "url", "href"),
+				Tooltip:      firstStringValue(entry, "tooltip"),
+				NumberFormat: firstStringValue(entry, "number_format", "numberFormat"),
+			})
 		}
 	}
 	if raw, ok := args["rows"].([]any); ok {
@@ -282,6 +332,9 @@ func (s *AIService) toolRunSheetFormulas(userID int64, args map[string]any) (*to
 	template, err := stringArg(args, "formula")
 	if err != nil {
 		return nil, err
+	}
+	if !looksLikeRealFormulaExpression(template) {
+		return nil, fmt.Errorf("formula %q 不是有效的计算公式（普通数值或格式化金额请直接使用 batch_update_cells + format_cell_range，不要用公式加前导 '='）", template)
 	}
 	if !strings.HasPrefix(strings.TrimSpace(template), "=") {
 		template = "=" + strings.TrimSpace(template)

@@ -54,6 +54,7 @@ export interface UserDelegation {
 export interface AuthUser extends User {
   roles: Role[];
   impersonating?: boolean;
+  impersonation_can_edit?: boolean;
   real_user?: UserSummary;
 }
 
@@ -1012,6 +1013,7 @@ export interface SheetVersion {
 export interface SheetVersionCellChange {
   row: number;
   column: string;
+  column_label?: string;
   old_value?: unknown;
   new_value?: unknown;
   kind: "added" | "modified" | "removed";
@@ -1032,6 +1034,7 @@ export interface SheetVersionDiff {
   field_changes: SheetVersionFieldChange[];
   cell_changes: SheetVersionCellChange[];
   cell_changes_limited: boolean;
+  column_labels?: Record<string, string>;
 }
 
 export interface OperationLog {
@@ -1214,6 +1217,7 @@ export interface AutomationRun {
   triggered_by_name?: string;
   sheet_id?: number;
   sheet_name?: string;
+  workbook_id?: number;
   workbook_name?: string;
   row_index?: number;
   trigger_context: AutomationTriggerContext;
@@ -1458,6 +1462,8 @@ export interface TradeQuoteHistoryRecord {
 
 export interface TradeQuoteHistory {
   can_view_cost: boolean;
+  can_view_sell_price?: boolean;
+  can_view_profit?: boolean;
   records: TradeQuoteHistoryRecord[];
 }
 
@@ -1735,6 +1741,11 @@ export interface TradeAccessProfile {
   can_create_orders: boolean;
   can_view_suppliers: boolean;
   can_manage_suppliers: boolean;
+  can_view_boss_panel?: boolean;
+  can_view_profit?: boolean;
+  can_view_customer_pricing?: boolean;
+  can_view_supplier_pricing?: boolean;
+  is_procurement_only?: boolean;
   payment_record_access: TradePaymentRecordAccess;
   scope_label: string;
 }
@@ -1851,6 +1862,7 @@ export interface TradeBossSalespersonSummary {
   completed_orders: number;
   finalized_orders: number;
   incomplete_orders: number;
+  loss_orders?: number;
   ai_imported_orders: number;
   distinct_skus: number;
   total_quantity: number;
@@ -1859,6 +1871,9 @@ export interface TradeBossSalespersonSummary {
   freight_cost_cny: number;
   total_cost_cny: number;
   profit_amount_cny: number;
+  previous_profit_cny?: number;
+  previous_revenue_cny?: number;
+  avg_order_profit_cny?: number;
   profit_margin: number;
   profit_share_pct: number;
 }
@@ -1947,6 +1962,14 @@ export interface TradeBossBreakdown {
 
 export type TradeBossPeriod = "month" | "year";
 
+export interface TradeBossPipelineStage {
+  stage: TradeStage;
+  label: string;
+  orders: number;
+  revenue_cny: number;
+  missing_cost_orders: number;
+}
+
 export interface TradeBossReport {
   period: TradeBossPeriod;
   year: number;
@@ -1962,10 +1985,13 @@ export interface TradeBossReport {
   owners: TradeBossBreakdown[];
   salespersons?: TradeBossSalespersonSummary[];
   products: TradeBossBreakdown[];
+  suppliers?: TradeBossBreakdown[];
+  pipeline_stages?: TradeBossPipelineStage[];
   currencies: TradeBossCurrencySummary[];
   orders: TradeBossOrderSummary[];
   active_orders: number;
   active_revenue_cny: number;
+  active_missing_cost_orders?: number;
   total_orders: number;
   available_years: number[];
 }
@@ -2267,11 +2293,27 @@ export interface TradeOrdoroOrderInfo {
   barcode?: string;
   has_ordoro_label?: boolean;
   has_additional_docs?: boolean;
-  label_source?: "ordoro" | "smart_generated" | string;
+  label_source?: "ordoro" | "ordoro_packing_list" | "smart_generated" | string;
   sibling_order_numbers?: string[];
   lines: { sku: string; product_name: string; quantity: number }[];
+  packing_lists?: TradeOrdoroPackingListProfile[];
+  default_packing_list_id?: number;
   has_ordoro_account: boolean;
   warning?: string;
+}
+
+export interface TradeOrdoroPackingListProfile {
+  id: number;
+  name: string;
+  is_default: boolean;
+  custom_text?: string;
+  email?: string;
+  phone?: string;
+  website?: string;
+  footer?: string;
+  ship_from_alias_name?: string;
+  customer_notes_label?: string;
+  logo_hash?: string;
 }
 
 export interface TradeOrdoroSearchHit {

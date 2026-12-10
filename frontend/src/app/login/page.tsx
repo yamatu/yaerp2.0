@@ -286,7 +286,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading || !username.trim() || !password}
-                className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#254566] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                 <span>{loading ? '正在验证身份...' : '登录工作台'}</span>

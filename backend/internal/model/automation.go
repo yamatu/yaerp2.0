@@ -160,6 +160,7 @@ type AutomationRun struct {
 	TriggeredByName string                   `json:"triggered_by_name,omitempty"`
 	SheetID         *int64                   `json:"sheet_id,omitempty"`
 	SheetName       string                   `json:"sheet_name,omitempty"`
+	WorkbookID      *int64                   `json:"workbook_id,omitempty"`
 	WorkbookName    string                   `json:"workbook_name,omitempty"`
 	RowIndex        *int                     `json:"row_index,omitempty"`
 	IdempotencyKey  string                   `json:"-"`

@@ -54,7 +54,9 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 	} else {
 		if manager {
 			paymentRecordAccess = model.TradePaymentRecordAccessAll
-		} else if codes["sales"] || codes["quotation"] || codes["purchasing"] || legacyOwnerMode {
+		} else if codes["sales"] || codes["quotation"] || legacyOwnerMode {
+			// Procurement roles ("purchasing" / "sourcing") default to none so customer
+			// payment receipts cannot expose selling totals and profit margins.
 			paymentRecordAccess = model.TradePaymentRecordAccessOwn
 		}
 		settings, settingsErr := s.repo.GetSettings()
@@ -71,12 +73,17 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 	canViewOrderProgress := admin || manager || len(positions) > 0
 	canManageCustomerData := admin || manager || codes["sales"] || legacyOwnerMode
 	canManageSupplierData := admin || manager || codes["sourcing"] || codes["quotation"] || codes["purchasing"]
+	canViewCustomerPricing := admin || manager || codes["sales"] || codes["quotation"] || legacyOwnerMode
+	canViewSupplierPricing := admin || manager || codes["sourcing"] || codes["purchasing"]
+	isProcurementOnly := !admin && !manager && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]
 	scopeLabel := "仅显示本人负责的业务单"
 	switch {
 	case admin:
 		scopeLabel = "管理员：全部外贸数据"
 	case manager:
 		scopeLabel = "业务负责人：全部外贸流程"
+	case isProcurementOnly:
+		scopeLabel = fmt.Sprintf("采购岗位（%s）：仅见供应商与采购成本，已隐藏卖价与利润", joinTradeLabels(positionNames))
 	case len(positionNames) > 0:
 		scopeLabel = fmt.Sprintf("岗位进度：%s（详细数据按岗位权限显示）", joinTradeLabels(positionNames))
 	}
@@ -85,10 +92,18 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 			UserID: userID, IsAdmin: admin, IsManager: manager,
 			PositionCodes: positionCodes, PositionNames: positionNames, AllowedStages: allowedStages,
 			CanViewAllOrders: admin || manager, CanViewOrderProgress: canViewOrderProgress,
-			CanViewCustomers:   canManageCustomerData,
-			CanCreateCustomers: canManageCustomerData, CanCreateOrders: canManageCustomerData,
-			CanViewSuppliers: canManageSupplierData, CanManageSuppliers: canManageSupplierData,
-			PaymentRecordAccess: paymentRecordAccess, ScopeLabel: scopeLabel,
+			CanViewCustomers:       canManageCustomerData,
+			CanCreateCustomers:     canManageCustomerData,
+			CanCreateOrders:        canManageCustomerData,
+			CanViewSuppliers:       canManageSupplierData,
+			CanManageSuppliers:     canManageSupplierData,
+			CanViewBossPanel:       admin || manager,
+			CanViewProfit:          admin || manager,
+			CanViewCustomerPricing: canViewCustomerPricing,
+			CanViewSupplierPricing: canViewSupplierPricing,
+			IsProcurementOnly:      isProcurementOnly,
+			PaymentRecordAccess:    paymentRecordAccess,
+			ScopeLabel:             scopeLabel,
 		},
 		positionCodes: codes,
 		stageAccess:   stages,
@@ -144,10 +159,16 @@ func tradeSupplierAccessScope(full bool, stage string, codes map[string]bool) (b
 		canView = codes["sourcing"] || codes["purchasing"]
 		canViewPricing = canView
 	case model.TradeStageQuotation:
-		canView = codes["quotation"] || codes["purchasing"]
-		canViewPricing = codes["purchasing"]
+		canView = codes["quotation"] || codes["purchasing"] || codes["sourcing"]
+		canViewPricing = codes["purchasing"] || codes["sourcing"]
 	case model.TradeStagePurchase:
-		canView = codes["purchasing"]
+		canView = codes["purchasing"] || codes["sourcing"]
+		canViewPricing = canView
+	case model.TradeStageReceiving, model.TradeStageInspection, model.TradeStagePacking, model.TradeStageShipment, model.TradeStageCompleted:
+		// Buyers need ongoing visibility of their own supplier and purchase cost
+		// during receiving, QC rework/RMA, and historical reorder checks.
+		// Selling prices remain strictly hidden unless full manager/admin access.
+		canView = codes["purchasing"] || codes["sourcing"]
 		canViewPricing = canView
 	}
 	return canView, canViewPricing
@@ -191,7 +212,7 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 		CanViewSupplier:          canViewSupplier,
 		CanViewSupplierPricing:   canViewSupplierPricing,
 		CanViewReceiving:         full || codes["purchasing"] || codes["warehouse"] || codes["quality"] || (owner && visibility.Receiving),
-		CanViewInspection:        full || codes["quality"] || codes["packing"] || (owner && visibility.Inspection),
+		CanViewInspection:        full || codes["purchasing"] || codes["quality"] || codes["packing"] || (owner && visibility.Inspection),
 		CanViewPacking:           full || codes["packing"] || codes["logistics"] || (owner && visibility.Packing),
 		CanViewShipment:          full || owner || codes["sales"] || codes["logistics"],
 		CanViewProfit:            full,
@@ -233,7 +254,7 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	// salesperson, the current stage's position or a full user.
 	result.CanManageItemImages = activeStage && (full || owner || canOperate)
 	result.CanManageInspectionPhotos = full
-	if !full && result.CanViewInspection {
+	if !full && (result.CanViewInspection || result.CanViewPacking) {
 		lookup := access.stageLookup
 		if lookup == nil {
 			lookup = newTradeStageLookup(s)
@@ -242,7 +263,11 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 		if err != nil {
 			return nil, err
 		}
-		result.CanManageInspectionPhotos = canInspect
+		canPack, _, err := lookup.canOperateStage(userID, order, model.TradeStagePacking)
+		if err != nil {
+			return nil, err
+		}
+		result.CanManageInspectionPhotos = canInspect || canPack || (owner && activeStage)
 	}
 	return result, nil
 }

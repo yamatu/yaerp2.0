@@ -327,7 +327,7 @@ export default function SheetMobileControls(props: Props) {
     if (!selected) { setError('请先点选一个可编辑的单元格'); return }
     setEditCell(selected); setValue(selected.value); setEditing(true)
   }
-  const buttonClass = 'flex h-11 min-w-11 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 shadow-sm active:bg-sky-100 disabled:opacity-40'
+  const buttonClass = 'flex h-10 min-w-10 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-700 shadow-2xs active:bg-sky-50 disabled:opacity-40'
   const visibleHits = useMemo(() => {
     const limit = 300
     const center = safeIndex >= 0 ? safeIndex : 0
@@ -336,16 +336,15 @@ export default function SheetMobileControls(props: Props) {
   }, [hits, safeIndex])
   const searchButtonClass = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 active:bg-sky-100 disabled:opacity-30 md:h-8 md:w-8'
   const canEditSelection = props.ready && props.selectionEditable && !busy
-  // Sits above the global quick-nav button (fixed in the bottom-left corner)
-  // and above the cell editor form while that is open.
+  // Sits neatly above the bottom sheet tab bar (and above the cell editor form while editing).
   const editorRows = value.includes('\n') || value.length > 34 ? 3 : 1
-  const barBottom = editing ? (editorRows > 1 ? 156 : 112) + keyboardInset : 56
+  const barBottom = editing ? (editorRows > 1 ? 156 : 112) + keyboardInset : 12
 
   return <>
-    {/* Desktop keeps only the search trigger, sized to sit on the row-number gutter instead of over data. */}
-    <div className="pointer-events-auto absolute left-2 z-[60] max-w-[calc(100%-1rem)] rounded-xl border border-slate-200 bg-white/95 p-1 shadow-lg md:left-1.5 md:rounded-lg md:border-0 md:bg-transparent md:p-0 md:shadow-none" style={{ bottom: barBottom }} data-sheet-mobile-controls onPointerDown={(event) => { if (editing) event.preventDefault() }}>
-      <div className="flex items-center gap-1 overflow-x-auto">
-        <button type="button" className={`${buttonClass} md:h-8 md:min-w-8 md:rounded-md md:shadow-md ${searchOpen ? 'border-sky-300 bg-sky-50 text-sky-700' : ''}`} disabled={!props.ready} title="搜索当前表内容" aria-label="搜索当前表内容" aria-expanded={searchOpen} onClick={toggleSearch}><Search className="h-5 w-5 md:h-4 md:w-4" /></button>
+    {/* Single unified in-sheet search trigger (desktop sits on the row-number gutter; mobile sits cleanly in the compact bottom-left dock). */}
+    <div className="pointer-events-auto absolute left-2 z-[60] max-w-[calc(100%-5.5rem)] rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-md backdrop-blur-sm md:left-1.5 md:max-w-none md:rounded-lg md:border-0 md:bg-transparent md:p-0 md:shadow-none md:backdrop-blur-none" style={{ bottom: barBottom }} data-sheet-mobile-controls onPointerDown={(event) => { if (editing) event.preventDefault() }}>
+      <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <button type="button" className={`${buttonClass} md:h-8 md:min-w-8 md:rounded-md md:shadow-md ${searchOpen ? 'border-[#2F567E]/40 bg-sky-50 text-[#2F567E]' : ''}`} disabled={!props.ready} title="搜索当前表内容" aria-label="搜索当前表内容" aria-expanded={searchOpen} onClick={toggleSearch}><Search className="h-4.5 w-4.5 md:h-4 md:w-4" /></button>
         <button type="button" className={`${buttonClass} md:hidden`} disabled={!props.ready || !props.editable || busy} title="撤销上一步" aria-label="撤销上一步" onClick={() => void run(props.undo)}><Undo2 className="h-5 w-5" /></button>
         <button type="button" className={`${buttonClass} md:hidden`} disabled={!props.ready || !props.editable || busy} title="重做" aria-label="重做" onClick={() => void run(props.redo)}><Redo2 className="h-5 w-5" /></button>
         {!editing && <button type="button" className={`${buttonClass} md:hidden`} disabled={!canEditSelection} title="编辑选中单元格" aria-label="编辑选中单元格" onClick={startEditing}><Pencil className="h-5 w-5" /></button>}

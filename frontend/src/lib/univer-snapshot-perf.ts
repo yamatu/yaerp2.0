@@ -1,21 +1,92 @@
 import type { IWorksheetData } from '@univerjs/core'
 import type { CellUpdate, ColumnDef } from '@/types'
 
+type CustomRangeLike = {
+  rangeType?: unknown
+  startIndex?: unknown
+  endIndex?: unknown
+  properties?: {
+    url?: unknown
+    tooltip?: unknown
+  } | null
+}
+
 type CellLike = {
   f?: unknown
   v?: unknown
   si?: unknown
+  p?: {
+    body?: {
+      dataStream?: unknown
+      customRanges?: unknown
+    } | null
+  } | null
 }
 
-function getPatchCellValue(cell: unknown): unknown {
+const HYPERLINK_FORMULA_URL_RE = /^=\s*HYPERLINK\(\s*"([^"]+)"/i
+
+export function extractCellRichTextDisplay(cell: unknown): string {
+  if (!cell || typeof cell !== 'object') return ''
+  const dataStream = (cell as CellLike).p?.body?.dataStream
+  if (typeof dataStream !== 'string' || !dataStream) return ''
+  return dataStream.replace(/\r\n$/, '').replace(/\r$/, '').replace(/\r/g, '\n')
+}
+
+export function extractCellHyperlinkUrl(cell: unknown): string {
   if (!cell || typeof cell !== 'object') return ''
   const data = cell as CellLike
-  if (typeof data.f === 'string' && data.f.trim()) return data.f
-  if (typeof data.v === 'string' || typeof data.v === 'number' || typeof data.v === 'boolean') return data.v
+  const customRanges = data.p?.body?.customRanges
+  if (Array.isArray(customRanges)) {
+    for (const item of customRanges) {
+      if (!item || typeof item !== 'object') continue
+      const range = item as CustomRangeLike
+      const isLink = range.rangeType === 0 || range.rangeType === 'HYPERLINK' || range.rangeType === 'hyperlink'
+      const url = typeof range.properties?.url === 'string' ? range.properties.url.trim() : ''
+      if (isLink && url) return url
+    }
+  }
+  if (typeof data.f === 'string') {
+    const match = HYPERLINK_FORMULA_URL_RE.exec(data.f.trim())
+    if (match?.[1]) return match[1].trim()
+  }
   return ''
 }
 
-function isSamePatchCell(left: unknown, right: unknown): boolean {
+function getRichTextSignature(cell: CellLike | null): string {
+  const body = cell?.p?.body
+  if (!body || typeof body !== 'object') return ''
+  const dataStream = typeof body.dataStream === 'string' ? body.dataStream : ''
+  const customRanges = Array.isArray(body.customRanges) ? body.customRanges : []
+  if (!dataStream && customRanges.length === 0) return ''
+  const rangesSig = customRanges
+    .map((item) => {
+      if (!item || typeof item !== 'object') return ''
+      const range = item as CustomRangeLike
+      const rt = range.rangeType ?? ''
+      const st = range.startIndex ?? ''
+      const ed = range.endIndex ?? ''
+      const url = typeof range.properties?.url === 'string' ? range.properties.url : ''
+      const tooltip = typeof range.properties?.tooltip === 'string' ? range.properties.tooltip : ''
+      return `${rt}:${st}:${ed}:${url}:${tooltip}`
+    })
+    .filter(Boolean)
+    .join('|')
+  return `${dataStream}\u0000${rangesSig}`
+}
+
+export function getPatchCellValue(cell: unknown): unknown {
+  if (!cell || typeof cell !== 'object') return ''
+  const data = cell as CellLike
+  if (typeof data.f === 'string' && data.f.trim()) return data.f
+  if (typeof data.v === 'number' || typeof data.v === 'boolean') return data.v
+  if (typeof data.v === 'string' && data.v.length > 0) return data.v
+  const richText = extractCellRichTextDisplay(data)
+  if (richText) return richText
+  if (typeof data.v === 'string') return data.v
+  return ''
+}
+
+export function isSamePatchCell(left: unknown, right: unknown): boolean {
   if (left === right) return true
   const leftObj = left && typeof left === 'object' ? (left as CellLike) : null
   const rightObj = right && typeof right === 'object' ? (right as CellLike) : null
@@ -25,7 +96,12 @@ function isSamePatchCell(left: unknown, right: unknown): boolean {
 
   const leftVal = leftObj && (typeof leftObj.v === 'string' || typeof leftObj.v === 'number' || typeof leftObj.v === 'boolean') ? leftObj.v : ''
   const rightVal = rightObj && (typeof rightObj.v === 'string' || typeof rightObj.v === 'number' || typeof rightObj.v === 'boolean') ? rightObj.v : ''
-  return leftVal === rightVal
+  if (leftVal !== rightVal) return false
+
+  const leftP = leftObj?.p ?? null
+  const rightP = rightObj?.p ?? null
+  if (leftP === rightP) return true
+  return getRichTextSignature(leftObj) === getRichTextSignature(rightObj)
 }
 
 /**

@@ -44,7 +44,7 @@ interface FileListViewProps {
 }
 
 const ROW_GRID =
-  "md:grid md:grid-cols-[32px_minmax(200px,1fr)_128px_108px] lg:grid-cols-[32px_minmax(220px,1fr)_148px_134px_110px] 2xl:grid-cols-[32px_minmax(260px,1fr)_172px_142px_96px_114px]";
+  "md:grid md:grid-cols-[28px_minmax(150px,1fr)_110px_124px] lg:grid-cols-[28px_minmax(160px,1fr)_104px_108px_124px] 2xl:grid-cols-[28px_minmax(220px,1fr)_148px_134px_92px_132px]";
 
 /** "列表" view: compact table on desktop, tappable rows on phones. */
 export function FileListView({
@@ -87,9 +87,9 @@ export function FileListView({
   let previousGroup: string | undefined;
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+    <div className="overflow-x-auto rounded-xl border border-slate-200/80 bg-white">
       <div
-        className={`hidden h-9 items-center gap-2.5 border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-600 ${ROW_GRID}`}
+        className={`hidden h-9 items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-600 ${ROW_GRID}`}
       >
         <button
           type="button"
@@ -143,7 +143,7 @@ export function FileListView({
               )}
               <div
                 {...getItemProps(item, index)}
-                className={`group relative flex min-h-[60px] cursor-default select-none items-center gap-2.5 px-3 py-2 outline-none transition [-webkit-touch-callout:none] focus-visible:bg-sky-50/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 md:min-h-12 ${ROW_GRID} ${
+                className={`group relative flex min-h-[60px] cursor-default select-none items-center gap-2 px-3 py-2 outline-none transition [-webkit-touch-callout:none] focus-visible:bg-sky-50/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-300 md:min-h-12 ${ROW_GRID} ${
                   dropActive
                     ? "bg-sky-100 ring-2 ring-inset ring-sky-300"
                     : selected
@@ -246,7 +246,7 @@ export function FileListView({
                   {item.createdAt ? new Date(item.createdAt).toLocaleDateString("zh-CN") : "-"}
                 </div>
 
-                <div className="flex shrink-0 items-center justify-end gap-1">
+                <div className="flex shrink-0 items-center justify-end gap-0.5">
                   {item.kind === "workbook" && (
                     <button
                       type="button"
@@ -258,11 +258,11 @@ export function FileListView({
                         onDownload(item);
                       }}
                       disabled={downloadingId !== null}
-                      className="hidden h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 md:inline-flex"
+                      className="hidden h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-40 md:inline-flex"
                       title={item.excelSource ? "下载原始 Excel" : "导出 Excel"}
                       aria-label={`${item.excelSource ? "下载原始 Excel" : "导出 Excel"} ${item.name}`}
                     >
-                      <Download className={`h-4 w-4 ${downloadingId === item.id ? "animate-pulse" : ""}`} />
+                      <Download className={`h-3.5 w-3.5 ${downloadingId === item.id ? "animate-pulse" : ""}`} />
                     </button>
                   )}
                   <button
@@ -274,14 +274,14 @@ export function FileListView({
                       event.stopPropagation();
                       onOpen(item);
                     }}
-                    className="hidden h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-50 md:inline-flex"
+                    className="hidden h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-[#2F567E] transition hover:bg-sky-50 md:inline-flex"
                   >
-                    打开
-                    <ChevronRight className="h-3.5 w-3.5" />
+                    <span>打开</span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                   </button>
                   <button
                     {...getMoreButtonProps(item)}
-                    className={`inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-800 md:h-8 md:w-8 ${
+                    className={`inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-800 md:h-7 md:w-7 ${
                       selectMode && coarsePointer ? "invisible" : ""
                     }`}
                   >

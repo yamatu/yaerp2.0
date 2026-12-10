@@ -68,6 +68,8 @@ export interface CellLike {
 
 interface WorksheetLike {
   getCell: (row: number, column: number) => CellLike | null | undefined
+  getCellRaw?: (row: number, column: number) => CellLike | null | undefined
+  getCellMatrix?: () => { getMatrix?: () => Record<string, Record<string, CellLike | null | undefined> | undefined> } | null | undefined
 }
 
 interface FacadeRangeLike {
@@ -126,12 +128,13 @@ interface InjectorLike {
 }
 
 const MAX_PREVIEW_LENGTH = 48
-/** Upper bound for one scan; beyond it the scan follows the viewport instead. */
-const MAX_SCANNED_CELLS = 20000
-const MAX_MARKERS = 400
+/** Upper bound for a full-sheet scan; larger sheets scan only the viewport + buffer so 3,000+ row sheets never lag or mount hundreds of FloatDom portals. */
+const MAX_SCANNED_CELLS = 2000
+const MAX_MARKERS = 60
 /** Rows and columns a viewport bound scan covers. */
 const SCAN_ROW_SPAN = 80
-const SCAN_COLUMN_SPAN = 40
+const SCAN_ROW_BUFFER_ABOVE = 15
+const SCAN_COLUMN_SPAN = 30
 /**
  * Key the badge component is registered under. Univer positions the float DOM
  * for us, so the badge follows scrolling, zooming, frozen panes and the device
@@ -199,8 +202,9 @@ function getInjector(univer: unknown): InjectorLike | undefined {
 }
 
 /**
- * Reads the raw worksheet so a scan does not pay for a facade lookup per cell.
- * Returns `null` while the workbook is still being created.
+ * Reads raw cells directly from the worksheet model without triggering Univer's
+ * CELL_CONTENT interceptors (formatting, hyperlinks, conditional formats),
+ * keeping scans fast even on sheets with thousands of hyperlinks.
  */
 export function createWorksheetCellReader(
   univer: unknown,
@@ -213,11 +217,69 @@ export function createWorksheetCellReader(
     const workbook = instanceService?.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
     const worksheet = workbook?.getSheetBySheetId?.(subUnitId) as WorksheetLike | null | undefined
     if (!worksheet) return null
+    if (typeof worksheet.getCellRaw === 'function') {
+      return (row, column) => worksheet.getCellRaw!(row, column)
+    }
     return (row, column) => worksheet.getCell(row, column)
   } catch (error) {
     console.warn('Failed to read the worksheet for plain text checks:', error)
     return null
   }
+}
+
+/**
+ * Returns the sparse underlying cell matrix for O(populated) scanning without
+ * probing empty coordinates or triggering cell interceptors.
+ */
+export function getWorksheetRawCellMatrix(
+  univer: unknown,
+  unitId: string,
+  subUnitId: string
+): Record<string, Record<string, CellLike | null | undefined> | undefined> | null {
+  try {
+    const injector = getInjector(univer)
+    const instanceService = injector?.get<IUniverInstanceService | undefined>(IUniverInstanceService)
+    const workbook = instanceService?.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
+    const worksheet = workbook?.getSheetBySheetId?.(subUnitId) as WorksheetLike | null | undefined
+    const matrix = worksheet?.getCellMatrix?.()?.getMatrix?.()
+    return matrix && typeof matrix === 'object' ? matrix : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Sparsely scans only populated cells in `matrix` within `range`, avoiding
+ * empty-cell lookups on large spreadsheets.
+ */
+export function collectNonPlainTextMarkersFromMatrix(
+  matrix: Record<string, Record<string, CellLike | null | undefined> | undefined>,
+  range: CellRange
+): NonPlainTextMarker[] {
+  const markers: NonPlainTextMarker[] = []
+  let scanned = 0
+  for (let row = range.startRow; row <= range.endRow; row += 1) {
+    const rowData = matrix[String(row)]
+    if (!rowData) continue
+    for (const colKey in rowData) {
+      const column = Number(colKey)
+      if (!Number.isInteger(column) || column < range.startColumn || column > range.endColumn) continue
+      scanned += 1
+      if (scanned > MAX_SCANNED_CELLS) return markers
+      const inspected = inspectPlainTextCell(rowData[colKey])
+      if (!inspected) continue
+      markers.push({
+        row,
+        column,
+        kind: inspected.kind,
+        plain: inspected.plain,
+        preview: inspected.preview,
+        signature: `${row}:${column}:${inspected.kind}:${inspected.preview}`,
+      })
+      if (markers.length >= MAX_MARKERS) return markers
+    }
+  }
+  return markers
 }
 
 function clampRange(range: CellRange, rowCount: number, columnCount: number): CellRange {
@@ -336,11 +398,12 @@ export function resolveScanArea(
   const cells = (range.endRow - range.startRow + 1) * (range.endColumn - range.startColumn + 1)
   if (cells <= MAX_SCANNED_CELLS) return { range, rowCount, columnCount, truncated: false }
   const start = readScrollStart(worksheet)
+  const startRow = Math.max(0, start.row - SCAN_ROW_BUFFER_ABOVE)
   return {
     range: clampRange(
       {
-        startRow: start.row,
-        endRow: start.row + SCAN_ROW_SPAN - 1,
+        startRow,
+        endRow: startRow + SCAN_ROW_SPAN - 1,
         startColumn: start.column,
         endColumn: start.column + SCAN_COLUMN_SPAN - 1,
       },

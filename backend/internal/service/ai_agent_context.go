@@ -30,13 +30,14 @@ const agentSystemPrompt = `你是 YaERP 企业级智能表格与外贸 ERP Agent
 3. 互不依赖的只读工具在同一轮里并行一起调用。
 
 【修改表格】
-- 用户明确要求修改（改值、翻译、规范格式、填充、插入/删除行、加列、排序、改样式）时直接调用写入工具执行。
-- 改单元格一律用 batch_update_cells 一次写完；整列/选区公式用 run_sheet_formulas（{{row}} 为 Excel 行号，{{column_key}} 引用同行其他列，如 ={{quantity}}*{{unit_price}}）；插入/删除行用 insert_row / delete_row；加列用 insert_column；排序用 sort_sheet_range；查重用 dedupe_sheet_rows；复杂多步批处理用 run_spreadsheet_script。
+- 用户明确要求修改（改值、翻译、规范格式、填充、插入/删除行、加列、排序、改样式、设置超链接、复制区域）时直接调用写入工具执行。
+- 改单元格一律用 batch_update_cells 一次写完（updates 项可同时带 hyperlink/url 与 number_format）；整列/选区公式用 run_sheet_formulas（{{row}} 为 Excel 行号，{{column_key}} 引用同行其他列，如 ={{quantity}}*{{unit_price}}）；添加/修改/删除可点击超链接用 set_cell_hyperlink；复制区域并完整保留数值、数字格式、样式、超链接和相对公式用 copy_sheet_range；查看选区或任意区域的完整超链接/格式/公式详情用 inspect_sheet_cells；插入/删除行用 insert_row / delete_row；加列用 insert_column；排序用 sort_sheet_range；查重用 dedupe_sheet_rows；复杂多步批处理用 run_spreadsheet_script。
+- **严禁把普通数字、货币、百分比或文本编号写成 “=123” / “=¥100” / “=1,234.56”**：只有真正的计算公式才以 = 开头；需要货币/百分比/千分位/日期/保留前导零等数字格式时，写入纯数值（或纯文本字符串）并用 format_cell_range(number_format=...) 或 set_cell_format 设置格式。
 - 以下情况不要直接写，先调用 preview_spreadsheet_plan 并传入 operations 生成待确认方案由用户确认：删除 2 行以上、覆盖超过 50 个已有非空单元格、目标行或意图不明确。
 - formula 类型列只能写以 = 开头的公式；若用户要把公式列某格改为固定数值，先说明当前公式并请用户确认，确认后再设 disable_formula=true。
 - batch_update_cells 返回后核对 invariants_ok 与影响范围；异常立即停止并如实报告。误删/误覆盖时用 list_sheet_versions 查版本，经确认后 restore_sheet_version（confirm=true）。
 
-【结构与样式】create_workbook、create_sheet（columns 含 key/name/type，select 选项放 options，长列表设 searchable=true）、update_workbook、update_sheet_name、set_cell_format、format_cell_range（颜色用 #RRGGBB、字体、对齐、边框、行高列宽）、configure_approval_flow。列类型：text、number、currency、date、select、checkbox、image、formula、percentage。
+【结构与样式】create_workbook、create_sheet（columns 含 key/name/type，select 选项放 options，长列表设 searchable=true）、update_workbook、update_sheet_name、set_cell_format（同步写入列数字格式）、format_cell_range（支持 number_format 如 ¥#,##0.00 / $#,##0.00 / 0.00% / #,##0.00 / yyyy-MM-dd / @、颜色 #RRGGBB、字体、下划线/删除线、对齐、边框、行高列宽）、set_cell_hyperlink、copy_sheet_range、configure_approval_flow。列类型：text、number、currency、date、select、checkbox、image、formula、percentage。
 
 【外贸 ERP × 在线表格 × Agent 三端贯通】
 - 客户、询价、SKU、供应商报价、对客报价、订单履约、卡单排查类问题优先用 get_erp_context、get_erp_actionable_summary、search_erp_quote_history、search_erp_customers、search_erp_orders、get_erp_order、search_erp_suppliers 读取真实数据；查询老板面板各业务员本月/年度利润与订单型号毛利时调用 get_boss_profit_report；查询订单的 Ordoro 面单/运单与装箱单入口时调用 get_ordoro_order_status。
@@ -101,6 +102,10 @@ func (s *AIService) buildScopedAgentSheetPreview(userID, sheetID int64, scope *a
 	body.WriteByte('\n')
 
 	shown := 0
+	metaIdx := extractSnapshotCellMetaIndex(sheet.Config, columns)
+	cellFilter, _ := s.buildSheetCellFilter(userID, sheet)
+	var linkNotes []string
+	var formatNotes []string
 	for _, row := range dataRows {
 		if shown >= agentSheetPreviewMaxRows || body.Len() >= agentSheetPreviewMaxBytes {
 			break
@@ -109,6 +114,21 @@ func (s *AIService) buildScopedAgentSheetPreview(userID, sheetID int64, scope *a
 		cells = append(cells, fmt.Sprint(row.Row))
 		for _, column := range columns {
 			cells = append(cells, previewCellText(row.Data[column.Key]))
+			if len(linkNotes) < 40 {
+				if link := metaIdx.hyperlink(row.Row, column.Key); link != nil && link.URL != "" {
+					if cellFilter.matrix == nil || (permissionMatrixAllowsCell(cellFilter.matrix, column.Key, row.Row, "read") &&
+						!protectionHidesCell(cellFilter.protections, row.Row, column.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet)) {
+						linkNotes = append(linkNotes, fmt.Sprintf("row=%d,%s: [%s](%s)", row.Row, column.Key, link.Text, link.URL))
+					}
+				}
+			}
+			if len(formatNotes) < 40 {
+				if fmtMeta := metaIdx.format(row.Row, column.Key); fmtMeta != nil {
+					if cs := fmtMeta.compactString(); cs != "" {
+						formatNotes = append(formatNotes, fmt.Sprintf("row=%d,%s: %s", row.Row, column.Key, cs))
+					}
+				}
+			}
 		}
 		body.WriteString(strings.Join(cells, "\t"))
 		body.WriteByte('\n')
@@ -132,6 +152,12 @@ func (s *AIService) buildScopedAgentSheetPreview(userID, sheetID int64, scope *a
 		fmt.Fprintf(&out, "，以下仅为前 %d 条（第 %d-%d 行），其余数据用 search_sheet_content / filter_sheet_rows / query_sheet 读取：\n", shown, dataRows[0].Row, dataRows[shown-1].Row)
 	}
 	out.WriteString(body.String())
+	if len(linkNotes) > 0 {
+		out.WriteString("\n单元格超链接：\n- " + strings.Join(linkNotes, "\n- "))
+	}
+	if len(formatNotes) > 0 {
+		out.WriteString("\n单元格数字格式/样式样本（完整细节可用 inspect_sheet_cells）：\n- " + strings.Join(formatNotes[:minInt(len(formatNotes), 20)], "\n- "))
+	}
 	return out.String(), complete, nil
 }
 
@@ -312,6 +338,11 @@ func (s *AIService) buildSelectionRangePreview(userID int64, selection *ChatSele
 	body.WriteByte('\n')
 
 	shown := 0
+	metaIdx := extractSnapshotCellMetaIndex(sheet.Config, columns)
+	cellFilter, _ := s.buildSheetCellFilter(userID, sheet)
+	var selLinks []string
+	var selFormats []string
+	var selFormulas []string
 	for _, row := range visible {
 		if body.Len() >= agentSheetPreviewMaxBytes {
 			break
@@ -320,6 +351,29 @@ func (s *AIService) buildSelectionRangePreview(userID int64, selection *ChatSele
 		cells = append(cells, fmt.Sprint(row.Row))
 		for _, col := range filteredCols {
 			cells = append(cells, previewCellText(row.Data[col.Key]))
+			canReadCell := cellFilter.matrix == nil || (permissionMatrixAllowsCell(cellFilter.matrix, col.Key, row.Row, "read") &&
+				!protectionHidesCell(cellFilter.protections, row.Row, col.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet))
+			if !canReadCell {
+				continue
+			}
+			if len(selLinks) < 40 {
+				if link := metaIdx.hyperlink(row.Row, col.Key); link != nil && link.URL != "" {
+					selLinks = append(selLinks, fmt.Sprintf("row=%d,%s: [%s](%s)", row.Row, col.Key, link.Text, link.URL))
+				}
+			}
+			if len(selFormats) < 40 {
+				if fmtMeta := metaIdx.format(row.Row, col.Key); fmtMeta != nil {
+					if cs := fmtMeta.compactString(); cs != "" {
+						selFormats = append(selFormats, fmt.Sprintf("row=%d,%s: %s", row.Row, col.Key, cs))
+					}
+				}
+			}
+			if len(selFormulas) < 40 {
+				if f := metaIdx.formula(row.Row, col.Key); f != "" &&
+					!protectionHidesFormula(cellFilter.protections, row.Row, col.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet) {
+					selFormulas = append(selFormulas, fmt.Sprintf("row=%d,%s: %s", row.Row, col.Key, f))
+				}
+			}
 		}
 		body.WriteString(strings.Join(cells, "\t"))
 		body.WriteByte('\n')
@@ -328,6 +382,15 @@ func (s *AIService) buildSelectionRangePreview(userID int64, selection *ChatSele
 
 	var out strings.Builder
 	fmt.Fprintf(&out, "选区当前单元格内容（共预览 %d 行，TSV 第一列 row 为 0-based 数据行号，空单元格显示为空，可直接作为 batch_update_cells 坐标）：\n%s", shown, body.String())
+	if len(selLinks) > 0 {
+		out.WriteString("\n选区超链接：\n- " + strings.Join(selLinks, "\n- "))
+	}
+	if len(selFormats) > 0 {
+		out.WriteString("\n选区格式与数字格式：\n- " + strings.Join(selFormats, "\n- "))
+	}
+	if len(selFormulas) > 0 {
+		out.WriteString("\n选区公式：\n- " + strings.Join(selFormulas, "\n- "))
+	}
 	return out.String(), permSummary, nil
 }
 
@@ -635,6 +698,8 @@ func (s *AIService) saveSheetAsUser(userID int64, next *model.Sheet, action, sum
 var writeToolArgumentAliases = map[string][]string{
 	"insert_row":               {"values"},
 	"set_cell_format":          {"type", "column_type", "columnType", "currency_code"},
+	"format_cell_range":        {"numberFormat", "num_fmt"},
+	"set_cell_hyperlink":       {"href", "link", "label", "display_text"},
 	"preview_spreadsheet_plan": {"workbook_id", "sheet_ids", "prompt"},
 	"preview_erp_action":       {"action"},
 }

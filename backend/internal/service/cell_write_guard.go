@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -93,4 +94,84 @@ func validateFormulaColumnWrite(columns []sheetColumnPayload, sheetID int64, key
 		return nil
 	}
 	return &FormulaColumnLiteralError{ColumnKey: column.Key, ColumnName: column.Name, SheetID: sheetID}
+}
+
+// validateFormulaColumnWriteWithSnapshot checks validateFormulaColumnWrite while
+// gracefully tolerating legacy imported sheets where a numeric/currency column
+// was misclassified as type=formula solely because of a single bottom subtotal
+// row (`=SUM(...)`). Genuine formula columns (or any cell that already holds a
+// formula) remain strictly protected.
+func validateFormulaColumnWriteWithSnapshot(columns []sheetColumnPayload, config json.RawMessage, sheetID int64, row int, key string, raw json.RawMessage, allowFormulaLiteral bool) error {
+	err := validateFormulaColumnWrite(columns, sheetID, key, raw, allowFormulaLiteral)
+	if err == nil {
+		return nil
+	}
+	if len(config) == 0 {
+		return err
+	}
+	colIdx := -1
+	normalizedKey := strings.ToLower(strings.TrimSpace(key))
+	for i, col := range columns {
+		if strings.ToLower(strings.TrimSpace(col.Key)) == normalizedKey {
+			colIdx = i
+			break
+		}
+	}
+	if colIdx < 0 {
+		return err
+	}
+	cells, decErr := decodeRawCellData(config)
+	if decErr != nil || len(cells) == 0 {
+		return err
+	}
+	colStr := strconv.Itoa(colIdx)
+	targetWSRow := strconv.Itoa(row + 1)
+	if targetRowMap := cells[targetWSRow]; targetRowMap != nil {
+		if targetRaw, exists := targetRowMap[colStr]; exists {
+			if fields, ok := decodeCellValueFields(targetRaw); ok && len(fields.F) > 0 {
+				var formula string
+				if json.Unmarshal(fields.F, &formula) == nil && strings.HasPrefix(strings.TrimSpace(formula), "=") {
+					// The cell itself currently holds a formula: keep strict protection.
+					return err
+				}
+			}
+		}
+	}
+	// Count data rows (wsRow >= 1) in this column to distinguish a true formula
+	// column from a numeric column with a single bottom subtotal formula.
+	nonEmptyData := 0
+	formulaData := 0
+	for wsRowStr, rowMap := range cells {
+		wsRow, parseErr := strconv.Atoi(wsRowStr)
+		if parseErr != nil || wsRow < 1 {
+			continue
+		}
+		rawCell, exists := rowMap[colStr]
+		if !exists {
+			continue
+		}
+		fields, ok := decodeCellValueFields(rawCell)
+		if !ok {
+			continue
+		}
+		hasFormula := false
+		if len(fields.F) > 0 {
+			var formula string
+			if json.Unmarshal(fields.F, &formula) == nil && strings.HasPrefix(strings.TrimSpace(formula), "=") {
+				hasFormula = true
+			}
+		}
+		if hasFormula {
+			nonEmptyData++
+			formulaData++
+			continue
+		}
+		if len(fields.V) > 0 && string(fields.V) != "null" && string(fields.V) != `""` {
+			nonEmptyData++
+		}
+	}
+	if nonEmptyData >= 2 && formulaData*2 < nonEmptyData {
+		return nil
+	}
+	return err
 }

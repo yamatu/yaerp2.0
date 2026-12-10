@@ -16,18 +16,20 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
+	ReadBufferSize:  4096,
+	WriteBufferSize: 4096,
 	CheckOrigin: func(r *http.Request) bool {
 		return true
 	},
 }
 
 const (
-	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 65536
+	writeWait              = 10 * time.Second
+	pongWait               = 60 * time.Second
+	pingPeriod             = (pongWait * 9) / 10
+	maxMessageSize         = 256 * 1024
+	maxCoalescedWriteCount = 16
+	maxCoalescedWriteBytes = 128 * 1024
 )
 
 type WSHandler struct {
@@ -267,9 +269,11 @@ func (h *WSHandler) validateMutationMessage(client *Client, msg *Message) error 
 			if change.SheetID != sheetID {
 				return fmt.Errorf("batch contains mismatched sheet id")
 			}
-			if err := h.validateCellChange(client, change.Row, change.Col); err != nil {
-				return err
-			}
+		}
+		if len(changes) > 0 {
+			// Build permission + protection cache once for the entire batch
+			// instead of reloading and unmarshaling sheet.Config per cell.
+			return h.SheetService.ValidateCellChangesForUser(client.UserID, sheetID, changes)
 		}
 	case "row_insert":
 		return h.validateRowMutation(client, msg.AfterRow)
@@ -345,7 +349,33 @@ func (h *WSHandler) writePump(conn *websocket.Conn, client *Client) {
 			if err != nil {
 				return
 			}
-			w.Write(message)
+			writtenBytes := len(message)
+			if _, err := w.Write(message); err != nil {
+				_ = w.Close()
+				return
+			}
+			// Coalesce queued messages into newline-delimited frames (parsed by
+			// wsClient via split('\n')) so burst updates do not back up the send buffer.
+			for coalesced := 1; coalesced < maxCoalescedWriteCount && writtenBytes < maxCoalescedWriteBytes; coalesced++ {
+				select {
+				case nextMsg, more := <-client.Send:
+					if !more {
+						_ = w.Close()
+						return
+					}
+					if _, err := w.Write([]byte{'\n'}); err != nil {
+						_ = w.Close()
+						return
+					}
+					if _, err := w.Write(nextMsg); err != nil {
+						_ = w.Close()
+						return
+					}
+					writtenBytes += len(nextMsg) + 1
+				default:
+					coalesced = maxCoalescedWriteCount
+				}
+			}
 
 			if err := w.Close(); err != nil {
 				return

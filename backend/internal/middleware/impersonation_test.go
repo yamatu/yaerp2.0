@@ -18,14 +18,15 @@ import (
 
 type stubImpersonationChecker struct {
 	allowed bool
+	canEdit bool
 	target  *model.User
 }
 
-func (s stubImpersonationChecker) ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, error) {
+func (s stubImpersonationChecker) ResolveImpersonation(operatorID, targetID int64) (*model.User, bool, bool, error) {
 	if s.allowed && s.target != nil && s.target.ID == targetID {
-		return s.target, true, nil
+		return s.target, true, s.canEdit, nil
 	}
-	return nil, false, nil
+	return nil, false, false, nil
 }
 
 // startMinimalRedis responds to EXISTS with :0 and GET with $-1 for test isolation without extra deps.
@@ -129,22 +130,45 @@ func TestAuthMiddlewareImpersonation(t *testing.T) {
 				"user_id":       c.GetInt64("user_id"),
 				"real_user_id":  c.GetInt64("real_user_id"),
 				"impersonating": c.GetBool("impersonating"),
+				"can_edit":      c.GetBool("impersonation_can_edit"),
 			})
+		})
+		r.POST("/mutate", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
 		return r
 	}
 
-	// Allowed impersonation switches user_id while preserving real_user_id.
+	// Allowed editable impersonation switches user_id while preserving real_user_id.
 	req := httptest.NewRequest(http.MethodGet, "/whoami", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(HeaderActAsUserID, "7")
 	rec := httptest.NewRecorder()
-	newRouter(stubImpersonationChecker{allowed: true, target: target}).ServeHTTP(rec, req)
+	newRouter(stubImpersonationChecker{allowed: true, canEdit: true, target: target}).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("allowed status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Body.String(); got == "" || got != `{"impersonating":true,"real_user_id":1,"user_id":7}` {
+	if got := rec.Body.String(); got == "" || got != `{"can_edit":true,"impersonating":true,"real_user_id":1,"user_id":7}` {
 		t.Fatalf("unexpected whoami = %s", got)
+	}
+
+	// Read-only impersonation allows GET but blocks POST writes with 403.
+	roRouter := newRouter(stubImpersonationChecker{allowed: true, canEdit: false, target: target})
+	reqROGet := httptest.NewRequest(http.MethodGet, "/whoami", nil)
+	reqROGet.Header.Set("Authorization", "Bearer "+token)
+	reqROGet.Header.Set(HeaderActAsUserID, "7")
+	recROGet := httptest.NewRecorder()
+	roRouter.ServeHTTP(recROGet, reqROGet)
+	if recROGet.Code != http.StatusOK {
+		t.Fatalf("read-only GET status = %d, want 200", recROGet.Code)
+	}
+	reqROPost := httptest.NewRequest(http.MethodPost, "/mutate", nil)
+	reqROPost.Header.Set("Authorization", "Bearer "+token)
+	reqROPost.Header.Set(HeaderActAsUserID, "7")
+	recROPost := httptest.NewRecorder()
+	roRouter.ServeHTTP(recROPost, reqROPost)
+	if recROPost.Code != http.StatusForbidden {
+		t.Fatalf("read-only POST status = %d, want 403", recROPost.Code)
 	}
 
 	// Forbidden impersonation returns 403.
@@ -162,7 +186,7 @@ func TestAuthMiddlewareImpersonation(t *testing.T) {
 	reqBad.Header.Set("Authorization", "Bearer "+token)
 	reqBad.Header.Set(HeaderActAsUserID, "abc")
 	recBad := httptest.NewRecorder()
-	newRouter(stubImpersonationChecker{allowed: true, target: target}).ServeHTTP(recBad, reqBad)
+	newRouter(stubImpersonationChecker{allowed: true, canEdit: true, target: target}).ServeHTTP(recBad, reqBad)
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("bad header status = %d, want 400", recBad.Code)
 	}

@@ -665,16 +665,34 @@ export default function WorkbookEditorShell({
     }
   };
 
+  const handleExitWorkbook = useCallback(() => {
+    router.push(consumeReturnTarget("/"));
+  }, [router]);
+
   if (loading) {
     return (
       <AuthGuard>
-        <div className="flex min-h-screen items-center justify-center bg-slate-50">
-          <div className="text-center">
-            <div className="mb-2 text-sm font-semibold uppercase tracking-widest text-sky-600">
-              Loading
-            </div>
-            <div className="text-lg font-semibold text-slate-900">
-              正在加载工作簿...
+        <div className="flex h-[100dvh] flex-col bg-[#F8F9FB]">
+          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
+            <button
+              type="button"
+              onClick={handleExitWorkbook}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-100 active:bg-slate-200"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>返回</span>
+            </button>
+            <span className="text-xs font-medium text-slate-400">工作簿加载中</span>
+            <span className="w-16" />
+          </div>
+          <div className="flex flex-1 items-center justify-center">
+            <div className="text-center">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-widest text-[#2F567E]">
+                Loading
+              </div>
+              <div className="text-base font-semibold text-slate-900">
+                正在加载工作簿...
+              </div>
             </div>
           </div>
         </div>
@@ -685,13 +703,33 @@ export default function WorkbookEditorShell({
   if (error || !workbook) {
     return (
       <AuthGuard>
-        <div className="flex min-h-screen items-center justify-center bg-slate-50">
-          <div className="text-center">
-            <div className="mb-2 text-sm font-semibold uppercase tracking-widest text-rose-500">
-              Oops
-            </div>
-            <div className="text-lg font-semibold text-slate-900">
-              {error || "工作簿未找到"}
+        <div className="flex h-[100dvh] flex-col bg-[#F8F9FB]">
+          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
+            <button
+              type="button"
+              onClick={handleExitWorkbook}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-100 active:bg-slate-200"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>返回</span>
+            </button>
+          </div>
+          <div className="flex flex-1 items-center justify-center px-6">
+            <div className="text-center">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-widest text-rose-500">
+                Oops
+              </div>
+              <div className="text-base font-semibold text-slate-900">
+                {error || "工作簿未找到"}
+              </div>
+              <button
+                type="button"
+                onClick={handleExitWorkbook}
+                className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white hover:bg-[#254566]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                返回工作台
+              </button>
             </div>
           </div>
         </div>
@@ -703,30 +741,43 @@ export default function WorkbookEditorShell({
     <AuthGuard>
       <div
         ref={rootRef}
-        className={`flex flex-col bg-slate-50 ${fullscreen ? "fixed inset-0 z-50" : "h-screen"}`}
+        className={`flex flex-col overflow-hidden bg-[#F8F9FB] ${
+          fullscreen
+            ? "fixed inset-0 z-50 h-[100dvh]"
+            : "h-[calc(100dvh-var(--mobile-impersonation-offset))] md:h-[100dvh]"
+        }`}
       >
-        <div className="flex min-h-[56px] items-center justify-between gap-2 border-b border-slate-200 bg-white px-2 py-2 sm:min-h-[68px] sm:px-4 sm:py-3">
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+        <header className="z-30 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-2.5 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={() => router.push(consumeReturnTarget("/"))}
-              className="order-first inline-flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2 text-sm leading-none text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 sm:order-none sm:h-9 sm:min-w-0 sm:border-0 sm:px-2.5 sm:text-slate-500"
+              onClick={handleExitWorkbook}
+              data-sheet-exit-button="true"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200/90 bg-slate-50/90 px-2.5 text-xs font-semibold leading-none text-slate-800 transition hover:border-slate-300 hover:bg-slate-100 active:bg-slate-200 sm:h-8 sm:px-3"
               title="返回工作台"
               aria-label="返回工作台"
             >
-              <ArrowLeft className="h-5 w-5 sm:h-4 sm:w-4" />
-              <span className="hidden sm:inline">返回</span>
+              <ArrowLeft className="h-4 w-4 shrink-0 text-[#2F567E]" />
+              <span>返回</span>
             </button>
-            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
-            <div className="flex min-w-0 flex-col justify-center">
-              <div className="hidden text-[11px] font-semibold uppercase leading-4 tracking-[0.28em] text-sky-600 sm:block">
-                Workbook
-              </div>
-              <h1 className="max-w-[110px] truncate text-sm font-semibold leading-5 text-slate-900 sm:max-w-[320px]">
-                {workbook.name}
-              </h1>
-              {activeSheet && (
-                <div className="mt-1 hidden flex-wrap gap-2 sm:flex">
+            <div className="hidden h-4 w-px shrink-0 bg-slate-200 sm:block" />
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2F567E]/10 text-[#2F567E] sm:flex">
+                <FileSpreadsheet className="h-4 w-4" />
+              </span>
+              <div className="flex min-w-0 flex-col justify-center">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <h1 className="truncate text-sm font-semibold leading-5 text-slate-900">
+                    {workbook.name}
+                  </h1>
+                  {activeSheet && (
+                    <span className="hidden truncate text-xs text-slate-400 md:inline">
+                      / {activeSheet.name}
+                    </span>
+                  )}
+                </div>
+                {activeSheet && (
+                  <div className="mt-0.5 hidden flex-wrap gap-1.5 sm:flex">
                   {workbook.is_locked && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
                       <Lock className="h-3 w-3" /> 工作簿已锁定
@@ -759,6 +810,7 @@ export default function WorkbookEditorShell({
                   )}
                 </div>
               )}
+              </div>
             </div>
           </div>
 
@@ -863,7 +915,7 @@ export default function WorkbookEditorShell({
               )}
             </button>
           </div>
-        </div>
+        </header>
 
         {sheetActionError && (
           <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
@@ -926,7 +978,7 @@ export default function WorkbookEditorShell({
                     type="button"
                     onClick={() => void handleInsertSheet(null)}
                     disabled={!canManageWorkbook || sheetActionLoading}
-                    className="mt-6 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[#2F567E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Plus className="h-4 w-4" />
                     新建工作表

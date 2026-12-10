@@ -54,11 +54,12 @@ type SheetVersionCapture struct {
 }
 
 type SheetVersionCellChange struct {
-	Row      int             `json:"row"`
-	Column   string          `json:"column"`
-	OldValue json.RawMessage `json:"old_value,omitempty"`
-	NewValue json.RawMessage `json:"new_value,omitempty"`
-	Kind     string          `json:"kind"`
+	Row         int             `json:"row"`
+	Column      string          `json:"column"`
+	ColumnLabel string          `json:"column_label,omitempty"`
+	OldValue    json.RawMessage `json:"old_value,omitempty"`
+	NewValue    json.RawMessage `json:"new_value,omitempty"`
+	Kind        string          `json:"kind"`
 }
 
 type SheetVersionFieldChange struct {
@@ -76,6 +77,7 @@ type SheetVersionDiff struct {
 	FieldChanges       []SheetVersionFieldChange `json:"field_changes"`
 	CellChanges        []SheetVersionCellChange  `json:"cell_changes"`
 	CellChangesLimited bool                      `json:"cell_changes_limited"`
+	ColumnLabels       map[string]string         `json:"column_labels,omitempty"`
 }
 
 type CreateSheetCheckpointRequest struct {

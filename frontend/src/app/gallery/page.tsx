@@ -477,11 +477,11 @@ export default function GalleryPage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-screen bg-[#F8F9FB]">
+      <main className="min-h-screen bg-[#F8F9FB]">
         {/* Header */}
         <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-6 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
-          <div className="sticky top-0 z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-6 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
-            <div className="flex min-w-0 items-center gap-2 md:gap-4">
+          <div className="sticky top-[var(--mobile-impersonation-offset)] z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-5 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+            <div className="flex min-w-0 items-center gap-2 md:gap-3">
               <a
                 href="/"
                 className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-sm text-slate-500 transition hover:bg-white/80 hover:text-slate-900 md:hidden"
@@ -490,11 +490,11 @@ export default function GalleryPage() {
                 <ArrowLeft className="h-4 w-4" />
               </a>
               <div className="flex min-w-0 items-center gap-3">
-                <div className="hidden h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white md:flex">
+                <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-[#2F567E]/10 text-[#2F567E] md:flex">
                   <Images className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <h1 className="text-lg font-bold text-slate-900">图库</h1>
+                  <h1 className="text-base font-semibold text-slate-900 md:text-lg">图库素材</h1>
                   <p className="truncate text-xs text-slate-500">
                     {uploading ? '正在上传...' : `共 ${total} 张图片`}
                   </p>
@@ -526,7 +526,7 @@ export default function GalleryPage() {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading}
-                className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-xl bg-slate-900 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 md:w-auto md:px-4"
+                className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-xl bg-[#2F567E] text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50 md:w-auto md:px-4"
                 title="从相册或文件上传图片"
                 aria-label="上传图片"
               >
@@ -971,7 +971,7 @@ export default function GalleryPage() {
             </div>
           </div>
         )}
-      </div>
+      </main>
         <WhatsAppSendDialog open={Boolean(whatsAppResource)} resource={whatsAppResource} onClose={() => setWhatsAppResource(null)} />
       </AuthGuard>
   )

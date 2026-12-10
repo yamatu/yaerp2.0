@@ -174,7 +174,7 @@ export function ResponsiveDialog({
 }
 
 export const dialogPrimaryButton =
-  "inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white transition hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-50";
 export const dialogSecondaryButton =
   "inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
 export const dialogDangerButton =

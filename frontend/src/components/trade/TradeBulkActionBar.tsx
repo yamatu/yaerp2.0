@@ -6,6 +6,7 @@ interface TradeBulkActionBarProps {
   selectedCount: number;
   linkedOrdoroCount: number;
   printing: boolean;
+  onPrintOrdoroPackingList?: () => void;
   onPrintSinglePage: () => void;
   onPrintMultiPage: () => void;
   onExportSelectedCsv: () => void;
@@ -16,6 +17,7 @@ export default function TradeBulkActionBar({
   selectedCount,
   linkedOrdoroCount,
   printing,
+  onPrintOrdoroPackingList,
   onPrintSinglePage,
   onPrintMultiPage,
   onExportSelectedCsv,
@@ -24,16 +26,31 @@ export default function TradeBulkActionBar({
   if (selectedCount <= 0) return null;
 
   return (
-    <div className="hidden items-center justify-between gap-3 border-b border-slate-200 bg-slate-900 px-4 py-2 text-xs text-white md:flex">
-      <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-900 px-3 py-2 text-xs text-white sm:px-4">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <span>
           已勾选 <strong className="font-semibold tabular-nums">{selectedCount}</strong> 笔订单
         </span>
         <span className="text-slate-400">
-          其中 {linkedOrdoroCount} 笔已关联 Ordoro 单号
+          其中 {linkedOrdoroCount} 笔已关联 Ordoro
         </span>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {onPrintOrdoroPackingList && (
+          <button
+            type="button"
+            onClick={onPrintOrdoroPackingList}
+            disabled={printing}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-emerald-500 px-2.5 font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-50"
+          >
+            {printing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Printer className="h-3.5 w-3.5" />
+            )}
+            批量 Ordoro 原版装箱单
+          </button>
+        )}
         <button
           type="button"
           onClick={onPrintSinglePage}
@@ -45,7 +62,7 @@ export default function TradeBulkActionBar({
           ) : (
             <Printer className="h-3.5 w-3.5" />
           )}
-          批量打印热敏面单
+          热敏面单
         </button>
         <button
           type="button"
@@ -53,7 +70,7 @@ export default function TradeBulkActionBar({
           disabled={printing}
           className="inline-flex h-7 items-center gap-1 rounded-md border border-white/25 px-2.5 font-medium text-white transition hover:bg-white/10 disabled:opacity-50"
         >
-          A4 合并面单
+          A4 合并
         </button>
         <button
           type="button"
@@ -61,12 +78,12 @@ export default function TradeBulkActionBar({
           className="inline-flex h-7 items-center gap-1 rounded-md border border-white/25 px-2.5 font-medium text-white transition hover:bg-white/10"
         >
           <Download className="h-3.5 w-3.5" />
-          导出选中
+          导出
         </button>
         <button
           type="button"
           onClick={onClear}
-          className="ml-1 inline-flex h-7 items-center gap-1 rounded-md px-2 text-slate-300 transition hover:bg-white/10 hover:text-white"
+          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-slate-300 transition hover:bg-white/10 hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
           取消
