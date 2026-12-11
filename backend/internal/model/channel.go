@@ -15,13 +15,22 @@ type Channel struct {
 	AIAssistantName     string     `json:"ai_assistant_name,omitempty" db:"ai_assistant_name"`
 	AIAssistantCount    int        `json:"ai_assistant_count" db:"ai_assistant_count"`
 	MemberCount         int        `json:"member_count" db:"member_count"`
-	IsPinned            bool       `json:"is_pinned" db:"is_pinned"`
-	PinSortOrder        int        `json:"pin_sort_order" db:"pin_sort_order"`
-	UnreadCount         int        `json:"unread_count" db:"unread_count"`
-	LastMessageID       *int64     `json:"last_message_id,omitempty" db:"last_message_id"`
-	LastMessageSenderID *int64     `json:"last_message_sender_id,omitempty" db:"last_message_sender_id"`
-	LastMessageAt       *time.Time `json:"last_message_at,omitempty" db:"last_message_at"`
-	SearchText          string     `json:"search_text,omitempty" db:"-"`
+	IsPinned              bool       `json:"is_pinned" db:"is_pinned"`
+	PinSortOrder          int        `json:"pin_sort_order" db:"pin_sort_order"`
+	CustomName            string     `json:"custom_name,omitempty" db:"custom_name"`
+	Remark                string     `json:"remark,omitempty" db:"remark"`
+	IsMuted               bool       `json:"is_muted" db:"is_muted"`
+	IsArchived            bool       `json:"is_archived" db:"is_archived"`
+	ManualUnread          bool       `json:"manual_unread" db:"manual_unread"`
+	UnreadCount           int        `json:"unread_count" db:"unread_count"`
+	LastMessageID         *int64     `json:"last_message_id,omitempty" db:"last_message_id"`
+	LastMessageSenderID   *int64     `json:"last_message_sender_id,omitempty" db:"last_message_sender_id"`
+	LastMessageAt         *time.Time `json:"last_message_at,omitempty" db:"last_message_at"`
+	LastMessagePreview    string     `json:"last_message_preview,omitempty" db:"last_message_preview"`
+	LastMessageSenderName string     `json:"last_message_sender_name,omitempty" db:"last_message_sender_name"`
+	WhatsAppChatID        string     `json:"whatsapp_chat_id,omitempty" db:"whatsapp_chat_id"`
+	LinkedCustomerID      *int64     `json:"linked_customer_id,omitempty" db:"linked_customer_id"`
+	SearchText            string     `json:"search_text,omitempty" db:"-"`
 	CanManage           bool       `json:"can_manage" db:"-"`
 	CreatedAt           time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at" db:"updated_at"`
@@ -208,6 +217,14 @@ type ChannelPinRequest struct {
 	Pinned bool `json:"pinned"`
 }
 
+type ChannelPreferencesRequest struct {
+	CustomName *string `json:"custom_name"`
+	Remark     *string `json:"remark"`
+	IsPinned   *bool   `json:"is_pinned"`
+	IsMuted    *bool   `json:"is_muted"`
+	IsArchived *bool   `json:"is_archived"`
+}
+
 type ChannelPinOrderRequest struct {
 	ChannelIDs []int64 `json:"channel_ids" binding:"required"`
 }
@@ -352,9 +369,18 @@ type WhatsAppDirectMessage struct {
 	QuotedMessageID   string `json:"quotedMessageId,omitempty"`
 	QuotedMessageBody string `json:"quotedMessageBody,omitempty"`
 	QuotedSenderName  string `json:"quotedMessageSenderName,omitempty"`
+	MediaURL          string `json:"mediaUrl,omitempty"`
 	MediaDataURL      string `json:"mediaDataUrl,omitempty"`
 	MediaFilename     string `json:"mediaFilename,omitempty"`
 	MediaMimetype     string `json:"mediaMimetype,omitempty"`
+}
+
+type WhatsAppResolvedChat struct {
+	Exists        bool   `json:"exists"`
+	ChatID        string `json:"chatId"`
+	Number        string `json:"number"`
+	Name          string `json:"name"`
+	ProfilePicURL string `json:"profilePicUrl"`
 }
 
 type WhatsAppDirectSendRequest struct {

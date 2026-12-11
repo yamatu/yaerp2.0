@@ -87,6 +87,7 @@ return wait
 
 type aliMailContactCache struct {
 	Contacts  []model.MailContact
+	Err       error
 	ExpiresAt time.Time
 }
 
@@ -1219,7 +1220,11 @@ func (s *MailService) aliMailBatch(account *model.MailAccount, uids []uint32, ac
 		}
 		ids = append(ids, remoteID)
 	}
-	return s.aliMailBatchRemote(account, ids, action, destination)
+	if err := s.aliMailBatchRemote(account, ids, action, destination); err != nil {
+		return err
+	}
+	s.invalidateAliMailFolders(account.ID)
+	return nil
 }
 
 func (s *MailService) aliMailBatchRemote(account *model.MailAccount, ids []string, action, destination string) error {
@@ -1319,25 +1324,75 @@ func (s *MailService) aliMailSendMessage(account *model.MailAccount, input *mode
 	if created.Message.ID == "" {
 		return nil, fmt.Errorf("阿里邮箱未返回草稿邮件标识")
 	}
+	// Upload inline images and attachments concurrently (up to 3 in parallel) to speed up AliMail send.
+	type aliUploadTask struct {
+		attachment MailOutgoingAttachment
+		contentID  string
+		errPrefix  string
+	}
+	uploadTasks := make([]aliUploadTask, 0, len(inlineImages)+len(attachments))
 	for index, image := range inlineImages {
-		inline := MailOutgoingAttachment{
-			Filename:    fmt.Sprintf("image-%d%s", index+1, mailInlineImageExtensions[image.ContentType]),
-			ContentType: image.ContentType, Data: image.Data,
-		}
-		if err := s.aliMailUploadAttachment(account, created.Message.ID, inline, image.ContentID); err != nil {
-			return nil, fmt.Errorf("正文图片上传失败: %w", err)
-		}
+		uploadTasks = append(uploadTasks, aliUploadTask{
+			attachment: MailOutgoingAttachment{
+				Filename:    fmt.Sprintf("image-%d%s", index+1, mailInlineImageExtensions[image.ContentType]),
+				ContentType: image.ContentType, Data: image.Data,
+			},
+			contentID: image.ContentID,
+			errPrefix: "正文图片上传失败",
+		})
 	}
 	for _, attachment := range attachments {
-		if err := s.aliMailUploadAttachment(account, created.Message.ID, attachment, ""); err != nil {
-			return nil, fmt.Errorf("附件 %s 上传失败: %w", attachment.Filename, err)
+		uploadTasks = append(uploadTasks, aliUploadTask{
+			attachment: attachment,
+			errPrefix:  fmt.Sprintf("附件 %s 上传失败", attachment.Filename),
+		})
+	}
+	if len(uploadTasks) > 0 {
+		sem := make(chan struct{}, 3)
+		var uploadWG sync.WaitGroup
+		var firstErrMu sync.Mutex
+		var firstErr error
+		for _, task := range uploadTasks {
+			task := task
+			uploadWG.Add(1)
+			go func() {
+				defer uploadWG.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				firstErrMu.Lock()
+				alreadyFailed := firstErr != nil
+				firstErrMu.Unlock()
+				if alreadyFailed {
+					return
+				}
+				if uploadErr := s.aliMailUploadAttachment(account, created.Message.ID, task.attachment, task.contentID); uploadErr != nil {
+					firstErrMu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%s: %w", task.errPrefix, uploadErr)
+					}
+					firstErrMu.Unlock()
+				}
+			}()
+		}
+		uploadWG.Wait()
+		if firstErr != nil {
+			return nil, firstErr
 		}
 	}
 	sendEndpoint := endpoint + "/" + url.PathEscape(created.Message.ID) + "/send"
 	if err := s.aliMailDo(account, http.MethodPost, sendEndpoint, nil, map[string]any{"saveToSentItems": input.SaveToSent}, nil); err != nil {
 		return nil, err
 	}
-	_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	s.invalidateAliMailFolders(account.ID)
+	s.markAccountHealthy(account.ID, true)
+	harvested := make([]model.MailAddress, 0, len(to)+len(cc))
+	for _, recipient := range to {
+		harvested = append(harvested, model.MailAddress{Name: recipient.Name, Address: recipient.Email})
+	}
+	for _, recipient := range cc {
+		harvested = append(harvested, model.MailAddress{Name: recipient.Name, Address: recipient.Email})
+	}
+	s.harvestCorrespondentsAsync(account.UserID, account.EmailAddress, harvested)
 	return &model.MailSendResult{MessageID: firstNonEmptyMail(created.Message.InternetMessageID, created.Message.ID), SentAt: time.Now()}, nil
 }
 
@@ -1501,12 +1556,17 @@ func (s *MailService) aliMailSharedContactsCached(account *model.MailAccount) ([
 	s.aliContactMu.Lock()
 	if cached, exists := s.aliContacts[account.ID]; exists && time.Now().Before(cached.ExpiresAt) {
 		contacts := append([]model.MailContact(nil), cached.Contacts...)
+		cachedErr := cached.Err
 		s.aliContactMu.Unlock()
-		return contacts, nil
+		return contacts, cachedErr
 	}
 	s.aliContactMu.Unlock()
 	contacts, err := s.aliMailSharedContacts(account, "")
 	if err != nil {
+		// Negative-cache errors for 60s so missing SharedContact.Read.All doesn't stall every request.
+		s.aliContactMu.Lock()
+		s.aliContacts[account.ID] = aliMailContactCache{Err: err, ExpiresAt: time.Now().Add(60 * time.Second)}
+		s.aliContactMu.Unlock()
 		return nil, err
 	}
 	s.aliContactMu.Lock()

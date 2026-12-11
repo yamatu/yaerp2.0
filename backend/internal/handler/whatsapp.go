@@ -40,6 +40,29 @@ func (h *WhatsAppHandler) ServeAvatar(c *gin.Context) {
 	c.Data(http.StatusOK, mimeType, data)
 }
 
+func (h *WhatsAppHandler) ServeMedia(c *gin.Context) {
+	userID, err := strconv.ParseInt(c.Param("userId"), 10, 64)
+	if err != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	expires, err := strconv.ParseInt(c.Query("expires"), 10, 64)
+	if err != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	data, mimeType, filename, err := h.service.GetMessageMedia(userID, c.Param("messageId"), expires, c.Query("signature"))
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=3600")
+	if filename != "" && c.Query("download") == "1" {
+		c.Header("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(filename, `"`, "")+`"`)
+	}
+	c.Data(http.StatusOK, mimeType, data)
+}
+
 func (h *WhatsAppHandler) GetSettings(c *gin.Context) {
 	settings, err := h.service.GetSettings()
 	if err != nil {
@@ -116,6 +139,53 @@ func (h *WhatsAppHandler) ListOwnChats(c *gin.Context) {
 	response.OK(c, chats)
 }
 
+func (h *WhatsAppHandler) ListOwnContacts(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "500"))
+	contacts, err := h.service.ListContacts(c.GetInt64("user_id"), c.GetInt64("user_id"), limit)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, contacts)
+}
+
+func (h *WhatsAppHandler) ResolveOwnChatByPhone(c *gin.Context) {
+	var request struct {
+		Phone string `json:"phone" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "请输入手机号（含国家区号）")
+		return
+	}
+	resolved, err := h.service.ResolveChatByPhone(c.GetInt64("user_id"), request.Phone)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, resolved)
+}
+
+func (h *WhatsAppHandler) DeleteOwnChatMessage(c *gin.Context) {
+	messageID := strings.TrimSpace(c.Param("messageId"))
+	if messageID == "" {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	var request struct {
+		Everyone *bool `json:"everyone"`
+	}
+	_ = c.ShouldBindJSON(&request)
+	everyone := true
+	if request.Everyone != nil {
+		everyone = *request.Everyone
+	}
+	if err := h.service.DeleteDirectChatMessage(c.GetInt64("user_id"), messageID, everyone); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OKMsg(c, "消息已撤回")
+}
+
 func (h *WhatsAppHandler) MarkOwnChatRead(c *gin.Context) {
 	chatID := strings.TrimSpace(c.Param("chatId"))
 	if chatID == "" {
@@ -136,7 +206,7 @@ func (h *WhatsAppHandler) ListOwnChatMessages(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
-	includeMedia := c.DefaultQuery("include_media", "1") != "0"
+	includeMedia := c.DefaultQuery("include_media", "0") == "1"
 	messages, err := h.service.ListOwnChatMessages(c.GetInt64("user_id"), chatID, limit, includeMedia)
 	if err != nil {
 		response.BadRequest(c, err.Error())

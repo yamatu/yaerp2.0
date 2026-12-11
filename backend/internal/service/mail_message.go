@@ -95,7 +95,7 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	session, err := s.sessionForUser(userID)
+	session, err := s.sessionForAccount(account)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +105,8 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 		return nil, err
 	}
 	defer func() { releaseIMAP(err) }()
-	if _, err := conn.Select(folder, true); err != nil {
+	mbox, err := conn.Select(folder, true)
+	if err != nil {
 		s.recordFailure(userID, err)
 		return nil, err
 	}
@@ -117,6 +118,64 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 	sortOrder := strings.ToLower(strings.TrimSpace(options.SortOrder))
 	if sortOrder != "asc" {
 		sortOrder = "desc"
+	}
+
+	// Fast path: unfiltered date-sorted listing uses sequence-number range FETCH directly
+	// (1 IMAP round-trip instead of UID SEARCH ALL across tens of thousands of messages).
+	isUnfilteredDateList := strings.TrimSpace(options.Query) == "" &&
+		strings.TrimSpace(options.Participant) == "" &&
+		options.StartDate.IsZero() &&
+		options.EndDate.IsZero() &&
+		!options.UnreadOnly &&
+		filter == "all" &&
+		sortBy == "date"
+	if isUnfilteredDateList {
+		total := int(mbox.Messages)
+		offset := (page - 1) * pageSize
+		result := &model.MailMessagePage{
+			Folder: folder, Messages: make([]model.MailMessageSummary, 0), Page: page,
+			PageSize: pageSize, Total: total, HasMore: offset+pageSize < total,
+		}
+		if total > 0 && offset < total {
+			var seqStart, seqEnd uint32
+			if sortOrder == "asc" {
+				seqStart = uint32(offset + 1)
+				end := offset + pageSize
+				if end > total {
+					end = total
+				}
+				seqEnd = uint32(end)
+			} else {
+				seqEnd = uint32(total - offset)
+				start := total - offset - pageSize + 1
+				if start < 1 {
+					start = 1
+				}
+				seqStart = uint32(start)
+			}
+			fetched, fetchErr := fetchMailSummariesBySeq(conn, folder, seqStart, seqEnd)
+			if fetchErr != nil {
+				s.recordFailure(userID, fetchErr)
+				return nil, fetchErr
+			}
+			sort.Slice(fetched, func(i, j int) bool {
+				if sortOrder == "asc" {
+					return fetched[i].UID < fetched[j].UID
+				}
+				return fetched[i].UID > fetched[j].UID
+			})
+			result.Messages = fetched
+			if page == 1 {
+				discovered := make([]model.MailAddress, 0, len(fetched)*2)
+				for _, m := range fetched {
+					discovered = append(discovered, m.From...)
+					discovered = append(discovered, m.To...)
+				}
+				s.harvestCorrespondentsAsync(userID, account.EmailAddress, discovered)
+			}
+		}
+		s.markAccountHealthy(session.account.ID, account.LastError != "")
+		return result, nil
 	}
 
 	criteria := imap.NewSearchCriteria()
@@ -241,7 +300,28 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 			result.Messages = append(result.Messages, summary)
 		}
 	}
-	_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "")
+	s.markAccountHealthy(session.account.ID, account.LastError != "")
+	return result, nil
+}
+
+func fetchMailSummariesBySeq(conn *imapclient.Client, folder string, seqStart, seqEnd uint32) ([]model.MailMessageSummary, error) {
+	if seqStart == 0 || seqEnd < seqStart {
+		return nil, nil
+	}
+	items := []imap.FetchItem{imap.FetchUid, imap.FetchEnvelope, imap.FetchFlags, imap.FetchRFC822Size, imap.FetchBodyStructure, imap.FetchInternalDate}
+	seqset := new(imap.SeqSet)
+	seqset.AddRange(seqStart, seqEnd)
+	messages := make(chan *imap.Message, int(seqEnd-seqStart+1))
+	if err := conn.Fetch(seqset, items, messages); err != nil {
+		return nil, err
+	}
+	result := make([]model.MailMessageSummary, 0, int(seqEnd-seqStart+1))
+	for message := range messages {
+		if message == nil || message.Uid == 0 {
+			continue
+		}
+		result = append(result, summarizeIMAPMessage(folder, message))
+	}
 	return result, nil
 }
 
@@ -322,7 +402,10 @@ func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*mode
 	if err != nil {
 		return nil, err
 	}
-	session, err := s.sessionForUser(userID)
+	if cached, ok := s.getCachedMessageDetail(account.ID, folder, uid); ok && cached.Read {
+		return cached, nil
+	}
+	session, err := s.sessionForAccount(account)
 	if err != nil {
 		return nil, err
 	}
@@ -398,9 +481,11 @@ func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*mode
 		seqset.AddNum(uid)
 		if err := updateMailFlag(conn, seqset, imap.SeenFlag, true); err == nil {
 			detail.Read = true
+			s.invalidateIMAPFolders(account.ID)
 		}
 	}
-	_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "")
+	s.putCachedMessageDetail(account.ID, folder, uid, detail)
+	s.markAccountHealthy(session.account.ID, account.LastError != "")
 	return detail, nil
 }
 
@@ -596,7 +681,7 @@ func (s *MailService) parseMailData(raw []byte) (*parsedMailData, error) {
 }
 
 func (s *MailService) parseMailDataWithOptions(raw []byte, options mailParseOptions) (*parsedMailData, error) {
-	reader, err := gomail.CreateReader(strings.NewReader(string(raw)))
+	reader, err := gomail.CreateReader(bytes.NewReader(raw))
 	if reader == nil {
 		return nil, err
 	}

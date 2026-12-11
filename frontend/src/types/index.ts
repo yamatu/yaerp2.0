@@ -490,10 +490,19 @@ export interface Channel {
   member_count: number;
   is_pinned: boolean;
   pin_sort_order: number;
+  custom_name?: string;
+  remark?: string;
+  is_muted?: boolean;
+  is_archived?: boolean;
+  manual_unread?: boolean;
   unread_count: number;
   last_message_id?: number | null;
   last_message_sender_id?: number | null;
   last_message_at?: string | null;
+  last_message_preview?: string;
+  last_message_sender_name?: string;
+  whatsapp_chat_id?: string;
+  linked_customer_id?: number | null;
   search_text?: string;
   can_manage: boolean;
   created_at: string;
@@ -701,9 +710,27 @@ export interface WhatsAppDirectMessage {
   quotedMessageId?: string;
   quotedMessageBody?: string;
   quotedMessageSenderName?: string;
+  mediaUrl?: string;
   mediaDataUrl?: string;
   mediaFilename?: string;
   mediaMimetype?: string;
+}
+
+export interface WhatsAppContact {
+  id: string;
+  number: string;
+  name: string;
+  isBusiness?: boolean;
+  isMyContact?: boolean;
+  profilePicUrl?: string;
+}
+
+export interface WhatsAppResolvedChat {
+  exists: boolean;
+  chatId: string;
+  number: string;
+  name: string;
+  profilePicUrl: string;
 }
 
 export interface WhatsAppChannelLink {

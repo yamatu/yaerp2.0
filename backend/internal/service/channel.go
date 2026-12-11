@@ -258,6 +258,54 @@ func (s *ChannelService) RemoveMember(userID, channelID, memberUserID int64) err
 	return s.channelRepo.RemoveChannelMember(channelID, memberUserID)
 }
 
+func (s *ChannelService) LeaveChannel(userID, channelID int64) error {
+	channel, err := s.requireChannelAccess(userID, channelID)
+	if err != nil {
+		return err
+	}
+	if channel.OwnerID == userID {
+		return fmt.Errorf("群主不能直接退出群聊，可删除群聊或先联系管理员")
+	}
+	return s.channelRepo.RemoveChannelMember(channelID, userID)
+}
+
+func (s *ChannelService) UpdateMemberPreferences(userID, channelID int64, req *model.ChannelPreferencesRequest) (*model.Channel, error) {
+	if req == nil {
+		return nil, fmt.Errorf("invalid preferences request")
+	}
+	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+		return nil, err
+	}
+	if req.CustomName != nil && len([]rune(strings.TrimSpace(*req.CustomName))) > 120 {
+		return nil, fmt.Errorf("备注名称不能超过 120 个字符")
+	}
+	if req.IsPinned != nil {
+		if err := s.channelRepo.SetChannelPinned(channelID, userID, *req.IsPinned); err != nil {
+			return nil, err
+		}
+	}
+	if req.CustomName != nil || req.Remark != nil || req.IsMuted != nil || req.IsArchived != nil {
+		if err := s.channelRepo.UpdateMemberPreferences(channelID, userID, req.CustomName, req.Remark, req.IsMuted, req.IsArchived); err != nil {
+			return nil, err
+		}
+	}
+	updated, err := s.channelRepo.GetChannel(channelID, userID)
+	if err != nil {
+		return nil, err
+	}
+	isAdmin, _ := s.permSvc.IsAdmin(userID)
+	updated.CanManage = updated.OwnerID == userID || isAdmin
+	s.attachChannelURL(updated)
+	return updated, nil
+}
+
+func (s *ChannelService) MarkChannelUnread(userID, channelID int64) error {
+	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+		return err
+	}
+	return s.channelRepo.MarkChannelUnread(channelID, userID)
+}
+
 func (s *ChannelService) ListAIMembers(userID, channelID int64) ([]model.ChannelAIMember, error) {
 	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
 		return nil, err

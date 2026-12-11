@@ -77,6 +77,14 @@ type MailService struct {
 	imapPool      map[int64][]*pooledIMAPConn
 	imapPoolGen   map[int64]uint64
 	imapLeases    map[int64]chan struct{}
+	imapFolderMu  sync.Mutex
+	imapFolders   map[int64]imapFolderCacheEntry
+	detailCacheMu sync.Mutex
+	detailCache   map[mailDetailCacheKey]mailDetailCacheEntry
+	statusWriteMu sync.Mutex
+	statusWriteAt map[int64]time.Time
+	harvestMu     sync.Mutex
+	harvestSeen   map[string]time.Time
 	aliHTTPMu     sync.Mutex
 	aliHTTPClient map[string]*http.Client
 	aliRateMu     sync.Mutex
@@ -111,6 +119,186 @@ func (s *MailService) SetAIService(aiSvc *AIService) { s.aiSvc = aiSvc }
 
 func (s *MailService) SetTradeService(tradeSvc *TradeService) { s.tradeSvc = tradeSvc }
 
+type imapFolderCacheEntry struct {
+	Folders    []model.MailFolder
+	SentFolder string
+	ExpiresAt  time.Time
+}
+
+type mailDetailCacheKey struct {
+	accountID int64
+	folder    string
+	uid       uint32
+}
+
+type mailDetailCacheEntry struct {
+	Detail    *model.MailMessageDetail
+	ExpiresAt time.Time
+}
+
+func (s *MailService) markAccountHealthy(accountID int64, force bool) {
+	if accountID <= 0 || s.repo == nil {
+		return
+	}
+	now := time.Now()
+	if !force {
+		s.statusWriteMu.Lock()
+		if s.statusWriteAt == nil {
+			s.statusWriteAt = make(map[int64]time.Time)
+		}
+		if last, ok := s.statusWriteAt[accountID]; ok && now.Sub(last) < 60*time.Second {
+			s.statusWriteMu.Unlock()
+			return
+		}
+		s.statusWriteAt[accountID] = now
+		s.statusWriteMu.Unlock()
+	} else {
+		s.statusWriteMu.Lock()
+		if s.statusWriteAt == nil {
+			s.statusWriteAt = make(map[int64]time.Time)
+		}
+		s.statusWriteAt[accountID] = now
+		s.statusWriteMu.Unlock()
+	}
+	_ = s.repo.UpdateAccountStatus(accountID, false, true, "")
+}
+
+func (s *MailService) invalidateIMAPFolders(accountID int64) {
+	s.imapFolderMu.Lock()
+	delete(s.imapFolders, accountID)
+	s.imapFolderMu.Unlock()
+}
+
+func (s *MailService) cachedSentFolder(accountID int64) string {
+	s.imapFolderMu.Lock()
+	defer s.imapFolderMu.Unlock()
+	if entry, ok := s.imapFolders[accountID]; ok && entry.SentFolder != "" {
+		return entry.SentFolder
+	}
+	return ""
+}
+
+func (s *MailService) cacheIMAPFolders(accountID int64, folders []model.MailFolder) {
+	sentFolder := folderForRole(folders, "sent")
+	s.imapFolderMu.Lock()
+	if s.imapFolders == nil {
+		s.imapFolders = make(map[int64]imapFolderCacheEntry)
+	}
+	s.imapFolders[accountID] = imapFolderCacheEntry{
+		Folders:    append([]model.MailFolder(nil), folders...),
+		SentFolder: sentFolder,
+		ExpiresAt:  time.Now().Add(30 * time.Second),
+	}
+	s.imapFolderMu.Unlock()
+}
+
+func (s *MailService) getCachedMessageDetail(accountID int64, folder string, uid uint32) (*model.MailMessageDetail, bool) {
+	s.detailCacheMu.Lock()
+	defer s.detailCacheMu.Unlock()
+	if s.detailCache == nil {
+		return nil, false
+	}
+	key := mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid}
+	entry, ok := s.detailCache[key]
+	if !ok || time.Now().After(entry.ExpiresAt) || entry.Detail == nil {
+		delete(s.detailCache, key)
+		return nil, false
+	}
+	cloned := *entry.Detail
+	return &cloned, true
+}
+
+func (s *MailService) putCachedMessageDetail(accountID int64, folder string, uid uint32, detail *model.MailMessageDetail) {
+	if detail == nil || accountID <= 0 || uid == 0 {
+		return
+	}
+	now := time.Now()
+	cloned := *detail
+	s.detailCacheMu.Lock()
+	defer s.detailCacheMu.Unlock()
+	if s.detailCache == nil {
+		s.detailCache = make(map[mailDetailCacheKey]mailDetailCacheEntry)
+	}
+	if len(s.detailCache) >= 120 {
+		for k, v := range s.detailCache {
+			if now.After(v.ExpiresAt) {
+				delete(s.detailCache, k)
+			}
+		}
+		if len(s.detailCache) >= 120 {
+			for k := range s.detailCache {
+				delete(s.detailCache, k)
+				if len(s.detailCache) < 96 {
+					break
+				}
+			}
+		}
+	}
+	s.detailCache[mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid}] = mailDetailCacheEntry{
+		Detail:    &cloned,
+		ExpiresAt: now.Add(5 * time.Minute),
+	}
+}
+
+func (s *MailService) invalidateCachedMessageDetail(accountID int64, folder string, uid uint32) {
+	s.detailCacheMu.Lock()
+	defer s.detailCacheMu.Unlock()
+	if s.detailCache == nil {
+		return
+	}
+	if folder == "" {
+		for k := range s.detailCache {
+			if k.accountID == accountID && (uid == 0 || k.uid == uid) {
+				delete(s.detailCache, k)
+			}
+		}
+		return
+	}
+	delete(s.detailCache, mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid})
+}
+
+func (s *MailService) harvestCorrespondentsAsync(userID int64, ownAddress string, entries []model.MailAddress) {
+	if userID <= 0 || len(entries) == 0 || s.repo == nil {
+		return
+	}
+	ownLower := strings.ToLower(strings.TrimSpace(ownAddress))
+	now := time.Now()
+	filtered := make([]model.MailAddress, 0, len(entries))
+	s.harvestMu.Lock()
+	if s.harvestSeen == nil {
+		s.harvestSeen = make(map[string]time.Time)
+	}
+	if len(s.harvestSeen) > 4000 {
+		for k, t := range s.harvestSeen {
+			if now.Sub(t) > 30*time.Minute {
+				delete(s.harvestSeen, k)
+			}
+		}
+	}
+	for _, entry := range entries {
+		addr := strings.ToLower(strings.TrimSpace(entry.Address))
+		if addr == "" || !strings.Contains(addr, "@") || addr == ownLower {
+			continue
+		}
+		if strings.HasPrefix(addr, "noreply@") || strings.HasPrefix(addr, "no-reply@") || strings.HasPrefix(addr, "mailer-daemon@") || strings.HasPrefix(addr, "postmaster@") {
+			continue
+		}
+		seenKey := fmt.Sprintf("%d:%s", userID, addr)
+		if last, ok := s.harvestSeen[seenKey]; ok && now.Sub(last) < 30*time.Minute {
+			continue
+		}
+		s.harvestSeen[seenKey] = now
+		filtered = append(filtered, model.MailAddress{Name: strings.TrimSpace(entry.Name), Address: addr})
+	}
+	s.harvestMu.Unlock()
+	if len(filtered) == 0 {
+		return
+	}
+	go func() {
+		_ = s.repo.EnsureContactsIfMissing(userID, filtered)
+	}()
+}
+
 func NewMailService(mailRepo *repo.MailRepo, permSvc *PermissionService, encryptionSecret string) *MailService {
 	return &MailService{
 		repo:          mailRepo,
@@ -121,6 +309,10 @@ func NewMailService(mailRepo *repo.MailRepo, permSvc *PermissionService, encrypt
 		aliTokenCalls: make(map[int64]*aliMailTokenCall),
 		aliContacts:   make(map[int64]aliMailContactCache),
 		aliFolders:    make(map[int64]aliMailFolderCache),
+		imapFolders:   make(map[int64]imapFolderCacheEntry),
+		detailCache:   make(map[mailDetailCacheKey]mailDetailCacheEntry),
+		statusWriteAt: make(map[int64]time.Time),
+		harvestSeen:   make(map[string]time.Time),
 		aliHTTPClient: make(map[string]*http.Client),
 		bulkSendSem:   make(chan struct{}, 4),
 	}
@@ -487,7 +679,7 @@ func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
 	result.Total = status.Messages
 	result.Unread = status.Unseen
 	result.LastError = ""
-	_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	s.markAccountHealthy(account.ID, account.LastError != "")
 	return result, nil
 }
 
@@ -502,7 +694,14 @@ func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
 	if account.Provider == "alimail" {
 		return s.aliMailFolders(account)
 	}
-	session, err := s.sessionForUser(userID)
+	s.imapFolderMu.Lock()
+	if cached, ok := s.imapFolders[account.ID]; ok && time.Now().Before(cached.ExpiresAt) && len(cached.Folders) > 0 {
+		folders := append([]model.MailFolder(nil), cached.Folders...)
+		s.imapFolderMu.Unlock()
+		return folders, nil
+	}
+	s.imapFolderMu.Unlock()
+	session, err := s.sessionForAccount(account)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +718,8 @@ func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
 		s.recordFailure(userID, listErr)
 		return nil, listErr
 	}
-	_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "")
+	s.cacheIMAPFolders(account.ID, folders)
+	s.markAccountHealthy(session.account.ID, account.LastError != "")
 	return folders, nil
 }
 
@@ -535,7 +735,11 @@ func (s *MailService) CreateFolder(userID int64, name string) error {
 	if err != nil {
 		return err
 	}
-	return s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Create(name) })
+	if err := s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Create(name) }); err != nil {
+		return err
+	}
+	s.invalidateIMAPFolders(account.ID)
+	return nil
 }
 
 func (s *MailService) RenameFolder(userID int64, from, to string) error {
@@ -557,7 +761,12 @@ func (s *MailService) RenameFolder(userID int64, from, to string) error {
 	if protectedMailFolder(from) {
 		return fmt.Errorf("系统邮件文件夹不能重命名")
 	}
-	return s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Rename(from, to) })
+	if err := s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Rename(from, to) }); err != nil {
+		return err
+	}
+	s.invalidateIMAPFolders(account.ID)
+	s.invalidateCachedMessageDetail(account.ID, from, 0)
+	return nil
 }
 
 func (s *MailService) DeleteFolder(userID int64, name string) error {
@@ -575,7 +784,12 @@ func (s *MailService) DeleteFolder(userID int64, name string) error {
 	if protectedMailFolder(name) {
 		return fmt.Errorf("系统邮件文件夹不能删除")
 	}
-	return s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Delete(name) })
+	if err := s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Delete(name) }); err != nil {
+		return err
+	}
+	s.invalidateIMAPFolders(account.ID)
+	s.invalidateCachedMessageDetail(account.ID, name, 0)
+	return nil
 }
 
 func (s *MailService) UpdateFlags(userID int64, uid uint32, input *model.MailFlagInput) error {
@@ -609,7 +823,7 @@ func (s *MailService) UpdateFlags(userID int64, uid uint32, input *model.MailFla
 	if err != nil {
 		return err
 	}
-	return s.withSelectedMailbox(userID, folder, false, func(conn *imapclient.Client) error {
+	if err := s.withSelectedMailbox(userID, folder, false, func(conn *imapclient.Client) error {
 		seqset := new(imap.SeqSet)
 		seqset.AddNum(uid)
 		if input.Read != nil {
@@ -623,7 +837,14 @@ func (s *MailService) UpdateFlags(userID int64, uid uint32, input *model.MailFla
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	s.invalidateCachedMessageDetail(account.ID, folder, uid)
+	if input.Read != nil {
+		s.invalidateIMAPFolders(account.ID)
+	}
+	return nil
 }
 
 func (s *MailService) MoveMessage(userID int64, uid uint32, input *model.MailMoveInput) error {
@@ -654,6 +875,8 @@ func (s *MailService) MoveMessage(userID int64, uid uint32, input *model.MailMov
 	}
 	// The message left this folder, so drop any memoized body of it.
 	s.mailAttachmentCache().invalidate(userID, folder, uid)
+	s.invalidateCachedMessageDetail(account.ID, folder, uid)
+	s.invalidateIMAPFolders(account.ID)
 	return nil
 }
 
@@ -724,13 +947,21 @@ func (s *MailService) BatchMessages(userID int64, input *model.MailBatchInput) e
 	if action == "move" {
 		for _, uid := range input.UIDs {
 			s.mailAttachmentCache().invalidate(userID, folder, uid)
+			s.invalidateCachedMessageDetail(account.ID, folder, uid)
 		}
 	}
 	if action == "delete" {
 		for _, uid := range input.UIDs {
 			s.mailAttachmentCache().invalidate(userID, "", uid)
+			s.invalidateCachedMessageDetail(account.ID, "", uid)
 		}
 	}
+	if action == "read" || action == "unread" || action == "star" || action == "unstar" {
+		for _, uid := range input.UIDs {
+			s.invalidateCachedMessageDetail(account.ID, folder, uid)
+		}
+	}
+	s.invalidateIMAPFolders(account.ID)
 	return nil
 }
 
@@ -798,26 +1029,42 @@ func (s *MailService) sendMessageForAccount(account *model.MailAccount, input *m
 	if err != nil {
 		return nil, err
 	}
-	smtpConn, err := s.connectSMTP(session.settings, session.account, session.account.LoginUsername, session.password)
+	smtpConn, rawConn, err := s.connectSMTPWithConn(session.settings, session.account, session.account.LoginUsername, session.password)
 	if err != nil {
 		s.recordFailure(account.UserID, err)
 		return nil, err
 	}
 	recipients := append(append(toEnvelope, ccEnvelope...), bccEnvelope...)
-	if err := sendSMTPMessage(smtpConn, session.account.EmailAddress, recipients, raw); err != nil {
+	if err := sendSMTPMessageWithDeadline(smtpConn, rawConn, session.account.EmailAddress, recipients, raw); err != nil {
 		_ = smtpConn.Close()
 		s.recordFailure(account.UserID, err)
 		return nil, err
 	}
+	if rawConn != nil {
+		_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
 	_ = smtpConn.Quit()
+	s.markAccountHealthy(session.account.ID, true)
+	// Harvest sent recipients asynchronously so the user's address book fills naturally.
+	harvested := make([]model.MailAddress, 0, len(to)+len(cc))
+	for _, addr := range to {
+		harvested = append(harvested, model.MailAddress{Name: addr.Name, Address: addr.Address})
+	}
+	for _, addr := range cc {
+		harvested = append(harvested, model.MailAddress{Name: addr.Name, Address: addr.Address})
+	}
+	s.harvestCorrespondentsAsync(account.UserID, account.EmailAddress, harvested)
 	if input.SaveToSent {
-		if err := s.appendSentMessage(session, raw, sentAt); err != nil {
-			_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "邮件已发送，但未能保存到已发送文件夹: "+cleanMailError(err))
-		} else {
-			_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "")
-		}
-	} else {
-		_ = s.repo.UpdateAccountStatus(session.account.ID, false, true, "")
+		// Append to IMAP Sent folder asynchronously so the user gets an instant send response.
+		sessionCopy := *session
+		rawCopy := append([]byte(nil), raw...)
+		go func() {
+			if appendErr := s.appendSentMessage(&sessionCopy, rawCopy, sentAt); appendErr != nil {
+				_ = s.repo.UpdateAccountStatus(sessionCopy.account.ID, false, true, "邮件已发送，但未能保存到已发送文件夹: "+cleanMailError(appendErr))
+				return
+			}
+			s.invalidateIMAPFolders(sessionCopy.account.ID)
+		}()
 	}
 	return &model.MailSendResult{MessageID: messageID, SentAt: sentAt}, nil
 }
@@ -1179,64 +1426,114 @@ func (s *MailService) connectIMAP(settings *model.MailServerSettings, account *m
 	return conn, nil
 }
 
+type smtpLoginAuth struct {
+	username, password string
+}
+
+func (a *smtpLoginAuth) Start(_ *smtp.ServerInfo) (string, []byte, error) {
+	return "LOGIN", []byte{}, nil
+}
+
+func (a *smtpLoginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	prompt := strings.ToLower(strings.TrimSpace(string(fromServer)))
+	if strings.Contains(prompt, "username") || strings.Contains(prompt, "user") {
+		return []byte(a.username), nil
+	}
+	if strings.Contains(prompt, "password") || strings.Contains(prompt, "pass") {
+		return []byte(a.password), nil
+	}
+	return nil, fmt.Errorf("unexpected SMTP LOGIN prompt: %s", string(fromServer))
+}
+
 func (s *MailService) connectSMTP(settings *model.MailServerSettings, account *model.MailAccount, username, password string) (*smtp.Client, error) {
+	client, _, err := s.connectSMTPWithConn(settings, account, username, password)
+	return client, err
+}
+
+func (s *MailService) connectSMTPWithConn(settings *model.MailServerSettings, account *model.MailAccount, username, password string) (*smtp.Client, net.Conn, error) {
 	address := net.JoinHostPort(settings.SMTPHost, fmt.Sprintf("%d", settings.SMTPPort))
 	tlsConfig := &tls.Config{ServerName: settings.SMTPHost, MinVersion: tls.VersionTLS12, InsecureSkipVerify: settings.AllowInsecureTLS} // #nosec G402 -- explicit administrator option for private poste.io deployments.
 	dialer, err := s.mailDialer(settings, account)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var conn net.Conn
 	if settings.SMTPSecurity == "tls" {
 		plainConn, dialErr := dialer.Dial("tcp", address)
 		if dialErr != nil {
-			return nil, dialErr
+			return nil, nil, dialErr
 		}
 		_ = plainConn.SetDeadline(time.Now().Add(mailConnectionTimeout))
 		tlsConn := tls.Client(plainConn, tlsConfig)
 		if handshakeErr := tlsConn.Handshake(); handshakeErr != nil {
 			_ = plainConn.Close()
-			return nil, handshakeErr
+			return nil, nil, handshakeErr
 		}
-		_ = plainConn.SetDeadline(time.Time{})
 		conn = tlsConn
 	} else {
 		conn, err = dialer.Dial("tcp", address)
+		if err == nil {
+			_ = conn.SetDeadline(time.Now().Add(mailConnectionTimeout))
+		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	client, err := smtp.NewClient(conn, settings.SMTPHost)
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if settings.SMTPSecurity == "starttls" {
+		_ = conn.SetDeadline(time.Now().Add(mailConnectionTimeout))
 		if ok, _ := client.Extension("STARTTLS"); !ok {
 			_ = client.Close()
-			return nil, fmt.Errorf("服务器不支持 STARTTLS")
+			return nil, nil, fmt.Errorf("服务器不支持 STARTTLS")
 		}
 		if err := client.StartTLS(tlsConfig); err != nil {
 			_ = client.Close()
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	if ok, _ := client.Extension("AUTH"); !ok {
+	_ = conn.SetDeadline(time.Now().Add(mailConnectionTimeout))
+	ok, authMechs := client.Extension("AUTH")
+	if !ok {
 		_ = client.Close()
-		return nil, fmt.Errorf("SMTP 服务器未提供身份验证")
+		return nil, nil, fmt.Errorf("SMTP 服务器未提供身份验证")
 	}
-	if err := client.Auth(smtp.PlainAuth("", username, password, settings.SMTPHost)); err != nil {
-		_ = client.Close()
-		return nil, err
+	upperMechs := strings.ToUpper(authMechs)
+	if strings.Contains(upperMechs, "PLAIN") || !strings.Contains(upperMechs, "LOGIN") {
+		if err := client.Auth(smtp.PlainAuth("", username, password, settings.SMTPHost)); err != nil {
+			if strings.Contains(upperMechs, "LOGIN") {
+				if loginErr := client.Auth(&smtpLoginAuth{username: username, password: password}); loginErr != nil {
+					_ = client.Close()
+					return nil, nil, err
+				}
+			} else {
+				_ = client.Close()
+				return nil, nil, err
+			}
+		}
+	} else {
+		if err := client.Auth(&smtpLoginAuth{username: username, password: password}); err != nil {
+			_ = client.Close()
+			return nil, nil, err
+		}
 	}
-	if err := client.Noop(); err != nil {
-		_ = client.Close()
-		return nil, err
-	}
-	return client, nil
+	return client, conn, nil
 }
 
 func sendSMTPMessage(client *smtp.Client, from string, recipients []string, raw []byte) error {
+	return sendSMTPMessageWithDeadline(client, nil, from, recipients, raw)
+}
+
+func sendSMTPMessageWithDeadline(client *smtp.Client, conn net.Conn, from string, recipients []string, raw []byte) error {
+	if conn != nil {
+		_ = conn.SetDeadline(time.Now().Add(mailConnectionTimeout))
+	}
 	if err := client.Mail(from); err != nil {
 		return err
 	}
@@ -1248,6 +1545,14 @@ func sendSMTPMessage(client *smtp.Client, from string, recipients []string, raw 
 	writer, err := client.Data()
 	if err != nil {
 		return err
+	}
+	if conn != nil {
+		// Scale write deadline to payload size (30s base + 1s per 32KB, capped at 5m).
+		writeTimeout := 30*time.Second + time.Duration(len(raw)/32768)*time.Second
+		if writeTimeout > 5*time.Minute {
+			writeTimeout = 5 * time.Minute
+		}
+		_ = conn.SetDeadline(time.Now().Add(writeTimeout))
 	}
 	if _, err := writer.Write(raw); err != nil {
 		_ = writer.Close()
@@ -1263,12 +1568,16 @@ func (s *MailService) appendSentMessage(session *mailSession, raw []byte, sentAt
 	}
 	var opErr error
 	defer func() { releaseIMAP(opErr) }()
-	folders, err := listMailFolders(conn)
-	if err != nil {
-		opErr = err
-		return err
+	sentFolder := s.cachedSentFolder(session.account.ID)
+	if sentFolder == "" {
+		folders, listErr := listMailFolders(conn)
+		if listErr != nil {
+			opErr = listErr
+			return listErr
+		}
+		s.cacheIMAPFolders(session.account.ID, folders)
+		sentFolder = folderForRole(folders, "sent")
 	}
-	sentFolder := folderForRole(folders, "sent")
 	if sentFolder == "" {
 		sentFolder = "Sent"
 		if err := conn.Create(sentFolder); err != nil && !strings.Contains(strings.ToLower(err.Error()), "exist") {

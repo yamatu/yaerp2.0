@@ -290,6 +290,51 @@ func (h *ChannelHandler) MarkChannelRead(c *gin.Context) {
 	response.OKMsg(c, "channel marked as read")
 }
 
+func (h *ChannelHandler) MarkChannelUnread(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	if err := h.channelService.MarkChannelUnread(c.GetInt64("user_id"), channelID); err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OKMsg(c, "channel marked as unread")
+}
+
+func (h *ChannelHandler) UpdateMemberPreferences(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	var req model.ChannelPreferencesRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	updated, err := h.channelService.UpdateMemberPreferences(c.GetInt64("user_id"), channelID, &req)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, updated)
+}
+
+func (h *ChannelHandler) LeaveChannel(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	if err := h.channelService.LeaveChannel(c.GetInt64("user_id"), channelID); err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OKMsg(c, "left channel")
+}
+
 func (h *ChannelHandler) TranslateMessage(c *gin.Context) {
 	channelID, err := parseIDParam(c, "id")
 	if err != nil {

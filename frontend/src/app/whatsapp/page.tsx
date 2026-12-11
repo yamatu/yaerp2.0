@@ -8,6 +8,9 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronLeft,
+  Clock,
+  Copy,
+  Download,
   FileText,
   Inbox,
   Link2,
@@ -15,7 +18,9 @@ import {
   LogOut,
   MessageCircle,
   MessageSquare,
+  MessageSquarePlus,
   Paperclip,
+  Phone,
   Pin,
   QrCode,
   RefreshCw,
@@ -25,8 +30,10 @@ import {
   Send,
   Settings,
   Share2,
+  Smile,
   Smartphone,
   Square,
+  Trash2,
   UserRound,
   Users,
   Wifi,
@@ -34,11 +41,14 @@ import {
   X,
 } from 'lucide-react'
 import { AuthGuard } from '@/components/auth/AuthGuard'
+import { EmojiPickerPopover } from '@/components/chat/EmojiPickerPopover'
 import ForwardToChannelModal from '@/components/whatsapp/ForwardToChannelModal'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
-import { useHistoryLayer, useMediaQuery } from '@/hooks/useMobileGestures'
-import api from '@/lib/api'
-import type { WhatsAppAccount, WhatsAppChat, WhatsAppContactSyncResult, WhatsAppDirectMessage } from '@/types'
+import { useBodyClass, useHistoryLayer, useMediaQuery } from '@/hooks/useMobileGestures'
+import api, { resolveApiPath } from '@/lib/api'
+import { matchesWhatsAppChat } from '@/lib/whatsappSearch'
+import { wsClient } from '@/lib/ws'
+import type { WhatsAppAccount, WhatsAppChat, WhatsAppContact, WhatsAppContactSyncResult, WhatsAppDirectMessage, WhatsAppResolvedChat } from '@/types'
 
 function accountStatusLabel(status?: string) {
   switch (status) {
@@ -105,8 +115,20 @@ export default function WhatsAppWorkspacePage() {
   const [composerText, setComposerText] = useState('')
   const [sending, setSending] = useState(false)
   const [uploadingFile, setUploadingFile] = useState(false)
-  const [pendingAttachment, setPendingAttachment] = useState<{ id: number; name: string } | null>(null)
+  const [pendingAttachment, setPendingAttachment] = useState<{ id: number; name: string; previewUrl?: string; isImage?: boolean } | null>(null)
   const [replyTarget, setReplyTarget] = useState<WhatsAppDirectMessage | null>(null)
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  const [previewImageUrl, setPreviewImageUrl] = useState('')
+  const [dragActive, setDragActive] = useState(false)
+
+  // New Chat modal state (phone lookup + contacts picker)
+  const [newChatOpen, setNewChatOpen] = useState(false)
+  const [newChatPhone, setNewChatPhone] = useState('')
+  const [resolvingPhone, setResolvingPhone] = useState(false)
+  const [waContacts, setWaContacts] = useState<WhatsAppContact[]>([])
+  const [loadingWaContacts, setLoadingWaContacts] = useState(false)
+  const [contactSearch, setContactSearch] = useState('')
+  const [deletingMessageId, setDeletingMessageId] = useState('')
 
   // Forward-to-team-channel state (single or multi-select)
   const [selectMode, setSelectMode] = useState(false)
@@ -126,6 +148,7 @@ export default function WhatsAppWorkspacePage() {
   const compactLayout = useMediaQuery(COMPACT_LAYOUT_QUERY)
   const closeActiveChat = useCallback(() => setActiveChatId(''), [])
   useHistoryLayer(compactLayout && Boolean(activeChatId), closeActiveChat)
+  useBodyClass('fab-hidden', true)
 
   const loadAccount = useCallback(async () => {
     if (accountRequestRef.current) return null
@@ -182,7 +205,7 @@ export default function WhatsAppWorkspacePage() {
     messagesRequestRef.current = true
     if (!silent) setLoadingMessages(true)
     try {
-      const res = await api.get<WhatsAppDirectMessage[]>(`/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=80&include_media=1`)
+      const res = await api.get<WhatsAppDirectMessage[]>(`/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=80&include_media=0`)
       if (res.code === 0 && Array.isArray(res.data)) {
         setMessages(res.data)
         if (!silent) {
@@ -241,7 +264,7 @@ export default function WhatsAppWorkspacePage() {
     setActiveChatId(chats[0].id)
   }, [connected, compactLayout, activeChatId, chats])
 
-  // Load & auto-poll active customer chat messages
+  // Load & auto-poll active customer chat messages (lightweight fallback; WS drives instant updates)
   useEffect(() => {
     if (!connected || !activeChatId) {
       setMessages([])
@@ -254,9 +277,36 @@ export default function WhatsAppWorkspacePage() {
     const poll = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void loadMessages(activeChatId, true)
-    }, 5500)
+    }, 20000)
     return () => window.clearInterval(poll)
   }, [connected, activeChatId, loadMessages])
+
+  // Real-time WebSocket subscription for incoming/outgoing WhatsApp events
+  const activeChatIdRef = useRef(activeChatId)
+  activeChatIdRef.current = activeChatId
+  useEffect(() => {
+    wsClient.connect()
+    let refreshTimer: number | null = null
+    const off = wsClient.on('whatsapp_event', (msg) => {
+      const payload = (msg.value || {}) as { eventType?: string; chatId?: string }
+      if (refreshTimer) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        if (payload.eventType === 'status') {
+          void loadAccount()
+        }
+        if (connected) {
+          void loadChats()
+          if (activeChatIdRef.current && (!payload.chatId || payload.chatId === activeChatIdRef.current)) {
+            void loadMessages(activeChatIdRef.current, true)
+          }
+        }
+      }, 220)
+    })
+    return () => {
+      off()
+      if (refreshTimer) window.clearTimeout(refreshTimer)
+    }
+  }, [connected, loadAccount, loadChats, loadMessages])
 
   const runAction = async (action: 'start' | 'restart' | 'logout') => {
     setActing(action)
@@ -367,50 +417,224 @@ export default function WhatsAppWorkspacePage() {
     if (!file || uploadingFile) return
     setUploadingFile(true)
     setError('')
+    const isImage = file.type.startsWith('image/')
+    const localPreviewUrl = isImage ? URL.createObjectURL(file) : undefined
     try {
       const res = await api.upload(file)
       if (res.code !== 0 || !res.data?.id) {
+        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
         setError(res.message || '附件上传失败')
         return
       }
-      setPendingAttachment({ id: res.data.id, name: file.name })
+      setPendingAttachment((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+        return { id: res.data!.id, name: file.name || 'image.png', previewUrl: localPreviewUrl, isImage }
+      })
     } catch {
+      if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
       setError('附件上传失败')
     } finally {
       setUploadingFile(false)
     }
   }
 
+  const clearPendingAttachment = () => {
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
+      return null
+    })
+  }
+
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(event.clipboardData?.items || [])
+    const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    if (!imageItem) return
+    const blob = imageItem.getAsFile()
+    if (!blob) return
+    event.preventDefault()
+    const ext = (blob.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png'
+    const file = new File([blob], `pasted-image-${Date.now()}.${ext}`, { type: blob.type || 'image/png' })
+    void handleUploadAttachment(file)
+  }
+
+  const insertEmojiAtCursor = (emoji: string) => {
+    const el = composerRef.current
+    if (!el) {
+      setComposerText((prev) => prev + emoji)
+      return
+    }
+    const start = el.selectionStart ?? composerText.length
+    const end = el.selectionEnd ?? composerText.length
+    const next = composerText.slice(0, start) + emoji + composerText.slice(end)
+    setComposerText(next)
+    requestAnimationFrame(() => {
+      el.focus()
+      const pos = start + emoji.length
+      el.setSelectionRange(pos, pos)
+    })
+  }
+
+  const openNewChatModal = async () => {
+    setNewChatOpen(true)
+    setNewChatPhone('')
+    setContactSearch('')
+    if (waContacts.length === 0 && connected && !loadingWaContacts) {
+      setLoadingWaContacts(true)
+      try {
+        const res = await api.get<WhatsAppContact[]>('/whatsapp/contacts?limit=500')
+        if (res.code === 0 && Array.isArray(res.data)) {
+          setWaContacts(res.data)
+        }
+      } catch {
+        // non-fatal; phone lookup still works
+      } finally {
+        setLoadingWaContacts(false)
+      }
+    }
+  }
+
+  const openOrCreateChatEntry = (chatId: string, name: string, profilePicUrl = '') => {
+    setChats((prev) => {
+      if (prev.some((c) => c.id === chatId)) return prev
+      return [
+        {
+          id: chatId,
+          name: name || formatPhoneFromChatId(chatId),
+          isGroup: chatId.endsWith('@g.us'),
+          unreadCount: 0,
+          timestamp: Math.floor(Date.now() / 1000),
+          pinned: false,
+          archived: false,
+          isMuted: false,
+          profilePicUrl,
+          about: '',
+          description: '',
+          participantCount: 0,
+          lastMessage: '',
+        },
+        ...prev,
+      ]
+    })
+    setActiveChatId(chatId)
+    setNewChatOpen(false)
+    requestAnimationFrame(() => composerRef.current?.focus())
+  }
+
+  const handleResolveNewPhone = async () => {
+    const cleaned = newChatPhone.trim()
+    if (!cleaned || resolvingPhone) return
+    setResolvingPhone(true)
+    setError('')
+    try {
+      const res = await api.post<WhatsAppResolvedChat>('/whatsapp/chats/resolve', { phone: cleaned })
+      if (res.code !== 0 || !res.data?.chatId) {
+        setError(res.message || '无法识别该 WhatsApp 号码，请确认包含国家区号')
+        return
+      }
+      openOrCreateChatEntry(res.data.chatId, res.data.name, res.data.profilePicUrl)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '查找 WhatsApp 号码失败')
+    } finally {
+      setResolvingPhone(false)
+    }
+  }
+
+  const handleDeleteDirectMessage = async (msg: WhatsAppDirectMessage) => {
+    if (!activeChatId || deletingMessageId || !msg.fromMe) return
+    if (!window.confirm('确认撤回/删除这条 WhatsApp 消息吗？')) return
+    setDeletingMessageId(msg.id)
+    setError('')
+    try {
+      const res = await api.post(`/whatsapp/chats/${encodeURIComponent(activeChatId)}/messages/${encodeURIComponent(msg.id)}/delete`, { everyone: true })
+      if (res.code !== 0) {
+        setError(res.message || '撤回消息失败')
+        return
+      }
+      setMessages((prev) => prev.filter((item) => item.id !== msg.id))
+      setNotice('已撤回该条 WhatsApp 消息')
+    } catch {
+      setError('撤回消息失败')
+    } finally {
+      setDeletingMessageId('')
+    }
+  }
+
+  const handleCopyMessageText = async (text: string) => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setNotice('已复制消息文本')
+    } catch {
+      setError('复制失败，请手动复制')
+    }
+  }
+
   const handleSendDirectMessage = async () => {
     if (!activeChatId || sending) return
     const text = composerText.trim()
-    if (!text && !pendingAttachment) return
+    const attachment = pendingAttachment
+    if (!text && !attachment) return
+    const quote = replyTarget
+    const tempId = `optimistic-${Date.now()}`
+    const nowTs = Math.floor(Date.now() / 1000)
+    const optimisticMsg: WhatsAppDirectMessage = {
+      id: tempId,
+      chatId: activeChatId,
+      fromMe: true,
+      body: text || attachment?.name || '[附件]',
+      type: attachment?.isImage ? 'image' : attachment ? 'document' : 'chat',
+      timestamp: nowTs,
+      hasMedia: Boolean(attachment),
+      ack: 0,
+      senderName: account?.display_name || account?.username || '我',
+      quotedMessageId: quote?.id,
+      quotedMessageBody: quote?.body,
+      quotedMessageSenderName: quote?.fromMe ? '自己' : quote?.senderName,
+      mediaDataUrl: attachment?.previewUrl,
+      mediaFilename: attachment?.name,
+    }
     setSending(true)
     setError('')
+    setMessages((prev) => [...prev, optimisticMsg])
+    setComposerText('')
+    setReplyTarget(null)
+    setPendingAttachment(null)
+    setEmojiOpen(false)
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }))
     try {
       const res = await api.post<WhatsAppDirectMessage>(`/whatsapp/chats/${encodeURIComponent(activeChatId)}/messages`, {
         content: text,
-        quoted_message_id: replyTarget?.id || '',
-        attachment_id: pendingAttachment?.id ?? undefined,
+        quoted_message_id: quote?.id || '',
+        attachment_id: attachment?.id ?? undefined,
       })
       if (res.code !== 0 || !res.data) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId))
+        setComposerText(text)
+        if (attachment) setPendingAttachment(attachment)
+        if (quote) setReplyTarget(quote)
         setError(res.message || '发送 WhatsApp 消息失败')
         return
       }
-      const sentMsg = res.data
-      setMessages((prev) => [...prev, sentMsg])
-      setComposerText('')
-      setPendingAttachment(null)
-      setReplyTarget(null)
+      if (attachment?.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+      const sentMsg: WhatsAppDirectMessage = {
+        ...res.data,
+        quotedMessageBody: res.data.quotedMessageBody || quote?.body,
+        quotedMessageSenderName: res.data.quotedMessageSenderName || (quote ? (quote.fromMe ? '自己' : quote.senderName) : undefined),
+      }
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? sentMsg : m)))
       setChats((prev) =>
         prev.map((c) =>
           c.id === activeChatId
-            ? { ...c, lastMessage: sentMsg.body || '[附件]', timestamp: sentMsg.timestamp || Math.floor(Date.now() / 1000) }
+            ? { ...c, lastMessage: sentMsg.body || '[附件]', timestamp: sentMsg.timestamp || nowTs }
             : c,
         ),
       )
       requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }))
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId))
+      setComposerText(text)
+      if (attachment) setPendingAttachment(attachment)
+      if (quote) setReplyTarget(quote)
       setError(err instanceof Error ? err.message : '发送 WhatsApp 消息失败')
     } finally {
       setSending(false)
@@ -434,14 +658,13 @@ export default function WhatsAppWorkspacePage() {
   }
 
   const sortedChats = useMemo(() => {
-    const keyword = search.trim().toLowerCase()
     return chats
       .filter((chat) => {
         if (filterTab === 'unread') return chat.unreadCount > 0
         if (filterTab === 'groups') return chat.isGroup
         return true
       })
-      .filter((chat) => !keyword || [chat.name, chat.about, chat.description, chat.lastMessage, chat.id].some((v) => v?.toLowerCase().includes(keyword)))
+      .filter((chat) => matchesWhatsAppChat(chat, search))
       .sort((a, b) => {
         const pinDiff = Number(b.pinned) - Number(a.pinned)
         if (pinDiff !== 0) return pinDiff
@@ -451,14 +674,22 @@ export default function WhatsAppWorkspacePage() {
       })
   }, [chats, filterTab, search])
 
+  const filteredWaContacts = useMemo(() => {
+    const kw = contactSearch.trim().toLowerCase()
+    if (!kw) return waContacts.slice(0, 80)
+    return waContacts
+      .filter((c) => [c.name, c.number, c.id].some((v) => v?.toLowerCase().includes(kw)))
+      .slice(0, 80)
+  }, [waContacts, contactSearch])
+
   const totalUnread = useMemo(() => chats.reduce((sum, c) => sum + (c.unreadCount > 0 ? c.unreadCount : 0), 0), [chats])
   const activeChat = chats.find((c) => c.id === activeChatId) || null
 
   return (
     <AuthGuard>
-      <div className="flex h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] flex-col overflow-hidden bg-[#EAE6DF] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-3">
-        {/* Authentic WhatsApp Web Frame */}
-        <div className="mx-auto flex h-full w-full max-w-[1480px] flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200/90 md:shadow-[0_6px_28px_rgba(17,27,33,0.10)]">
+      <div className="flex h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] flex-col overflow-hidden bg-[#EAE6DF] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-0">
+        {/* Authentic Edge-to-Edge WhatsApp Web Frame */}
+        <div className="flex h-full w-full flex-col overflow-hidden bg-white">
           {/* Status alerts */}
           {(error || notice) && (
             <div className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 text-xs font-medium ${error ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
@@ -638,6 +869,15 @@ export default function WhatsAppWorkspacePage() {
                         <span>{totalUnread}</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void openNewChatModal()}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#008069] transition hover:bg-[#00A884]/15"
+                      title="发起新聊天（输入手机号或选择联系人）"
+                      aria-label="发起新聊天"
+                    >
+                      <MessageSquarePlus className="h-4 w-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => void syncContactsToChannels()}
@@ -913,6 +1153,27 @@ export default function WhatsAppWorkspacePage() {
                                       >
                                         <Reply className="h-3.5 w-3.5" />
                                       </button>
+                                      {msg.body && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleCopyMessageText(msg.body)}
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-[#54656F] shadow-2xs hover:text-[#008069]"
+                                          title="复制文字"
+                                        >
+                                          <Copy className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {!msg.id.startsWith('optimistic-') && (
+                                        <button
+                                          type="button"
+                                          disabled={deletingMessageId === msg.id}
+                                          onClick={() => void handleDeleteDirectMessage(msg)}
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-[#54656F] shadow-2xs hover:text-rose-600 disabled:opacity-40"
+                                          title="撤回/删除消息"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => openSingleForward(msg)}
@@ -929,7 +1190,7 @@ export default function WhatsAppWorkspacePage() {
                                   <div
                                     className={`relative max-w-[82%] rounded-lg px-3 py-2 text-[14px] leading-relaxed shadow-[0_1px_1px_rgba(11,20,26,0.13)] sm:max-w-[70%] ${
                                       msg.fromMe
-                                        ? 'rounded-tr-none bg-[#E0F2DA] text-[#111B21]'
+                                        ? 'rounded-tr-none bg-[#D9FDD3] text-[#111B21]'
                                         : 'rounded-tl-none bg-white text-[#111B21]'
                                     }`}
                                   >
@@ -944,17 +1205,64 @@ export default function WhatsAppWorkspacePage() {
                                         <div className="line-clamp-2 text-[#54656F]">{msg.quotedMessageBody}</div>
                                       </div>
                                     )}
-                                    {msg.mediaDataUrl && (
-                                      <div className="mb-1.5 overflow-hidden rounded-md bg-black/5">
-                                        <img src={msg.mediaDataUrl} alt={msg.mediaFilename || 'WhatsApp 图片'} className="max-h-64 w-auto object-contain" />
-                                      </div>
-                                    )}
-                                    {msg.hasMedia && !msg.mediaDataUrl && (
-                                      <div className="mb-1 inline-flex items-center gap-1.5 rounded-md bg-black/5 px-2.5 py-1.5 text-xs font-medium text-[#54656F]">
-                                        <FileText className="h-4 w-4 text-[#00A884]" />
-                                        <span>{msg.mediaFilename || `[${msg.type || '媒体'}附件]`}</span>
-                                      </div>
-                                    )}
+                                    {(() => {
+                                      const resolvedMedia = msg.mediaDataUrl || (msg.mediaUrl ? resolveApiPath(msg.mediaUrl) : '')
+                                      const isImg = msg.type === 'image' || msg.type === 'sticker' || msg.mediaMimetype?.startsWith('image/')
+                                      const isVideo = msg.type === 'video' || msg.mediaMimetype?.startsWith('video/')
+                                      const isAudio = msg.type === 'audio' || msg.type === 'ptt' || msg.mediaMimetype?.startsWith('audio/')
+                                      if (!msg.hasMedia && !resolvedMedia) return null
+                                      if (resolvedMedia && isImg) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewImageUrl(resolvedMedia)}
+                                            className="mb-1.5 block overflow-hidden rounded-md bg-black/5"
+                                            title="点击放大查看图片"
+                                          >
+                                            <img
+                                              src={resolvedMedia}
+                                              alt={msg.mediaFilename || 'WhatsApp 图片'}
+                                              loading="lazy"
+                                              className="max-h-64 max-w-[280px] object-contain transition hover:opacity-95"
+                                            />
+                                          </button>
+                                        )
+                                      }
+                                      if (resolvedMedia && isVideo) {
+                                        return (
+                                          <div className="mb-1.5 overflow-hidden rounded-md bg-black">
+                                            <video src={resolvedMedia} controls preload="metadata" className="max-h-64 max-w-[300px]" />
+                                          </div>
+                                        )
+                                      }
+                                      if (resolvedMedia && isAudio) {
+                                        return (
+                                          <div className="mb-1.5">
+                                            <audio src={resolvedMedia} controls preload="none" className="h-9 max-w-[260px]" />
+                                          </div>
+                                        )
+                                      }
+                                      if (resolvedMedia) {
+                                        return (
+                                          <a
+                                            href={`${resolvedMedia}${resolvedMedia.includes('?') ? '&' : '?'}download=1`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="mb-1.5 inline-flex items-center gap-2 rounded-md bg-black/5 px-2.5 py-2 text-xs font-medium text-[#111B21] transition hover:bg-black/10"
+                                          >
+                                            <FileText className="h-4 w-4 shrink-0 text-[#00A884]" />
+                                            <span className="max-w-[220px] truncate">{msg.mediaFilename || `[${msg.type || '文件'}附件]`}</span>
+                                            <Download className="h-3.5 w-3.5 shrink-0 text-[#54656F]" />
+                                          </a>
+                                        )
+                                      }
+                                      return (
+                                        <div className="mb-1 inline-flex items-center gap-1.5 rounded-md bg-black/5 px-2.5 py-1.5 text-xs font-medium text-[#54656F]">
+                                          <FileText className="h-4 w-4 text-[#00A884]" />
+                                          <span>{msg.mediaFilename || `[${msg.type || '媒体'}附件]`}</span>
+                                        </div>
+                                      )
+                                    })()}
                                     {msg.body && (
                                       <div className="whitespace-pre-wrap break-words pr-12 text-[14px] leading-6">
                                         {msg.body}
@@ -963,11 +1271,13 @@ export default function WhatsAppWorkspacePage() {
                                     <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] tabular-nums text-[#667781]">
                                       <span>{formatBubbleTime(msg.timestamp)}</span>
                                       {msg.fromMe && (
-                                        (msg.ack ?? 1) >= 3
-                                          ? <CheckCheck className="h-3.5 w-3.5 text-[#53BDEB]" />
-                                          : (msg.ack ?? 1) >= 2
-                                            ? <CheckCheck className="h-3.5 w-3.5 text-[#667781]" />
-                                            : <Check className="h-3.5 w-3.5 text-[#667781]" />
+                                        msg.ack === 0
+                                          ? <Clock className="h-3 w-3 text-[#667781]" />
+                                          : (msg.ack ?? 1) >= 3
+                                            ? <CheckCheck className="h-3.5 w-3.5 text-[#53BDEB]" />
+                                            : (msg.ack ?? 1) >= 2
+                                              ? <CheckCheck className="h-3.5 w-3.5 text-[#667781]" />
+                                              : <Check className="h-3.5 w-3.5 text-[#667781]" />
                                       )}
                                     </div>
                                   </div>
@@ -983,6 +1293,16 @@ export default function WhatsAppWorkspacePage() {
                                       >
                                         <Reply className="h-3.5 w-3.5" />
                                       </button>
+                                      {msg.body && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleCopyMessageText(msg.body)}
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-[#54656F] shadow-2xs hover:text-[#008069]"
+                                          title="复制文字"
+                                        >
+                                          <Copy className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => openSingleForward(msg)}
@@ -1018,10 +1338,14 @@ export default function WhatsAppWorkspacePage() {
                           </div>
                         )}
                         {pendingAttachment && (
-                          <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 shadow-2xs">
-                            <Paperclip className="h-3.5 w-3.5 text-[#00A884]" />
+                          <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-emerald-800 shadow-2xs">
+                            {pendingAttachment.previewUrl ? (
+                              <img src={pendingAttachment.previewUrl} alt={pendingAttachment.name} className="h-10 w-10 rounded object-cover" />
+                            ) : (
+                              <Paperclip className="h-3.5 w-3.5 text-[#00A884]" />
+                            )}
                             <span className="max-w-[200px] truncate">{pendingAttachment.name}</span>
-                            <button type="button" onClick={() => setPendingAttachment(null)} className="text-slate-400 hover:text-rose-600">
+                            <button type="button" onClick={clearPendingAttachment} className="text-slate-400 hover:text-rose-600">
                               <X className="h-3.5 w-3.5" />
                             </button>
                           </div>
@@ -1030,7 +1354,17 @@ export default function WhatsAppWorkspacePage() {
                     )}
 
                     {/* Authentic WhatsApp Web Composer (#F0F2F5) */}
-                    <div className="flex shrink-0 items-end gap-2 border-t border-[#E9EDEF] bg-[#F0F2F5] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4 md:pr-28">
+                    <div
+                      onDragOver={(e) => { e.preventDefault(); setDragActive(true) }}
+                      onDragLeave={() => setDragActive(false)}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        setDragActive(false)
+                        const dropped = e.dataTransfer?.files?.[0]
+                        if (dropped) void handleUploadAttachment(dropped)
+                      }}
+                      className={`relative flex shrink-0 items-end gap-2 border-t border-[#E9EDEF] bg-[#F0F2F5] px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-4 ${dragActive ? 'ring-2 ring-inset ring-[#00A884]' : ''}`}
+                    >
                       <input
                         ref={fileInputRef}
                         type="file"
@@ -1040,12 +1374,29 @@ export default function WhatsAppWorkspacePage() {
                           e.target.value = ''
                         }}
                       />
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setEmojiOpen((open) => !open)}
+                          className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition hover:bg-black/5 hover:text-[#008069] ${emojiOpen ? 'bg-black/5 text-[#008069]' : 'text-[#54656F]'}`}
+                          title="插入 Emoji 表情"
+                          aria-label="插入表情"
+                        >
+                          <Smile className="h-5 w-5" />
+                        </button>
+                        <EmojiPickerPopover
+                          open={emojiOpen}
+                          onClose={() => setEmojiOpen(false)}
+                          onSelect={insertEmojiAtCursor}
+                          align="left"
+                        />
+                      </div>
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={uploadingFile || sending}
                         className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#54656F] transition hover:bg-black/5 hover:text-[#008069] disabled:opacity-40"
-                        title="发送图片或文件给客户"
+                        title="发送图片或文件给客户（也可 Ctrl+V 粘贴截图）"
                         aria-label="添加附件"
                       >
                         {uploadingFile ? <Loader2 className="h-5 w-5 animate-spin" /> : <Paperclip className="h-5 w-5" />}
@@ -1056,13 +1407,14 @@ export default function WhatsAppWorkspacePage() {
                           rows={1}
                           value={composerText}
                           onChange={(e) => setComposerText(e.target.value)}
+                          onPaste={handleComposerPaste}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                               e.preventDefault()
                               void handleSendDirectMessage()
                             }
                           }}
-                          placeholder={`发送消息给 ${activeChat.name}...（Enter 发送，Shift+Enter 换行）`}
+                          placeholder={`发送消息给 ${activeChat.name}...（Enter 发送，Shift+Enter 换行，支持 Ctrl+V 粘贴图片）`}
                           className="max-h-28 min-h-[24px] w-full resize-none bg-transparent text-[14px] leading-6 text-[#111B21] outline-none placeholder:text-[#667781]"
                         />
                       </div>
@@ -1070,7 +1422,7 @@ export default function WhatsAppWorkspacePage() {
                         type="button"
                         onClick={() => void handleSendDirectMessage()}
                         disabled={sending || (!composerText.trim() && !pendingAttachment)}
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#2B7A69] text-white shadow-2xs transition hover:bg-[#236557] disabled:cursor-not-allowed disabled:bg-slate-300"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#00A884] text-white shadow-2xs transition hover:bg-[#008F72] disabled:cursor-not-allowed disabled:bg-slate-300"
                         title="发送消息"
                         aria-label="发送消息"
                       >
@@ -1094,6 +1446,116 @@ export default function WhatsAppWorkspacePage() {
             </div>
           )}
         </div>
+
+        {/* New Chat Modal (start chat by phone number or WhatsApp contact) */}
+        {newChatOpen && (
+          <div
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="发起 WhatsApp 新聊天"
+            onMouseDown={(e) => { if (e.target === e.currentTarget) setNewChatOpen(false) }}
+          >
+            <div className="flex max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+              <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-[#00A884] px-5 py-3.5 text-white">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <MessageSquarePlus className="h-4 w-4" />
+                  <span>发起新聊天</span>
+                </div>
+                <button type="button" onClick={() => setNewChatOpen(false)} className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-white/15">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="shrink-0 space-y-2 border-b border-slate-100 bg-slate-50/80 p-4">
+                <div className="text-xs font-semibold text-slate-700">按手机号直接发消息（需含国家区号）</div>
+                <div className="flex gap-2">
+                  <label className="flex h-9 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-[#00A884]">
+                    <Phone className="h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      value={newChatPhone}
+                      onChange={(e) => setNewChatPhone(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void handleResolveNewPhone() }}
+                      placeholder="例如：14155552671 或 8613800138000"
+                      className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={resolvingPhone || !newChatPhone.trim()}
+                    onClick={() => void handleResolveNewPhone()}
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-[#00A884] px-3 text-xs font-semibold text-white hover:bg-[#008F72] disabled:opacity-50"
+                  >
+                    {resolvingPhone ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '开始聊天'}
+                  </button>
+                </div>
+              </div>
+              <div className="shrink-0 border-b border-slate-100 px-4 py-2.5">
+                <label className="flex h-8 items-center gap-2 rounded-lg bg-slate-100 px-2.5">
+                  <Search className="h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={contactSearch}
+                    onChange={(e) => setContactSearch(e.target.value)}
+                    placeholder="搜索 WhatsApp 通讯录联系人..."
+                    className="min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none"
+                  />
+                </label>
+              </div>
+              <div className="app-scroll min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100">
+                {loadingWaContacts ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#00A884]" />
+                    正在读取 WhatsApp 联系人...
+                  </div>
+                ) : filteredWaContacts.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400">暂无匹配的联系人，可在上方直接输入手机号发起聊天</div>
+                ) : (
+                  filteredWaContacts.map((contact) => (
+                    <button
+                      key={contact.id}
+                      type="button"
+                      onClick={() => openOrCreateChatEntry(contact.id, contact.name || contact.number, contact.profilePicUrl)}
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition hover:bg-slate-50"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-xs font-semibold text-[#008069]">
+                        <WhatsAppAvatarImage
+                          src={contact.profilePicUrl}
+                          alt={contact.name}
+                          fallback={<span>{(contact.name || contact.number || '?').slice(0, 2).toUpperCase()}</span>}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold text-slate-800">{contact.name || contact.number}</div>
+                        <div className="truncate text-[11px] text-slate-400">+{contact.number || formatPhoneFromChatId(contact.id)}</div>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Fullscreen Image Lightbox */}
+        {previewImageUrl && (
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/85 p-4"
+            onClick={() => setPreviewImageUrl('')}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImageUrl('')}
+              className="absolute right-4 top-4 inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={previewImageUrl}
+              alt="图片预览"
+              className="max-h-[90dvh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
+        )}
 
         {/* Account & Binding Settings Modal (when connected) */}
         {settingsModalOpen && (

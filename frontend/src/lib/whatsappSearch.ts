@@ -6,7 +6,7 @@ export function normalizeWhatsAppSearchText(value: unknown) {
 
 export function compactWhatsAppSearchText(value: unknown) {
   return normalizeWhatsAppSearchText(value)
-    .replace(/@(c|g)\.us$/i, '')
+    .replace(/@(c|g)\.us$|@lid$/i, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
 }
 

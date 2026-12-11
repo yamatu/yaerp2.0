@@ -212,6 +212,13 @@ func main() {
 		}
 	})
 	whatsAppService.SetInboundHook(broadcastChannelMessage)
+	whatsAppService.SetDirectEventHook(func(userID int64, eventType, chatID string) {
+		val, _ := json.Marshal(map[string]string{"eventType": eventType, "chatId": chatID})
+		payload, err := json.Marshal(ws.Message{Type: "whatsapp_event", UserID: userID, Value: val})
+		if err == nil {
+			hub.BroadcastToUsers([]int64{userID}, payload)
+		}
+	})
 	channelService.SetChannelReadHook(func(userID, channelID int64) {
 		if err := whatsAppService.MarkChannelSeen(userID, channelID); err != nil {
 			log.Printf("mark WhatsApp channel %d seen: %v", channelID, err)
@@ -326,6 +333,7 @@ func main() {
 	r.GET("/api/files/:id/content", uploadHandler.ServeFile)
 	r.GET("/api/files/:id/thumbnail", uploadHandler.ServeThumbnail)
 	r.GET("/api/whatsapp/avatar/:userId/:chatId", whatsAppHandler.ServeAvatar)
+	r.GET("/api/whatsapp/media/:userId/:messageId", whatsAppHandler.ServeMedia)
 	// Signed, expiring mail part links; the token carries the access check.
 	r.GET("/api/mail/file", mailHandler.ServeMailPart)
 	r.POST("/api/internal/whatsapp/events", whatsAppHandler.Webhook)
@@ -568,7 +576,10 @@ func main() {
 		api.POST("/channels/:id/pin", channelHandler.SetPinned)
 		api.PUT("/channels/pins/order", channelHandler.ReorderPinnedChannels)
 		api.PUT("/channels/:id/avatar", channelHandler.UpdateChannelAvatar)
+		api.PUT("/channels/:id/preferences", channelHandler.UpdateMemberPreferences)
+		api.POST("/channels/:id/leave", channelHandler.LeaveChannel)
 		api.POST("/channels/:id/read", channelHandler.MarkChannelRead)
+		api.POST("/channels/:id/unread", channelHandler.MarkChannelUnread)
 		api.GET("/channels/:id/messages", channelHandler.ListMessages)
 		api.POST("/channels/:id/messages", channelHandler.CreateMessage)
 		api.POST("/channels/:id/messages/:messageId/forward", channelHandler.ForwardMessage)
@@ -592,8 +603,11 @@ func main() {
 		api.POST("/whatsapp/account/restart", whatsAppHandler.RestartOwnAccount)
 		api.POST("/whatsapp/account/logout", whatsAppHandler.LogoutOwnAccount)
 		api.GET("/whatsapp/chats", whatsAppHandler.ListOwnChats)
+		api.GET("/whatsapp/contacts", whatsAppHandler.ListOwnContacts)
+		api.POST("/whatsapp/chats/resolve", whatsAppHandler.ResolveOwnChatByPhone)
 		api.GET("/whatsapp/chats/:chatId/messages", whatsAppHandler.ListOwnChatMessages)
 		api.POST("/whatsapp/chats/:chatId/messages", whatsAppHandler.SendOwnChatMessage)
+		api.POST("/whatsapp/chats/:chatId/messages/:messageId/delete", whatsAppHandler.DeleteOwnChatMessage)
 		api.POST("/whatsapp/chats/:chatId/forward-to-channel", whatsAppHandler.ForwardChatMessagesToChannel)
 		api.POST("/whatsapp/chats/:chatId/read", whatsAppHandler.MarkOwnChatRead)
 		api.POST("/whatsapp/contacts/sync-channels", whatsAppHandler.SyncContactsToChannels)

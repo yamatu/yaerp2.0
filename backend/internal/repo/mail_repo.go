@@ -918,6 +918,45 @@ func (r *MailRepo) UpsertContact(contact *model.MailContact) error {
 	).Scan(&contact.ID, &contact.CreatedAt, &contact.UpdatedAt)
 }
 
+// EnsureContactsIfMissing inserts newly discovered correspondents without ever
+// overwriting manually edited personal contacts.
+func (r *MailRepo) EnsureContactsIfMissing(userID int64, entries []model.MailAddress) error {
+	if userID <= 0 || len(entries) == 0 {
+		return nil
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(
+		`INSERT INTO mail_contacts(user_id,trade_customer_id,name,company,email,phone,notes,created_at,updated_at)
+		 VALUES($1,NULL,$2,'',$3,'','',NOW(),NOW())
+		 ON CONFLICT (user_id,email) DO NOTHING`,
+	)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, entry := range entries {
+		email := strings.ToLower(strings.TrimSpace(entry.Address))
+		if email == "" || !strings.Contains(email, "@") {
+			continue
+		}
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			name = email
+		}
+		if len(name) > 120 {
+			name = name[:120]
+		}
+		if _, execErr := stmt.Exec(userID, name, email); execErr != nil {
+			return execErr
+		}
+	}
+	return tx.Commit()
+}
+
 func (r *MailRepo) UpdateContact(contact *model.MailContact) error {
 	if contact == nil || contact.ID <= 0 || contact.UserID <= 0 {
 		return fmt.Errorf("invalid mail contact")

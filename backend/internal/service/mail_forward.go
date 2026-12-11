@@ -97,6 +97,11 @@ func (s *MailService) processForwardingAccount(settings *model.MailServerSetting
 		return s.repo.UpdateForwardCursor(account.ID, status.UidValidity, currentLastUID)
 	}
 	criteria := imap.NewSearchCriteria()
+	if account.ForwardLastUID > 0 {
+		uidRange := new(imap.SeqSet)
+		uidRange.AddRange(account.ForwardLastUID+1, 0)
+		criteria.Uid = uidRange
+	}
 	uids, err := conn.UidSearch(criteria)
 	if err != nil {
 		return err

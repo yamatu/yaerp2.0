@@ -73,15 +73,26 @@ func (r *ChannelRepo) ListChannels(userID int64) ([]model.Channel, error) {
 		        (SELECT COUNT(*)::INT FROM channel_members cm WHERE cm.channel_id = c.id),
 		        COALESCE(cm_self.is_pinned, FALSE),
 		        COALESCE(cm_self.pin_sort_order, 0),
-		        CASE WHEN c.owner_id = $1 OR cm_self.user_id IS NOT NULL THEN (
+		        COALESCE(cm_self.custom_name, ''),
+		        COALESCE(cm_self.remark, ''),
+		        COALESCE(cm_self.is_muted, FALSE),
+		        COALESCE(cm_self.is_archived, FALSE),
+		        COALESCE(crs.manual_unread, FALSE),
+		        CASE WHEN c.owner_id = $1 OR cm_self.user_id IS NOT NULL THEN GREATEST((
 		            SELECT COUNT(*)::INT
 		              FROM channel_messages unread
 		             WHERE unread.channel_id = c.id
 		               AND unread.created_at > COALESCE(crs.last_read_at, 'epoch'::timestamptz)
-			               AND (unread.sender_type = 'ai' OR unread.sender_id IS DISTINCT FROM $1)
-		        ) ELSE 0 END,
+		               AND (unread.sender_type = 'ai' OR unread.sender_id IS DISTINCT FROM $1)
+		        ), CASE WHEN COALESCE(crs.manual_unread, FALSE) THEN 1 ELSE 0 END) ELSE 0 END,
 		        latest.id, latest.sender_id, latest.created_at,
+		        COALESCE(latest.preview, ''),
+		        COALESCE(latest.sender_name, ''),
+		        COALESCE((SELECT link.whatsapp_chat_id FROM whatsapp_channel_links link WHERE link.channel_id = c.id LIMIT 1), ''),
+		        (SELECT customer.id FROM trade_customers customer WHERE customer.channel_id = c.id ORDER BY customer.updated_at DESC LIMIT 1),
 		        TRIM(CONCAT_WS(' ',
+		            COALESCE(cm_self.custom_name, ''),
+		            COALESCE(cm_self.remark, ''),
 		            COALESCE((
 		                SELECT CONCAT_WS(' ', link.whatsapp_chat_name, link.whatsapp_chat_id, account.display_name, account.phone_number)
 		                  FROM whatsapp_channel_links link
@@ -106,8 +117,28 @@ func (r *ChannelRepo) ListChannels(userID int64) ([]model.Channel, error) {
 		   LEFT JOIN channel_members cm_self ON cm_self.channel_id = c.id AND cm_self.user_id = $1
 		   LEFT JOIN channel_read_states crs ON crs.channel_id = c.id AND crs.user_id = $1
 		   LEFT JOIN LATERAL (
-			       SELECT m.id, CASE WHEN m.sender_type = 'ai' THEN NULL ELSE m.sender_id END AS sender_id, m.created_at
+		       SELECT m.id,
+		              CASE WHEN m.sender_type = 'ai' THEN NULL ELSE m.sender_id END AS sender_id,
+		              m.created_at,
+		              CASE
+		                  WHEN m.recalled_at IS NOT NULL THEN '[已撤回一条消息]'
+		                  WHEN NULLIF(TRIM(m.content), '') IS NOT NULL THEN LEFT(REGEXP_REPLACE(TRIM(m.content), E'[\\r\\n]+', ' ', 'g'), 100)
+		                  WHEN a.id IS NOT NULL AND a.mime_type LIKE 'image/%' THEN '[图片]'
+		                  WHEN a.id IS NOT NULL THEN '[文件] ' || COALESCE(a.filename, '')
+		                  WHEN m.linked_sheet_id IS NOT NULL THEN '[工作表]'
+		                  WHEN m.linked_workbook_id IS NOT NULL THEN '[工作簿]'
+		                  WHEN m.linked_summary_id IS NOT NULL THEN '[AI 总结]'
+		                  ELSE ''
+		              END AS preview,
+		              COALESCE(
+		                  NULLIF(TRIM(m.external_sender_name), ''),
+		                  CASE WHEN m.sender_type = 'ai' THEN COALESCE(ai_m.name, 'AI 助手') ELSE COALESCE(u_m.username, '') END,
+		                  ''
+		              ) AS sender_name
 		         FROM channel_messages m
+		         LEFT JOIN users u_m ON u_m.id = m.sender_id
+		         LEFT JOIN ai_assistants ai_m ON ai_m.id = m.assistant_id
+		         LEFT JOIN attachments a ON a.id = m.attachment_id
 		        WHERE m.channel_id = c.id
 		        ORDER BY m.created_at DESC, m.id DESC
 		        LIMIT 1
@@ -141,22 +172,28 @@ func (r *ChannelRepo) GetChannel(id, userID int64) (*model.Channel, error) {
 		        c.channel_type, c.ai_assistant_id, COALESCE(primary_ai.name, ''),
 		        (SELECT COUNT(*)::INT FROM channel_ai_members cam WHERE cam.channel_id = c.id),
 		        (SELECT COUNT(*)::INT FROM channel_members cm WHERE cm.channel_id = c.id),
-		        COALESCE((SELECT cm.is_pinned FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2), FALSE),
-		        COALESCE((SELECT cm.pin_sort_order FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2), 0),
-		        CASE WHEN c.owner_id = $2 OR EXISTS (
-		            SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2
-		        ) THEN (
+		        COALESCE(cm_self.is_pinned, FALSE),
+		        COALESCE(cm_self.pin_sort_order, 0),
+		        COALESCE(cm_self.custom_name, ''),
+		        COALESCE(cm_self.remark, ''),
+		        COALESCE(cm_self.is_muted, FALSE),
+		        COALESCE(cm_self.is_archived, FALSE),
+		        COALESCE(crs.manual_unread, FALSE),
+		        CASE WHEN c.owner_id = $2 OR cm_self.user_id IS NOT NULL THEN GREATEST((
 		            SELECT COUNT(*)::INT
 		              FROM channel_messages unread
 		             WHERE unread.channel_id = c.id
-		               AND unread.created_at > COALESCE((
-		                   SELECT crs.last_read_at FROM channel_read_states crs
-		                    WHERE crs.channel_id = c.id AND crs.user_id = $2
-		               ), 'epoch'::timestamptz)
-			               AND (unread.sender_type = 'ai' OR unread.sender_id IS DISTINCT FROM $2)
-		        ) ELSE 0 END,
+		               AND unread.created_at > COALESCE(crs.last_read_at, 'epoch'::timestamptz)
+		               AND (unread.sender_type = 'ai' OR unread.sender_id IS DISTINCT FROM $2)
+		        ), CASE WHEN COALESCE(crs.manual_unread, FALSE) THEN 1 ELSE 0 END) ELSE 0 END,
 		        latest.id, latest.sender_id, latest.created_at,
+		        COALESCE(latest.preview, ''),
+		        COALESCE(latest.sender_name, ''),
+		        COALESCE((SELECT link.whatsapp_chat_id FROM whatsapp_channel_links link WHERE link.channel_id = c.id LIMIT 1), ''),
+		        (SELECT customer.id FROM trade_customers customer WHERE customer.channel_id = c.id ORDER BY customer.updated_at DESC LIMIT 1),
 		        TRIM(CONCAT_WS(' ',
+		            COALESCE(cm_self.custom_name, ''),
+		            COALESCE(cm_self.remark, ''),
 		            COALESCE((
 		                SELECT CONCAT_WS(' ', link.whatsapp_chat_name, link.whatsapp_chat_id, account.display_name, account.phone_number)
 		                  FROM whatsapp_channel_links link
@@ -178,9 +215,31 @@ func (r *ChannelRepo) GetChannel(id, userID int64) (*model.Channel, error) {
 		   FROM channels c
 		   LEFT JOIN users u ON u.id = c.owner_id
 		   LEFT JOIN ai_assistants primary_ai ON primary_ai.id = c.ai_assistant_id
+		   LEFT JOIN channel_members cm_self ON cm_self.channel_id = c.id AND cm_self.user_id = $2
+		   LEFT JOIN channel_read_states crs ON crs.channel_id = c.id AND crs.user_id = $2
 		   LEFT JOIN LATERAL (
-			       SELECT m.id, CASE WHEN m.sender_type = 'ai' THEN NULL ELSE m.sender_id END AS sender_id, m.created_at
+		       SELECT m.id,
+		              CASE WHEN m.sender_type = 'ai' THEN NULL ELSE m.sender_id END AS sender_id,
+		              m.created_at,
+		              CASE
+		                  WHEN m.recalled_at IS NOT NULL THEN '[已撤回一条消息]'
+		                  WHEN NULLIF(TRIM(m.content), '') IS NOT NULL THEN LEFT(REGEXP_REPLACE(TRIM(m.content), E'[\\r\\n]+', ' ', 'g'), 100)
+		                  WHEN a.id IS NOT NULL AND a.mime_type LIKE 'image/%' THEN '[图片]'
+		                  WHEN a.id IS NOT NULL THEN '[文件] ' || COALESCE(a.filename, '')
+		                  WHEN m.linked_sheet_id IS NOT NULL THEN '[工作表]'
+		                  WHEN m.linked_workbook_id IS NOT NULL THEN '[工作簿]'
+		                  WHEN m.linked_summary_id IS NOT NULL THEN '[AI 总结]'
+		                  ELSE ''
+		              END AS preview,
+		              COALESCE(
+		                  NULLIF(TRIM(m.external_sender_name), ''),
+		                  CASE WHEN m.sender_type = 'ai' THEN COALESCE(ai_m.name, 'AI 助手') ELSE COALESCE(u_m.username, '') END,
+		                  ''
+		              ) AS sender_name
 		         FROM channel_messages m
+		         LEFT JOIN users u_m ON u_m.id = m.sender_id
+		         LEFT JOIN ai_assistants ai_m ON ai_m.id = m.assistant_id
+		         LEFT JOIN attachments a ON a.id = m.attachment_id
 		        WHERE m.channel_id = c.id
 		        ORDER BY m.created_at DESC, m.id DESC
 		        LIMIT 1
@@ -501,10 +560,10 @@ func (r *ChannelRepo) MarkChannelRead(channelID, userID int64) (bool, error) {
 		return false, err
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO channel_read_states (channel_id, user_id, last_read_at, updated_at)
-		 VALUES ($1, $2, NOW(), NOW())
+		`INSERT INTO channel_read_states (channel_id, user_id, last_read_at, manual_unread, updated_at)
+		 VALUES ($1, $2, NOW(), FALSE, NOW())
 		 ON CONFLICT (channel_id, user_id)
-		 DO UPDATE SET last_read_at = EXCLUDED.last_read_at, updated_at = NOW()`,
+		 DO UPDATE SET last_read_at = EXCLUDED.last_read_at, manual_unread = FALSE, updated_at = NOW()`,
 		channelID, userID,
 	); err != nil {
 		return false, err
@@ -513,6 +572,66 @@ func (r *ChannelRepo) MarkChannelRead(channelID, userID int64) (bool, error) {
 		return false, err
 	}
 	return changed, nil
+}
+
+func (r *ChannelRepo) MarkChannelUnread(channelID, userID int64) error {
+	_, err := r.db.Exec(
+		`INSERT INTO channel_read_states (channel_id, user_id, last_read_at, manual_unread, updated_at)
+		 VALUES ($1, $2, NOW(), TRUE, NOW())
+		 ON CONFLICT (channel_id, user_id)
+		 DO UPDATE SET manual_unread = TRUE, updated_at = NOW()`,
+		channelID, userID,
+	)
+	return err
+}
+
+func (r *ChannelRepo) UpdateMemberPreferences(channelID, userID int64, customName, remark *string, isMuted, isArchived *bool) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`INSERT INTO channel_members (channel_id, user_id, role, created_by, created_at)
+		 VALUES ($1, $2, 'member', $2, NOW())
+		 ON CONFLICT (channel_id, user_id) DO NOTHING`,
+		channelID, userID,
+	); err != nil {
+		return err
+	}
+	if customName != nil {
+		if _, err := tx.Exec(
+			`UPDATE channel_members SET custom_name = $3 WHERE channel_id = $1 AND user_id = $2`,
+			channelID, userID, strings.TrimSpace(*customName),
+		); err != nil {
+			return err
+		}
+	}
+	if remark != nil {
+		if _, err := tx.Exec(
+			`UPDATE channel_members SET remark = $3 WHERE channel_id = $1 AND user_id = $2`,
+			channelID, userID, strings.TrimSpace(*remark),
+		); err != nil {
+			return err
+		}
+	}
+	if isMuted != nil {
+		if _, err := tx.Exec(
+			`UPDATE channel_members SET is_muted = $3 WHERE channel_id = $1 AND user_id = $2`,
+			channelID, userID, *isMuted,
+		); err != nil {
+			return err
+		}
+	}
+	if isArchived != nil {
+		if _, err := tx.Exec(
+			`UPDATE channel_members SET is_archived = $3 WHERE channel_id = $1 AND user_id = $2`,
+			channelID, userID, *isArchived,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *ChannelRepo) FindMessageTranslation(messageID int64, targetLanguage, sourceContent string) (string, error) {
@@ -1237,11 +1356,16 @@ func scanChannel(scanner interface {
 	var lastMessageID sql.NullInt64
 	var lastMessageSenderID sql.NullInt64
 	var lastMessageAt sql.NullTime
+	var linkedCustomerID sql.NullInt64
 	if err := scanner.Scan(
 		&channel.ID, &channel.Name, &description, &ownerID, &channel.OwnerName, &avatarAttachmentID,
 		&channel.ChannelType, &aiAssistantID, &channel.AIAssistantName, &channel.AIAssistantCount,
-		&channel.MemberCount, &channel.IsPinned, &channel.PinSortOrder, &channel.UnreadCount,
+		&channel.MemberCount, &channel.IsPinned, &channel.PinSortOrder,
+		&channel.CustomName, &channel.Remark, &channel.IsMuted, &channel.IsArchived, &channel.ManualUnread,
+		&channel.UnreadCount,
 		&lastMessageID, &lastMessageSenderID, &lastMessageAt,
+		&channel.LastMessagePreview, &channel.LastMessageSenderName,
+		&channel.WhatsAppChatID, &linkedCustomerID,
 		&channel.SearchText,
 		&channel.CreatedAt, &channel.UpdatedAt,
 	); err != nil {
@@ -1267,6 +1391,9 @@ func scanChannel(scanner interface {
 	}
 	if lastMessageAt.Valid {
 		channel.LastMessageAt = &lastMessageAt.Time
+	}
+	if linkedCustomerID.Valid {
+		channel.LinkedCustomerID = &linkedCustomerID.Int64
 	}
 	return &channel, nil
 }

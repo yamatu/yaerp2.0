@@ -54,11 +54,39 @@ type WhatsAppService struct {
 	serviceURL     string
 	internalSecret string
 	httpClient     *http.Client
-	encryptionKey  [32]byte
-	inboundHook    func(*model.ChannelMessage)
+	encryptionKey   [32]byte
+	inboundHook     func(*model.ChannelMessage)
+	directEventHook func(userID int64, eventType, chatID string)
 	// externalProxyProvider returns the proxy URL forced by the global
 	// XTLS/Mihomo switch, or "" when WhatsApp traffic goes out directly.
 	externalProxyProvider func() string
+
+	avatarCacheMu sync.Mutex
+	avatarCache   map[string]whatsAppAvatarCacheEntry
+	avatarCalls   map[string]*whatsAppAvatarCall
+	mediaCacheMu  sync.Mutex
+	mediaCache    map[string]whatsAppMediaCacheEntry
+}
+
+type whatsAppAvatarCacheEntry struct {
+	data      []byte
+	mimeType  string
+	notFound  bool
+	expiresAt time.Time
+}
+
+type whatsAppAvatarCall struct {
+	done     chan struct{}
+	data     []byte
+	mimeType string
+	err      error
+}
+
+type whatsAppMediaCacheEntry struct {
+	data      []byte
+	mimeType  string
+	filename  string
+	expiresAt time.Time
 }
 
 type whatsappSendMedia struct {
@@ -129,10 +157,17 @@ func NewWhatsAppService(
 		serviceURL: strings.TrimRight(serviceURL, "/"), internalSecret: internalSecret,
 		httpClient:    &http.Client{Timeout: 90 * time.Second},
 		encryptionKey: sha256.Sum256([]byte(encryptionSecret + ":whatsapp-proxy")),
+		avatarCache:   make(map[string]whatsAppAvatarCacheEntry),
+		avatarCalls:   make(map[string]*whatsAppAvatarCall),
+		mediaCache:    make(map[string]whatsAppMediaCacheEntry),
 	}
 }
 
 func (s *WhatsAppService) SetInboundHook(hook func(*model.ChannelMessage)) { s.inboundHook = hook }
+
+func (s *WhatsAppService) SetDirectEventHook(hook func(userID int64, eventType, chatID string)) {
+	s.directEventHook = hook
+}
 
 func (s *WhatsAppService) GetSettings() (*model.WhatsAppSettings, error) {
 	values, err := s.repo.GetSettings(whatsappSettingKeys)
@@ -344,11 +379,69 @@ func (s *WhatsAppService) ListChats(requesterID, targetUserID int64) ([]model.Wh
 				chats[index].Name = alias
 			}
 		}
-		if strings.TrimSpace(chats[index].ProfilePicURL) != "" {
+		if strings.TrimSpace(chats[index].ID) != "" {
 			chats[index].ProfilePicURL = s.avatarProxyURL(account.UserID, chats[index].ID)
 		}
 	}
 	return chats, nil
+}
+
+func (s *WhatsAppService) ListContacts(requesterID, targetUserID int64, limit int) ([]model.WhatsAppContact, error) {
+	account, err := s.accountForAccess(requesterID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 1500 {
+		limit = 500
+	}
+	contacts := make([]model.WhatsAppContact, 0)
+	path := fmt.Sprintf("%s/contacts?basic=1&limit=%d", s.sessionPath(account.UserID), limit)
+	if err := s.callSidecarWithTimeout(http.MethodGet, path, nil, &contacts, 30*time.Second); err != nil {
+		return nil, err
+	}
+	for index := range contacts {
+		if strings.TrimSpace(contacts[index].ID) != "" {
+			contacts[index].ProfilePicURL = s.avatarProxyURL(account.UserID, contacts[index].ID)
+		}
+	}
+	return contacts, nil
+}
+
+func (s *WhatsAppService) ResolveChatByPhone(userID int64, phone string) (*model.WhatsAppResolvedChat, error) {
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return nil, err
+	}
+	var resolved model.WhatsAppResolvedChat
+	if err := s.callSidecarWithTimeout(http.MethodPost, s.sessionPath(account.UserID)+"/chats/resolve", map[string]string{"phone": strings.TrimSpace(phone)}, &resolved, 20*time.Second); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(resolved.ChatID) != "" {
+		resolved.ProfilePicURL = s.avatarProxyURL(account.UserID, resolved.ChatID)
+	}
+	return &resolved, nil
+}
+
+func (s *WhatsAppService) DeleteDirectChatMessage(userID int64, messageID string, everyone bool) error {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return fmt.Errorf("无效的消息标识")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return err
+	}
+	path := s.sessionPath(account.UserID) + "/messages/" + url.PathEscape(messageID) + "/delete"
+	return s.callSidecarWithTimeout(http.MethodPost, path, map[string]bool{"everyone": everyone}, nil, 20*time.Second)
 }
 
 func whatsAppChatNameLooksGenerated(name, chatID string) bool {
@@ -871,6 +964,9 @@ func (s *WhatsAppService) ListOwnChatMessages(userID int64, chatID string, limit
 			QuotedMessageBody: strings.TrimSpace(item.QuotedMessageBody),
 			QuotedSenderName:  strings.TrimSpace(item.QuotedSenderName),
 		}
+		if msg.HasMedia && msg.ID != "" {
+			msg.MediaURL = s.mediaProxyURL(account.UserID, msg.ID)
+		}
 		if item.Media != nil {
 			msg.MediaFilename = sanitizeWhatsAppFilename(item.Media.Filename)
 			msg.MediaMimetype = strings.TrimSpace(item.Media.Mimetype)
@@ -936,18 +1032,38 @@ func (s *WhatsAppService) SendDirectChatMessage(userID int64, chatID string, req
 	if body == "" && filename != "" {
 		body = filename
 	}
+	msgType := "chat"
+	var mediaURL string
+	if payload.Media != nil {
+		lowerMime := strings.ToLower(mimetype)
+		switch {
+		case strings.HasPrefix(lowerMime, "image/"):
+			msgType = "image"
+		case strings.HasPrefix(lowerMime, "video/"):
+			msgType = "video"
+		case strings.HasPrefix(lowerMime, "audio/"):
+			msgType = "audio"
+		default:
+			msgType = "document"
+		}
+		if sent.ID != "" {
+			mediaURL = s.mediaProxyURL(account.UserID, sent.ID)
+		}
+	}
 	return &model.WhatsAppDirectMessage{
-		ID:            sent.ID,
-		ChatID:        whatsAppFirstNonEmpty(sent.ChatID, chatID),
-		FromMe:        true,
-		Body:          body,
-		Type:          "chat",
-		Timestamp:     ts,
-		HasMedia:      payload.Media != nil,
-		Ack:           sent.Ack,
-		SenderName:    whatsAppFirstNonEmpty(account.DisplayName, account.Username, "我"),
-		MediaFilename: filename,
-		MediaMimetype: mimetype,
+		ID:              sent.ID,
+		ChatID:          whatsAppFirstNonEmpty(sent.ChatID, chatID),
+		FromMe:          true,
+		Body:            body,
+		Type:            msgType,
+		Timestamp:       ts,
+		HasMedia:        payload.Media != nil,
+		Ack:             sent.Ack,
+		SenderName:      whatsAppFirstNonEmpty(account.DisplayName, account.Username, "我"),
+		QuotedMessageID: payload.QuotedMessageID,
+		MediaURL:        mediaURL,
+		MediaFilename:   filename,
+		MediaMimetype:   mimetype,
 	}, nil
 }
 
@@ -1052,17 +1168,41 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 		if !snapshot.matches(account) {
 			s.applyRuntimeSnapshot(account, snapshot)
 		}
+		if s.directEventHook != nil {
+			s.directEventHook(account.UserID, "status", "")
+		}
 		return nil
 	case "message":
 		var incoming whatsAppIncomingMessage
 		if err := json.Unmarshal(event.Payload, &incoming); err != nil {
 			return err
 		}
+		if s.directEventHook != nil {
+			s.directEventHook(account.UserID, "message", strings.TrimSpace(incoming.ChatID))
+		}
 		return s.handleIncomingMessage(account, &incoming)
+	case "message_create":
+		var created whatsAppIncomingMessage
+		if err := json.Unmarshal(event.Payload, &created); err == nil && s.directEventHook != nil {
+			s.directEventHook(account.UserID, "message_create", strings.TrimSpace(created.ChatID))
+		}
+		return nil
+	case "message_revoke":
+		var revoked struct {
+			ChatID string `json:"chatId"`
+		}
+		_ = json.Unmarshal(event.Payload, &revoked)
+		if s.directEventHook != nil {
+			s.directEventHook(account.UserID, "message_revoke", strings.TrimSpace(revoked.ChatID))
+		}
+		return nil
 	case "message_edit":
 		var incoming whatsAppIncomingMessage
 		if err := json.Unmarshal(event.Payload, &incoming); err != nil {
 			return err
+		}
+		if s.directEventHook != nil {
+			s.directEventHook(account.UserID, "message_edit", strings.TrimSpace(incoming.ChatID))
 		}
 		if incoming.FromMe || strings.TrimSpace(incoming.ID) == "" {
 			return nil
@@ -1085,11 +1225,15 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 		return nil
 	case "message_ack":
 		var ack struct {
-			ID  string `json:"id"`
-			Ack int    `json:"ack"`
+			ID     string `json:"id"`
+			ChatID string `json:"chatId"`
+			Ack    int    `json:"ack"`
 		}
 		if err := json.Unmarshal(event.Payload, &ack); err != nil {
 			return err
+		}
+		if s.directEventHook != nil {
+			s.directEventHook(account.UserID, "message_ack", strings.TrimSpace(ack.ChatID))
 		}
 		messageID, channelID, err := s.repo.UpdateMessageAck(account.ID, ack.ID, ack.Ack)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1474,14 +1618,14 @@ func (s *WhatsAppService) listChatsForAccount(account *model.WhatsAppAccount) ([
 }
 
 func (s *WhatsAppService) attachAccountAvatarURL(account *model.WhatsAppAccount) {
-	if account == nil || strings.TrimSpace(account.ProfilePicURL) == "" || strings.TrimSpace(account.WhatsAppID) == "" {
+	if account == nil || strings.TrimSpace(account.WhatsAppID) == "" {
 		return
 	}
 	account.ProfilePicURL = s.avatarProxyURL(account.UserID, account.WhatsAppID)
 }
 
 func (s *WhatsAppService) attachChannelLinkAvatarURL(link *model.WhatsAppChannelLink) {
-	if link == nil || strings.TrimSpace(link.WhatsAppChatAvatarURL) == "" || link.WhatsAppUserID <= 0 {
+	if link == nil || strings.TrimSpace(link.WhatsAppChatID) == "" || link.WhatsAppUserID <= 0 {
 		return
 	}
 	link.WhatsAppChatAvatarURL = s.avatarProxyURL(link.WhatsAppUserID, link.WhatsAppChatID)
@@ -1492,14 +1636,31 @@ func (s *WhatsAppService) avatarProxyURL(userID int64, chatID string) string {
 	if userID <= 0 || chatID == "" {
 		return ""
 	}
-	expires := time.Now().Add(24 * time.Hour).Unix()
+	// Bucket expiry into 6-hour windows so URLs stay stable across polls and browser HTTP cache works.
+	expires := ((time.Now().Unix() / 21600) + 2) * 21600
 	signature := s.signAvatarRequest(userID, chatID, expires)
 	return fmt.Sprintf("/api/whatsapp/avatar/%d/%s?expires=%d&signature=%s", userID, url.PathEscape(chatID), expires, signature)
+}
+
+func (s *WhatsAppService) mediaProxyURL(userID int64, messageID string) string {
+	messageID = strings.TrimSpace(messageID)
+	if userID <= 0 || messageID == "" {
+		return ""
+	}
+	expires := ((time.Now().Unix() / 21600) + 2) * 21600
+	signature := s.signMediaRequest(userID, messageID, expires)
+	return fmt.Sprintf("/api/whatsapp/media/%d/%s?expires=%d&signature=%s", userID, url.PathEscape(messageID), expires, signature)
 }
 
 func (s *WhatsAppService) signAvatarRequest(userID int64, chatID string, expires int64) string {
 	mac := hmac.New(sha256.New, s.encryptionKey[:])
 	_, _ = fmt.Fprintf(mac, "%d|%s|%d", userID, chatID, expires)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *WhatsAppService) signMediaRequest(userID int64, messageID string, expires int64) string {
+	mac := hmac.New(sha256.New, s.encryptionKey[:])
+	_, _ = fmt.Fprintf(mac, "media|%d|%s|%d", userID, messageID, expires)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -1516,22 +1677,155 @@ func (s *WhatsAppService) GetAvatar(userID int64, chatID string, expires int64, 
 	if err != nil || !hmac.Equal(expected, provided) {
 		return nil, "", fmt.Errorf("invalid avatar signature")
 	}
-	avatar, err := s.downloadWhatsAppAvatar(userID, chatID)
+
+	cacheKey := fmt.Sprintf("%d:%s", userID, chatID)
+	now := time.Now()
+	s.avatarCacheMu.Lock()
+	if s.avatarCache == nil {
+		s.avatarCache = make(map[string]whatsAppAvatarCacheEntry)
+	}
+	if s.avatarCalls == nil {
+		s.avatarCalls = make(map[string]*whatsAppAvatarCall)
+	}
+	if entry, ok := s.avatarCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		s.avatarCacheMu.Unlock()
+		if entry.notFound {
+			return nil, "", fmt.Errorf("avatar not available")
+		}
+		return entry.data, entry.mimeType, nil
+	}
+	if inFlight, ok := s.avatarCalls[cacheKey]; ok {
+		s.avatarCacheMu.Unlock()
+		<-inFlight.done
+		return inFlight.data, inFlight.mimeType, inFlight.err
+	}
+	call := &whatsAppAvatarCall{done: make(chan struct{})}
+	s.avatarCalls[cacheKey] = call
+	s.avatarCacheMu.Unlock()
+
+	var data []byte
+	var mimeType string
+	avatar, fetchErr := s.downloadWhatsAppAvatar(userID, chatID)
+	if fetchErr == nil {
+		decoded, decErr := base64.StdEncoding.DecodeString(avatar.Data)
+		if decErr != nil {
+			fetchErr = decErr
+		} else if len(decoded) == 0 || len(decoded) > 5*1024*1024 {
+			fetchErr = fmt.Errorf("invalid avatar data")
+		} else {
+			data = decoded
+			mimeType = strings.TrimSpace(avatar.Mimetype)
+			if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+				mimeType = "image/jpeg"
+			}
+		}
+	}
+
+	s.avatarCacheMu.Lock()
+	if len(s.avatarCache) >= 400 {
+		for k, v := range s.avatarCache {
+			if now.After(v.expiresAt) {
+				delete(s.avatarCache, k)
+			}
+		}
+		if len(s.avatarCache) >= 400 {
+			for k := range s.avatarCache {
+				delete(s.avatarCache, k)
+				if len(s.avatarCache) < 320 {
+					break
+				}
+			}
+		}
+	}
+	if fetchErr == nil {
+		s.avatarCache[cacheKey] = whatsAppAvatarCacheEntry{
+			data:      data,
+			mimeType:  mimeType,
+			expiresAt: time.Now().Add(45 * time.Minute),
+		}
+	} else {
+		// Negative-cache missing avatars for 10 min so contacts without profile pics don't stampede Chromium.
+		s.avatarCache[cacheKey] = whatsAppAvatarCacheEntry{
+			notFound:  true,
+			expiresAt: time.Now().Add(10 * time.Minute),
+		}
+	}
+	call.data = data
+	call.mimeType = mimeType
+	call.err = fetchErr
+	delete(s.avatarCalls, cacheKey)
+	close(call.done)
+	s.avatarCacheMu.Unlock()
+
+	return data, mimeType, fetchErr
+}
+
+func (s *WhatsAppService) GetMessageMedia(userID int64, messageID string, expires int64, signature string) ([]byte, string, string, error) {
+	messageID = strings.TrimSpace(messageID)
+	if userID <= 0 || messageID == "" || expires < time.Now().Unix() || expires > time.Now().Add(48*time.Hour).Unix() {
+		return nil, "", "", fmt.Errorf("media link expired")
+	}
+	expected, err := hex.DecodeString(s.signMediaRequest(userID, messageID, expires))
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	data, err := base64.StdEncoding.DecodeString(avatar.Data)
-	if err != nil {
-		return nil, "", err
+	provided, err := hex.DecodeString(strings.TrimSpace(signature))
+	if err != nil || !hmac.Equal(expected, provided) {
+		return nil, "", "", fmt.Errorf("invalid media signature")
 	}
-	if len(data) == 0 || len(data) > 5*1024*1024 {
-		return nil, "", fmt.Errorf("invalid avatar data")
+
+	cacheKey := fmt.Sprintf("%d:%s", userID, messageID)
+	now := time.Now()
+	s.mediaCacheMu.Lock()
+	if s.mediaCache == nil {
+		s.mediaCache = make(map[string]whatsAppMediaCacheEntry)
 	}
-	mimeType := strings.TrimSpace(avatar.Mimetype)
-	if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
-		mimeType = "image/jpeg"
+	if entry, ok := s.mediaCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		s.mediaCacheMu.Unlock()
+		return entry.data, entry.mimeType, entry.filename, nil
 	}
-	return data, mimeType, nil
+	s.mediaCacheMu.Unlock()
+
+	var payload whatsappSendMedia
+	path := s.sessionPath(userID) + "/messages/" + url.PathEscape(messageID) + "/media"
+	if err := s.callSidecarWithTimeout(http.MethodGet, path, nil, &payload, 35*time.Second); err != nil {
+		return nil, "", "", err
+	}
+	data, err := base64.StdEncoding.DecodeString(payload.Data)
+	if err != nil || len(data) == 0 {
+		return nil, "", "", fmt.Errorf("invalid media payload")
+	}
+	mimeType := strings.TrimSpace(payload.Mimetype)
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	filename := sanitizeWhatsAppFilename(payload.Filename)
+	if len(data) <= 10*1024*1024 {
+		s.mediaCacheMu.Lock()
+		if len(s.mediaCache) >= 60 {
+			for k, v := range s.mediaCache {
+				if now.After(v.expiresAt) {
+					delete(s.mediaCache, k)
+				}
+			}
+			if len(s.mediaCache) >= 60 {
+				for k := range s.mediaCache {
+					delete(s.mediaCache, k)
+					if len(s.mediaCache) < 48 {
+						break
+					}
+				}
+			}
+		}
+		s.mediaCache[cacheKey] = whatsAppMediaCacheEntry{
+			data:      data,
+			mimeType:  mimeType,
+			filename:  filename,
+			expiresAt: time.Now().Add(15 * time.Minute),
+		}
+		s.mediaCacheMu.Unlock()
+	}
+	return data, mimeType, filename, nil
 }
 
 func (s *WhatsAppService) downloadWhatsAppAvatar(userID int64, chatID string) (*whatsAppAvatarPayload, error) {

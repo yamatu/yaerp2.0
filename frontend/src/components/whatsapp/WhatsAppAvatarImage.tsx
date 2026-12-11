@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { resolveApiPath } from '@/lib/api'
 
 interface Props {
   src?: string | null
@@ -11,9 +12,20 @@ interface Props {
 
 export function WhatsAppAvatarImage({ src, alt = '', className = 'h-full w-full object-cover', fallback }: Props) {
   const [failed, setFailed] = useState(false)
+  const resolvedSrc = src ? resolveApiPath(src) : ''
 
-  useEffect(() => setFailed(false), [src])
+  useEffect(() => setFailed(false), [resolvedSrc])
 
-  if (!src || failed) return <>{fallback}</>
-  return <img src={src} alt={alt} className={className} onError={() => setFailed(true)} referrerPolicy="no-referrer" />
+  if (!resolvedSrc || failed) return <>{fallback}</>
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      className={className}
+      onError={() => setFailed(true)}
+      referrerPolicy="no-referrer"
+    />
+  )
 }

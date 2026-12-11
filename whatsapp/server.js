@@ -2,6 +2,8 @@
 
 const express = require('express')
 const fs = require('fs/promises')
+const http = require('http')
+const https = require('https')
 const path = require('path')
 const QRCode = require('qrcode')
 const proxyChain = require('proxy-chain')
@@ -29,7 +31,31 @@ const app = express()
 app.use(express.json({ limit: '40mb' }))
 
 const sessions = new Map()
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
 let configuration = { proxyUrl: '' }
+
+async function loadConfiguration() {
+  try {
+    const raw = await fs.readFile(CONFIG_FILE, 'utf8')
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.proxyUrl === 'string') {
+      configuration.proxyUrl = parsed.proxyUrl.trim()
+    }
+  } catch {
+    // No persisted config yet.
+  }
+}
+
+async function saveConfiguration() {
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true })
+    await fs.writeFile(CONFIG_FILE, JSON.stringify({ proxyUrl: configuration.proxyUrl || '' }, null, 2), 'utf8')
+  } catch (error) {
+    console.error('Failed to persist WhatsApp configuration:', error.message)
+  }
+}
+
+void loadConfiguration()
 
 function createState() {
   return {
@@ -174,51 +200,267 @@ function serializeId(value) {
   return value._serialized || ''
 }
 
+async function resolveAlternateContactIds(client, contactId) {
+  const candidates = []
+  const seen = new Set()
+  const push = (id) => {
+    const v = String(id || '').trim()
+    if (v && !seen.has(v)) {
+      seen.add(v)
+      candidates.push(v)
+    }
+  }
+  push(contactId)
+  if (!client || !contactId) return candidates
+  try {
+    if (typeof client.getContactLidAndPhone === 'function') {
+      const mappings = await withTimeout(client.getContactLidAndPhone([contactId]), 4000, 'lid lookup')
+      if (Array.isArray(mappings)) {
+        for (const item of mappings) {
+          if (item?.pn) push(item.pn)
+          if (item?.lid) push(item.lid)
+        }
+      }
+    }
+  } catch {
+    // ignore mapping lookup failures
+  }
+  try {
+    const contact = await withTimeout(client.getContactById(contactId), 4000, 'contact lookup')
+    if (contact) {
+      push(serializeId(contact.id))
+      if (contact.number) push(`${String(contact.number).replace(/\D/g, '')}@c.us`)
+    }
+  } catch {
+    // ignore contact lookup failures
+  }
+  return candidates
+}
+
 async function safeProfilePic(client, contactId) {
-  if (!contactId) return ''
-  try { return await client.getProfilePicUrl(contactId) || '' } catch { return '' }
+  if (!client || !contactId) return ''
+  const candidates = await resolveAlternateContactIds(client, contactId)
+  for (const candidate of candidates) {
+    try {
+      const pic = await withTimeout(client.getProfilePicUrl(candidate), 5000, 'profile pic url')
+      if (pic) return pic
+    } catch (error) {
+      console.warn(`getProfilePicUrl failed (${candidate}):`, readableError(error))
+    }
+  }
+  // Fallback: inspect WhatsApp Web Store.ProfilePicThumb directly
+  const page = client?.pupPage
+  if (page) {
+    try {
+      const storePic = await withTimeout(page.evaluate(async (ids) => {
+        if (!window.Store?.ProfilePicThumb || !window.Store?.WidFactory) return ''
+        for (const rawId of ids) {
+          try {
+            const wid = window.Store.WidFactory.createWid(rawId)
+            const thumb = window.Store.ProfilePicThumb.get(wid) || await window.Store.ProfilePicThumb.find(wid)
+            const url = thumb?.eurl || thumb?.imgFull || thumb?.img || ''
+            if (url && typeof url === 'string' && url.startsWith('http')) return url
+          } catch {
+            // continue trying next candidate
+          }
+        }
+        return ''
+      }, candidates), 5000, 'store profile pic')
+      if (storePic) return storePic
+    } catch {
+      // ignore store fallback failure
+    }
+  }
+  return ''
+}
+
+function downloadBinaryViaHttpProxy(targetUrl, proxyUrl, maxBytes, timeoutMs, redirectsLeft = 3) {
+  return new Promise((resolve, reject) => {
+    let target
+    try {
+      target = new URL(targetUrl)
+    } catch (error) {
+      return reject(error)
+    }
+    const useHttps = target.protocol === 'https:'
+    const targetPort = Number(target.port || (useHttps ? 443 : 80))
+
+    const handleResponse = (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
+        res.resume()
+        const nextUrl = new URL(res.headers.location, targetUrl).toString()
+        downloadBinaryViaHttpProxy(nextUrl, proxyUrl, maxBytes, timeoutMs, redirectsLeft - 1).then(resolve, reject)
+        return
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume()
+        const err = new Error(`avatar http ${res.statusCode}`)
+        err.statusCode = res.statusCode
+        return reject(err)
+      }
+      const chunks = []
+      let total = 0
+      res.on('data', (chunk) => {
+        total += chunk.length
+        if (total > maxBytes) {
+          res.destroy()
+          return reject(new Error('avatar is too large'))
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks)
+        resolve({
+          data: buffer.toString('base64'),
+          mimetype: String(res.headers['content-type'] || 'image/jpeg').split(';')[0].trim() || 'image/jpeg',
+        })
+      })
+      res.on('error', reject)
+    }
+
+    if (proxyUrl && /^https?:\/\//i.test(proxyUrl)) {
+      let proxyParsed
+      try {
+        proxyParsed = new URL(proxyUrl)
+      } catch {
+        proxyParsed = null
+      }
+      if (proxyParsed) {
+        const proxyHeaders = { Host: `${target.hostname}:${targetPort}` }
+        if (proxyParsed.username || proxyParsed.password) {
+          const auth = Buffer.from(`${decodeURIComponent(proxyParsed.username)}:${decodeURIComponent(proxyParsed.password)}`).toString('base64')
+          proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`
+        }
+        const connectReq = http.request({
+          host: proxyParsed.hostname,
+          port: Number(proxyParsed.port || 80),
+          method: 'CONNECT',
+          path: `${target.hostname}:${targetPort}`,
+          headers: proxyHeaders,
+          timeout: timeoutMs,
+        })
+        connectReq.on('timeout', () => {
+          connectReq.destroy(new Error('proxy connect timeout'))
+        })
+        connectReq.on('error', reject)
+        connectReq.on('connect', (connectRes, socket) => {
+          if (connectRes.statusCode !== 200) {
+            socket.destroy()
+            return reject(new Error(`proxy CONNECT ${connectRes.statusCode}`))
+          }
+          const reqMod = useHttps ? https : http
+          const req = reqMod.request({
+            hostname: target.hostname,
+            port: targetPort,
+            path: `${target.pathname}${target.search}`,
+            method: 'GET',
+            socket,
+            agent: false,
+            servername: useHttps ? target.hostname : undefined,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            },
+            timeout: timeoutMs,
+          }, handleResponse)
+          req.on('timeout', () => req.destroy(new Error('avatar download timeout')))
+          req.on('error', reject)
+          req.end()
+        })
+        connectReq.end()
+        return
+      }
+    }
+
+    const reqMod = useHttps ? https : http
+    const req = reqMod.request({
+      hostname: target.hostname,
+      port: targetPort,
+      path: `${target.pathname}${target.search}`,
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+      timeout: timeoutMs,
+    }, handleResponse)
+    req.on('timeout', () => req.destroy(new Error('avatar download timeout')))
+    req.on('error', reject)
+    req.end()
+  })
 }
 
 async function fetchProfilePicData(session, contactId) {
-  const sourceUrl = session.avatarUrlCache?.get(contactId) || await safeProfilePic(session.client, contactId)
+  const proxyUrl = session.localProxyUrl || configuration.proxyUrl || ''
+  let usedCached = false
+  let sourceUrl = session.avatarUrlCache?.get(contactId) || ''
+  if (sourceUrl) {
+    usedCached = true
+  } else {
+    sourceUrl = await safeProfilePic(session.client, contactId)
+  }
   if (!sourceUrl) return null
   session.avatarUrlCache?.set(contactId, sourceUrl)
-  const page = session.client?.pupPage
-  if (page) {
+
+  const attemptDownload = async (urlToFetch) => {
+    // Primary path: Node download through local proxy-chain / HTTP proxy (bypasses browser CORS/CSP and respects proxy)
     try {
-      const result = await withTimeout(page.evaluate(async ({ url, maxBytes }) => {
-        const response = await fetch(url)
-        if (!response.ok) throw new Error(`avatar request failed: ${response.status}`)
-        const buffer = await response.arrayBuffer()
-        if (buffer.byteLength > maxBytes) throw new Error('avatar is too large')
-        const bytes = new Uint8Array(buffer)
-        let binary = ''
-        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
-        }
-        return {
-          data: btoa(binary),
-          mimetype: response.headers.get('content-type') || 'image/jpeg',
-        }
-      }, { url: sourceUrl, maxBytes: AVATAR_MAX_BYTES }), CHAT_METADATA_TIMEOUT_MS, 'avatar download')
-      return { ...result, sourceUrl }
+      const downloaded = await downloadBinaryViaHttpProxy(urlToFetch, proxyUrl, AVATAR_MAX_BYTES, CHAT_METADATA_TIMEOUT_MS)
+      if (downloaded?.data) return { ...downloaded, sourceUrl: urlToFetch }
     } catch (error) {
-      console.error(`Browser avatar download failed (${session.id}/${contactId}):`, error.message)
+      if (error?.statusCode === 403 || error?.statusCode === 404 || error?.statusCode === 410) {
+        throw error
+      }
+      console.warn(`Proxied avatar download failed (${session.id}/${contactId}):`, error.message)
     }
-  }
-  try {
-    const response = await fetch(sourceUrl, { signal: AbortSignal.timeout(CHAT_METADATA_TIMEOUT_MS) })
-    if (!response.ok) return null
-    const buffer = Buffer.from(await response.arrayBuffer())
-    if (buffer.length > AVATAR_MAX_BYTES) return null
-    return {
-      data: buffer.toString('base64'),
-      mimetype: response.headers.get('content-type') || 'image/jpeg',
-      sourceUrl,
+    // Secondary fallback: browser img canvas capture inside web.whatsapp.com (works even when CORS blocks fetch())
+    const page = session.client?.pupPage
+    if (page) {
+      try {
+        const result = await withTimeout(page.evaluate(async ({ url, maxBytes }) => {
+          const response = await fetch(url)
+          if (!response.ok) throw new Error(`avatar request failed: ${response.status}`)
+          const buffer = await response.arrayBuffer()
+          if (buffer.byteLength > maxBytes) throw new Error('avatar is too large')
+          const bytes = new Uint8Array(buffer)
+          let binary = ''
+          for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+          }
+          return {
+            data: btoa(binary),
+            mimetype: response.headers.get('content-type') || 'image/jpeg',
+          }
+        }, { url: urlToFetch, maxBytes: AVATAR_MAX_BYTES }), CHAT_METADATA_TIMEOUT_MS, 'avatar download')
+        return { ...result, sourceUrl: urlToFetch }
+      } catch (error) {
+        console.warn(`Browser avatar download failed (${session.id}/${contactId}):`, error.message)
+      }
     }
-  } catch {
     return null
   }
+
+  try {
+    const result = await attemptDownload(sourceUrl)
+    if (result) return result
+  } catch (error) {
+    // Evict expired signed URL (403/404/410) and re-query WhatsApp once
+    if (usedCached) {
+      session.avatarUrlCache?.delete(contactId)
+      const freshUrl = await safeProfilePic(session.client, contactId)
+      if (freshUrl && freshUrl !== sourceUrl) {
+        session.avatarUrlCache?.set(contactId, freshUrl)
+        try {
+          return await attemptDownload(freshUrl)
+        } catch (retryError) {
+          console.warn(`Avatar retry failed (${session.id}/${contactId}):`, retryError.message)
+        }
+      }
+    } else {
+      console.warn(`Avatar download failed (${session.id}/${contactId}):`, error.message)
+    }
+  }
+  return null
 }
 
 async function serializeMessage(session, message, includeMedia = false, includeContact = true) {
@@ -741,6 +983,7 @@ app.use(requireInternalSecret)
 app.post('/configure', async (req, res, next) => {
   try {
     configuration.proxyUrl = String(req.body.proxyUrl || '').trim()
+    await saveConfiguration()
     res.json({ ok: true, proxyConfigured: Boolean(configuration.proxyUrl) })
   } catch (error) { next(error) }
 })
@@ -853,21 +1096,155 @@ app.get('/sessions/:sessionId/chats/:chatId/messages', requireSession, requireRe
     res.json(serialized)
   } catch (error) { next(error) }
 })
+async function resolveTargetForSend(session, rawChatId) {
+  const trimmed = String(rawChatId || '').trim()
+  if (!trimmed) return { targets: [], chat: null }
+  const targets = []
+  const seen = new Set()
+  const addTarget = (id) => {
+    const v = String(id || '').trim()
+    if (v && !seen.has(v)) {
+      seen.add(v)
+      targets.push(v)
+    }
+  }
+  // If user passed a raw phone number (e.g. "+86 13800138000" or "15551234567"), resolve via getNumberId
+  if (!trimmed.includes('@')) {
+    const digits = trimmed.replace(/\D/g, '')
+    if (digits) {
+      try {
+        const numberId = await withTimeout(session.client.getNumberId(digits), 10000, 'resolve phone number')
+        if (numberId?._serialized) addTarget(numberId._serialized)
+      } catch (error) {
+        console.warn(`getNumberId failed (${digits}):`, readableError(error))
+      }
+      addTarget(`${digits}@c.us`)
+    }
+  } else {
+    addTarget(trimmed)
+    const alternates = await resolveAlternateContactIds(session.client, trimmed)
+    for (const alt of alternates) addTarget(alt)
+  }
+  const chat = await resolveChat(session, targets[0] || trimmed)
+  if (chat) {
+    const resolvedId = serializeId(chat.id)
+    if (resolvedId) addTarget(resolvedId)
+  }
+  return { targets, chat }
+}
+
+app.post('/sessions/:sessionId/chats/resolve', requireSession, requireReady, async (req, res, next) => {
+  try {
+    const rawPhone = String(req.body.phone || req.body.number || '').trim()
+    const digits = rawPhone.replace(/\D/g, '')
+    if (!digits || digits.length < 6) {
+      return res.status(400).json({ error: '请输入包含国家区号的有效手机号（例如 8613800138000 或 14155552671）' })
+    }
+    const numberId = await withTimeout(req.whatsappSession.client.getNumberId(digits), 12000, 'resolve number')
+    if (!numberId?._serialized) {
+      return res.status(404).json({ error: '该手机号尚未注册 WhatsApp，请检查国家区号是否正确' })
+    }
+    const chatId = numberId._serialized
+    let name = `+${digits}`
+    try {
+      const contact = await req.whatsappSession.client.getContactById(chatId)
+      if (contact) name = contact.name || contact.pushname || contact.shortName || name
+    } catch {
+      // ignore optional contact name lookup
+    }
+    const profilePicUrl = await safeProfilePic(req.whatsappSession.client, chatId)
+    if (profilePicUrl) req.whatsappSession.avatarUrlCache?.set(chatId, profilePicUrl)
+    res.json({ exists: true, chatId, number: digits, name, profilePicUrl })
+  } catch (error) { next(error) }
+})
+
+app.get('/sessions/:sessionId/messages/:messageId/media', requireSession, requireReady, async (req, res, next) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim()
+    if (!messageId) return res.status(400).json({ error: 'messageId is required' })
+    const message = await withTimeout(req.whatsappSession.client.getMessageById(messageId), 15000, 'get message')
+    if (!message) return res.status(404).json({ error: 'message not found' })
+    if (!message.hasMedia) return res.status(404).json({ error: 'message has no media' })
+    const media = await withTimeout(message.downloadMedia(), 30000, 'download media')
+    if (!media?.data) return res.status(404).json({ error: 'media could not be downloaded' })
+    if (Buffer.byteLength(media.data, 'base64') > MAX_WEBHOOK_MEDIA_BYTES) {
+      return res.status(413).json({ error: 'media exceeds size limit' })
+    }
+    res.json({
+      data: media.data,
+      mimetype: media.mimetype || 'application/octet-stream',
+      filename: media.filename || '',
+    })
+  } catch (error) { next(error) }
+})
+
 app.post('/sessions/:sessionId/messages/send', requireSession, requireReady, async (req, res, next) => {
   try {
-    const chatId = String(req.body.chatId || '').trim()
-    if (!chatId) return res.status(400).json({ error: 'chatId is required' })
+    const rawChatId = String(req.body.chatId || '').trim()
+    if (!rawChatId) return res.status(400).json({ error: 'chatId is required' })
     const content = String(req.body.content || '')
-    const options = req.body.quotedMessageId ? { quotedMessageId: String(req.body.quotedMessageId) } : {}
-    let sent
-    if (req.body.media?.data) {
-      const media = new MessageMedia(req.body.media.mimetype || 'application/octet-stream', req.body.media.data, req.body.media.filename || 'attachment')
-      sent = await req.whatsappSession.client.sendMessage(chatId, media, { ...options, caption: content, sendMediaAsDocument: Boolean(req.body.sendMediaAsDocument) })
-    } else {
-      if (!content) return res.status(400).json({ error: 'content or media is required' })
-      sent = await req.whatsappSession.client.sendMessage(chatId, content, options)
+    const hasMedia = Boolean(req.body.media?.data)
+    if (!hasMedia && !content) return res.status(400).json({ error: 'content or media is required' })
+
+    const baseOptions = { sendSeen: false }
+    if (req.body.quotedMessageId) baseOptions.quotedMessageId = String(req.body.quotedMessageId)
+    const payload = hasMedia
+      ? new MessageMedia(req.body.media.mimetype || 'application/octet-stream', req.body.media.data, req.body.media.filename || 'attachment')
+      : content
+    const sendOptions = hasMedia
+      ? { ...baseOptions, caption: content, sendMediaAsDocument: Boolean(req.body.sendMediaAsDocument) }
+      : baseOptions
+
+    const { targets, chat } = await resolveTargetForSend(req.whatsappSession, rawChatId)
+    let sent = null
+    let lastError = null
+
+    for (const targetId of targets) {
+      try {
+        sent = await withTimeout(req.whatsappSession.client.sendMessage(targetId, payload, sendOptions), 30000, 'send message')
+        if (sent) break
+      } catch (error) {
+        lastError = error
+        console.warn(`client.sendMessage failed (${req.whatsappSession.id}/${targetId}):`, readableError(error))
+        // Retry once without quotedMessageId if quote lookup failed
+        if (sendOptions.quotedMessageId && /quote|message.*not.*found/i.test(String(error?.message || ''))) {
+          const fallbackOptions = { ...sendOptions }
+          delete fallbackOptions.quotedMessageId
+          try {
+            sent = await withTimeout(req.whatsappSession.client.sendMessage(targetId, payload, fallbackOptions), 30000, 'send message retry')
+            if (sent) break
+          } catch (retryErr) {
+            lastError = retryErr
+          }
+        }
+      }
     }
-    res.json(await serializeMessage(req.whatsappSession, sent, false))
+
+    if (!sent && chat) {
+      try {
+        sent = await withTimeout(chat.sendMessage(payload, sendOptions), 30000, 'chat.sendMessage')
+      } catch (chatErr) {
+        lastError = chatErr
+        console.warn(`chat.sendMessage fallback failed (${req.whatsappSession.id}/${rawChatId}):`, readableError(chatErr))
+      }
+    }
+
+    if (!sent) {
+      throw lastError || new Error('发送 WhatsApp 消息失败')
+    }
+    invalidateChatList(req.whatsappSession)
+    res.json(await serializeMessage(req.whatsappSession, sent, false, false))
+  } catch (error) { next(error) }
+})
+
+app.post('/sessions/:sessionId/messages/:messageId/delete', requireSession, requireReady, async (req, res, next) => {
+  try {
+    const message = await req.whatsappSession.client.getMessageById(req.params.messageId)
+    if (!message) return res.status(404).json({ error: 'message not found' })
+    const everyone = req.body?.everyone !== false
+    await message.delete(everyone)
+    invalidateChatList(req.whatsappSession)
+    res.json({ ok: true })
   } catch (error) { next(error) }
 })
 app.post('/sessions/:sessionId/messages/:messageId/reaction', requireSession, requireReady, async (req, res, next) => {
@@ -889,9 +1266,29 @@ app.put('/sessions/:sessionId/messages/:messageId', requireSession, requireReady
 })
 app.post('/sessions/:sessionId/chats/:chatId/action', requireSession, requireReady, async (req, res, next) => {
   try {
-    const chat = await req.whatsappSession.client.getChatById(req.params.chatId)
+    const chat = await resolveChat(req.whatsappSession, req.params.chatId)
+    if (!chat) return res.status(404).json({ error: 'chat not found' })
     switch (req.body.action) {
-      case 'seen': await chat.sendSeen(); invalidateChatList(req.whatsappSession); break
+      case 'seen':
+        try {
+          await chat.sendSeen()
+        } catch (seenError) {
+          console.warn(`chat.sendSeen failed (${req.whatsappSession.id}/${req.params.chatId}), using fallback:`, readableError(seenError))
+          const page = req.whatsappSession.client?.pupPage
+          if (page) {
+            await page.evaluate(async (cid) => {
+              try {
+                const wid = window.Store?.WidFactory?.createWid?.(cid)
+                const c = wid ? window.Store?.Chat?.get?.(wid) : null
+                if (c && window.Store?.SendSeen?.sendSeen) await window.Store.SendSeen.sendSeen(c)
+              } catch {
+                // non-fatal seen fallback
+              }
+            }, serializeId(chat.id) || req.params.chatId).catch(() => undefined)
+          }
+        }
+        invalidateChatList(req.whatsappSession)
+        break
       case 'typing': await chat.sendStateTyping(); break
       case 'recording': await chat.sendStateRecording(); break
       case 'clear_state': await chat.clearState(); break

@@ -801,7 +801,11 @@ export default function MailPage() {
   const [testingAccount, setTestingAccount] = useState(false);
   const [runningForward, setRunningForward] = useState(false);
   const [contacts, setContacts] = useState<MailContact[]>([]);
-  const [showCustomerContacts, setShowCustomerContacts] = useState(false);
+  const [showCustomerContacts, setShowCustomerContacts] = useState(true);
+  const [sidebarContactQuery, setSidebarContactQuery] = useState("");
+  const messageDetailCacheRef = useRef<Map<string, MailMessageDetail>>(
+    new Map(),
+  );
   const [signatures, setSignatures] = useState<MailSignature[]>([]);
   const [signaturesOpen, setSignaturesOpen] = useState(false);
   const [signatureDraft, setSignatureDraft] =
@@ -901,6 +905,18 @@ export default function MailPage() {
         (left.name || left.email).localeCompare(right.name || right.email),
       );
   }, [contactQuery, contactSourceFilter, contacts]);
+  const sidebarFilteredContacts = useMemo(() => {
+    const query = sidebarContactQuery.trim().toLowerCase();
+    if (!query) return contacts;
+    return contacts.filter((contact) =>
+      [
+        contact.name,
+        contact.company,
+        contact.email,
+        contact.phone || "",
+      ].some((value) => value.toLowerCase().includes(query)),
+    );
+  }, [contacts, sidebarContactQuery]);
   const contactsByEmail = useMemo(
     () =>
       new Map(
@@ -989,7 +1005,7 @@ export default function MailPage() {
     [contacts],
   );
   const selectedSavedContactCount = selectedContacts.filter(
-    (contact) => contact.source === "saved" && contact.id > 0,
+    (contact) => contactSources(contact).includes("saved") && contact.id > 0,
   ).length;
   const allVisibleSelected =
     pageData.messages.length > 0 &&
@@ -1155,13 +1171,12 @@ export default function MailPage() {
 
   const loadContacts = useCallback(async () => {
     if (!account) return;
-    const endpoint =
-      adminMode && showCustomerContacts
-        ? "/mail/contacts?include_customers=1"
-        : "/mail/contacts";
+    const endpoint = showCustomerContacts
+      ? "/mail/contacts?include_customers=1"
+      : "/mail/contacts";
     const res = await api.get<MailContact[]>(endpoint);
     if (res.code === 0 && res.data) setContacts(res.data);
-  }, [account, adminMode, showCustomerContacts]);
+  }, [account, showCustomerContacts]);
 
   const loadSignatures = useCallback(async () => {
     if (!account) return;
@@ -1312,6 +1327,21 @@ export default function MailPage() {
     [],
   );
 
+  const pollStateRef = useRef({
+    selectedFolderRole: selectedFolderMeta?.role,
+    page,
+    correspondenceContact,
+    loadMessages,
+    playMailNotificationSound,
+  });
+  pollStateRef.current = {
+    selectedFolderRole: selectedFolderMeta?.role,
+    page,
+    correspondenceContact,
+    loadMessages,
+    playMailNotificationSound,
+  };
+
   const pollMailSummary = useCallback(async () => {
     if (!account || mailStatusPollingRef.current) return;
     mailStatusPollingRef.current = true;
@@ -1348,13 +1378,13 @@ export default function MailPage() {
       if (previous !== null && next.unread > previous) {
         const added = next.unread - previous;
         setNotice(`收到 ${added} 封新邮件，收件箱已更新。`);
-        void playMailNotificationSound();
+        void pollStateRef.current.playMailNotificationSound();
         if (
-          selectedFolderMeta?.role === "inbox" &&
-          page === 1 &&
-          !correspondenceContact
+          pollStateRef.current.selectedFolderRole === "inbox" &&
+          pollStateRef.current.page === 1 &&
+          !pollStateRef.current.correspondenceContact
         ) {
-          void loadMessages(true);
+          void pollStateRef.current.loadMessages(true);
         }
       }
     } catch {
@@ -1362,15 +1392,7 @@ export default function MailPage() {
     } finally {
       mailStatusPollingRef.current = false;
     }
-  }, [
-    account,
-    correspondenceContact,
-    loadMessages,
-    page,
-    playMailNotificationSound,
-    selectedFolder,
-    selectedFolderMeta?.role,
-  ]);
+  }, [account]);
 
   useEffect(() => {
     setCurrentUser(getStoredUser());
@@ -1781,13 +1803,13 @@ export default function MailPage() {
     setComposeView("edit");
   };
 
+  useEffect(() => {
+    messageDetailCacheRef.current.clear();
+  }, [account?.id]);
+
   const refreshMail = async () => {
-    await Promise.all([
-      loadFolders(),
-      loadMessages(true),
-      loadContacts(),
-      pollMailSummary(),
-    ]);
+    messageDetailCacheRef.current.clear();
+    await Promise.all([loadFolders(), loadMessages(true)]);
   };
 
   const startMobileSelection = (message: MailMessageSummary) => {
@@ -1831,11 +1853,23 @@ export default function MailPage() {
       updateMailLayout("split-h");
     }
     setDetailMetaExpanded(false);
-    setLoadingDetail(true);
     goMobilePane("detail");
     setTranslation(null);
+    const cacheKey = `${account?.id || 0}:${messageKey(message)}`;
+    const cached = messageDetailCacheRef.current.get(cacheKey);
+    if (cached && message.read) {
+      setSelected({ ...cached, read: message.read, starred: message.starred });
+      setLoadingDetail(false);
+      return;
+    }
+    setLoadingDetail(true);
     try {
       const detail = await fetchDetail(message);
+      if (messageDetailCacheRef.current.size >= 80) {
+        const oldestKey = messageDetailCacheRef.current.keys().next().value;
+        if (oldestKey) messageDetailCacheRef.current.delete(oldestKey);
+      }
+      messageDetailCacheRef.current.set(cacheKey, detail);
       setSelected(detail);
       setPageData((current) => ({
         ...current,
@@ -2100,6 +2134,15 @@ export default function MailPage() {
       setError(res.message || "更新邮件状态失败");
       return;
     }
+    const previousRead = selected.read;
+    const cacheKey = `${account?.id || 0}:${messageKey(selected)}`;
+    const cachedDetail = messageDetailCacheRef.current.get(cacheKey);
+    if (cachedDetail) {
+      messageDetailCacheRef.current.set(cacheKey, {
+        ...cachedDetail,
+        [field]: value,
+      });
+    }
     setSelected((current) =>
       current ? { ...current, [field]: value } : current,
     );
@@ -2111,7 +2154,16 @@ export default function MailPage() {
           : item,
       ),
     }));
-    if (field === "read") await loadFolders();
+    if (field === "read" && previousRead !== value) {
+      const delta = value ? -1 : 1;
+      setFolders((current) =>
+        current.map((folder) =>
+          folder.name === selected.folder
+            ? { ...folder, unread: Math.max(0, folder.unread + delta) }
+            : folder,
+        ),
+      );
+    }
   };
 
   const moveSelectedMessage = async (destination: string) => {
@@ -2289,12 +2341,12 @@ export default function MailPage() {
         await loadBulkJobs();
         return;
       }
-      await Promise.all([
-        loadFolders(),
-        selectedFolderMeta?.role === "sent"
-          ? loadMessages()
-          : Promise.resolve(),
-      ]);
+      // Refresh folders/contacts in background so send UX finishes immediately.
+      void loadFolders();
+      void loadContacts();
+      if (selectedFolderMeta?.role === "sent") {
+        window.setTimeout(() => void loadMessages(true), 1200);
+      }
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "发送失败");
     } finally {
@@ -2397,7 +2449,8 @@ export default function MailPage() {
       const res = await api.form<{ message_id: string }>("/mail/send", form);
       if (res.code !== 0) throw new Error(res.message || "快捷回复发送失败");
       setNotice("快捷回复已发送。");
-      await loadFolders();
+      void loadFolders();
+      void loadContacts();
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "快捷回复发送失败");
@@ -2665,7 +2718,7 @@ export default function MailPage() {
 
   const deleteContact = async (contact: MailContact) => {
     if (
-      contact.source !== "saved" ||
+      !contactSources(contact).includes("saved") ||
       contact.id <= 0 ||
       !window.confirm(`确定删除联系人“${contact.name || contact.email}”？`)
     )
@@ -2676,7 +2729,7 @@ export default function MailPage() {
   };
 
   const editContact = (contact: MailContact) => {
-    if (contact.source !== "saved" || contact.id <= 0) return;
+    if (!contactSources(contact).includes("saved") || contact.id <= 0) return;
     setEditingContactID(contact.id);
     setContactDraft({
       trade_customer_id: contact.trade_customer_id,
@@ -2748,7 +2801,7 @@ export default function MailPage() {
 
   const deleteSelectedContacts = async () => {
     const removable = selectedContacts.filter(
-      (contact) => contact.source === "saved" && contact.id > 0,
+      (contact) => contactSources(contact).includes("saved") && contact.id > 0,
     );
     if (
       removable.length === 0 ||
@@ -3058,7 +3111,7 @@ export default function MailPage() {
         )}
 
         <main
-          className={`grid min-h-0 flex-1 grid-cols-1 ${
+          className={`grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden ${
             mailLayout === "list"
               ? "md:grid-cols-[228px_minmax(0,1fr)]"
               : mailLayout === "split-v"
@@ -3067,7 +3120,7 @@ export default function MailPage() {
           }`}
         >
           <aside
-            className={`${mobilePane === "folders" ? "flex" : "hidden"} app-scroll min-h-0 flex-col overflow-y-auto border-r border-slate-200/80 bg-[#F8F9FB] pb-20 md:flex md:overflow-visible md:pb-0`}
+            className={`${mobilePane === "folders" ? "flex" : "hidden"} app-scroll min-h-0 flex-col overflow-y-auto border-r border-slate-200/80 bg-[#F8F9FB] pb-20 md:flex md:overflow-hidden md:pb-0`}
           >
             {/* Alimail Desktop Top Account Switcher + Primary Compose / Receive Bar */}
             <div className="hidden shrink-0 border-b border-slate-200/80 bg-white p-3 md:block">
@@ -3117,13 +3170,7 @@ export default function MailPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    void Promise.all([
-                      loadFolders(),
-                      loadMessages(),
-                      loadContacts(),
-                    ])
-                  }
+                  onClick={() => void refreshMail()}
                   className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 transition hover:bg-slate-50"
                   title="收取新邮件"
                 >
@@ -3379,61 +3426,123 @@ export default function MailPage() {
               </div>
             </div>
             <div className="mx-3 mt-4 flex shrink-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-1 md:mx-0 md:mt-0 md:min-h-0 md:flex-1 md:shrink md:rounded-none md:border-0 md:border-t md:border-slate-200 md:bg-white/60 md:p-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setContactQuery("");
-                  setContactSourceFilter("all");
-                  setSelectedContactKeys(new Set());
-                  setContactsOpen(true);
-                }}
-                className="flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-white"
-              >
-                <BookUser className="h-4 w-4 text-sky-600" />
-                <span className="min-w-0 flex-1">通讯录</span>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
-                  {contacts.length}
-                </span>
-              </button>
-              <div className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                联系人
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContactQuery(sidebarContactQuery);
+                    setContactSourceFilter("all");
+                    setSelectedContactKeys(new Set());
+                    setContactsOpen(true);
+                  }}
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-white"
+                  title="打开完整邮箱通讯录"
+                >
+                  <BookUser className="h-4 w-4 shrink-0 text-sky-600" />
+                  <span className="min-w-0 flex-1 truncate">通讯录</span>
+                  <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                    {contacts.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingContactID(null);
+                    setContactDraft(emptyContact);
+                    setContactsOpen(true);
+                    setContactFormFocus((current) => current + 1);
+                  }}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-sky-600"
+                  title="新建联系人"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <div className="md:min-h-0 md:flex-1 md:overflow-y-auto">
-                {contacts.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setContactsOpen(true)}
-                    className="mt-1 flex w-full flex-col items-center rounded-lg border border-dashed border-slate-200 px-3 py-5 text-xs text-slate-400 hover:border-sky-200 hover:text-sky-600"
-                  >
-                    <UserPlus className="mb-1.5 h-4 w-4" />
-                    新建第一个联系人
-                  </button>
-                ) : (
-                  contacts.slice(0, 8).map((contact) => (
+              <div className="mt-1.5 shrink-0 px-1">
+                <label className="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-2 text-xs focus-within:border-sky-400">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <input
+                    value={sidebarContactQuery}
+                    onChange={(event) =>
+                      setSidebarContactQuery(event.target.value)
+                    }
+                    placeholder="查找联系人..."
+                    className="min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none placeholder:text-slate-400"
+                  />
+                  {sidebarContactQuery && (
                     <button
-                      key={contactKey(contact)}
                       type="button"
-                      onClick={() => viewCorrespondence(contact)}
-                      className="flex min-h-12 w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-white active:bg-slate-50 md:min-h-0"
-                      title={`查看与 ${contact.name || contact.email} 的往来邮件`}
+                      onClick={() => setSidebarContactQuery("")}
+                      className="text-slate-400 hover:text-slate-600"
+                      title="清空搜索"
                     >
-                      <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${contact.source === "erp" ? "bg-emerald-50 text-emerald-700" : "bg-sky-50 text-sky-700"}`}
-                      >
-                        {(contact.name || contact.email)
-                          .slice(0, 2)
-                          .toUpperCase()}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs font-medium text-slate-700">
-                          {contact.name || contact.company || contact.email}
-                        </span>
-                        <span className="block truncate text-[10px] text-slate-400">
-                          {contact.email}
-                        </span>
-                      </span>
+                      <X className="h-3 w-3" />
                     </button>
-                  ))
+                  )}
+                </label>
+              </div>
+              <div className="app-scroll mt-1.5 max-h-72 overflow-y-auto pr-0.5 md:min-h-0 md:max-h-none md:flex-1">
+                {sidebarFilteredContacts.length === 0 ? (
+                  contacts.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setContactsOpen(true)}
+                      className="mt-1 flex w-full flex-col items-center rounded-lg border border-dashed border-slate-200 px-3 py-5 text-xs text-slate-400 hover:border-sky-200 hover:text-sky-600"
+                    >
+                      <UserPlus className="mb-1.5 h-4 w-4" />
+                      新建第一个联系人
+                    </button>
+                  ) : (
+                    <div className="px-2 py-6 text-center text-[11px] text-slate-400">
+                      未找到匹配的联系人
+                    </div>
+                  )
+                ) : (
+                  sidebarFilteredContacts.map((contact) => {
+                    const sources = contactSources(contact);
+                    const badgeClass = sources.includes("erp")
+                      ? "bg-emerald-50 text-emerald-700"
+                      : sources.includes("alimail")
+                        ? "bg-amber-50 text-amber-700"
+                        : "bg-sky-50 text-sky-700";
+                    return (
+                      <div
+                        key={contactKey(contact)}
+                        className="group flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-white"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => viewCorrespondence(contact)}
+                          className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left"
+                          title={`查看与 ${contact.name || contact.email} 的往来邮件`}
+                        >
+                          <span
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${badgeClass}`}
+                          >
+                            {(contact.name || contact.email)
+                              .slice(0, 2)
+                              .toUpperCase()}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-slate-700">
+                              {contact.name || contact.company || contact.email}
+                            </span>
+                            <span className="block truncate text-[10px] text-slate-400">
+                              {contact.email}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => writeToContact(contact)}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 transition hover:bg-sky-50 hover:text-sky-600 group-hover:opacity-100"
+                          title={`给 ${contact.name || contact.email} 写邮件`}
+                        >
+                          <Send className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -5314,15 +5423,15 @@ export default function MailPage() {
       {contactsOpen && (
         <ModalShell
           title="邮箱通讯录"
-          subtitle="个人联系人按账号隔离；管理员可按需查看 ERP 客户信息"
+          subtitle="自动聚合往来联系人、个人联系人、阿里邮箱与权限范围内的 ERP 客户"
           onClose={() => {
             setContactsOpen(false);
             setSelectedContactKeys(new Set());
           }}
-          maxWidth="max-w-6xl"
+          maxWidth="max-w-7xl"
         >
-          <div className="app-scroll grid min-h-0 flex-1 grid-rows-[auto_minmax(320px,1fr)_auto] overflow-y-auto lg:grid-cols-[180px_minmax(0,1fr)_320px] lg:grid-rows-1 lg:overflow-hidden">
-            <aside className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 p-3 lg:flex-col lg:overflow-visible lg:border-b-0 lg:border-r">
+          <div className="app-scroll grid h-[82dvh] max-h-[760px] min-h-0 flex-1 grid-rows-[auto_minmax(260px,1fr)_auto] overflow-y-auto lg:grid-cols-[176px_minmax(0,1fr)_300px] lg:grid-rows-1 lg:overflow-hidden">
+            <aside className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 p-3 lg:min-h-0 lg:flex-col lg:overflow-y-auto lg:border-b-0 lg:border-r">
               <div className="hidden px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400 lg:block">
                 联系人来源
               </div>
@@ -5335,8 +5444,7 @@ export default function MailPage() {
                 ] as Array<[ContactSourceFilter, string, number]>
               )
                 .filter(
-                  ([value]) =>
-                    value !== "erp" || (adminMode && showCustomerContacts),
+                  ([value]) => value !== "erp" || showCustomerContacts,
                 )
                 .map(([value, label, count]) => (
                 <button
@@ -5348,19 +5456,19 @@ export default function MailPage() {
                   }}
                   className={`flex h-10 shrink-0 items-center gap-2 rounded-lg px-3 text-sm transition lg:w-full ${contactSourceFilter === value ? "bg-white font-semibold text-sky-700 shadow-sm" : "text-slate-600 hover:bg-white"}`}
                 >
-                  <BookUser className="h-4 w-4" />
-                  <span className="min-w-0 flex-1 text-left">{label}</span>
+                  <BookUser className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate text-left">{label}</span>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
                     {count}
                   </span>
                 </button>
               ))}
               <div className="mt-auto hidden rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-xs leading-5 text-emerald-700 lg:block">
-                个人联系人仅当前登录账号可见；阿里邮箱通讯录仅来自当前账号绑定的邮箱。ERP 客户信息默认隐藏。
+                往来邮件收发会自动沉淀到个人联系人；ERP 客户按当前账号权限隔离展示。
               </div>
             </aside>
 
-            <section className="flex min-h-0 flex-col border-b border-slate-200 bg-white lg:border-b-0 lg:border-r">
+            <section className="flex min-h-0 flex-col overflow-hidden border-b border-slate-200 bg-white lg:border-b-0 lg:border-r">
               <div className="shrink-0 border-b border-slate-200 p-3 sm:p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                   <div className="min-w-0 flex-1">
@@ -5396,21 +5504,19 @@ export default function MailPage() {
                       </button>
                     )}
                   </label>
-                  {adminMode && (
-                    <label className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-800">
-                      <input
-                        type="checkbox"
-                        checked={showCustomerContacts}
-                        onChange={(event) => {
-                          setShowCustomerContacts(event.target.checked);
-                          setContactSourceFilter("all");
-                          setSelectedContactKeys(new Set());
-                        }}
-                        className="h-4 w-4 accent-amber-600"
-                      />
-                      查看 ERP 客户
-                    </label>
-                  )}
+                  <label className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-800">
+                    <input
+                      type="checkbox"
+                      checked={showCustomerContacts}
+                      onChange={(event) => {
+                        setShowCustomerContacts(event.target.checked);
+                        setContactSourceFilter("all");
+                        setSelectedContactKeys(new Set());
+                      }}
+                      className="h-4 w-4 accent-amber-600"
+                    />
+                    包含 ERP 客户
+                  </label>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
@@ -5469,7 +5575,7 @@ export default function MailPage() {
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-auto">
+              <div className="app-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
                 {filteredContacts.length === 0 ? (
                   <div className="flex h-full min-h-52 flex-col items-center justify-center px-6 text-center text-sm text-slate-400">
                     <BookUser className="mb-3 h-8 w-8 text-slate-300" />
@@ -5562,8 +5668,8 @@ export default function MailPage() {
                       );
                     })}
                   </div>
-                  <div className="hidden min-w-[680px] md:block">
-                    <div className="grid grid-cols-[36px_minmax(150px,1fr)_minmax(190px,1.3fr)_minmax(120px,.8fr)_146px] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold text-slate-500">
+                  <div className="hidden md:block">
+                    <div className="sticky top-0 z-10 grid grid-cols-[28px_minmax(120px,1fr)_minmax(150px,1.25fr)_minmax(96px,.8fr)_128px] items-center gap-2.5 border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-semibold text-slate-500">
                       <span />
                       <span>联系人</span>
                       <span>邮箱</span>
@@ -5577,7 +5683,7 @@ export default function MailPage() {
                       return (
                         <div
                           key={contactKey(contact)}
-                          className={`grid grid-cols-[36px_minmax(150px,1fr)_minmax(190px,1.3fr)_minmax(120px,.8fr)_146px] items-center gap-3 border-b border-slate-100 px-4 py-3 last:border-b-0 ${checked ? "bg-sky-50/70" : "hover:bg-slate-50"}`}
+                          className={`grid grid-cols-[28px_minmax(120px,1fr)_minmax(150px,1.25fr)_minmax(96px,.8fr)_128px] items-center gap-2.5 border-b border-slate-100 px-4 py-2.5 last:border-b-0 ${checked ? "bg-sky-50/70" : "hover:bg-slate-50"}`}
                         >
                           <input
                             type="checkbox"

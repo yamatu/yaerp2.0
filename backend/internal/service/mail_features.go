@@ -21,18 +21,8 @@ func (s *MailService) ListContacts(userID int64, query string, includeCustomers 
 		contacts[index].Sources = []string{"saved"}
 		byEmail[contacts[index].Email] = index
 	}
-	if includeCustomers {
-		if s.permSvc == nil {
-			return nil, ErrMailContactAccessDenied
-		}
-		isAdmin, adminErr := s.permSvc.IsAdmin(userID)
-		if adminErr != nil {
-			return nil, adminErr
-		}
-		if !isAdmin {
-			return nil, ErrMailContactAccessDenied
-		}
-	}
+	// All authenticated users may include their own permission-scoped ERP customers
+	// (admins see all ERP customers; salespeople see customers assigned to them).
 	if includeCustomers && s.tradeSvc != nil {
 		customers, listErr := s.tradeSvc.ListCustomers(userID, query)
 		if listErr != nil {
