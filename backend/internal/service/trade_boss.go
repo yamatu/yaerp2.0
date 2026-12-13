@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,15 +54,101 @@ func (c *tradeBossReportCache) invalidate() {
 var ErrTradeBossDenied = errors.New("仅管理员或业务负责人可以查看老板面板")
 
 const (
-	tradeBossPeriodMonth = "month"
-	tradeBossPeriodYear  = "year"
-	tradeBossRankLimit   = 10
-	tradeBossOrderLimit  = 500
+	tradeBossPeriodMonth        = "month"
+	tradeBossPeriodYear         = "year"
+	tradeBossRankLimit          = 20
+	tradeBossBottomLimit        = 10
+	tradeBossOrderLimit         = 500
+	tradeBossLowMarginThreshold = 10.0
 )
+
+// InvalidateBossCache clears cached Boss profit reports when external modules
+// (recycle bin restore, database backup restore, etc.) mutate trade orders.
+func (s *TradeService) InvalidateBossCache() {
+	s.bossCache.invalidate()
+}
+
+type tradeBossBuildOptions struct {
+	AvailableYears  []int
+	CustomerCredits []model.TradeBossCreditSummary
+	NoOrderLimit    bool
+}
+
+func tradeBossPreDealStage(stage string) bool {
+	switch stage {
+	case model.TradeStageInquiry, model.TradeStageSupplierQuote, model.TradeStageQuotation:
+		return true
+	default:
+		return false
+	}
+}
+
+func tradeBossRollingMonths(period string, current tradeBossRange) []model.TradeBossTrendPoint {
+	if period == tradeBossPeriodYear {
+		points := make([]model.TradeBossTrendPoint, 12)
+		for i := 0; i < 12; i++ {
+			points[i] = model.TradeBossTrendPoint{
+				Key:   fmt.Sprintf("%04d-%02d", current.year, i+1),
+				Label: fmt.Sprintf("%d月", i+1),
+			}
+		}
+		return points
+	}
+	points := make([]model.TradeBossTrendPoint, 12)
+	anchor := time.Date(current.year, time.Month(current.month), 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 12; i++ {
+		m := anchor.AddDate(0, i-11, 0)
+		label := fmt.Sprintf("%d月", int(m.Month()))
+		if m.Year() != current.year || m.Month() == time.January || i == 0 {
+			label = fmt.Sprintf("%02d/%02d", m.Year()%100, int(m.Month()))
+		}
+		points[i] = model.TradeBossTrendPoint{
+			Key:   m.Format("2006-01"),
+			Label: label,
+		}
+	}
+	return points
+}
+
+func tradeBossQuerySettlementMonths(period string, current, previous tradeBossRange) []string {
+	seen := make(map[string]struct{}, 24)
+	add := func(m string) {
+		if m != "" {
+			seen[m] = struct{}{}
+		}
+	}
+	if period == tradeBossPeriodYear {
+		for m := 1; m <= 12; m++ {
+			add(fmt.Sprintf("%04d-%02d", current.year, m))
+			add(fmt.Sprintf("%04d-%02d", previous.year, m))
+		}
+	} else {
+		add(current.monthPrefix)
+		add(previous.monthPrefix)
+		for _, pt := range tradeBossRollingMonths(period, current) {
+			add(pt.Key)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // BossReport is the boss panel for a month (period "month") or a year
 // (period "year"). Orders count in the period they were completed in.
 func (s *TradeService) BossReport(userID int64, period string, year, month int) (*model.TradeBossReport, error) {
+	return s.loadBossReport(userID, period, year, month, false)
+}
+
+// BossReportForExport returns the complete period boss report without the 500-order UI cap.
+func (s *TradeService) BossReportForExport(userID int64, period string, year, month int) (*model.TradeBossReport, error) {
+	return s.loadBossReport(userID, period, year, month, true)
+}
+
+func (s *TradeService) loadBossReport(userID int64, period string, year, month int, noOrderLimit bool) (*model.TradeBossReport, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
 		return nil, err
@@ -71,48 +158,50 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 	}
 	now := time.Now()
 	modules := s.Modules()
-	cacheKey := fmt.Sprintf("%s|%d|%d|%d", period, year, month, modules.SettlementStartDay)
-	if cached, ok := s.bossCache.get(cacheKey); ok {
-		return cached, nil
-	}
-	orders, err := s.repo.ListOrdersForProfit()
+	normPeriod, current, previous, err := tradeBossRanges(period, year, month, now, modules)
 	if err != nil {
 		return nil, err
 	}
-	_, current, previous, rangeErr := tradeBossRanges(period, year, month, now, modules)
-	var items []model.TradeOrderItem
-	if rangeErr == nil {
-		location := now.Location()
-		relevantIDs := make([]int64, 0, len(orders))
-		for index := range orders {
-			order := &orders[index]
-			if order.Stage == model.TradeStageCancelled {
-				continue
-			}
-			if order.Stage != model.TradeStageCompleted {
-				relevantIDs = append(relevantIDs, order.ID)
-				continue
-			}
-			sm := tradeOrderSettlementMonth(order, modules, location)
-			if current.holds(sm) || previous.holds(sm) {
-				relevantIDs = append(relevantIDs, order.ID)
-			}
+	cacheKey := fmt.Sprintf("%s|%d|%d|%d", normPeriod, current.year, current.month, modules.SettlementStartDay)
+	if !noOrderLimit {
+		if cached, ok := s.bossCache.get(cacheKey); ok {
+			return cached, nil
 		}
-		itemsByOrder, err := s.repo.ListOrderItemsByOrderIDs(relevantIDs)
-		if err != nil {
-			return nil, err
-		}
-		items = make([]model.TradeOrderItem, 0, len(relevantIDs))
-		for _, id := range relevantIDs {
-			items = append(items, itemsByOrder[id]...)
-		}
-	} else {
-		items, err = s.repo.ListAllOrderItems()
 	}
+	settlementMonths := tradeBossQuerySettlementMonths(normPeriod, current, previous)
+	orders, err := s.repo.ListOrdersForBossReport(settlementMonths)
 	if err != nil {
 		return nil, err
 	}
-	parcels, err := s.repo.ListParcelOrderIDs()
+	monthSet := make(map[string]struct{}, len(settlementMonths))
+	for _, sm := range settlementMonths {
+		monthSet[sm] = struct{}{}
+	}
+	location := now.Location()
+	relevantIDs := make([]int64, 0, len(orders))
+	for index := range orders {
+		order := &orders[index]
+		if order.Stage == model.TradeStageCancelled {
+			continue
+		}
+		if order.Stage != model.TradeStageCompleted {
+			relevantIDs = append(relevantIDs, order.ID)
+			continue
+		}
+		sm := tradeOrderSettlementMonth(order, modules, location)
+		if _, ok := monthSet[sm]; ok || current.holds(sm) || previous.holds(sm) {
+			relevantIDs = append(relevantIDs, order.ID)
+		}
+	}
+	itemsByOrder, err := s.repo.ListOrderItemsByOrderIDs(relevantIDs)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]model.TradeOrderItem, 0, len(relevantIDs)*2)
+	for _, id := range relevantIDs {
+		items = append(items, itemsByOrder[id]...)
+	}
+	parcels, err := s.repo.ListParcelOrderIDsByOrderIDs(relevantIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +211,14 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 			orders[index].Parcels = []model.TradeParcel{{ParcelNo: 1}}
 		}
 	}
-	report, err := buildTradeBossReport(orders, items, period, year, month, now, modules)
-	if err == nil && report != nil {
+	availYears, _ := s.repo.ListAvailableSettlementYears()
+	creditSummary, _ := s.repo.ListCustomerCreditBalancesSummary()
+	report, err := buildTradeBossReportWithOptions(orders, items, normPeriod, current.year, current.month, now, modules, tradeBossBuildOptions{
+		AvailableYears:  availYears,
+		CustomerCredits: creditSummary,
+		NoOrderLimit:    noOrderLimit,
+	})
+	if err == nil && report != nil && !noOrderLimit {
 		s.bossCache.set(cacheKey, report, 15*time.Second)
 	}
 	return report, err
@@ -233,6 +328,18 @@ func buildTradeBossReport(
 	now time.Time,
 	modules model.TradeModules,
 ) (*model.TradeBossReport, error) {
+	return buildTradeBossReportWithOptions(orders, items, period, year, month, now, modules, tradeBossBuildOptions{})
+}
+
+func buildTradeBossReportWithOptions(
+	orders []model.TradeOrder,
+	items []model.TradeOrderItem,
+	period string,
+	year, month int,
+	now time.Time,
+	modules model.TradeModules,
+	opts tradeBossBuildOptions,
+) (*model.TradeBossReport, error) {
 	period, current, previous, err := tradeBossRanges(period, year, month, now, modules)
 	if err != nil {
 		return nil, err
@@ -242,19 +349,34 @@ func buildTradeBossReport(
 	for _, item := range items {
 		itemsByOrder[item.OrderID] = append(itemsByOrder[item.OrderID], item)
 	}
+	monthlyTrend := tradeBossRollingMonths(period, current)
+	monthlyTrendIdx := make(map[string]int, len(monthlyTrend))
+	for i, pt := range monthlyTrend {
+		monthlyTrendIdx[pt.Key] = i
+	}
+	credits := opts.CustomerCredits
+	if credits == nil {
+		credits = []model.TradeBossCreditSummary{}
+	}
 	report := &model.TradeBossReport{
 		Period: period, Year: current.year, Label: current.label, PreviousLabel: previous.label,
-		StartDate:      current.start.Format("2006-01-02"),
-		EndDate:        current.end.AddDate(0, 0, -1).Format("2006-01-02"),
-		Trend:          tradeBossTrendBuckets(period, current),
-		Customers:      []model.TradeBossBreakdown{},
-		Owners:         []model.TradeBossBreakdown{},
-		Salespersons:   []model.TradeBossSalespersonSummary{},
-		Products:       []model.TradeBossBreakdown{},
-		Suppliers:      []model.TradeBossBreakdown{},
-		PipelineStages: []model.TradeBossPipelineStage{},
-		Currencies:     []model.TradeBossCurrencySummary{},
-		Orders:         []model.TradeBossOrderSummary{},
+		StartDate:       current.start.Format("2006-01-02"),
+		EndDate:         current.end.AddDate(0, 0, -1).Format("2006-01-02"),
+		Trend:           tradeBossTrendBuckets(period, current),
+		MonthlyTrend:    monthlyTrend,
+		Customers:       []model.TradeBossBreakdown{},
+		Owners:          []model.TradeBossBreakdown{},
+		Salespersons:    []model.TradeBossSalespersonSummary{},
+		Products:        []model.TradeBossBreakdown{},
+		BottomProducts:  []model.TradeBossBreakdown{},
+		Suppliers:       []model.TradeBossBreakdown{},
+		PipelineStages:  []model.TradeBossPipelineStage{},
+		Currencies:      []model.TradeBossCurrencySummary{},
+		Orders:          []model.TradeBossOrderSummary{},
+		CustomerCredits: credits,
+		Anomalies: model.TradeBossAnomalySummary{
+			LowMarginThresholdPct: tradeBossLowMarginThreshold,
+		},
 		TotalOrders:    int64(len(orders)),
 		AvailableYears: []int{},
 	}
@@ -262,6 +384,11 @@ func buildTradeBossReport(
 		report.Month = current.month
 	}
 	years := map[int]bool{now.Year(): true, current.year: true}
+	for _, y := range opts.AvailableYears {
+		if y >= 2000 && y <= 2200 {
+			years[y] = true
+		}
+	}
 	customers := map[string]*model.TradeBossBreakdown{}
 	owners := map[string]*model.TradeBossBreakdown{}
 	salespersons := map[string]*model.TradeBossSalespersonSummary{}
@@ -271,6 +398,7 @@ func buildTradeBossReport(
 	suppliers := map[string]*model.TradeBossBreakdown{}
 	pipelineByStage := map[string]*model.TradeBossPipelineStage{}
 	currencies := map[string]*model.TradeBossCurrencySummary{}
+	missingRateCurrencies := map[string]bool{}
 
 	salespersonKey := func(ownerID int64, ownerName string) (string, string) {
 		label := firstNonEmptyTrade(strings.TrimSpace(ownerName), "未分配")
@@ -323,7 +451,7 @@ func buildTradeBossReport(
 			}
 			stageBucket.Orders++
 			stageBucket.RevenueCNY += profit.RevenueCNY
-			if !profit.CostComplete {
+			if !tradeBossPreDealStage(order.Stage) && !profit.CostComplete {
 				stageBucket.MissingCostOrders++
 				report.ActiveMissingCostOrders++
 			}
@@ -334,8 +462,25 @@ func buildTradeBossReport(
 		periodDate := tradeOrderPeriodDate(order).In(location)
 		settlementMonth := tradeOrderSettlementMonth(order, modules, location)
 		if len(settlementMonth) >= 4 {
-			if year, err := strconv.Atoi(settlementMonth[:4]); err == nil {
-				years[year] = true
+			if y, err := strconv.Atoi(settlementMonth[:4]); err == nil {
+				years[y] = true
+			}
+		}
+		// Rolling 12-month MoM trend accumulation.
+		if mIdx, ok := monthlyTrendIdx[settlementMonth]; ok {
+			mPt := &report.MonthlyTrend[mIdx]
+			mPt.SalesOrders++
+			if profit.ExchangeRateCNY > 0 {
+				mPt.SalesRevenueCNY += profit.RevenueCNY
+			}
+			if completed {
+				mPt.CompletedOrders++
+				if profit.Finalized {
+					mPt.FinalizedOrders++
+					mPt.RevenueCNY += profit.RevenueCNY
+					mPt.TotalCostCNY += profit.TotalCostCNY
+					mPt.ProfitAmountCNY += profit.ProfitAmountCNY
+				}
 			}
 		}
 		inCurrent := current.holds(settlementMonth)
@@ -358,8 +503,14 @@ func buildTradeBossReport(
 		spKey, sp := getSalesperson(order.OwnerID, order.OwnerName)
 		sp.SalesOrders++
 		bucket.SalesOrders++
+		currency := strings.ToUpper(firstNonEmptyTrade(profit.Currency, "未设置"))
 		if profit.ExchangeRateCNY > 0 {
 			bucket.SalesRevenueCNY += profit.RevenueCNY
+		} else {
+			report.Anomalies.MissingRateOrders++
+			if currency != "" && currency != "CNY" && currency != "未设置" {
+				missingRateCurrencies[currency] = true
+			}
 		}
 		if !completed {
 			continue
@@ -370,8 +521,10 @@ func buildTradeBossReport(
 			sp.AIImportedOrders++
 		}
 		bucket.CompletedOrders++
-		currency := strings.ToUpper(firstNonEmptyTrade(profit.Currency, "未设置"))
 		for _, item := range orderItems {
+			if (tradeItemUnavailable(&item) || tradeItemDeclined(&item)) && item.CancelledQuantity <= 0 {
+				continue
+			}
 			effQty := item.Quantity - item.CancelledQuantity
 			if effQty < 0 {
 				effQty = 0
@@ -390,15 +543,26 @@ func buildTradeBossReport(
 			sp.IncompleteOrders++
 			continue
 		}
+		rate := profit.ExchangeRateCNY
 		sp.FinalizedOrders++
 		if profit.ProfitAmountCNY < 0 {
 			sp.LossOrders++
+		} else if profit.RevenueCNY > 0 && profit.ProfitMargin < tradeBossLowMarginThreshold {
+			sp.LowMarginOrders++
 		}
 		sp.RevenueCNY += profit.RevenueCNY
-		sp.ProductCostCNY += profit.ProductCost * profit.ExchangeRateCNY
+		sp.GoodsRevenueCNY += profit.GoodsRevenue * rate
+		sp.FreightRevenueCNY += profit.FreightRevenueCNY
+		sp.FeeRevenueCNY += profit.FeeRevenue * rate
+		sp.ProductCostCNY += profit.ProductCostCNY
 		sp.FreightCostCNY += profit.FreightCostCNY
+		sp.AdditionalCostCNY += profit.AdditionalCostCNY
 		sp.TotalCostCNY += profit.TotalCostCNY
+		sp.FreightProfitCNY += profit.FreightProfitCNY
 		sp.ProfitAmountCNY += profit.ProfitAmountCNY
+		sp.ShortageRefundedCNY += profit.ShortageRefunded * rate
+		sp.ShortageCreditedCNY += profit.ShortageCredited * rate
+
 		bucket.FinalizedOrders++
 		bucket.RevenueCNY += profit.RevenueCNY
 		bucket.TotalCostCNY += profit.TotalCostCNY
@@ -420,24 +584,19 @@ func buildTradeBossReport(
 				itemSupplierByLine[raw.LineNo] = sup
 			}
 		}
-		isBundledNoUnit := profit.PricingMode == model.TradePricingModeOrdoroBundled && profit.RevenueCNY > 0 && profit.GoodsRevenue <= 0
-		activeQtyTotal := 0.0
-		if isBundledNoUnit {
-			for _, l := range profit.Lines {
-				if l.Quantity > 0 {
-					activeQtyTotal += l.Quantity
-				}
-			}
-		}
+		isBundledAlloc, allocPoolCNY, activeQtyTotal := tradeBossLineAllocContext(profit)
 		counted := map[string]bool{}
 		countedSuppliers := map[string]bool{}
 		for _, line := range profit.Lines {
-			sku := strings.TrimSpace(firstNonEmptyTrade(line.SKU, line.ProductName))
-			lineRevCNY := line.Revenue * profit.ExchangeRateCNY
-			if isBundledNoUnit && activeQtyTotal > 0 && line.Quantity > 0 {
-				lineRevCNY = profit.RevenueCNY * (line.Quantity / activeQtyTotal)
+			if line.Quantity <= 0 {
+				continue
 			}
-			lineCostCNY := line.PurchaseCost * profit.ExchangeRateCNY
+			sku := strings.TrimSpace(firstNonEmptyTrade(line.SKU, line.ProductName))
+			lineRevCNY := line.Revenue * rate
+			if isBundledAlloc && activeQtyTotal > 0 {
+				lineRevCNY = allocPoolCNY * (line.Quantity / activeQtyTotal)
+			}
+			lineCostCNY := tradeBossLineCostCNY(line, rate)
 			if sku != "" {
 				var orderCount int64
 				if key := strings.ToUpper(sku); !counted[key] {
@@ -468,12 +627,16 @@ func buildTradeBossReport(
 		summary.Revenue += profit.Revenue
 		summary.GoodsRevenue += profit.GoodsRevenue
 		summary.FreightRevenue += profit.FreightRevenue
+		summary.FeeRevenue += profit.FeeRevenue
 		summary.ProductCost += profit.ProductCost
 		summary.ActualFreightCost += profit.ActualFreightCost
 		summary.AdditionalCost += profit.AdditionalCost
 		summary.TotalCost += profit.TotalCost
 		summary.FreightProfit += profit.FreightProfit
 		summary.ProfitAmount += profit.ProfitAmount
+		summary.ShortageRefunded += profit.ShortageRefunded
+		summary.ShortageCredited += profit.ShortageCredited
+		summary.CreditApplied += profit.CreditApplied
 	}
 
 	finishTradeBossSummary(&report.Summary)
@@ -484,10 +647,33 @@ func buildTradeBossReport(
 			point.ProfitMargin = point.ProfitAmountCNY / point.RevenueCNY * 100
 		}
 	}
+	for index := range report.MonthlyTrend {
+		point := &report.MonthlyTrend[index]
+		if point.RevenueCNY != 0 {
+			point.ProfitMargin = point.ProfitAmountCNY / point.RevenueCNY * 100
+		}
+	}
+	report.Anomalies.LossOrders = report.Summary.LossOrders
+	report.Anomalies.LowMarginOrders = report.Summary.LowMarginOrders
+	report.Anomalies.FreightLossOrders = report.Summary.FreightLossOrders
+	report.Anomalies.IncompleteOrders = report.Summary.IncompleteOrders
+	if len(missingRateCurrencies) > 0 {
+		curs := make([]string, 0, len(missingRateCurrencies))
+		for cur := range missingRateCurrencies {
+			curs = append(curs, cur)
+		}
+		sort.Strings(curs)
+		report.Anomalies.MissingRateCurrencies = curs
+	}
+
+	report.TotalCustomers = len(customers)
+	report.TotalProducts = len(products)
+	report.TotalSuppliers = len(suppliers)
 	report.Customers = rankTradeBossBreakdown(customers)
 	report.Owners = rankTradeBossBreakdown(owners)
 	report.Salespersons = buildTradeBossSalespersons(salespersons, prevSalespersons, salespersonSKUs, report.Summary.ProfitAmountCNY)
 	report.Products = rankTradeBossBreakdown(products)
+	report.BottomProducts = rankTradeBossBottomProducts(products)
 	report.Suppliers = rankTradeBossSuppliers(suppliers)
 	for _, stage := range tradeStageOrder {
 		if stage == model.TradeStageCompleted {
@@ -505,14 +691,48 @@ func buildTradeBossReport(
 	}
 	sort.Slice(report.Currencies, func(a, b int) bool { return report.Currencies[a].Currency < report.Currencies[b].Currency })
 	sort.Slice(report.Orders, func(a, b int) bool { return report.Orders[a].CompletedAt.After(report.Orders[b].CompletedAt) })
-	if len(report.Orders) > tradeBossOrderLimit {
+	report.TotalPeriodOrders = int64(len(report.Orders))
+	if !opts.NoOrderLimit && len(report.Orders) > tradeBossOrderLimit {
 		report.Orders = report.Orders[:tradeBossOrderLimit]
+		report.OrdersTruncated = true
 	}
 	for candidate := range years {
 		report.AvailableYears = append(report.AvailableYears, candidate)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(report.AvailableYears)))
 	return report, nil
+}
+
+func tradeBossLineAllocContext(profit *model.TradeProfitSummary) (allocate bool, allocPoolCNY float64, activeQtyTotal float64) {
+	if profit.PricingMode != model.TradePricingModeOrdoroBundled || profit.RevenueCNY <= 0 {
+		return false, 0, 0
+	}
+	hasAnyLineRevenue := false
+	for _, l := range profit.Lines {
+		if l.Quantity > 0 {
+			activeQtyTotal += l.Quantity
+			if l.Revenue > 0 {
+				hasAnyLineRevenue = true
+			}
+		}
+	}
+	if hasAnyLineRevenue || activeQtyTotal <= 0 {
+		return false, 0, 0
+	}
+	if profit.GoodsRevenue > 0 && profit.ExchangeRateCNY > 0 {
+		return true, profit.GoodsRevenue * profit.ExchangeRateCNY, activeQtyTotal
+	}
+	return true, profit.RevenueCNY, activeQtyTotal
+}
+
+func tradeBossLineCostCNY(line model.TradeProfitLine, rate float64) float64 {
+	if strings.EqualFold(line.PurchaseCurrency, "CNY") {
+		return line.Quantity * nonNegativeTradeValue(line.PurchaseUnitPrice)
+	}
+	if rate <= 0 {
+		return 0
+	}
+	return line.PurchaseCost * rate
 }
 
 func tradeBossTrendBuckets(period string, current tradeBossRange) []model.TradeBossTrendPoint {
@@ -569,21 +789,42 @@ func addTradeBossOrder(summary *model.TradeBossPeriodSummary, profit *model.Trad
 		return
 	}
 	rate := profit.ExchangeRateCNY
+	goodsRevCNY := profit.GoodsRevenue * rate
+	freightRevCNY := profit.FreightRevenueCNY
+	feeRevCNY := profit.FeeRevenue * rate
+	bundledRevCNY := math.Max(0, profit.RevenueCNY-goodsRevCNY-freightRevCNY-feeRevCNY)
+	if bundledRevCNY < 0.005 {
+		bundledRevCNY = 0
+	}
 	summary.FinalizedOrders++
 	summary.RevenueCNY += profit.RevenueCNY
-	summary.GoodsRevenueCNY += profit.GoodsRevenue * rate
-	summary.FreightRevenueCNY += profit.FreightRevenueCNY
-	summary.FeeRevenueCNY += profit.FeeRevenue * rate
-	summary.ProductCostCNY += profit.ProductCost * rate
+	summary.GoodsRevenueCNY += goodsRevCNY
+	summary.BundledRevenueCNY += bundledRevCNY
+	summary.FreightRevenueCNY += freightRevCNY
+	summary.FeeRevenueCNY += feeRevCNY
+	summary.ProductCostCNY += profit.ProductCostCNY
 	summary.FreightCostCNY += profit.FreightCostCNY
-	summary.AdditionalCostCNY += profit.AdditionalCost * rate
+	summary.AdditionalCostCNY += profit.AdditionalCostCNY
 	summary.TotalCostCNY += profit.TotalCostCNY
 	summary.ProfitAmountCNY += profit.ProfitAmountCNY
+	summary.ShortageRefundedCNY += profit.ShortageRefunded * rate
+	summary.ShortageCreditedCNY += profit.ShortageCredited * rate
+	summary.CreditAppliedCNY += profit.CreditApplied * rate
 	switch {
 	case profit.ProfitAmountCNY > 0:
 		summary.ProfitableOrders++
+		if profit.RevenueCNY > 0 && profit.ProfitMargin < tradeBossLowMarginThreshold {
+			summary.LowMarginOrders++
+		}
 	case profit.ProfitAmountCNY < 0:
 		summary.LossOrders++
+	default:
+		if profit.RevenueCNY > 0 {
+			summary.LowMarginOrders++
+		}
+	}
+	if profit.FreightProfitCNY < -0.005 {
+		summary.FreightLossOrders++
 	}
 }
 
@@ -593,6 +834,13 @@ func finishTradeBossSummary(summary *model.TradeBossPeriodSummary) {
 	}
 	if summary.FinalizedOrders > 0 {
 		summary.AverageProfitCNY = summary.ProfitAmountCNY / float64(summary.FinalizedOrders)
+	}
+	if summary.SalesRevenueCNY > 0 {
+		share := summary.RevenueCNY / summary.SalesRevenueCNY * 100
+		if share > 100 {
+			share = 100
+		}
+		summary.FinalizedRevenueSharePct = share
 	}
 }
 
@@ -626,6 +874,32 @@ func rankTradeBossBreakdown(entries map[string]*model.TradeBossBreakdown) []mode
 	})
 	if len(result) > tradeBossRankLimit {
 		result = result[:tradeBossRankLimit]
+	}
+	return result
+}
+
+func rankTradeBossBottomProducts(entries map[string]*model.TradeBossBreakdown) []model.TradeBossBreakdown {
+	result := make([]model.TradeBossBreakdown, 0, len(entries))
+	for _, entry := range entries {
+		item := *entry
+		if item.RevenueCNY != 0 {
+			item.ProfitMargin = item.ProfitAmountCNY / item.RevenueCNY * 100
+		}
+		if item.ProfitAmountCNY < 0 || item.ProfitMargin < 15.0 {
+			result = append(result, item)
+		}
+	}
+	sort.Slice(result, func(a, b int) bool {
+		if result[a].ProfitAmountCNY != result[b].ProfitAmountCNY {
+			return result[a].ProfitAmountCNY < result[b].ProfitAmountCNY
+		}
+		if result[a].ProfitMargin != result[b].ProfitMargin {
+			return result[a].ProfitMargin < result[b].ProfitMargin
+		}
+		return result[a].Label < result[b].Label
+	})
+	if len(result) > tradeBossBottomLimit {
+		result = result[:tradeBossBottomLimit]
 	}
 	return result
 }
@@ -711,15 +985,7 @@ func tradeBossOrderSummary(
 		}
 	}
 	rate := profit.ExchangeRateCNY
-	isBundledNoUnit := profit.PricingMode == model.TradePricingModeOrdoroBundled && profit.RevenueCNY > 0 && profit.GoodsRevenue <= 0
-	activeQtyTotal := 0.0
-	if isBundledNoUnit {
-		for _, line := range profit.Lines {
-			if line.Quantity > 0 {
-				activeQtyTotal += line.Quantity
-			}
-		}
-	}
+	isBundledAlloc, allocPoolCNY, activeQtyTotal := tradeBossLineAllocContext(profit)
 	itemSummaries := make([]model.TradeBossOrderItemSummary, 0, len(profit.Lines))
 	for _, line := range profit.Lines {
 		meta := itemMetaByID[line.OrderItemID]
@@ -730,12 +996,14 @@ func tradeBossOrderSummary(
 		costCNY := 0.0
 		profitCNY := 0.0
 		lineMargin := line.ProfitMargin
+		allocated := false
 		if rate > 0 {
-			costCNY = line.PurchaseCost * rate
-			if isBundledNoUnit && activeQtyTotal > 0 && line.Quantity > 0 {
-				// In Ordoro bundled mode, allocate net order revenue proportionally
+			costCNY = tradeBossLineCostCNY(line, rate)
+			if isBundledAlloc && activeQtyTotal > 0 && line.Quantity > 0 {
+				// In Ordoro bundled mode, allocate goods/net order revenue proportionally
 				// by quantity instead of showing misleading negative per-line profits.
-				revCNY = profit.RevenueCNY * (line.Quantity / activeQtyTotal)
+				revCNY = allocPoolCNY * (line.Quantity / activeQtyTotal)
+				allocated = true
 			} else {
 				revCNY = line.Revenue * rate
 			}
@@ -746,6 +1014,7 @@ func tradeBossOrderSummary(
 		}
 		itemSummaries = append(itemSummaries, model.TradeBossOrderItemSummary{
 			ID:                line.OrderItemID,
+			OrderItemID:       line.OrderItemID,
 			LineNo:            line.LineNo,
 			SKU:               line.SKU,
 			ProductName:       line.ProductName,
@@ -755,6 +1024,7 @@ func tradeBossOrderSummary(
 			SalesUnitPrice:    line.SalesUnitPrice,
 			Revenue:           line.Revenue,
 			RevenueCNY:        revCNY,
+			RevenueAllocated:  allocated,
 			SupplierName:      meta.SupplierName,
 			PurchaseCurrency:  line.PurchaseCurrency,
 			PurchaseUnitPrice: line.PurchaseUnitPrice,
@@ -777,16 +1047,31 @@ func tradeBossOrderSummary(
 	}
 	return model.TradeBossOrderSummary{
 		ID: order.ID, OrderNo: order.OrderNo, Title: order.Title,
-		CustomerName: order.CustomerName, OwnerID: order.OwnerID, OwnerName: order.OwnerName,
-		Stage: order.Stage, Source: order.Source, AIImportID: order.AIImportID, AIImportNote: aiNote,
+		CustomerID: order.CustomerID, CustomerName: order.CustomerName,
+		OwnerID: order.OwnerID, OwnerName: order.OwnerName,
+		Stage: order.Stage, Source: order.Source,
+		OrdoroOrderNumber: order.OrdoroOrderNumber,
+		PricingMode:       profit.PricingMode,
+		OrdoroGrossAmount: profit.OrdoroGrossAmount,
+		ExchangeRateCNY:   profit.ExchangeRateCNY,
+		AIImportID:        order.AIImportID, AIImportNote: aiNote,
 		DealDate: dealDate, SettlementMonth: settlementMonth,
 		Currency: currency, Revenue: profit.Revenue, GoodsRevenue: profit.GoodsRevenue,
-		FreightRevenue: profit.FreightRevenue, TotalCost: profit.TotalCost,
+		FreightRevenue: profit.FreightRevenue, FeeRevenue: profit.FeeRevenue,
+		FeeRevenueCNY:     profit.FeeRevenue * rate,
+		ProductCostCNY:    profit.ProductCostCNY,
+		FreightCostCNY:    profit.FreightCostCNY,
+		AdditionalCost:    profit.AdditionalCost,
+		AdditionalCostCNY: profit.AdditionalCostCNY,
+		TotalCost:         profit.TotalCost,
 		ActualFreightCost: profit.ActualFreightCost, FreightProfit: profit.FreightProfit,
 		ProfitAmount: profit.ProfitAmount, ProfitMargin: profit.ProfitMargin,
 		RevenueCNY: profit.RevenueCNY, TotalCostCNY: profit.TotalCostCNY,
 		ProfitAmountCNY: profit.ProfitAmountCNY, FreightProfitCNY: profit.FreightProfitCNY,
-		CostComplete: profit.CostComplete, CNYComplete: profit.CNYComplete,
+		CreditApplied: profit.CreditApplied, CashDue: profit.CashDue,
+		ShortageRefunded: profit.ShortageRefunded, ShortageCredited: profit.ShortageCredited,
+		CancelledQuantity: profit.CancelledQuantity,
+		CostComplete:      profit.CostComplete, CNYComplete: profit.CNYComplete,
 		Finalized: profit.Finalized, Warnings: profit.Warnings, Items: itemSummaries,
 		CompletedAt: completedAt, UpdatedAt: order.UpdatedAt,
 	}

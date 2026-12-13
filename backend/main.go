@@ -151,9 +151,14 @@ func main() {
 	folderService := service.NewFolderService(folderRepo, userRepo, sheetRepo, permService)
 	recycleBinService := service.NewRecycleBinService(recycleBinRepo, permService, uploadService)
 	backupService := service.NewBackupService(cfg, db, minioClient)
+	backupService.SetOnRestoredHook(func() {
+		tradeService.InvalidateBossCache()
+	})
 	appReleaseService := service.NewAppReleaseService(appReleaseRepo, minioClient)
-	go recycleBinService.StartCleanup(context.Background(), 6*time.Hour)
-	go backupService.StartAutomaticBackups(context.Background())
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	go recycleBinService.StartCleanup(bgCtx, 6*time.Hour)
+	go backupService.StartAutomaticBackups(bgCtx)
 	scheduleService := service.NewAIScheduleService(scheduleRepo)
 	aiService := service.NewAIService(cfg, db, sheetRepo, sheetService, permService, uploadService, scheduleService, tradeService)
 	mailService := service.NewMailService(mailRepo, permService, cfg.JWT.Secret)
@@ -206,7 +211,7 @@ func main() {
 	hub := ws.NewHub()
 	go hub.Run()
 	defer hub.Close()
-	broadcastChannelMessage := func(message *model.ChannelMessage) {
+	broadcastChannelEvent := func(action string, message *model.ChannelMessage) {
 		if message == nil {
 			return
 		}
@@ -221,6 +226,7 @@ func main() {
 			preview = string([]rune(preview)[:120]) + "…"
 		}
 		val, _ := json.Marshal(map[string]any{
+			"action":      action,
 			"channelId":   message.ChannelID,
 			"channelName": channelName,
 			"messageId":   message.ID,
@@ -228,6 +234,7 @@ func main() {
 			"senderName":  message.SenderName,
 			"senderType":  message.SenderType,
 			"preview":     preview,
+			"message":     message,
 		})
 		payload, _ := json.Marshal(ws.Message{
 			Type:      "channel_message",
@@ -241,19 +248,49 @@ func main() {
 			hub.BroadcastToUsers(memberIDs, payload)
 		}
 	}
+	broadcastChannelCreated := func(message *model.ChannelMessage) {
+		broadcastChannelEvent("created", message)
+	}
 	channelService.SetMessageCreatedHook(func(userID int64, message *model.ChannelMessage) {
-		broadcastChannelMessage(message)
+		broadcastChannelEvent("created", message)
 		if err := whatsAppService.ForwardChannelMessage(userID, message.ChannelID, message.ID); err != nil {
 			log.Printf("forward channel message %d to WhatsApp: %v", message.ID, err)
 		}
 	})
-	channelService.SetMessageChangedHook(broadcastChannelMessage)
+	channelService.SetMessageChangedHook(func(message *model.ChannelMessage) {
+		broadcastChannelEvent("updated", message)
+	})
+	channelService.SetChannelReadBroadcastHook(func(userID, channelID, lastReadMessageID int64) {
+		memberIDs, _ := channelService.MemberUserIDsAndName(channelID)
+		if len(memberIDs) == 0 {
+			return
+		}
+		readerName := ""
+		if u, err := userRepo.GetByID(userID); err == nil && u != nil {
+			readerName = u.Username
+		}
+		val, _ := json.Marshal(map[string]any{
+			"channelId":         channelID,
+			"userId":            userID,
+			"username":          readerName,
+			"lastReadMessageId": lastReadMessageID,
+			"lastReadAt":        time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		payload, _ := json.Marshal(ws.Message{
+			Type:      "channel_read",
+			ChannelID: channelID,
+			UserID:    userID,
+			Username:  readerName,
+			Value:     val,
+		})
+		hub.BroadcastToUsers(memberIDs, payload)
+	})
 	channelService.SetMessageEditedHook(func(userID int64, message *model.ChannelMessage) {
 		if err := whatsAppService.EditForwardedChannelMessage(userID, message.ChannelID, message.ID, message.Content); err != nil {
 			log.Printf("edit channel message %d on WhatsApp: %v", message.ID, err)
 		}
 	})
-	whatsAppService.SetInboundHook(broadcastChannelMessage)
+	whatsAppService.SetInboundHook(broadcastChannelCreated)
 	whatsAppService.SetDirectEventHook(func(userID int64, eventType, chatID string) {
 		val, _ := json.Marshal(map[string]string{"eventType": eventType, "chatId": chatID})
 		payload, err := json.Marshal(ws.Message{Type: "whatsapp_event", UserID: userID, Value: val})
@@ -300,7 +337,10 @@ func main() {
 		}
 	}
 	tradeService.SetOrderUpdatedHook(broadcastTradeOrderUpdate)
-	recycleBinService.SetTradeOrderChangedHook(broadcastTradeOrderUpdate)
+	recycleBinService.SetTradeOrderChangedHook(func(orderID int64) {
+		tradeService.InvalidateBossCache()
+		broadcastTradeOrderUpdate(orderID)
+	})
 	appReleaseService.SetPublishedHook(func(rel *model.AppRelease) {
 		if rel == nil {
 			return
@@ -416,6 +456,7 @@ func main() {
 	r.GET("/api/app/releases/latest", appReleaseHandler.CheckLatest)
 	r.GET("/api/app/releases/latest/download", appReleaseHandler.DownloadLatest)
 	r.GET("/api/app/releases/:id/download", appReleaseHandler.Download)
+	r.GET("/api/admin/backup/download", backupHandler.SignedDownload)
 	r.POST("/api/internal/whatsapp/events", whatsAppHandler.Webhook)
 
 	// Protected routes
@@ -474,6 +515,7 @@ func main() {
 		api.GET("/trade/access", tradeHandler.AccessProfile)
 		api.GET("/trade/dashboard", tradeHandler.Dashboard)
 		api.GET("/trade/boss-report", tradeHandler.BossReport)
+		api.GET("/trade/boss-report/export", tradeHandler.ExportBossReport)
 		api.POST("/trade/export-to-sheet", tradeHandler.ExportERPToSheet)
 		api.GET("/trade/customers", tradeHandler.ListCustomers)
 		api.POST("/trade/customers", tradeHandler.CreateCustomer)
@@ -646,6 +688,7 @@ func main() {
 
 		// Channels
 		api.GET("/channels", channelHandler.ListChannels)
+		api.GET("/channels/unread-summary", channelHandler.GetUnreadSummary)
 		api.POST("/channels", channelHandler.CreateChannel)
 		api.POST("/channels/ai/private", channelHandler.OpenAIPrivateChannel)
 		api.GET("/channels/search/messages", channelHandler.SearchMessages)
@@ -814,6 +857,23 @@ func main() {
 			admin.POST("/folders/:id/visibility", folderHandler.SetVisibility)
 
 			// Backup (admin)
+			admin.GET("/admin/backup/overview", backupHandler.GetOverview)
+			admin.GET("/admin/backup/files", backupHandler.ListFiles)
+			admin.POST("/admin/backup/jobs", backupHandler.StartBackupJob)
+			admin.GET("/admin/backup/jobs", backupHandler.ListJobs)
+			admin.GET("/admin/backup/jobs/:id", backupHandler.GetJob)
+			admin.POST("/admin/backup/jobs/:id/cancel", backupHandler.CancelJob)
+			admin.POST("/admin/backup/files/:name/verify", backupHandler.VerifyFile)
+			admin.POST("/admin/backup/files/:name/download-token", backupHandler.CreateDownloadToken)
+			admin.DELETE("/admin/backup/files/:name", backupHandler.DeleteFile)
+			admin.GET("/admin/backup/schedule", backupHandler.GetSchedule)
+			admin.PUT("/admin/backup/schedule", backupHandler.UpdateSchedule)
+			admin.POST("/admin/backup/uploads/init", backupHandler.InitRestoreUpload)
+			admin.PUT("/admin/backup/uploads/:uploadId/part", backupHandler.UploadRestorePart)
+			admin.POST("/admin/backup/uploads/:uploadId/complete", backupHandler.CompleteRestoreUpload)
+			admin.DELETE("/admin/backup/uploads/:uploadId", backupHandler.AbortRestoreUpload)
+			admin.POST("/admin/backup/inspect", backupHandler.InspectBackup)
+			admin.POST("/admin/backup/restore-job", backupHandler.StartRestoreJob)
 			admin.GET("/admin/backup/database", backupHandler.DownloadDatabase)
 			admin.GET("/admin/backup/config", backupHandler.DownloadConfig)
 			admin.GET("/admin/backup/combined", backupHandler.DownloadCombined)
@@ -893,6 +953,7 @@ func main() {
 	go func() {
 		<-quit
 		log.Println("Shutdown signal received, draining in-flight HTTP requests...")
+		bgCancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)

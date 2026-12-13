@@ -252,6 +252,27 @@ func (r *TradeRepo) ListParcelOrderIDs() (map[int64]bool, error) {
 	return ids, rows.Err()
 }
 
+// ListParcelOrderIDsByOrderIDs filters parcel presence strictly to the relevant order IDs.
+func (r *TradeRepo) ListParcelOrderIDsByOrderIDs(orderIDs []int64) (map[int64]bool, error) {
+	ids := make(map[int64]bool, len(orderIDs))
+	if len(orderIDs) == 0 {
+		return ids, nil
+	}
+	rows, err := r.db.Query(`SELECT DISTINCT order_id FROM trade_order_parcels WHERE order_id = ANY($1)`, pq.Array(orderIDs))
+	if err != nil {
+		return nil, fmt.Errorf("list parcel order ids by order ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
 // ReplaceParcels stores the parcels of an order and the order-level shipment
 // summary in one transaction.
 func (r *TradeRepo) ReplaceParcels(orderID int64, parcels []model.TradeParcel, summary *model.TradeShipment) error {

@@ -283,7 +283,9 @@ func (c *ordoroClient) companyLogo(ctx context.Context) string {
 		return ""
 	}
 	data := strings.TrimSpace(logo.Data)
-	if len(data) < 200 || logo.Created == nil {
+	// Ordoro returns a ~96-byte 1x1 transparent PNG when no real logo is uploaded.
+	// Accept any genuine image payload (>= 300 base64 chars) even when `created` is omitted.
+	if len(data) < 300 {
 		return ""
 	}
 	mime := firstNonEmptyTrade(strings.TrimSpace(logo.MimeType), "image/png")

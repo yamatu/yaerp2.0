@@ -9,6 +9,7 @@ type Channel struct {
 	OwnerID             int64      `json:"owner_id" db:"owner_id"`
 	OwnerName           string     `json:"owner_name,omitempty" db:"owner_name"`
 	AvatarAttachmentID  *int64     `json:"avatar_attachment_id,omitempty" db:"avatar_attachment_id"`
+	AvatarContentHash   string     `json:"-" db:"-"`
 	AvatarURL           string     `json:"avatar_url,omitempty"`
 	ChannelType         string     `json:"channel_type" db:"channel_type"`
 	AIAssistantID       *int64     `json:"ai_assistant_id,omitempty" db:"ai_assistant_id"`
@@ -76,6 +77,7 @@ type ChannelMessage struct {
 	AssistantName          string     `json:"assistant_name,omitempty" db:"assistant_name"`
 	Content                string     `json:"content" db:"content"`
 	AttachmentID           *int64     `json:"attachment_id,omitempty" db:"attachment_id"`
+	AttachmentContentHash  string     `json:"-" db:"-"`
 	AttachmentURL          string     `json:"attachment_url,omitempty"`
 	AttachmentFilename     *string    `json:"attachment_filename,omitempty" db:"attachment_filename"`
 	AttachmentMimeType     *string    `json:"attachment_mime_type,omitempty" db:"attachment_mime_type"`
@@ -126,6 +128,26 @@ type ChannelBatchForwardRequest struct {
 	MessageIDs       []int64 `json:"message_ids" binding:"required"`
 	TargetChannelIDs []int64 `json:"target_channel_ids" binding:"required"`
 	Note             string  `json:"note"`
+}
+
+// ChannelAccessSummary is a lightweight PK lookup result for authorization checks
+// so endpoints do not pay for the full 7-subquery GetChannel DTO just to verify access.
+type ChannelAccessSummary struct {
+	ID            int64
+	Name          string
+	Description   *string
+	OwnerID       int64
+	ChannelType   string
+	AIAssistantID *int64
+	IsMember      bool
+	CanManage     bool
+	HasWhatsApp   bool
+}
+
+type ChannelUnreadSummary struct {
+	TotalUnread  int `json:"total_unread"`
+	MutedUnread  int `json:"muted_unread"`
+	ChannelCount int `json:"channel_count"`
 }
 
 type ChannelBackup struct {

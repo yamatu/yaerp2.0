@@ -969,6 +969,121 @@ func (r *TradeRepo) ListOrdersForProfit() ([]model.TradeOrder, error) {
 	return orders, rows.Err()
 }
 
+// ListOrdersForBossReport is a lean, index-backed query with ZERO correlated subqueries
+// and only profit/boss columns, bounded to the target settlement months + active pipeline.
+func (r *TradeRepo) ListOrdersForBossReport(settlementMonths []string) ([]model.TradeOrder, error) {
+	query := `
+		SELECT o.id, o.order_no, o.customer_id, c.name, c.company_name,
+		       o.owner_id, COALESCE(u.username, ''), o.title, o.stage,
+		       o.currency, o.total_amount, o.quoted_goods_amount, o.quote_exchange_rate_cny,
+		       o.freight_mode, o.quoted_freight_amount,
+		       COALESCE(sh.actual_freight_currency, 'CNY'),
+		       COALESCE(sh.actual_freight_amount, 0),
+		       COALESCE(sh.actual_freight_to_cny_rate, 1),
+		       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
+		       o.pricing_mode, o.ordoro_gross_amount,
+		       o.notes, o.source, o.ai_import_id,
+		       o.stage_updated_at, o.created_at, o.updated_at,
+		       o.deal_date, o.settlement_month, o.ordoro_order_number
+		  FROM trade_orders o
+		  JOIN trade_customers c ON c.id = o.customer_id
+		  LEFT JOIN users u ON u.id = o.owner_id
+		  LEFT JOIN trade_order_shipments sh ON sh.order_id = o.id
+		 WHERE o.deleted_at IS NULL
+		   AND o.stage <> 'cancelled'
+		   AND (o.stage <> 'completed' OR COALESCE(o.settlement_month, '') = '' OR o.settlement_month = ANY($1))
+		 ORDER BY o.updated_at DESC, o.id DESC`
+	rows, err := r.db.Query(query, pq.Array(settlementMonths))
+	if err != nil {
+		return nil, fmt.Errorf("list boss report orders: %w", err)
+	}
+	defer rows.Close()
+	orders := make([]model.TradeOrder, 0, 256)
+	for rows.Next() {
+		var order model.TradeOrder
+		var dealDate sql.NullTime
+		if scanErr := rows.Scan(
+			&order.ID, &order.OrderNo, &order.CustomerID, &order.CustomerName, &order.CustomerCompany,
+			&order.OwnerID, &order.OwnerName, &order.Title, &order.Stage,
+			&order.Currency, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
+			&order.FreightMode, &order.QuotedFreightAmount,
+			&order.ActualFreightCurrency, &order.ActualFreightAmount, &order.ActualFreightToCNYRate,
+			&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
+			&order.PricingMode, &order.OrdoroGrossAmount,
+			&order.Notes, &order.Source, &order.AIImportID,
+			&order.StageUpdatedAt, &order.CreatedAt, &order.UpdatedAt,
+			&dealDate, &order.SettlementMonth, &order.OrdoroOrderNumber,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan boss report order: %w", scanErr)
+		}
+		if dealDate.Valid {
+			t := dealDate.Time
+			order.DealDate = &t
+		}
+		orders = append(orders, order)
+	}
+	return orders, rows.Err()
+}
+
+// ListAvailableSettlementYears returns all years that contain non-deleted orders,
+// avoiding full-table order hydration just to populate the year selector.
+func (r *TradeRepo) ListAvailableSettlementYears() ([]int, error) {
+	rows, err := r.db.Query(`
+		SELECT DISTINCT y::INT FROM (
+		    SELECT LEFT(settlement_month, 4)::INT AS y
+		      FROM trade_orders
+		     WHERE deleted_at IS NULL AND stage <> 'cancelled' AND LENGTH(COALESCE(settlement_month, '')) >= 4
+		    UNION
+		    SELECT EXTRACT(YEAR FROM COALESCE(deal_date, stage_updated_at, created_at))::INT AS y
+		      FROM trade_orders
+		     WHERE deleted_at IS NULL AND stage <> 'cancelled'
+		) years
+		WHERE y BETWEEN 2000 AND 2200
+		ORDER BY y DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	years := make([]int, 0, 8)
+	for rows.Next() {
+		var y int
+		if scanErr := rows.Scan(&y); scanErr != nil {
+			return nil, scanErr
+		}
+		years = append(years, y)
+	}
+	return years, rows.Err()
+}
+
+// ListCustomerCreditBalancesSummary aggregates net outstanding customer store-credit balances by currency.
+func (r *TradeRepo) ListCustomerCreditBalancesSummary() ([]model.TradeBossCreditSummary, error) {
+	rows, err := r.db.Query(`
+		WITH per_customer AS (
+		    SELECT customer_id, UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD')) AS currency,
+		           SUM(CASE WHEN direction = 'credit' THEN amount ELSE -amount END) AS balance
+		      FROM trade_customer_credit_entries
+		     GROUP BY customer_id, UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD'))
+		    HAVING SUM(CASE WHEN direction = 'credit' THEN amount ELSE -amount END) > 0.005
+		)
+		SELECT currency, COUNT(*)::BIGINT, ROUND(SUM(balance)::numeric, 2)::FLOAT8
+		  FROM per_customer
+		 GROUP BY currency
+		 ORDER BY currency ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.TradeBossCreditSummary, 0, 4)
+	for rows.Next() {
+		var item model.TradeBossCreditSummary
+		if scanErr := rows.Scan(&item.Currency, &item.CustomerCount, &item.Balance); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (r *TradeRepo) ListAllOrderItems() ([]model.TradeOrderItem, error) {
 	rows, err := r.db.Query(tradeOrderItemSelect + `
 		WHERE EXISTS (

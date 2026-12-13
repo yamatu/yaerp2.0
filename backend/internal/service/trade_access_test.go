@@ -96,18 +96,26 @@ func TestTradeSupplierAccessScopeRequiresMatchingCurrentStage(t *testing.T) {
 	codes := map[string]bool{"quotation": true, "warehouse": true}
 	canView, canViewPricing := tradeSupplierAccessScope(false, model.TradeStageReceiving, codes)
 	if canView || canViewPricing {
-		t.Fatal("holding another supplier-related position must not expose purchase costs during receiving")
+		t.Fatal("holding another non-procurement position must not expose suppliers during receiving")
 	}
 
 	canView, canViewPricing = tradeSupplierAccessScope(false, model.TradeStageQuotation, codes)
-	if !canView || canViewPricing {
-		t.Fatal("the quotation role may identify the supplier but must not receive purchase costs")
+	if canView || canViewPricing {
+		t.Fatal("quotation-only role must NOT see supplier identities or purchase costs")
+	}
+
+	salesCodes := map[string]bool{"sales": true, "quotation": true, "purchasing": true}
+	for _, stage := range tradeStageOrder {
+		v, p := tradeSupplierAccessScope(false, stage, salesCodes)
+		if v || p {
+			t.Fatalf("salesperson must NEVER see suppliers or purchase costs in stage %q", stage)
+		}
 	}
 
 	codes["purchasing"] = true
 	canView, canViewPricing = tradeSupplierAccessScope(false, model.TradeStageQuotation, codes)
 	if !canView || !canViewPricing {
-		t.Fatal("an employee who also holds the purchasing position may use costs for automatic quotation")
+		t.Fatal("a non-sales procurement employee may use supplier costs for quotation")
 	}
 
 	canView, canViewPricing = tradeSupplierAccessScope(true, model.TradeStageCompleted, map[string]bool{})

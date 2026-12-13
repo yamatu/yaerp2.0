@@ -837,6 +837,7 @@ type TradeBossCurrencySummary struct {
 	Revenue           float64 `json:"revenue"`
 	GoodsRevenue      float64 `json:"goods_revenue"`
 	FreightRevenue    float64 `json:"freight_revenue"`
+	FeeRevenue        float64 `json:"fee_revenue"`
 	ProductCost       float64 `json:"product_cost"`
 	ActualFreightCost float64 `json:"actual_freight_cost"`
 	AdditionalCost    float64 `json:"additional_cost"`
@@ -844,10 +845,14 @@ type TradeBossCurrencySummary struct {
 	FreightProfit     float64 `json:"freight_profit"`
 	ProfitAmount      float64 `json:"profit_amount"`
 	ProfitMargin      float64 `json:"profit_margin"`
+	ShortageRefunded  float64 `json:"shortage_refunded,omitempty"`
+	ShortageCredited  float64 `json:"shortage_credited,omitempty"`
+	CreditApplied     float64 `json:"credit_applied,omitempty"`
 }
 
 type TradeBossOrderItemSummary struct {
 	ID                int64   `json:"id"`
+	OrderItemID       int64   `json:"order_item_id"`
 	LineNo            int     `json:"line_no"`
 	SKU               string  `json:"sku"`
 	ProductName       string  `json:"product_name"`
@@ -857,6 +862,7 @@ type TradeBossOrderItemSummary struct {
 	SalesUnitPrice    float64 `json:"sales_unit_price"`
 	Revenue           float64 `json:"revenue"`
 	RevenueCNY        float64 `json:"revenue_cny"`
+	RevenueAllocated  bool    `json:"revenue_allocated,omitempty"`
 	SupplierName      string  `json:"supplier_name,omitempty"`
 	PurchaseCurrency  string  `json:"purchase_currency,omitempty"`
 	PurchaseUnitPrice float64 `json:"purchase_unit_price"`
@@ -867,37 +873,50 @@ type TradeBossOrderItemSummary struct {
 }
 
 type TradeBossSalespersonSummary struct {
-	OwnerID            int64   `json:"owner_id"`
-	OwnerName          string  `json:"owner_name"`
-	SalesOrders        int64   `json:"sales_orders"`
-	CompletedOrders    int64   `json:"completed_orders"`
-	FinalizedOrders    int64   `json:"finalized_orders"`
-	IncompleteOrders   int64   `json:"incomplete_orders"`
-	LossOrders         int64   `json:"loss_orders"`
-	AIImportedOrders   int64   `json:"ai_imported_orders"`
-	DistinctSKUs       int64   `json:"distinct_skus"`
-	TotalQuantity      float64 `json:"total_quantity"`
-	RevenueCNY         float64 `json:"revenue_cny"`
-	ProductCostCNY     float64 `json:"product_cost_cny"`
-	FreightCostCNY     float64 `json:"freight_cost_cny"`
-	TotalCostCNY       float64 `json:"total_cost_cny"`
-	ProfitAmountCNY    float64 `json:"profit_amount_cny"`
-	PreviousProfitCNY  float64 `json:"previous_profit_cny"`
-	PreviousRevenueCNY float64 `json:"previous_revenue_cny"`
-	AvgOrderProfitCNY  float64 `json:"avg_order_profit_cny"`
-	ProfitMargin       float64 `json:"profit_margin"`
-	ProfitSharePct     float64 `json:"profit_share_pct"`
+	OwnerID             int64   `json:"owner_id"`
+	OwnerName           string  `json:"owner_name"`
+	SalesOrders         int64   `json:"sales_orders"`
+	CompletedOrders     int64   `json:"completed_orders"`
+	FinalizedOrders     int64   `json:"finalized_orders"`
+	IncompleteOrders    int64   `json:"incomplete_orders"`
+	LossOrders          int64   `json:"loss_orders"`
+	LowMarginOrders     int64   `json:"low_margin_orders"`
+	AIImportedOrders    int64   `json:"ai_imported_orders"`
+	DistinctSKUs        int64   `json:"distinct_skus"`
+	TotalQuantity       float64 `json:"total_quantity"`
+	RevenueCNY          float64 `json:"revenue_cny"`
+	GoodsRevenueCNY     float64 `json:"goods_revenue_cny"`
+	FreightRevenueCNY   float64 `json:"freight_revenue_cny"`
+	FeeRevenueCNY       float64 `json:"fee_revenue_cny"`
+	ProductCostCNY      float64 `json:"product_cost_cny"`
+	FreightCostCNY      float64 `json:"freight_cost_cny"`
+	AdditionalCostCNY   float64 `json:"additional_cost_cny"`
+	TotalCostCNY        float64 `json:"total_cost_cny"`
+	FreightProfitCNY    float64 `json:"freight_profit_cny"`
+	ProfitAmountCNY     float64 `json:"profit_amount_cny"`
+	ShortageRefundedCNY float64 `json:"shortage_refunded_cny,omitempty"`
+	ShortageCreditedCNY float64 `json:"shortage_credited_cny,omitempty"`
+	PreviousProfitCNY   float64 `json:"previous_profit_cny"`
+	PreviousRevenueCNY  float64 `json:"previous_revenue_cny"`
+	AvgOrderProfitCNY   float64 `json:"avg_order_profit_cny"`
+	ProfitMargin        float64 `json:"profit_margin"`
+	ProfitSharePct      float64 `json:"profit_share_pct"`
 }
 
 type TradeBossOrderSummary struct {
 	ID                int64                       `json:"id"`
 	OrderNo           string                      `json:"order_no"`
 	Title             string                      `json:"title"`
+	CustomerID        int64                       `json:"customer_id,omitempty"`
 	CustomerName      string                      `json:"customer_name"`
 	OwnerID           int64                       `json:"owner_id,omitempty"`
 	OwnerName         string                      `json:"owner_name"`
 	Stage             string                      `json:"stage"`
 	Source            string                      `json:"source,omitempty"`
+	OrdoroOrderNumber string                      `json:"ordoro_order_number,omitempty"`
+	PricingMode       string                      `json:"pricing_mode,omitempty"`
+	OrdoroGrossAmount float64                     `json:"ordoro_gross_amount,omitempty"`
+	ExchangeRateCNY   float64                     `json:"exchange_rate_cny,omitempty"`
 	AIImportID        string                      `json:"ai_import_id,omitempty"`
 	AIImportNote      string                      `json:"ai_import_note,omitempty"`
 	DealDate          string                      `json:"deal_date,omitempty"`
@@ -906,6 +925,12 @@ type TradeBossOrderSummary struct {
 	Revenue           float64                     `json:"revenue"`
 	GoodsRevenue      float64                     `json:"goods_revenue"`
 	FreightRevenue    float64                     `json:"freight_revenue"`
+	FeeRevenue        float64                     `json:"fee_revenue,omitempty"`
+	FeeRevenueCNY     float64                     `json:"fee_revenue_cny,omitempty"`
+	ProductCostCNY    float64                     `json:"product_cost_cny,omitempty"`
+	FreightCostCNY    float64                     `json:"freight_cost_cny,omitempty"`
+	AdditionalCost    float64                     `json:"additional_cost,omitempty"`
+	AdditionalCostCNY float64                     `json:"additional_cost_cny,omitempty"`
 	TotalCost         float64                     `json:"total_cost"`
 	ActualFreightCost float64                     `json:"actual_freight_cost"`
 	FreightProfit     float64                     `json:"freight_profit"`
@@ -915,6 +940,11 @@ type TradeBossOrderSummary struct {
 	TotalCostCNY      float64                     `json:"total_cost_cny"`
 	ProfitAmountCNY   float64                     `json:"profit_amount_cny"`
 	FreightProfitCNY  float64                     `json:"freight_profit_cny"`
+	CreditApplied     float64                     `json:"credit_applied,omitempty"`
+	CashDue           float64                     `json:"cash_due,omitempty"`
+	ShortageRefunded  float64                     `json:"shortage_refunded,omitempty"`
+	ShortageCredited  float64                     `json:"shortage_credited,omitempty"`
+	CancelledQuantity float64                     `json:"cancelled_quantity,omitempty"`
 	CostComplete      bool                        `json:"cost_complete"`
 	CNYComplete       bool                        `json:"cny_complete"`
 	Finalized         bool                        `json:"finalized"`
@@ -933,25 +963,32 @@ type TradeBossOrderSummary struct {
 type TradeBossPeriodSummary struct {
 	// Every deal of the period whatever its stage or cost (销售额), in CNY at
 	// the order rate; orders still missing that rate are only counted.
-	SalesOrders            int64   `json:"sales_orders"`
-	SalesRevenueCNY        float64 `json:"sales_revenue_cny"`
-	SalesMissingRateOrders int64   `json:"sales_missing_rate_orders"`
-	CompletedOrders        int64   `json:"completed_orders"`
-	FinalizedOrders   int64   `json:"finalized_orders"`
-	IncompleteOrders  int64   `json:"incomplete_orders"`
-	ProfitableOrders  int64   `json:"profitable_orders"`
-	LossOrders        int64   `json:"loss_orders"`
-	RevenueCNY        float64 `json:"revenue_cny"`
-	GoodsRevenueCNY   float64 `json:"goods_revenue_cny"`
-	FreightRevenueCNY float64 `json:"freight_revenue_cny"`
-	FeeRevenueCNY     float64 `json:"fee_revenue_cny"`
-	ProductCostCNY    float64 `json:"product_cost_cny"`
-	FreightCostCNY    float64 `json:"freight_cost_cny"`
-	AdditionalCostCNY float64 `json:"additional_cost_cny"`
-	TotalCostCNY      float64 `json:"total_cost_cny"`
-	ProfitAmountCNY   float64 `json:"profit_amount_cny"`
-	ProfitMargin      float64 `json:"profit_margin"`
-	AverageProfitCNY  float64 `json:"average_profit_cny"`
+	SalesOrders              int64   `json:"sales_orders"`
+	SalesRevenueCNY          float64 `json:"sales_revenue_cny"`
+	SalesMissingRateOrders   int64   `json:"sales_missing_rate_orders"`
+	CompletedOrders          int64   `json:"completed_orders"`
+	FinalizedOrders          int64   `json:"finalized_orders"`
+	IncompleteOrders         int64   `json:"incomplete_orders"`
+	ProfitableOrders         int64   `json:"profitable_orders"`
+	LossOrders               int64   `json:"loss_orders"`
+	LowMarginOrders          int64   `json:"low_margin_orders"`
+	FreightLossOrders        int64   `json:"freight_loss_orders"`
+	RevenueCNY               float64 `json:"revenue_cny"`
+	GoodsRevenueCNY          float64 `json:"goods_revenue_cny"`
+	BundledRevenueCNY        float64 `json:"bundled_revenue_cny"`
+	FreightRevenueCNY        float64 `json:"freight_revenue_cny"`
+	FeeRevenueCNY            float64 `json:"fee_revenue_cny"`
+	ProductCostCNY           float64 `json:"product_cost_cny"`
+	FreightCostCNY           float64 `json:"freight_cost_cny"`
+	AdditionalCostCNY        float64 `json:"additional_cost_cny"`
+	TotalCostCNY             float64 `json:"total_cost_cny"`
+	ProfitAmountCNY          float64 `json:"profit_amount_cny"`
+	ProfitMargin             float64 `json:"profit_margin"`
+	AverageProfitCNY         float64 `json:"average_profit_cny"`
+	ShortageRefundedCNY      float64 `json:"shortage_refunded_cny"`
+	ShortageCreditedCNY      float64 `json:"shortage_credited_cny"`
+	CreditAppliedCNY         float64 `json:"credit_applied_cny"`
+	FinalizedRevenueSharePct float64 `json:"finalized_revenue_share_pct"`
 }
 
 // TradeBossTrendPoint is one day of a monthly report or one month of a yearly one.
@@ -989,6 +1026,22 @@ type TradeBossPipelineStage struct {
 	MissingCostOrders int64   `json:"missing_cost_orders"`
 }
 
+type TradeBossAnomalySummary struct {
+	LossOrders            int64    `json:"loss_orders"`
+	LowMarginOrders       int64    `json:"low_margin_orders"`
+	LowMarginThresholdPct float64  `json:"low_margin_threshold_pct"`
+	FreightLossOrders     int64    `json:"freight_loss_orders"`
+	IncompleteOrders      int64    `json:"incomplete_orders"`
+	MissingRateOrders     int64    `json:"missing_rate_orders"`
+	MissingRateCurrencies []string `json:"missing_rate_currencies,omitempty"`
+}
+
+type TradeBossCreditSummary struct {
+	Currency      string  `json:"currency"`
+	CustomerCount int64   `json:"customer_count"`
+	Balance       float64 `json:"balance"`
+}
+
 // TradeBossReport is the boss panel for one month or one year.
 type TradeBossReport struct {
 	Period                  string                        `json:"period"`
@@ -1001,18 +1054,27 @@ type TradeBossReport struct {
 	Summary                 TradeBossPeriodSummary        `json:"summary"`
 	Previous                TradeBossPeriodSummary        `json:"previous"`
 	Trend                   []TradeBossTrendPoint         `json:"trend"`
+	MonthlyTrend            []TradeBossTrendPoint         `json:"monthly_trend,omitempty"`
 	Customers               []TradeBossBreakdown          `json:"customers"`
 	Owners                  []TradeBossBreakdown          `json:"owners"`
 	Salespersons            []TradeBossSalespersonSummary `json:"salespersons"`
 	Products                []TradeBossBreakdown          `json:"products"`
+	BottomProducts          []TradeBossBreakdown          `json:"bottom_products,omitempty"`
 	Suppliers               []TradeBossBreakdown          `json:"suppliers"`
 	PipelineStages          []TradeBossPipelineStage      `json:"pipeline_stages"`
 	Currencies              []TradeBossCurrencySummary    `json:"currencies"`
 	Orders                  []TradeBossOrderSummary       `json:"orders"`
+	Anomalies               TradeBossAnomalySummary       `json:"anomalies"`
+	CustomerCredits         []TradeBossCreditSummary      `json:"customer_credits,omitempty"`
 	ActiveOrders            int64                         `json:"active_orders"`
 	ActiveRevenueCNY        float64                       `json:"active_revenue_cny"`
 	ActiveMissingCostOrders int64                         `json:"active_missing_cost_orders"`
 	TotalOrders             int64                         `json:"total_orders"`
+	TotalPeriodOrders       int64                         `json:"total_period_orders"`
+	OrdersTruncated         bool                          `json:"orders_truncated"`
+	TotalCustomers          int                           `json:"total_customers"`
+	TotalProducts           int                           `json:"total_products"`
+	TotalSuppliers          int                           `json:"total_suppliers"`
 	AvailableYears          []int                         `json:"available_years"`
 }
 

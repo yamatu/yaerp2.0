@@ -292,9 +292,10 @@ func buildBossProfitExcelSheets(f *excelize.File, report *model.TradeBossReport)
 		tr := len(report.Salespersons) + 2
 		last := tr - 1
 		_ = f.SetCellValue(s1, fmt.Sprintf("A%d", tr), "团队合计")
-		for _, col := range []string{"B", "C", "D", "E", "F", "G", "H", "I", "J"} {
+		for _, col := range []string{"B", "C", "D", "E", "G", "H", "I", "J"} {
 			_ = f.SetCellFormula(s1, fmt.Sprintf("%s%d", col, tr), fmt.Sprintf("SUM(%s2:%s%d)", col, col, last))
 		}
+		_ = f.SetCellValue(s1, fmt.Sprintf("F%d", tr), report.TotalProducts)
 		_ = f.SetCellFormula(s1, fmt.Sprintf("K%d", tr), fmt.Sprintf("IF(H%d>0,J%d/H%d,0)", tr, tr, tr))
 		_ = f.SetCellStyle(s1, fmt.Sprintf("A%d", tr), fmt.Sprintf("G%d", tr), totalStyle)
 		_ = f.SetCellStyle(s1, fmt.Sprintf("H%d", tr), fmt.Sprintf("J%d", tr), totalMoneyStyle)

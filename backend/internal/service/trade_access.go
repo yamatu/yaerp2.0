@@ -72,9 +72,12 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 	}
 	canViewOrderProgress := admin || manager || len(positions) > 0
 	canManageCustomerData := admin || manager || codes["sales"] || legacyOwnerMode
-	canManageSupplierData := admin || manager || codes["sourcing"] || codes["quotation"] || codes["purchasing"]
+	// Supplier directory and supplier identities are strictly hidden from sales
+	// and customer-quotation seats; only admins, managers, and dedicated
+	// procurement roles (sourcing / purchasing without sales) may view/manage them.
+	canManageSupplierData := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
 	canViewCustomerPricing := admin || manager || codes["sales"] || codes["quotation"] || legacyOwnerMode
-	canViewSupplierPricing := admin || manager || codes["sourcing"] || codes["purchasing"]
+	canViewSupplierPricing := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
 	isProcurementOnly := !admin && !manager && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]
 	scopeLabel := "仅显示本人负责的业务单"
 	switch {
@@ -152,6 +155,11 @@ func tradeSupplierAccessScope(full bool, stage string, codes map[string]bool) (b
 	if full {
 		return true, true
 	}
+	// Salespersons (including dual-tagged sales+quotation) must NEVER see
+	// supplier identities or supplier quotes at any stage.
+	if codes["sales"] {
+		return false, false
+	}
 	canView := false
 	canViewPricing := false
 	switch stage {
@@ -159,8 +167,8 @@ func tradeSupplierAccessScope(full bool, stage string, codes map[string]bool) (b
 		canView = codes["sourcing"] || codes["purchasing"]
 		canViewPricing = canView
 	case model.TradeStageQuotation:
-		canView = codes["quotation"] || codes["purchasing"] || codes["sourcing"]
-		canViewPricing = codes["purchasing"] || codes["sourcing"]
+		canView = codes["purchasing"] || codes["sourcing"]
+		canViewPricing = canView
 	case model.TradeStagePurchase:
 		canView = codes["purchasing"] || codes["sourcing"]
 		canViewPricing = canView
@@ -439,6 +447,16 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 	}
 	if !orderAccess.CanViewSupplier {
 		order.SupplierQuotes = nil
+		// Also scrub supplier-stage timeline snapshots/notes so order owners
+		// (salespersons) cannot infer supplier names from workflow history.
+		for index := range order.Events {
+			ev := &order.Events[index]
+			if ev.FromStage == model.TradeStageSupplierQuote || ev.ToStage == model.TradeStageSupplierQuote ||
+				ev.FromStage == model.TradeStagePurchase || ev.ToStage == model.TradeStagePurchase {
+				ev.Snapshot = map[string]any{}
+				ev.Note = ""
+			}
+		}
 	} else if !orderAccess.CanViewSupplierPricing {
 		for index := range order.SupplierQuotes {
 			quote := &order.SupplierQuotes[index]

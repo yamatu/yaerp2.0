@@ -153,15 +153,81 @@ func escapeMultiline(text string) string {
 	return strings.ReplaceAll(html.EscapeString(strings.TrimSpace(text)), "\n", "<br/>")
 }
 
+func isPLCDirectBranding(d *ordoroLabelDoc, p *ordoroPackingList) bool {
+	parts := []string{}
+	if p != nil {
+		parts = append(parts, p.Name, p.ShipFromAliasName, p.Email, p.Website, p.Footer, p.CustomText)
+	}
+	if d != nil {
+		parts = append(parts, d.ShipFromName, d.CustomerName)
+	}
+	joined := strings.ToLower(strings.Join(parts, " "))
+	if strings.Contains(joined, "plc-direct") || strings.Contains(joined, "plc direct") || strings.Contains(joined, "plcdirect") {
+		return true
+	}
+	// When no custom third-party profile branding is supplied, default to the
+	// standard PLC Direct packing slip identity used by the warehouse.
+	if p == nil || (strings.TrimSpace(p.Name) == "" && strings.TrimSpace(p.Website) == "" && strings.TrimSpace(p.Email) == "" && strings.TrimSpace(p.CustomText) == "") {
+		return true
+	}
+	return false
+}
+
+// plcDirectLogoSVG renders a razor-sharp vector replica of the official
+// PLC DIRECT logo (bold red "PLC" over charcoal gray bar with white tracked
+// "DIRECT"), identical to Ordoro's printed PLC Direct packing slips.
+func plcDirectLogoSVG(widthPt string) string {
+	return fmt.Sprintf(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 78" role="img" aria-label="PLC-DIRECT" style="width:%s;height:auto;display:block"><title>PLC-DIRECT</title>`+
+			`<text x="90" y="51" text-anchor="middle" textLength="166" lengthAdjust="spacingAndGlyphs" font-family="Arial,'Liberation Sans','DejaVu Sans',sans-serif" font-weight="900" font-size="58" fill="#C82027">PLC</text>`+
+			`<rect x="5" y="55" width="170" height="20" rx="1" fill="#595959"/>`+
+			`<text x="90" y="70" text-anchor="middle" textLength="152" lengthAdjust="spacing" font-family="Arial,'Liberation Sans','DejaVu Sans',sans-serif" font-weight="700" font-size="14" fill="#FFFFFF">DIRECT</text>`+
+			`</svg>`,
+		widthPt,
+	)
+}
+
+func resolvePackingListProfile(d *ordoroLabelDoc) *ordoroPackingList {
+	if d != nil && d.Profile != nil {
+		p := *d.Profile
+		if isPLCDirectBranding(d, &p) {
+			if strings.TrimSpace(p.Name) == "" {
+				p.Name = "PLC-DIRECT"
+			}
+			if strings.TrimSpace(p.CustomText) == "" {
+				p.CustomText = "2395 Delta Ln, Elk Grove Village, IL 60007"
+			}
+			if strings.TrimSpace(p.Email) == "" {
+				p.Email = "support@plc-direct.com"
+			}
+			if strings.TrimSpace(p.Phone) == "" {
+				p.Phone = "(847) 242-1595"
+			}
+			if strings.TrimSpace(p.Website) == "" {
+				p.Website = "www.plc-direct.com"
+			}
+			if strings.TrimSpace(p.Footer) == "" {
+				p.Footer = "Thank you for choosing PLC Direct ! For customer service please call\n(847) 242-1595 or email support@plc-direct.com."
+			}
+		}
+		return &p
+	}
+	return &ordoroPackingList{
+		Name:       "PLC-DIRECT",
+		CustomText: "2395 Delta Ln, Elk Grove Village, IL 60007",
+		Email:      "support@plc-direct.com",
+		Phone:      "(847) 242-1595",
+		Website:    "www.plc-direct.com",
+		Footer:     "Thank you for choosing PLC Direct ! For customer service please call\n(847) 242-1595 or email support@plc-direct.com.",
+	}
+}
+
 // Letter landscape, two orders per sheet. CSS columns allow long lists to
 // continue on the right or the next page without scaling down the text.
 func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 	var body strings.Builder
 	for i, d := range docs {
-		p := d.Profile
-		if p == nil {
-			p = &ordoroPackingList{}
-		}
+		p := resolvePackingListProfile(d)
 		esc := html.EscapeString
 		no := firstNonEmptyTrade(d.OrdoroOrderNumber, d.OrderNo)
 		code := firstNonEmptyTrade(d.Barcode, no)
@@ -171,13 +237,16 @@ func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 		}
 		logo := esc(firstNonEmptyTrade(p.ShipFromAliasName, p.Name, d.ShipFromName))
 		if strings.HasPrefix(d.LogoDataURL, "data:image/") {
-			logo = `<img src="` + esc(d.LogoDataURL) + `">`
+			logo = `<img class="brand-logo" src="` + esc(d.LogoDataURL) + `" alt="` + esc(firstNonEmptyTrade(p.Name, "Logo")) + `">`
+		} else if isPLCDirectBranding(d, p) {
+			logo = plcDirectLogoSVG("58pt")
 		}
 		addr := strings.TrimSuffix(strings.TrimSpace(d.ShippingAddress), "\nUS")
 		recipient := strings.Join(nonEmptyOrdoroParts(d.ShipToName, d.ShipToCompany), " - ")
 		contact := strings.Join(nonEmptyOrdoroParts(firstNonEmptyTrade(p.CustomText, d.ShipFromAddress), p.Email, p.Phone), "\n")
+		shippingMethod := firstNonEmptyTrade(strings.TrimSpace(d.ShippingMethod), "Free Shipping (typically UPS, FedEx, or DHL)")
 		fmt.Fprintf(&body, `<article><header><div class="code">%s%s</div>
-    <div class="brand"><strong>%s</strong><div>%s<br><b>%s</b></div></div>
+    <div class="brand"><div class="logo-wrap">%s</div><div class="contact-wrap">%s<br><b>%s</b></div></div>
     <div class="no">%s</div><b class="date">Order Date:</b> <span class="date">%s</span>
     <div><b class="tray">TRAY #%d</b></div><div class="ship"><b>SHIP TO:</b><div>%s`,
 			encodeCode128BSVG(code, 43), esc(code), logo, escapeMultiline(contact), esc(p.Website), esc(no), esc(date), i+1, escapeMultiline(strings.Join(nonEmptyOrdoroParts(recipient, addr), "\n")))
@@ -186,7 +255,7 @@ func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 		}
 		fmt.Fprintf(&body, `</div></div><div class="method"><b>Requested Shipping:</b> %s</div></header>
   <table><colgroup><col style="width:29.4%%"><col style="width:43%%"><col style="width:11.6%%"><col></colgroup>
-  <thead><tr><th>SKU</th><th>Desc</th><th>Price</th><th>Qty</th></tr></thead><tbody>`, esc(d.ShippingMethod))
+  <thead><tr><th>SKU</th><th>Desc</th><th>Price</th><th>Qty</th></tr></thead><tbody>`, esc(shippingMethod))
 		subtotal := 0.0
 		for _, line := range d.Lines {
 			if line.Quantity <= 0 {
@@ -218,28 +287,29 @@ func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
  @page{size:letter landscape;margin:12pt}
  *{box-sizing:border-box}
- body{margin:0;color:black;font:9pt/1.27 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;column-count:2;column-gap:24pt;column-fill:auto;overflow-wrap:anywhere}
+ body{margin:0;color:#000;font:9pt/1.28 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;column-count:2;column-gap:24pt;column-fill:auto;overflow-wrap:anywhere}
  article+article{break-before:column}
  header,aside,footer,tr{break-inside:avoid}
  .code{width:230pt;margin:2pt auto 0;text-align:center;font:7.5pt/12pt "Courier New",monospace}
- .brand{display:flex;align-items:center;justify-content:space-between;text-align:right;margin-top:10pt;border-bottom:.6pt solid #999;padding-bottom:10pt}
- .brand strong{max-width:30%;text-align:left;font-size:12pt}
- img{width:57.75pt;max-height:42pt;object-fit:contain;vertical-align:middle}
- .no{font-size:12pt;font-weight:bold;margin-top:7pt}
- .date,.tray{font-size:10.5pt}
- .tray{display:inline-block;border:.6pt solid #999;margin-top:2pt;padding:1pt 9pt}
- .ship{display:grid;grid-template-columns:66pt 1fr;padding:11pt 0 6pt;border-bottom:1pt dashed #777}
- .ship>div{padding-left:9pt;border-left:.6pt dashed #999}
- .method{margin:6pt 0 25pt}
- table{width:100%;table-layout:fixed;border-collapse:collapse;border-bottom:.8pt solid}
- th{text-align:left;border-bottom:2pt solid;padding:0 0 3pt}
- td{padding:7pt 5pt 8pt 0;vertical-align:top}
+ .brand{display:flex;align-items:center;justify-content:space-between;text-align:right;margin-top:10pt;border-bottom:.7pt solid #999;padding-bottom:10pt}
+ .logo-wrap{max-width:34%;text-align:left;font-size:12pt;font-weight:bold;padding-left:6pt}
+ .contact-wrap{line-height:1.35}
+ .brand-logo{width:58pt;max-height:42pt;object-fit:contain;vertical-align:middle}
+ .no{font-size:12.5pt;font-weight:bold;margin-top:8pt}
+ .date,.tray{font-size:10pt}
+ .tray{display:inline-block;border:.7pt solid #999;margin-top:4pt;padding:2pt 10pt;letter-spacing:.3pt}
+ .ship{display:grid;grid-template-columns:66pt 1fr;padding:12pt 0 8pt;border-bottom:.9pt dashed #888}
+ .ship>div{padding-left:10pt;border-left:.7pt dashed #999;line-height:1.35}
+ .method{margin:7pt 0 24pt}
+ table{width:100%;table-layout:fixed;border-collapse:collapse;border-bottom:1.1pt solid #000}
+ th{text-align:left;border-bottom:2pt solid #000;padding:0 0 4pt;font-weight:bold}
+ td{padding:8pt 6pt 9pt 0;vertical-align:top;line-height:1.35}
  td:nth-child(n+3),th:nth-child(n+3){text-align:right;padding-right:0}
- aside{text-align:right;padding-top:4pt}
+ aside{text-align:right;padding-top:5pt;padding-bottom:3pt}
  aside div{line-height:18pt}
- aside div:last-child{margin-top:5pt;line-height:11pt}
- aside span{display:inline-block;width:60pt;text-align:left;padding-left:7pt}
- footer{border-top:.8pt solid;text-align:center;padding:9pt 45pt}
+ aside div:last-child{margin-top:4pt;line-height:14pt}
+ aside span{display:inline-block;width:62pt;text-align:left;padding-left:7pt}
+ footer{border-top:1.1pt solid #000;text-align:center;padding:9pt 32pt;line-height:1.4}
  </style></head><body>` + body.String() + `</body></html>`
 }
 
@@ -252,22 +322,16 @@ func buildOrdoroConfiguredThermalPackingListHTML(docs []*ordoroLabelDoc) string 
 		if idx < len(docs)-1 {
 			pageBreak = "page-break-after:always;"
 		}
-		profile := doc.Profile
-		companyTitle := ""
-		customText := ""
-		contactLine := ""
-		footer := ""
-		if profile != nil {
-			companyTitle = firstNonEmptyTrade(strings.TrimSpace(profile.ShipFromAliasName), strings.TrimSpace(profile.Name))
-			customText = strings.TrimSpace(profile.CustomText)
-			contactLine = strings.Join(nonEmptyOrdoroParts(profile.Phone, profile.Email, profile.Website), " · ")
-			footer = strings.TrimSpace(profile.Footer)
-		}
-		if companyTitle == "" {
-			companyTitle = firstNonEmptyTrade(doc.ShipFromName, "PACKING LIST")
-		}
-		if customText == "" {
-			customText = doc.ShipFromAddress
+		profile := resolvePackingListProfile(doc)
+		companyTitle := firstNonEmptyTrade(strings.TrimSpace(profile.ShipFromAliasName), strings.TrimSpace(profile.Name), doc.ShipFromName, "PACKING LIST")
+		customText := firstNonEmptyTrade(strings.TrimSpace(profile.CustomText), doc.ShipFromAddress)
+		contactLine := strings.Join(nonEmptyOrdoroParts(profile.Phone, profile.Email, profile.Website), " · ")
+		footer := strings.TrimSpace(profile.Footer)
+		brandHTML := fmt.Sprintf(`<div class="tpl-company">%s</div>`, html.EscapeString(companyTitle))
+		if strings.HasPrefix(doc.LogoDataURL, "data:image/") {
+			brandHTML = `<img src="` + html.EscapeString(doc.LogoDataURL) + `" alt="` + html.EscapeString(companyTitle) + `" style="max-width:48pt;max-height:28pt;object-fit:contain;display:block;margin-bottom:2pt">`
+		} else if isPLCDirectBranding(doc, profile) {
+			brandHTML = `<div style="margin-bottom:2pt">` + plcDirectLogoSVG("44pt") + `</div>`
 		}
 		refNo := firstNonEmptyTrade(doc.OrdoroOrderNumber, doc.OrderNo)
 		barcodeVal := firstNonEmptyTrade(doc.Barcode, refNo)
@@ -289,12 +353,28 @@ func buildOrdoroConfiguredThermalPackingListHTML(docs []*ordoroLabelDoc) string 
 		body.WriteString(fmt.Sprintf(`<section class="tpl-page" style="%s">
   <div class="tpl-head">
     <div class="tpl-brand">
-      <div class="tpl-company">%s</div>
+      %s
       %s
       %s
     </div>
     <div class="tpl-badge">PACKING LIST</div>
-  </div>
+  </div>`,
+			pageBreak,
+			brandHTML,
+			func() string {
+				if customText == "" {
+					return ""
+				}
+				return fmt.Sprintf(`<div class="tpl-sub">%s</div>`, escapeMultiline(customText))
+			}(),
+			func() string {
+				if contactLine == "" {
+					return ""
+				}
+				return fmt.Sprintf(`<div class="tpl-sub">%s</div>`, html.EscapeString(contactLine))
+			}(),
+		))
+		body.WriteString(fmt.Sprintf(`
   <div class="tpl-order-bar">
     <div><strong>Order:</strong> <span class="mono">%s</span></div>
     <div>%s</div>
@@ -318,20 +398,6 @@ func buildOrdoroConfiguredThermalPackingListHTML(docs []*ordoroLabelDoc) string 
   <div class="tpl-total">Total: %d line(s) · Qty %s</div>
   %s
 </section>`,
-			pageBreak,
-			html.EscapeString(companyTitle),
-			func() string {
-				if customText == "" {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="tpl-sub">%s</div>`, escapeMultiline(customText))
-			}(),
-			func() string {
-				if contactLine == "" {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="tpl-sub">%s</div>`, html.EscapeString(contactLine))
-			}(),
 			html.EscapeString(refNo),
 			html.EscapeString(firstNonEmptyTrade(doc.ShipDate, doc.OrderDate)),
 			html.EscapeString(firstNonEmptyTrade(doc.ShipToCompany, doc.ShipToName, doc.CustomerName, "-")),

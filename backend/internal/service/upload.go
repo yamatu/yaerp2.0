@@ -688,16 +688,21 @@ func (s *UploadService) buildFileAccessURL(attachmentID int64) string {
 	return fmt.Sprintf("/api/files/%d/content?signature=%s", attachmentID, s.signAttachmentID(attachmentID))
 }
 
-func (s *UploadService) attachmentAccessURL(attachment *model.Attachment) string {
-	url := s.buildFileAccessURL(attachment.ID)
-	if attachment.ContentHash == "" {
+// BuildFileAccessURL computes a signed attachment URL purely in memory without a DB query.
+func (s *UploadService) BuildFileAccessURL(attachmentID int64, contentHash string) string {
+	url := s.buildFileAccessURL(attachmentID)
+	if contentHash == "" {
 		return url
 	}
-	version := attachment.ContentHash
+	version := contentHash
 	if len(version) > 16 {
 		version = version[:16]
 	}
 	return url + "&v=" + version
+}
+
+func (s *UploadService) attachmentAccessURL(attachment *model.Attachment) string {
+	return s.BuildFileAccessURL(attachment.ID, attachment.ContentHash)
 }
 
 func (s *UploadService) attachmentWithURLs(attachment *model.Attachment) *AttachmentWithURL {

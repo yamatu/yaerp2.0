@@ -110,9 +110,6 @@ func (s *ChannelService) CreateBackup(userID, channelID int64) (*model.ChannelBa
 	if err != nil {
 		return nil, err
 	}
-	if _, err := validateChannelBackupSnapshot(&snapshot); err != nil {
-		return nil, fmt.Errorf("备份校验失败: %w", err)
-	}
 	checksumBytes := sha256.Sum256(data)
 	checksum := hex.EncodeToString(checksumBytes[:])
 	verifiedAt := time.Now()
@@ -134,17 +131,21 @@ func (s *ChannelService) CreateBackup(userID, channelID int64) (*model.ChannelBa
 	if err != nil {
 		return nil, err
 	}
-	created.DownloadURL, _ = s.uploadSvc.GetFileURL(attachment.ID)
+	created.DownloadURL = s.uploadSvc.BuildFileAccessURL(attachment.ID, attachment.ContentHash)
 	return created, nil
 }
 
 func (s *ChannelService) ListBackups(userID int64) ([]model.ChannelBackup, error) {
-	backups, err := s.channelRepo.ListBackups(userID)
+	isAdmin, err := s.permSvc.IsAdmin(userID)
+	if err != nil {
+		return nil, err
+	}
+	backups, err := s.channelRepo.ListBackups(userID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
 	for index := range backups {
-		backups[index].DownloadURL, _ = s.uploadSvc.GetFileURL(backups[index].AttachmentID)
+		backups[index].DownloadURL = s.uploadSvc.BuildFileAccessURL(backups[index].AttachmentID, "")
 	}
 	return backups, nil
 }
@@ -211,14 +212,17 @@ func (s *ChannelService) RestoreBackup(userID, targetChannelID, backupID int64) 
 			_ = s.uploadSvc.DeleteFile(attachmentID)
 		}
 	}()
+	restoreStart := time.Now().Add(-time.Second)
 	for _, file := range snapshot.Files {
 		decoded := decodedFiles[file.OriginalID]
-		attachment, _, err := s.uploadSvc.UploadBytes(file.Filename, file.MimeType, decoded, userID)
+		attachment, _, err := s.uploadSvc.StoreOrReuseFile(file.Filename, file.MimeType, decoded, userID)
 		if err != nil {
 			return nil, err
 		}
 		attachmentMap[file.OriginalID] = attachment.ID
-		uploadedAttachmentIDs = append(uploadedAttachmentIDs, attachment.ID)
+		if attachment.CreatedAt.After(restoreStart) {
+			uploadedAttachmentIDs = append(uploadedAttachmentIDs, attachment.ID)
+		}
 	}
 
 	restoreItems := make([]model.ChannelRestoreMessage, 0, len(snapshot.Messages))
@@ -340,11 +344,14 @@ func (s *ChannelService) accessibleBackup(userID, backupID int64) (*model.Channe
 	if err != nil {
 		return nil, err
 	}
+	if isAdmin, adminErr := s.permSvc.IsAdmin(userID); adminErr == nil && isAdmin {
+		return backup, nil
+	}
 	if backup.CreatedBy != nil && *backup.CreatedBy == userID {
 		return backup, nil
 	}
 	if backup.SourceChannelID != nil {
-		if _, err := s.requireChannelManage(userID, *backup.SourceChannelID); err == nil {
+		if _, err := s.requireChannelManageLite(userID, *backup.SourceChannelID); err == nil {
 			return backup, nil
 		}
 	}

@@ -26,9 +26,9 @@ const (
 	MaxAppReleaseFileSize = 300 << 20 // 300 MB max APK/ZIP
 	MaxZipInnerAPKBytes   = 350 << 20 // 350 MB max uncompressed inner APK
 	MaxZipEntryCount      = 1000
-	DefaultUploadChunk    = 8 << 20   // 8 MB per chunk (passes any 50m/100m reverse proxy)
+	DefaultUploadChunk    = 2 << 20   // 2 MB per chunk (fast parallel WAN upload & passes any reverse proxy)
 	MaxUploadChunkBytes   = 16 << 20  // 16 MB hard ceiling per part request
-	MaxUploadChunks       = 64
+	MaxUploadChunks       = 256
 	uploadSessionTTL      = 2 * time.Hour
 )
 
@@ -225,7 +225,8 @@ func (s *AppReleaseService) WriteChunk(uploadID string, userID int64, index int,
 	if err != nil {
 		return 0, fmt.Errorf("create part file: %w", err)
 	}
-	written, copyErr := io.Copy(f, io.LimitReader(body, MaxUploadChunkBytes+1))
+	buf := make([]byte, 256*1024)
+	written, copyErr := io.CopyBuffer(f, io.LimitReader(body, MaxUploadChunkBytes+1), buf)
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
@@ -340,7 +341,8 @@ func ValidateReleasePackage(path, filename string) error {
 	tmpPath := tmpAPK.Name()
 	defer os.Remove(tmpPath)
 
-	n, copyErr := io.Copy(tmpAPK, io.LimitReader(rc, MaxZipInnerAPKBytes+1))
+	copyBuf := make([]byte, 512*1024)
+	n, copyErr := io.CopyBuffer(tmpAPK, io.LimitReader(rc, MaxZipInnerAPKBytes+1), copyBuf)
 	closeErr := tmpAPK.Close()
 	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxZipInnerAPKBytes {
 		return ErrInvalidReleaseZip
@@ -391,6 +393,7 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 
 	hasher := sha256.New()
 	writer := io.MultiWriter(outFile, hasher)
+	mergeBuf := make([]byte, 512*1024)
 	var totalBytes int64
 	for i := 0; i < sess.TotalChunks; i++ {
 		partPath := filepath.Join(sess.TempDir, fmt.Sprintf("part-%04d", i))
@@ -399,8 +402,9 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 			_ = outFile.Close()
 			return nil, ErrUploadIncomplete
 		}
-		n, copyErr := io.Copy(writer, pf)
+		n, copyErr := io.CopyBuffer(writer, pf, mergeBuf)
 		_ = pf.Close()
+		_ = os.Remove(partPath)
 		if copyErr != nil {
 			_ = outFile.Close()
 			return nil, fmt.Errorf("assemble chunk %d: %w", i, copyErr)

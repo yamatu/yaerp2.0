@@ -58,6 +58,23 @@ func (h *TradeHandler) BossReport(c *gin.Context) {
 	response.OK(c, report)
 }
 
+func (h *TradeHandler) ExportBossReport(c *gin.Context) {
+	year, _ := strconv.Atoi(c.Query("year"))
+	month, _ := strconv.Atoi(c.Query("month"))
+	format := c.DefaultQuery("format", "xlsx")
+	file, err := h.service.ExportBossReport(c.GetInt64("user_id"), c.Query("period"), year, month, format)
+	if errors.Is(err, service.ErrTradeBossDenied) {
+		response.Forbidden(c, err.Error())
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	setExportDownloadHeaders(c, file.Filename, file.ContentType, len(file.Data))
+	c.Data(http.StatusOK, file.ContentType, file.Data)
+}
+
 func (h *TradeHandler) GeneratePI(c *gin.Context) {
 	orderID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || orderID <= 0 {

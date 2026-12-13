@@ -60,17 +60,19 @@ interface AppRelease {
   download_url: string
 }
 
-const CHUNK_SIZE_BYTES = 8 * 1024 * 1024 // 8 MB chunks — passes any reverse proxy body limit
+const CHUNK_SIZE_BYTES = 2 * 1024 * 1024 // 2 MB chunks — fast parallel WAN upload through any reverse proxy
+const UPLOAD_CONCURRENCY = 3 // 3 concurrent upload streams saturate WAN uplink cleanly
+const CHUNK_MAX_RETRIES = 3
 
 const appReleasesHelp: HelpContent = {
-  intro: '将编译好的 Flutter Android APK 上传至本系统后，所有员工的 YaERP 手机端都会直接通过当前 ERP 域名识别最新版本、收到实况推送并在 App 内一键下载升级。',
+  intro: '将编译好的 Flutter Android APK 或 ZIP 更新包上传至本系统后，所有员工的 YaERP 手机端都会直接通过当前 ERP 域名识别最新版本、收到系统更新通知并在 App 内一键下载自动解压安装。',
   sections: [
     {
       title: '发布流程',
       items: [
-        '点击「发布新版本」，拖入或选择编译后的 .apk 文件（系统会自动根据文件名如 YaERP-2.2.0.apk 识别版本号与版本码）。',
-        '大文件采用 8 MB 分片断点级上传，不会受反向代理单次请求体大小限制，服务端合并后会自动校验 APK 完整性并计算 SHA-256。',
-        '勾选「发布后立即推送更新」后，所有在线手机将通过 WebSocket 秒级弹出更新提醒与原子岛提示。',
+        '点击「发布新版本」，拖入或选择编译后的 .zip（内含 .apk，推荐，体积减半）或 .apk 文件，系统会自动识别版本号与版本码。',
+        '大文件采用 2 MB × 3 并发分片流式上传并支持断片自动重试，实时显示上传速率与进度，不卡顿、不受反向代理单次请求体限制。',
+        '勾选「发布后立即推送更新」后，所有在线手机将通过 WebSocket 秒级弹出更新提醒通知。',
       ],
     },
     {
@@ -289,40 +291,104 @@ export default function AdminAppReleasesPage() {
       activeUploadIdRef.current = uploadId
 
       const token = typeof window !== 'undefined' ? window.localStorage.getItem('access_token') : null
-      let uploadedBytes = 0
+      const chunkLoaded = new Array<number>(totalChunks).fill(0)
+      const startedAt = Date.now()
+      let lastUiUpdateAt = 0
 
-      for (let idx = 0; idx < totalChunks; idx++) {
-        if (controller.signal.aborted) {
-          throw new Error('已取消上传')
-        }
-        const start = idx * CHUNK_SIZE_BYTES
-        const end = Math.min(selectedFile.size, start + CHUNK_SIZE_BYTES)
-        const blob = selectedFile.slice(start, end)
-
-        setUploadStage(`正在上传分片 ${idx + 1}/${totalChunks}（${formatBytes(uploadedBytes)} / ${formatBytes(selectedFile.size)}）`)
-
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/octet-stream',
-        }
-        if (token) {
-          headers.Authorization = `Bearer ${token}`
-        }
-
-        const partUrl = resolveApiPath(`/api/admin/app-releases/uploads/${uploadId}/part?index=${idx}`)
-        const resp = await fetch(partUrl, {
-          method: 'PUT',
-          headers,
-          body: blob,
-          signal: controller.signal,
-        })
-        const json = await resp.json().catch(() => null)
-        if (!resp.ok || (json && json.code !== 0)) {
-          throw new Error(json?.message || `分片 ${idx + 1} 上传失败 (HTTP ${resp.status})`)
-        }
-
-        uploadedBytes = end
-        setUploadPercent(Math.min(92, Math.round((uploadedBytes / selectedFile.size) * 90)))
+      const updateProgressUi = (force = false) => {
+        const now = Date.now()
+        if (!force && now - lastUiUpdateAt < 180) return
+        lastUiUpdateAt = now
+        const loadedTotal = chunkLoaded.reduce((acc, v) => acc + v, 0)
+        const elapsedSec = Math.max(0.25, (now - startedAt) / 1000)
+        const speedBytesPerSec = loadedTotal / elapsedSec
+        const remainingBytes = Math.max(0, selectedFile.size - loadedTotal)
+        const etaSec = speedBytesPerSec > 1024 ? Math.ceil(remainingBytes / speedBytesPerSec) : 0
+        const pct = Math.min(92, Math.max(2, Math.round((loadedTotal / selectedFile.size) * 90)))
+        setUploadPercent(pct)
+        setUploadStage(
+          `并发加速上传中（${formatBytes(loadedTotal)} / ${formatBytes(selectedFile.size)} · ${formatBytes(speedBytesPerSec)}/s${etaSec > 0 ? ` · 约 ${etaSec}s` : ''}）`,
+        )
       }
+
+      const uploadSinglePart = (idx: number, blob: Blob): Promise<void> =>
+        new Promise((resolve, reject) => {
+          if (controller.signal.aborted) {
+            reject(new Error('已取消上传'))
+            return
+          }
+          const xhr = new XMLHttpRequest()
+          const partUrl = resolveApiPath(`/api/admin/app-releases/uploads/${uploadId}/part?index=${idx}`)
+          const onAbort = () => xhr.abort()
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+
+          xhr.open('PUT', partUrl, true)
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+          if (token) {
+            xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+          }
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) {
+              chunkLoaded[idx] = Math.min(blob.size, ev.loaded)
+              updateProgressUi(false)
+            }
+          }
+          xhr.onload = () => {
+            controller.signal.removeEventListener('abort', onAbort)
+            let json: { code?: number; message?: string } | null = null
+            try {
+              json = JSON.parse(xhr.responseText || '{}') as { code?: number; message?: string }
+            } catch {
+              json = null
+            }
+            if (xhr.status >= 200 && xhr.status < 300 && (!json || json.code === 0)) {
+              chunkLoaded[idx] = blob.size
+              updateProgressUi(true)
+              resolve()
+            } else {
+              reject(new Error(json?.message || `分片 ${idx + 1} 上传失败 (HTTP ${xhr.status})`))
+            }
+          }
+          xhr.onerror = () => {
+            controller.signal.removeEventListener('abort', onAbort)
+            reject(new Error(`分片 ${idx + 1} 网络连接中断`))
+          }
+          xhr.onabort = () => {
+            controller.signal.removeEventListener('abort', onAbort)
+            reject(new Error('已取消上传'))
+          }
+          xhr.send(blob)
+        })
+
+      let nextIdx = 0
+      const workerCount = Math.min(UPLOAD_CONCURRENCY, totalChunks)
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (true) {
+          if (controller.signal.aborted) throw new Error('已取消上传')
+          const idx = nextIdx++
+          if (idx >= totalChunks) return
+          const start = idx * CHUNK_SIZE_BYTES
+          const end = Math.min(selectedFile.size, start + CHUNK_SIZE_BYTES)
+          const blob = selectedFile.slice(start, end)
+          let attempt = 0
+          while (true) {
+            try {
+              await uploadSinglePart(idx, blob)
+              break
+            } catch (err) {
+              if (controller.signal.aborted || attempt >= CHUNK_MAX_RETRIES - 1) {
+                throw err
+              }
+              attempt++
+              chunkLoaded[idx] = 0
+              await new Promise((r) => window.setTimeout(r, 400 * attempt))
+            }
+          }
+        }
+      })
+
+      await Promise.all(workers)
+      updateProgressUi(true)
 
       setUploadStage('服务端正在合并文件、校验 APK 签名结构并写入存储…')
       setUploadPercent(95)

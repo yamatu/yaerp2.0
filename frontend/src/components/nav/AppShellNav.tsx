@@ -177,9 +177,10 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   }, [pathname])
 
   const loadBadges = useCallback(async () => {
-    const [taskRes, mailRes] = await Promise.allSettled([
+    const [taskRes, mailRes, chanRes] = await Promise.allSettled([
       api.get<{ pending_approvals?: number; unread_notifications?: number; erp_tasks?: number }>('/tasks/summary'),
       api.get<{ unread?: number }>('/mail/summary'),
+      api.get<{ total_unread?: number }>('/channels/unread-summary'),
     ])
     setBadges((prev) => {
       const next = { ...prev }
@@ -189,6 +190,9 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       }
       if (mailRes.status === 'fulfilled' && mailRes.value.code === 0 && mailRes.value.data) {
         next.mail = Number(mailRes.value.data.unread || 0)
+      }
+      if (chanRes.status === 'fulfilled' && chanRes.value.code === 0 && chanRes.value.data) {
+        next.channels = Number(chanRes.value.data.total_unread || 0)
       }
       return next
     })

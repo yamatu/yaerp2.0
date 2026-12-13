@@ -98,16 +98,50 @@ func (c *Client) Delete(ctx context.Context, objectKey string) error {
 	return c.client.RemoveObject(ctx, c.bucket, objectKey, minio.RemoveObjectOptions{})
 }
 
-func (c *Client) ListObjectKeys(ctx context.Context, prefix string) ([]string, error) {
-	keys := make([]string, 0, 128)
+type ObjectMeta struct {
+	Key          string
+	Size         int64
+	ETag         string
+	ContentType  string
+	LastModified time.Time
+}
+
+func (c *Client) GetObjectRaw(ctx context.Context, objectKey string) (*minio.Object, error) {
+	return c.client.GetObject(ctx, c.bucket, objectKey, minio.GetObjectOptions{})
+}
+
+func (c *Client) StatObject(ctx context.Context, objectKey string) (minio.ObjectInfo, error) {
+	return c.client.StatObject(ctx, c.bucket, objectKey, minio.StatObjectOptions{})
+}
+
+func (c *Client) ListObjectsInfo(ctx context.Context, prefix string) ([]ObjectMeta, error) {
+	items := make([]ObjectMeta, 0, 256)
 	for object := range c.client.ListObjects(ctx, c.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
 		if object.Err != nil {
 			return nil, object.Err
 		}
-		if object.Key == "" {
+		if object.Key == "" || strings.HasSuffix(object.Key, "/") {
 			continue
 		}
-		keys = append(keys, object.Key)
+		items = append(items, ObjectMeta{
+			Key:          object.Key,
+			Size:         object.Size,
+			ETag:         strings.Trim(object.ETag, `"`),
+			ContentType:  object.ContentType,
+			LastModified: object.LastModified,
+		})
+	}
+	return items, nil
+}
+
+func (c *Client) ListObjectKeys(ctx context.Context, prefix string) ([]string, error) {
+	items, err := c.ListObjectsInfo(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(items))
+	for i, item := range items {
+		keys[i] = item.Key
 	}
 	return keys, nil
 }

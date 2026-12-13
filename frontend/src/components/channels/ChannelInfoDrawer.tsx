@@ -76,7 +76,7 @@ export function ChannelInfoDrawer({
     let cancelled = false
     setLoadingMedia(true)
     api
-      .get<ChannelMessage[]>(`/channels/${channel.id}/media?kind=${mediaTab}&limit=48`)
+      .get<ChannelMessage[]>(`/channels/${channel.id}/media?type=${mediaTab}&limit=48`)
       .then((res) => {
         if (!cancelled && res.code === 0 && Array.isArray(res.data)) {
           setMediaItems(res.data)
@@ -99,7 +99,7 @@ export function ChannelInfoDrawer({
   const isPrivateAI = channel.channel_type === 'ai_private'
 
   return (
-    <aside className="flex h-full w-full shrink-0 flex-col border-l border-[#E5E5E5] bg-[#F5F5F5] sm:w-[310px] xl:w-[330px]">
+    <aside className="fixed inset-0 z-[80] flex h-full w-full shrink-0 flex-col border-l border-[#E5E5E5] bg-[#F5F5F5] sm:static sm:z-auto sm:w-[310px] xl:w-[330px]">
       <div className="flex h-[58px] shrink-0 items-center justify-between border-b border-[#E5E5E5] bg-[#F5F5F5] px-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           <Users className="h-4 w-4 text-[#07C160]" />

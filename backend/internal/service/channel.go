@@ -40,6 +40,7 @@ type ChannelService struct {
 	messageChangedHook func(message *model.ChannelMessage)
 	messageEditedHook  func(userID int64, message *model.ChannelMessage)
 	channelReadHook    func(userID, channelID int64)
+	channelReadBCHook  func(userID, channelID, lastReadMessageID int64)
 }
 
 func (s *ChannelService) SetAIService(aiSvc *AIService) {
@@ -64,6 +65,10 @@ func (s *ChannelService) SetMessageEditedHook(hook func(userID int64, message *m
 
 func (s *ChannelService) SetChannelReadHook(hook func(userID, channelID int64)) {
 	s.channelReadHook = hook
+}
+
+func (s *ChannelService) SetChannelReadBroadcastHook(hook func(userID, channelID, lastReadMessageID int64)) {
+	s.channelReadBCHook = hook
 }
 
 func (s *ChannelService) notifyMessageCreated(userID int64, message *model.ChannelMessage) {
@@ -156,6 +161,10 @@ func (s *ChannelService) CreateChannel(userID int64, req *model.ChannelCreateReq
 	return created, nil
 }
 
+func (s *ChannelService) GetUnreadSummary(userID int64) (*model.ChannelUnreadSummary, error) {
+	return s.channelRepo.GetUnreadSummary(userID)
+}
+
 func (s *ChannelService) ListChannels(userID int64) ([]model.Channel, error) {
 	isAdmin, err := s.permSvc.IsAdmin(userID)
 	if err != nil {
@@ -209,20 +218,20 @@ func (s *ChannelService) DeleteChannel(userID, channelID int64) error {
 }
 
 func (s *ChannelService) ListMembers(userID, channelID int64) ([]model.ChannelMember, error) {
-	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+	if _, err := s.requireChannelAccessLite(userID, channelID); err != nil {
 		return nil, err
 	}
 	return s.channelRepo.ListChannelMembers(channelID)
 }
 
 func (s *ChannelService) AddMembers(userID, channelID int64, userIDs []int64) ([]model.ChannelMember, error) {
-	channel, err := s.requireChannelManage(userID, channelID)
+	channel, err := s.requireChannelManageLite(userID, channelID)
 	if err != nil {
 		return nil, err
 	}
 
 	seen := make(map[int64]struct{}, len(userIDs))
-	validIDs := make([]int64, 0, len(userIDs))
+	candidates := make([]int64, 0, len(userIDs))
 	for _, candidateID := range userIDs {
 		if candidateID <= 0 || candidateID == channel.OwnerID {
 			continue
@@ -230,15 +239,12 @@ func (s *ChannelService) AddMembers(userID, channelID int64, userIDs []int64) ([
 		if _, ok := seen[candidateID]; ok {
 			continue
 		}
-		candidate, err := s.userRepo.GetByID(candidateID)
-		if err != nil {
-			return nil, err
-		}
-		if candidate == nil || candidate.Status != 1 {
-			continue
-		}
 		seen[candidateID] = struct{}{}
-		validIDs = append(validIDs, candidateID)
+		candidates = append(candidates, candidateID)
+	}
+	validIDs, err := s.channelRepo.FilterActiveUserIDs(candidates)
+	if err != nil {
+		return nil, err
 	}
 	if len(validIDs) > 0 {
 		if err := s.channelRepo.AddChannelMembers(channelID, userID, validIDs); err != nil {
@@ -466,14 +472,17 @@ func (s *ChannelService) AskAI(userID, channelID int64, req *model.ChannelAIAskR
 	if err != nil {
 		return nil, err
 	}
+	s.attachMessageURL(createdUserMessage)
+	_ = s.channelRepo.TouchChannel(channelID)
+	s.notifyMessageCreated(userID, createdUserMessage)
 
-	recentMessages, _, err := s.channelRepo.ListMessages(channelID, 1, 20)
+	recentMessages, err := s.channelRepo.ListRecentTextContext(channelID, 20)
 	if err != nil {
 		return nil, err
 	}
 	contextLines := make([]string, 0, len(recentMessages))
 	for _, message := range recentMessages {
-		if message.RecalledAt != nil || message.ID == userMessage.ID {
+		if message.ID == userMessage.ID {
 			continue
 		}
 		text := strings.TrimSpace(message.Content)
@@ -516,8 +525,8 @@ func (s *ChannelService) AskAI(userID, channelID int64, req *model.ChannelAIAskR
 	if err != nil {
 		return nil, err
 	}
+	s.attachMessageURL(createdAssistantMessage)
 	_ = s.channelRepo.TouchChannel(channelID)
-	s.notifyMessageCreated(userID, createdUserMessage)
 	s.notifyMessageCreated(userID, createdAssistantMessage)
 	return &ChannelAIAskResult{
 		UserMessage:       createdUserMessage,
@@ -577,10 +586,15 @@ func (s *ChannelService) UpdateChannelAvatar(userID, channelID, attachmentID int
 }
 
 func (s *ChannelService) ListMessages(userID, channelID int64, page, size int) ([]model.ChannelMessage, int64, error) {
-	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+	return s.ListMessagesWithCursor(userID, channelID, page, size, 0, 0)
+}
+
+func (s *ChannelService) ListMessagesWithCursor(userID, channelID int64, page, size int, beforeID, aroundID int64) ([]model.ChannelMessage, int64, error) {
+	access, err := s.requireChannelAccessLite(userID, channelID)
+	if err != nil {
 		return nil, 0, err
 	}
-	messages, total, err := s.channelRepo.ListMessages(channelID, page, size)
+	messages, total, err := s.channelRepo.ListMessagesOptimized(channelID, page, size, beforeID, aroundID, access.HasWhatsApp)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -600,7 +614,7 @@ func (s *ChannelService) ListMessages(userID, channelID int64, page, size int) (
 }
 
 func (s *ChannelService) ListChannelMedia(userID, channelID int64, mediaKind string, limit int) ([]model.ChannelMessage, error) {
-	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+	if _, err := s.requireChannelAccessLite(userID, channelID); err != nil {
 		return nil, err
 	}
 	items, err := s.channelRepo.ListChannelMediaMessages(channelID, mediaKind, limit)
@@ -614,7 +628,7 @@ func (s *ChannelService) ListChannelMedia(userID, channelID int64, mediaKind str
 }
 
 func (s *ChannelService) ToggleReaction(userID, channelID, messageID int64, emoji string) ([]model.ChannelMessageReactionSummary, error) {
-	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+	if _, err := s.requireChannelAccessLite(userID, channelID); err != nil {
 		return nil, err
 	}
 	emoji = strings.TrimSpace(emoji)
@@ -635,7 +649,9 @@ func (s *ChannelService) ToggleReaction(userID, channelID, messageID int64, emoj
 	if err != nil {
 		return nil, err
 	}
-	s.notifyMessageChanged(&model.ChannelMessage{ID: messageID, ChannelID: channelID})
+	msg.Reactions = reactionsMap[messageID]
+	s.attachMessageURL(msg)
+	s.notifyMessageChanged(msg)
 	return reactionsMap[messageID], nil
 }
 
@@ -646,13 +662,26 @@ func (s *ChannelService) BatchForwardMessages(userID, sourceChannelID int64, req
 	if len(req.MessageIDs) > 30 || len(req.TargetChannelIDs) > 10 {
 		return 0, fmt.Errorf("单次最多转发 30 条消息到 10 个频道")
 	}
-	if _, err := s.requireChannelAccess(userID, sourceChannelID); err != nil {
+	if _, err := s.requireChannelAccessLite(userID, sourceChannelID); err != nil {
 		return 0, err
 	}
+	uniqueTargets := make([]int64, 0, len(req.TargetChannelIDs))
+	seenTarget := make(map[int64]struct{}, len(req.TargetChannelIDs))
 	for _, targetID := range req.TargetChannelIDs {
-		if _, err := s.requireChannelAccess(userID, targetID); err != nil {
+		if targetID <= 0 {
+			continue
+		}
+		if _, dup := seenTarget[targetID]; dup {
+			continue
+		}
+		seenTarget[targetID] = struct{}{}
+		if _, err := s.requireChannelAccessLite(userID, targetID); err != nil {
 			return 0, err
 		}
+		uniqueTargets = append(uniqueTargets, targetID)
+	}
+	if len(uniqueTargets) == 0 {
+		return 0, fmt.Errorf("请选择有效的目标频道")
 	}
 	sources := make([]*model.ChannelMessage, 0, len(req.MessageIDs))
 	seen := make(map[int64]struct{}, len(req.MessageIDs))
@@ -673,7 +702,7 @@ func (s *ChannelService) BatchForwardMessages(userID, sourceChannelID int64, req
 	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
 	note := strings.TrimSpace(req.Note)
 	count := 0
-	for _, targetID := range req.TargetChannelIDs {
+	for _, targetID := range uniqueTargets {
 		if note != "" {
 			if _, err := s.CreateMessage(userID, targetID, ChannelMessageInput{Content: note}); err == nil {
 				count++
@@ -694,19 +723,19 @@ func (s *ChannelService) BatchForwardMessages(userID, sourceChannelID int64, req
 			if err := s.channelRepo.CreateMessage(msg); err != nil {
 				continue
 			}
-			_ = s.channelRepo.TouchChannel(targetID)
 			if created, getErr := s.channelRepo.GetMessage(msg.ID); getErr == nil {
 				s.attachMessageURL(created)
 				s.notifyMessageCreated(userID, created)
 			}
 			count++
 		}
+		_ = s.channelRepo.TouchChannel(targetID)
 	}
 	return count, nil
 }
 
 func (s *ChannelService) DeleteMessageByManager(userID, channelID, messageID int64) (*model.ChannelMessage, error) {
-	channel, err := s.requireChannelAccess(userID, channelID)
+	access, err := s.requireChannelAccessLite(userID, channelID)
 	if err != nil {
 		return nil, err
 	}
@@ -718,14 +747,14 @@ func (s *ChannelService) DeleteMessageByManager(userID, channelID, messageID int
 		return nil, fmt.Errorf("消息不属于当前频道")
 	}
 	if message.RecalledAt != nil {
+		s.attachMessageURL(message)
 		return message, nil
 	}
-	isAdmin, _ := s.permSvc.IsAdmin(userID)
 	isOwn := message.SenderID == userID && message.SenderType == "user"
-	if !isAdmin && channel.OwnerID != userID && !isOwn {
+	if !access.CanManage && !isOwn {
 		return nil, ErrMessageRecallDenied
 	}
-	if err := s.channelRepo.RecallMessage(messageID, userID); err != nil {
+	if err := s.channelRepo.ForceRecallMessage(messageID, userID); err != nil {
 		return nil, err
 	}
 	_ = s.channelRepo.TouchChannel(channelID)
@@ -739,15 +768,15 @@ func (s *ChannelService) DeleteMessageByManager(userID, channelID, messageID int
 }
 
 func (s *ChannelService) MarkChannelRead(userID, channelID int64) error {
-	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+	if _, err := s.requireChannelAccessLite(userID, channelID); err != nil {
 		return err
 	}
-	changed, err := s.channelRepo.MarkChannelRead(channelID, userID)
+	changed, maxMsgID, err := s.channelRepo.MarkChannelRead(channelID, userID)
 	if err != nil {
 		return err
 	}
-	if changed {
-		s.notifyMessageChanged(&model.ChannelMessage{ChannelID: channelID})
+	if changed && s.channelReadBCHook != nil {
+		go s.channelReadBCHook(userID, channelID, maxMsgID)
 	}
 	if s.channelReadHook != nil {
 		go s.channelReadHook(userID, channelID)
@@ -759,7 +788,7 @@ func (s *ChannelService) TranslateMessage(userID, channelID, messageID int64, re
 	if s.aiSvc == nil {
 		return nil, fmt.Errorf("AI 服务尚未初始化")
 	}
-	channel, err := s.requireChannelAccess(userID, channelID)
+	access, err := s.requireChannelAccessLite(userID, channelID)
 	if err != nil {
 		return nil, err
 	}
@@ -779,15 +808,20 @@ func (s *ChannelService) TranslateMessage(userID, channelID, messageID int64, re
 		return nil, fmt.Errorf("当前频道界面仅支持翻译成简体中文")
 	}
 	if cached, cacheErr := s.channelRepo.FindMessageTranslation(messageID, targetLanguage, message.Content); cacheErr == nil && strings.TrimSpace(cached) != "" {
-		return s.channelRepo.GetMessage(messageID)
+		updated, gErr := s.channelRepo.GetMessage(messageID)
+		if gErr != nil {
+			return nil, gErr
+		}
+		s.attachMessageURL(updated)
+		return updated, nil
 	} else if cacheErr != nil && !errors.Is(cacheErr, sql.ErrNoRows) {
 		return nil, cacheErr
 	}
 	assistantID := int64(0)
 	if req != nil && req.AssistantID > 0 {
 		assistantID = req.AssistantID
-	} else if channel.AIAssistantID != nil && !s.aiSvc.translationEngineEnabled() {
-		assistantID = *channel.AIAssistantID
+	} else if access.AIAssistantID != nil && !s.aiSvc.translationEngineEnabled() {
+		assistantID = *access.AIAssistantID
 	}
 	result, err := s.aiSvc.TranslateText(userID, assistantID, sourceContent, targetLanguage)
 	if err != nil {
@@ -815,6 +849,9 @@ func (s *ChannelService) SearchMessages(userID int64, filter model.ChannelMessag
 		return nil, 0, fmt.Errorf("不支持的匹配方式")
 	}
 	if filter.MatchMode == "regex" && filter.Keyword != "" {
+		if utf8.RuneCountInString(filter.Keyword) > 128 {
+			return nil, 0, fmt.Errorf("正则表达式长度不能超过 128 个字符")
+		}
 		if _, err := regexp.Compile(filter.Keyword); err != nil {
 			return nil, 0, fmt.Errorf("正则表达式无效: %w", err)
 		}
@@ -880,6 +917,18 @@ func (s *ChannelService) CreateMessage(userID, channelID int64, input ChannelMes
 	}
 
 	content := strings.TrimSpace(input.Content)
+	if input.ReplyToMessageID != nil {
+		replied, err := s.channelRepo.GetMessage(*input.ReplyToMessageID)
+		if err != nil {
+			return nil, fmt.Errorf("回复的消息不存在")
+		}
+		if replied.ChannelID != channelID {
+			return nil, fmt.Errorf("回复的消息不属于当前频道")
+		}
+		if replied.RecalledAt != nil {
+			return nil, fmt.Errorf("不能回复已撤回的消息")
+		}
+	}
 	attachmentID := input.AttachmentID
 	var attachmentMime string
 	if input.File != nil && input.AttachmentID != nil {
@@ -946,18 +995,6 @@ func (s *ChannelService) CreateMessage(userID, channelID int64, input ChannelMes
 	}
 	if content == "" && attachmentID == nil && input.LinkedWorkbookID == nil && input.LinkedSummaryID == nil {
 		return nil, fmt.Errorf("消息内容、附件、表格或 AI 总结至少需要一个")
-	}
-	if input.ReplyToMessageID != nil {
-		replied, err := s.channelRepo.GetMessage(*input.ReplyToMessageID)
-		if err != nil {
-			return nil, fmt.Errorf("回复的消息不存在")
-		}
-		if replied.ChannelID != channelID {
-			return nil, fmt.Errorf("回复的消息不属于当前频道")
-		}
-		if replied.RecalledAt != nil {
-			return nil, fmt.Errorf("不能回复已撤回的消息")
-		}
 	}
 
 	message := &model.ChannelMessage{
@@ -1293,27 +1330,43 @@ func (s *ChannelService) requireGalleryImageManage(userID, attachmentID int64, d
 }
 
 // MemberUserIDsAndName returns all human member user IDs and the channel name
-// for targeted WebSocket fan-out (prevents leaking private channel events and
-// eliminates 200-user broadcast storms).
+// via index-only PK lookups for fast targeted WebSocket fan-out.
 func (s *ChannelService) MemberUserIDsAndName(channelID int64) ([]int64, string) {
 	if channelID <= 0 {
 		return nil, ""
 	}
-	members, err := s.channelRepo.ListChannelMembers(channelID)
-	if err != nil || len(members) == 0 {
+	ids, name, err := s.channelRepo.GetChannelMemberIDsAndName(channelID)
+	if err != nil {
 		return nil, ""
 	}
-	ids := make([]int64, 0, len(members))
-	for _, m := range members {
-		if m.UserID > 0 {
-			ids = append(ids, m.UserID)
-		}
-	}
-	name := ""
-	if ch, err := s.channelRepo.GetChannel(channelID, ids[0]); err == nil && ch != nil {
-		name = ch.Name
-	}
 	return ids, name
+}
+
+func (s *ChannelService) requireChannelAccessLite(userID, channelID int64) (*model.ChannelAccessSummary, error) {
+	summary, err := s.channelRepo.GetChannelAccess(channelID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !summary.IsMember {
+		return nil, ErrChannelAccessDenied
+	}
+	isAdmin, err := s.permSvc.IsAdmin(userID)
+	if err != nil {
+		return nil, err
+	}
+	summary.CanManage = isAdmin || summary.OwnerID == userID
+	return summary, nil
+}
+
+func (s *ChannelService) requireChannelManageLite(userID, channelID int64) (*model.ChannelAccessSummary, error) {
+	summary, err := s.requireChannelAccessLite(userID, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if !summary.CanManage {
+		return nil, ErrChannelManageDenied
+	}
+	return summary, nil
 }
 
 func (s *ChannelService) requireChannelAccess(userID, channelID int64) (*model.Channel, error) {
@@ -1386,6 +1439,7 @@ func (s *ChannelService) attachMessageURL(message *model.ChannelMessage) {
 	if message.RecalledAt != nil {
 		message.Content = ""
 		message.AttachmentID = nil
+		message.AttachmentContentHash = ""
 		message.AttachmentFilename = nil
 		message.AttachmentMimeType = nil
 		message.AttachmentSize = nil
@@ -1393,15 +1447,23 @@ func (s *ChannelService) attachMessageURL(message *model.ChannelMessage) {
 		message.LinkedWorkbookName = nil
 		message.LinkedSheetID = nil
 		message.LinkedSheetName = nil
+		message.LinkedSummaryID = nil
+		message.LinkedSummaryTitle = nil
+		message.TranslatedContent = ""
+		message.TranslationLanguage = ""
+		message.TranslatedAt = nil
 		message.AttachmentURL = ""
 		return
 	}
 	if message.AttachmentID == nil {
 		return
 	}
-	url, err := s.uploadSvc.GetFileURL(*message.AttachmentID)
-	if err == nil {
-		message.AttachmentURL = url
+	if message.AttachmentContentHash != "" {
+		message.AttachmentURL = s.uploadSvc.BuildFileAccessURL(*message.AttachmentID, message.AttachmentContentHash)
+		return
+	}
+	if s.uploadSvc != nil {
+		message.AttachmentURL = s.uploadSvc.BuildFileAccessURL(*message.AttachmentID, "")
 	}
 }
 
@@ -1409,9 +1471,8 @@ func (s *ChannelService) attachChannelURL(channel *model.Channel) {
 	if channel.AvatarAttachmentID == nil {
 		return
 	}
-	url, err := s.uploadSvc.GetFileURL(*channel.AvatarAttachmentID)
-	if err == nil {
-		channel.AvatarURL = url
+	if s.uploadSvc != nil {
+		channel.AvatarURL = s.uploadSvc.BuildFileAccessURL(*channel.AvatarAttachmentID, channel.AvatarContentHash)
 	}
 }
 

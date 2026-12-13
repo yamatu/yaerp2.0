@@ -255,6 +255,15 @@ func (h *ChannelHandler) UpdateChannelAvatar(c *gin.Context) {
 	response.OK(c, channel)
 }
 
+func (h *ChannelHandler) GetUnreadSummary(c *gin.Context) {
+	summary, err := h.channelService.GetUnreadSummary(c.GetInt64("user_id"))
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, summary)
+}
+
 func (h *ChannelHandler) ListMessages(c *gin.Context) {
 	channelID, err := parseIDParam(c, "id")
 	if err != nil {
@@ -263,13 +272,15 @@ func (h *ChannelHandler) ListMessages(c *gin.Context) {
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "50"))
+	beforeID, _ := strconv.ParseInt(c.Query("before_id"), 10, 64)
+	aroundID, _ := strconv.ParseInt(c.Query("around_id"), 10, 64)
 	if page < 1 {
 		page = 1
 	}
 	if size < 1 || size > 200 {
 		size = 50
 	}
-	messages, total, err := h.channelService.ListMessages(c.GetInt64("user_id"), channelID, page, size)
+	messages, total, err := h.channelService.ListMessagesWithCursor(c.GetInt64("user_id"), channelID, page, size, beforeID, aroundID)
 	if err != nil {
 		respondChannelError(c, err)
 		return
@@ -666,7 +677,14 @@ func (h *ChannelHandler) ListChannelMedia(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
-	items, err := h.channelService.ListChannelMedia(c.GetInt64("user_id"), channelID, c.DefaultQuery("type", "all"), limit)
+	mediaType := strings.TrimSpace(c.Query("type"))
+	if mediaType == "" {
+		mediaType = strings.TrimSpace(c.Query("kind"))
+	}
+	if mediaType == "" {
+		mediaType = "all"
+	}
+	items, err := h.channelService.ListChannelMedia(c.GetInt64("user_id"), channelID, mediaType, limit)
 	if err != nil {
 		respondChannelError(c, err)
 		return
@@ -807,6 +825,7 @@ func (h *ChannelHandler) UploadGalleryImage(c *gin.Context) {
 		return
 	}
 	if !strings.HasPrefix(strings.ToLower(attachment.MimeType), "image/") {
+		_ = h.uploadService.DeleteFile(attachment.ID)
 		response.BadRequest(c, "only image files can be uploaded to gallery")
 		return
 	}

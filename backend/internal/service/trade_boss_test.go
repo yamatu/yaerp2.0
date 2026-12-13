@@ -229,3 +229,91 @@ func TestTradeBossReportRejectsBadPeriod(t *testing.T) {
 		}
 	}
 }
+
+// Verifies all 6 Boss Report audit fixes:
+// 1. Ordoro bundled order with split line freight still allocates goods revenue to SKUs (no phantom negative profit)
+// 2. Pre-deal stages (inquiry/supplier_quote/quotation) do NOT inflate ActiveMissingCostOrders
+// 3. Declined/unavailable items are excluded from salesperson TotalQuantity & DistinctSKUs
+// 4. Rolling 12-month MonthlyTrend, BottomProducts, Anomalies, and BundledRevenueCNY close accurately
+// 5. Server-side XLSX and CSV exports generate valid non-empty files
+func TestTradeBossAuditFixesAndExport(t *testing.T) {
+	now := time.Date(2026, time.July, 27, 12, 0, 0, 0, time.Local)
+	orders := []model.TradeOrder{
+		// Ordoro bundled order with split line freight (GoodsRevenue > 0 via subtotal - lineFreight, but item.QuotedPrice == 0)
+		{
+			ID: 101, OrderNo: "ORD-BUNDLED-SPLIT", CustomerName: "PLC Direct", OwnerID: 7, OwnerName: "Calara",
+			Stage: model.TradeStageCompleted, StageUpdatedAt: now, UpdatedAt: now,
+			Currency: "USD", QuoteExchangeRateCNY: 7.0,
+			PricingMode: model.TradePricingModeOrdoroBundled, OrdoroGrossAmount: 667.80, PaymentFeeAmount: 31.80,
+			FreightMode: "quoted", ActualFreightCurrency: "CNY", ActualFreightAmount: 1000, ActualFreightToCNYRate: 1,
+		},
+		// Pre-deal inquiry missing cost — must NOT count toward ActiveMissingCostOrders
+		{
+			ID: 102, OrderNo: "INQ-PREDEAL", CustomerName: "LeadCo", OwnerID: 7, OwnerName: "Calara",
+			Stage: model.TradeStageInquiry, StageUpdatedAt: now, UpdatedAt: now,
+			Currency: "USD", TotalAmount: 200, QuoteExchangeRateCNY: 7.0, FreightMode: "customer_forwarder",
+		},
+		// Loss-making order to trigger Anomalies & BottomProducts
+		{
+			ID: 103, OrderNo: "LOSS-ORDER", CustomerName: "LowMarginCo", OwnerID: 7, OwnerName: "Calara",
+			Stage: model.TradeStageCompleted, StageUpdatedAt: now, UpdatedAt: now,
+			Currency: "CNY", TotalAmount: 500, QuoteExchangeRateCNY: 1.0, FreightMode: "customer_forwarder",
+		},
+	}
+	items := []model.TradeOrderItem{
+		{OrderID: 101, ID: 1011, LineNo: 1, SKU: "1062540", ProductName: "Phoenix GW", Quantity: 5, QuotedPrice: 0, FreightAmount: 276, PurchaseCurrency: "CNY", PurchasePrice: 300, SupplierName: "昆山机电"},
+		// Declined item on order 101 must NOT be counted in salesperson qty or SKU count
+		{OrderID: 101, ID: 1012, LineNo: 2, SKU: "DECLINED-SKU", ProductName: "Skipped", Quantity: 99, WorkflowData: map[string]any{"customer_declined": true}},
+		{OrderID: 102, ID: 1021, LineNo: 1, SKU: "INQ-SKU", Quantity: 1, QuotedPrice: 200},
+		{OrderID: 103, ID: 1031, LineNo: 1, SKU: "BAD-SKU", ProductName: "Loss Part", Quantity: 1, QuotedPrice: 500, PurchaseCurrency: "CNY", PurchasePrice: 700},
+	}
+	report, err := buildTradeBossReport(orders, items, "month", 2026, 7, now, model.DefaultTradeModules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fix 2: Inquiry is pre-deal so ActiveMissingCostOrders must be 0
+	if report.ActiveOrders != 1 || report.ActiveMissingCostOrders != 0 {
+		t.Fatalf("pre-deal inquiry must not inflate ActiveMissingCostOrders: active=%d missing=%d", report.ActiveOrders, report.ActiveMissingCostOrders)
+	}
+	// Fix 3: Declined SKU excluded from Calara's qty (5 + 1 = 6) and distinct SKUs (2, not 3)
+	if len(report.Salespersons) != 1 || report.Salespersons[0].TotalQuantity != 6 || report.Salespersons[0].DistinctSKUs != 2 {
+		t.Fatalf("declined item leaked into salesperson metrics: %#v", report.Salespersons)
+	}
+	// Fix 1: Ordoro bundled split-freight SKU 1062540 gets GoodsRevenue (360*7=2520) - Cost (1500) = +1020 profit, NOT -1500!
+	foundSKU := false
+	for _, p := range report.Products {
+		if p.Label == "1062540" {
+			foundSKU = true
+			if !closeTo(p.RevenueCNY, 2520) || !closeTo(p.CostCNY, 1500) || !closeTo(p.ProfitAmountCNY, 1020) {
+				t.Fatalf("expected allocated goods revenue 2520 and profit 1020 for 1062540, got %#v", p)
+			}
+		}
+	}
+	if !foundSKU {
+		t.Fatalf("expected SKU 1062540 in Products: %#v", report.Products)
+	}
+	// Verify RevenueAllocated flag on order item summary
+	for _, ord := range report.Orders {
+		if ord.OrderNo == "ORD-BUNDLED-SPLIT" {
+			if len(ord.Items) != 1 || !ord.Items[0].RevenueAllocated || !closeTo(ord.Items[0].RevenueCNY, 2520) {
+				t.Fatalf("expected RevenueAllocated=true and RevenueCNY=2520, got %#v", ord.Items)
+			}
+		}
+	}
+	// Fix 4: MonthlyTrend has 12 points ending 2026-07; BottomProducts catches BAD-SKU; Anomalies catches LossOrders=1
+	if len(report.MonthlyTrend) != 12 || report.MonthlyTrend[11].Key != "2026-07" || report.MonthlyTrend[11].FinalizedOrders != 2 {
+		t.Fatalf("unexpected MonthlyTrend: %#v", report.MonthlyTrend)
+	}
+	if report.Anomalies.LossOrders != 1 || len(report.BottomProducts) != 1 || report.BottomProducts[0].Label != "BAD-SKU" {
+		t.Fatalf("unexpected anomalies/bottom products: %#v / %#v", report.Anomalies, report.BottomProducts)
+	}
+	// Fix 5: XLSX & CSV exports build cleanly
+	xlsxFile, err := buildBossReportXLSX(report)
+	if err != nil || len(xlsxFile.Data) < 1000 {
+		t.Fatalf("XLSX export failed: err=%v len=%d", err, len(xlsxFile.Data))
+	}
+	csvFile, err := buildBossReportCSV(report)
+	if err != nil || len(csvFile.Data) < 100 {
+		t.Fatalf("CSV export failed: err=%v len=%d", err, len(csvFile.Data))
+	}
+}

@@ -115,7 +115,11 @@ func (s *TradeService) SetMonthExchangeRate(userID int64, month string, request 
 	if request.Rate <= 0 {
 		return 0, fmt.Errorf("请输入大于零的汇率")
 	}
-	return s.repo.SetMonthExchangeRate(month, currency, request.Rate, request.OnlyMissing)
+	changed, err := s.repo.SetMonthExchangeRate(month, currency, request.Rate, request.OnlyMissing)
+	if err == nil && changed > 0 {
+		s.bossCache.invalidate()
+	}
+	return changed, err
 }
 
 // SettlementMonths lists the months holding orders the user can see.

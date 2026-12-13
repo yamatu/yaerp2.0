@@ -2,6 +2,7 @@ package ws
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"sort"
 	"sync"
@@ -134,10 +135,11 @@ func (h *Hub) Register(client *Client) bool {
 		return false
 	}
 	if client.ClientID != "" {
+		slotKey := fmt.Sprintf("%d:%s", client.UserID, client.ClientID)
 		if h.byClientID == nil {
 			h.byClientID = make(map[string]*Client)
 		}
-		if prev, exists := h.byClientID[client.ClientID]; exists && prev != nil && prev != client {
+		if prev, exists := h.byClientID[slotKey]; exists && prev != nil && prev != client {
 			evictedSheetID = prev.SheetID
 			delete(h.clients, prev)
 			if prev.UserID > 0 {
@@ -160,7 +162,7 @@ func (h *Hub) Register(client *Client) bool {
 			prev.SheetID = 0
 			prev.closeSend()
 		}
-		h.byClientID[client.ClientID] = client
+		h.byClientID[slotKey] = client
 	}
 	h.clients[client] = true
 	if client.UserID > 0 {
@@ -215,8 +217,11 @@ func (h *Hub) removeClient(client *Client) {
 	}
 	oldSheetID := client.SheetID
 	delete(h.clients, client)
-	if client.ClientID != "" && h.byClientID[client.ClientID] == client {
-		delete(h.byClientID, client.ClientID)
+	if client.ClientID != "" {
+		slotKey := fmt.Sprintf("%d:%s", client.UserID, client.ClientID)
+		if h.byClientID[slotKey] == client {
+			delete(h.byClientID, slotKey)
+		}
 	}
 	if client.UserID > 0 {
 		if userClients, ok := h.byUserID[client.UserID]; ok {

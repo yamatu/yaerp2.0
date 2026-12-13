@@ -540,11 +540,25 @@ export default function ChannelsPage() {
   const [showArchivedChannels, setShowArchivedChannels] = useState(false)
   const [channelFilterTab, setChannelFilterTab] = useState<ChannelFilterTab>('all')
   const [infoDrawerOpen, setInfoDrawerOpen] = useState(false)
+  const closeInfoDrawer = useCallback(() => setInfoDrawerOpen(false), [])
+  useHistoryLayer(infoDrawerOpen, closeInfoDrawer)
   const [selectMode, setSelectMode] = useState(false)
   const [selectedMessageIds, setSelectedMessageIds] = useState<number[]>([])
   const [batchForwardOpen, setBatchForwardOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [mentionSelectedIndex, setMentionSelectedIndex] = useState(0)
   const [deletingMessageId, setDeletingMessageId] = useState<number | null>(null)
+  const [hasOlderMessages, setHasOlderMessages] = useState(false)
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const channelLoadSeqRef = useRef(0)
+  const activeChannelIdRef = useRef<number | null>(null)
+  const prevChannelIdRef = useRef<number | null>(null)
+  const draftsByChannelRef = useRef<Map<number, string>>(new Map())
+  const messageTextRef = useRef(messageText)
+  const scrollPersistTimerRef = useRef<number | null>(null)
+  const channelListScrollTimerRef = useRef<number | null>(null)
+  const markReadTimerRef = useRef<number | null>(null)
+  const highlightPendingRef = useRef<number | null>(null)
   const keyboardViewport = useKeyboardViewport(compactLayout)
   const keyboardOpen = compactLayout && keyboardViewport.keyboardInset > 0
   const openChannel = useCallback((channelId: number) => {
@@ -552,6 +566,8 @@ export default function ChannelsPage() {
     setMobileChatOpen(true)
   }, [])
   useHistoryLayer(compactLayout && historySearchOpen, closeHistorySearch)
+  useEffect(() => { activeChannelIdRef.current = activeChannelId }, [activeChannelId])
+  useEffect(() => { messageTextRef.current = messageText }, [messageText])
 
   const totalUnreadCount = useMemo(
     () => channels.reduce((sum, channel) => sum + (!channel.is_muted && !channel.is_archived ? (channel.unread_count || 0) : 0), 0),
@@ -608,7 +624,7 @@ export default function ChannelsPage() {
       if (!keyword && !showArchivedChannels && channel.is_archived) return false
       if (channelFilterTab === 'unread' && !(channel.unread_count > 0 || channel.manual_unread)) return false
       if (channelFilterTab === 'group' && channel.channel_type === 'ai_private') return false
-      if (channelFilterTab === 'ai' && channel.channel_type !== 'ai_private' && !(channel.ai_assistant_id)) return false
+      if (channelFilterTab === 'ai' && channel.channel_type !== 'ai_private' && !(channel.ai_assistant_id) && !(channel.ai_assistant_count > 0)) return false
       return matchesWhatsAppSearch(
         [channel.custom_name, channel.name, channel.remark, channel.description, channel.owner_name, channel.search_text],
         channelSearch,
@@ -864,10 +880,10 @@ export default function ChannelsPage() {
       channelsInitializedRef.current = true
       setChannels(nextChannels)
       setActiveChannelId((current) => {
-        if (current && res.data?.some((channel) => channel.id === current)) return current
+        if (current && nextChannels.some((channel) => channel.id === current)) return current
         const stored = currentUserId ? readStoredNumber(channelStorageKey(currentUserId, 'active-channel')) : null
-        if (stored && res.data?.some((channel) => channel.id === stored)) return stored
-        return res.data?.[0]?.id ?? null
+        if (stored && nextChannels.some((channel) => channel.id === stored)) return stored
+        return nextChannels.find((channel) => !channel.is_archived)?.id ?? nextChannels[0]?.id ?? null
       })
     } catch {
       if (!silent) setError('加载频道失败')
@@ -876,34 +892,102 @@ export default function ChannelsPage() {
     }
   }, [currentUserId, playNotificationSound])
 
-  const loadMessages = useCallback(async (channelId: number | null, silent = false) => {
+  const loadMessages = useCallback(async (channelId: number | null, silent = false, opts?: { aroundId?: number }) => {
+    const seq = ++channelLoadSeqRef.current
     if (!channelId) {
       setMessages([])
+      setHasOlderMessages(false)
       loadedMessagesChannelIdRef.current = null
       return
     }
     if (!silent) setLoadingMessages(true)
     try {
-      const res = await api.get<PageData<ChannelMessage>>(`/channels/${channelId}/messages?page=1&size=100`)
+      const qs = opts?.aroundId
+        ? `around_id=${opts.aroundId}&size=60`
+        : 'page=1&size=60'
+      const res = await api.get<PageData<ChannelMessage>>(`/channels/${channelId}/messages?${qs}`)
+      if (seq !== channelLoadSeqRef.current || activeChannelIdRef.current !== channelId) return
       const nextMessages = res.code === 0 && res.data ? res.data.list : []
+      const total = res.code === 0 && res.data ? res.data.total : nextMessages.length
       setMessages((current) => sameMessages(current, nextMessages) ? current : nextMessages)
+      setHasOlderMessages(total > nextMessages.length)
     } catch {
-      if (!silent) setMessages([])
+      if (seq === channelLoadSeqRef.current && !silent) setMessages([])
     } finally {
-      loadedMessagesChannelIdRef.current = channelId
-      if (!silent) setLoadingMessages(false)
+      if (seq === channelLoadSeqRef.current) {
+        loadedMessagesChannelIdRef.current = channelId
+        if (!silent) setLoadingMessages(false)
+      }
     }
   }, [])
 
-  const markChannelRead = useCallback(async (channelId: number) => {
+  const loadOlderMessages = useCallback(async () => {
+    if (!activeChannelId || loadingOlderMessages || !hasOlderMessages || messages.length === 0) return
+    const oldestId = messages[0]?.id
+    if (!oldestId) return
+    const targetChannelId = activeChannelId
+    const viewport = messagesViewportRef.current
+    const prevScrollHeight = viewport?.scrollHeight ?? 0
+    const prevScrollTop = viewport?.scrollTop ?? 0
+    setLoadingOlderMessages(true)
+    try {
+      const res = await api.get<PageData<ChannelMessage>>(`/channels/${targetChannelId}/messages?before_id=${oldestId}&size=50`)
+      if (activeChannelIdRef.current !== targetChannelId) return
+      const older = res.code === 0 && res.data ? res.data.list : []
+      if (older.length === 0) {
+        setHasOlderMessages(false)
+        return
+      }
+      shouldStickToBottomRef.current = false
+      setMessages((current) => {
+        const existingIds = new Set(current.map((m) => m.id))
+        const uniqueOlder = older.filter((m) => !existingIds.has(m.id))
+        if (uniqueOlder.length === 0) return current
+        const merged = [...uniqueOlder, ...current]
+        const total = res.data?.total ?? merged.length
+        setHasOlderMessages(merged.length < total && older.length >= 50)
+        return merged
+      })
+      window.requestAnimationFrame(() => {
+        const vp = messagesViewportRef.current
+        if (!vp) return
+        const delta = vp.scrollHeight - prevScrollHeight
+        vp.scrollTop = prevScrollTop + Math.max(0, delta)
+      })
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingOlderMessages(false)
+    }
+  }, [activeChannelId, hasOlderMessages, loadingOlderMessages, messages])
+
+  const jumpToMessage = useCallback(async (channelId: number, messageId: number) => {
+    highlightPendingRef.current = messageId
+    shouldStickToBottomRef.current = false
+    pendingMessageScrollRef.current = null
+    setHighlightMessageId(messageId)
+    if (channelId !== activeChannelIdRef.current) {
+      openChannel(channelId)
+      await loadMessages(channelId, false, { aroundId: messageId })
+      return
+    }
+    const existing = document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+    if (existing) {
+      existing.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return
+    }
+    await loadMessages(channelId, false, { aroundId: messageId })
+  }, [loadMessages, openChannel])
+
+  const markChannelRead = useCallback(async (channelId: number, force = false) => {
     // On phones the remembered channel stays selected behind the list; only
-    // mark it read once the conversation screen is actually showing.
-    if (!conversationVisibleRef.current) return
+    // mark it read once the conversation screen is actually showing (unless forced by Mark All Read).
+    if (!force && !conversationVisibleRef.current) return
     try {
       const res = await api.post(`/channels/${channelId}/read`)
       if (res.code === 0) {
         setChannels((current) => current.map((channel) => channel.id === channelId
-          ? { ...channel, unread_count: 0 }
+          ? { ...channel, unread_count: 0, manual_unread: false }
           : channel))
       }
     } catch {
@@ -936,11 +1020,12 @@ export default function ChannelsPage() {
     setLoadingMembers(true)
     try {
       const res = await api.get<ChannelMember[]>(`/channels/${channelId}/members`)
+      if (activeChannelIdRef.current !== channelId) return
       setChannelMembers(res.code === 0 && res.data ? res.data : [])
     } catch {
-      setChannelMembers([])
+      if (activeChannelIdRef.current === channelId) setChannelMembers([])
     } finally {
-      setLoadingMembers(false)
+      if (activeChannelIdRef.current === channelId) setLoadingMembers(false)
     }
   }, [])
 
@@ -959,12 +1044,15 @@ export default function ChannelsPage() {
   const loadChannelAIMembers = useCallback(async (channelId: number) => {
     try {
       const res = await api.get<ChannelAIMember[]>(`/channels/${channelId}/ai-members`)
+      if (activeChannelIdRef.current !== channelId) return
       const members = res.code === 0 && res.data ? res.data : []
       setChannelAIMembers(members)
       setSelectedChannelAssistantIds(members.map((member) => member.assistant_id))
     } catch {
-      setChannelAIMembers([])
-      setSelectedChannelAssistantIds([])
+      if (activeChannelIdRef.current === channelId) {
+        setChannelAIMembers([])
+        setSelectedChannelAssistantIds([])
+      }
     }
   }, [])
 
@@ -1037,7 +1125,17 @@ export default function ChannelsPage() {
   }, [channels, compactLayout])
 
   useEffect(() => {
+    // Save outgoing channel draft before restoring the new channel's draft
+    if (prevChannelIdRef.current && prevChannelIdRef.current !== activeChannelId) {
+      const draft = messageTextRef.current
+      if (draft.trim()) draftsByChannelRef.current.set(prevChannelIdRef.current, draft)
+      else draftsByChannelRef.current.delete(prevChannelIdRef.current)
+    }
+    prevChannelIdRef.current = activeChannelId
+
     loadedMessagesChannelIdRef.current = null
+    setHasOlderMessages(false)
+    const pendingHighlight = highlightPendingRef.current
     const rawStored = activeChannelId && currentUserId
       ? localStorage.getItem(channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`))
       : null
@@ -1048,12 +1146,17 @@ export default function ChannelsPage() {
     const validStored = storedScroll !== null && Number.isFinite(storedScroll) && storedScroll > 0
       ? storedScroll
       : null
-    pendingMessageScrollRef.current = validStored ?? 'bottom'
-    shouldStickToBottomRef.current = validStored === null
+    if (pendingHighlight) {
+      pendingMessageScrollRef.current = null
+      shouldStickToBottomRef.current = false
+    } else {
+      pendingMessageScrollRef.current = validStored ?? 'bottom'
+      shouldStickToBottomRef.current = validStored === null
+    }
     setShowScrollToLatest(false)
     setSelectedDirectoryId('')
     setSavePendingImage(false)
-    setMessageText('')
+    setMessageText(activeChannelId ? (draftsByChannelRef.current.get(activeChannelId) || '') : '')
     setPendingFiles([])
     setPendingGalleryImages([])
     setPendingTable(null)
@@ -1065,6 +1168,7 @@ export default function ChannelsPage() {
     setSelectMode(false)
     setSelectedMessageIds([])
     setMentionQuery(null)
+    setMentionSelectedIndex(0)
     externalDragDepthRef.current = 0
     setIsExternalFileDragging(false)
     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -1075,12 +1179,18 @@ export default function ChannelsPage() {
       setChannelMembers([])
       return
     }
+    const targetId = activeChannelId
     void (async () => {
-      await Promise.all([loadMessages(activeChannelId), loadChannelAIMembers(activeChannelId), loadChannelMembers(activeChannelId)])
-      if (document.visibilityState === 'visible') await markChannelRead(activeChannelId)
-      await loadChannels(true)
+      await Promise.all([
+        loadMessages(targetId, false, pendingHighlight ? { aroundId: pendingHighlight } : undefined),
+        loadChannelAIMembers(targetId),
+        loadChannelMembers(targetId),
+      ])
+      if (activeChannelIdRef.current === targetId && document.visibilityState === 'visible') {
+        await markChannelRead(targetId)
+      }
     })()
-  }, [activeChannelId, currentUserId, loadChannelAIMembers, loadChannelMembers, loadChannels, loadMessages, markChannelRead])
+  }, [activeChannelId, currentUserId, loadChannelAIMembers, loadChannelMembers, loadMessages, markChannelRead])
 
   useEffect(() => {
     conversationVisibleRef.current = conversationVisible
@@ -1110,7 +1220,7 @@ export default function ChannelsPage() {
     const content = viewport?.firstElementChild
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
-      if (shouldStickToBottomRef.current) viewport.scrollTop = viewport.scrollHeight
+      if (shouldStickToBottomRef.current && !highlightPendingRef.current) viewport.scrollTop = viewport.scrollHeight
     })
     observer.observe(content)
     observer.observe(viewport)
@@ -1220,28 +1330,135 @@ export default function ChannelsPage() {
     }
   }, [messageLongPress])
 
+  // Event-driven WebSocket updates (zero 8-second polling storms!).
+  // Keep only a gentle 60-second safety fallback when the tab is visible.
   useEffect(() => {
     if (!activeChannelId) return
     const timer = window.setInterval(() => {
-      void (async () => {
-        await loadMessages(activeChannelId, true)
-        if (document.visibilityState === 'visible') await markChannelRead(activeChannelId)
-        await loadChannels(true)
-      })()
-    }, 8000)
+      if (document.visibilityState !== 'visible') return
+      void loadChannels(true)
+    }, 60000)
     return () => window.clearInterval(timer)
-  }, [activeChannelId, loadChannels, loadMessages, markChannelRead])
+  }, [activeChannelId, loadChannels])
 
   useEffect(() => {
     wsClient.connect()
-    return wsClient.on('channel_message', (event) => {
+    const offMsg = wsClient.on('channel_message', (event) => {
+      const payload = (event.value && typeof event.value === 'object')
+        ? (event.value as {
+            action?: string
+            channelId?: number
+            messageId?: number
+            senderId?: number
+            senderName?: string
+            senderType?: string
+            preview?: string
+            message?: ChannelMessage
+          })
+        : null
+      const evChannelId = event.channelId || payload?.channelId || 0
+      const action = payload?.action || 'created'
+      const incoming = payload?.message
+
+      if (incoming && incoming.id && evChannelId > 0) {
+        if (evChannelId === activeChannelIdRef.current) {
+          const vp = messagesViewportRef.current
+          if (vp && !highlightPendingRef.current) {
+            shouldStickToBottomRef.current = shouldStickToBottomRef.current || (vp.scrollHeight - vp.scrollTop - vp.clientHeight < 120)
+          }
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === incoming.id)
+            if (idx >= 0) {
+              const copy = [...prev]
+              copy[idx] = { ...copy[idx], ...incoming }
+              return copy
+            }
+            if (action === 'updated') return prev
+            return [...prev, incoming]
+          })
+          if (action === 'created' && document.visibilityState === 'visible' && conversationVisibleRef.current && (incoming.sender_type === 'ai' || incoming.sender_id !== currentUserId)) {
+            if (markReadTimerRef.current) window.clearTimeout(markReadTimerRef.current)
+            markReadTimerRef.current = window.setTimeout(() => {
+              void markChannelRead(evChannelId)
+            }, 500)
+          }
+        }
+        // Update sidebar channel preview & unread badge in memory (no GET /channels storm)
+        setChannels((prev) => {
+          const exists = prev.some((ch) => ch.id === evChannelId)
+          if (!exists) {
+            void loadChannels(true)
+            return prev
+          }
+          return prev.map((ch) => {
+            if (ch.id !== evChannelId) return ch
+            const isViewingNow = evChannelId === activeChannelIdRef.current && conversationVisibleRef.current && document.visibilityState === 'visible'
+            const isOwn = incoming.sender_type === 'user' && incoming.sender_id === currentUserId
+            const shouldIncUnread = action === 'created' && !isOwn && !isViewingNow
+            const nextPreview = incoming.recalled_at
+              ? '[已撤回一条消息]'
+              : (payload?.preview || incoming.content || ch.last_message_preview)
+            if (shouldIncUnread && !ch.is_muted) {
+              void playNotificationSound()
+            }
+            return {
+              ...ch,
+              last_message_id: action === 'created' ? Math.max(ch.last_message_id || 0, incoming.id) : ch.last_message_id,
+              last_message_at: action === 'created' ? incoming.created_at : ch.last_message_at,
+              last_message_sender_id: action === 'created' ? (incoming.sender_type === 'ai' ? null : incoming.sender_id) : ch.last_message_sender_id,
+              last_message_sender_name: action === 'created' ? (payload?.senderName || incoming.sender_name || ch.last_message_sender_name) : ch.last_message_sender_name,
+              last_message_preview: (action === 'created' || incoming.id === ch.last_message_id) ? nextPreview : ch.last_message_preview,
+              unread_count: shouldIncUnread ? (ch.unread_count || 0) + 1 : ch.unread_count,
+              updated_at: action === 'created' ? incoming.created_at : ch.updated_at,
+            }
+          })
+        })
+        return
+      }
+
+      // Fallback for legacy WS payloads without embedded message object
       void loadChannels(true)
-      if (event.channelId === activeChannelId) {
+      if (evChannelId === activeChannelIdRef.current) {
         shouldStickToBottomRef.current = shouldStickToBottomRef.current || Boolean(messagesViewportRef.current && messagesViewportRef.current.scrollHeight - messagesViewportRef.current.scrollTop - messagesViewportRef.current.clientHeight < 120)
-        void loadMessages(activeChannelId, true)
+        void loadMessages(evChannelId, true)
       }
     })
-  }, [activeChannelId, loadChannels, loadMessages])
+
+    // Lightweight read-receipt event: updates staff_read_count/names in-place with ZERO HTTP queries!
+    const offRead = wsClient.on('channel_read', (event) => {
+      const payload = (event.value && typeof event.value === 'object')
+        ? (event.value as { channelId?: number; userId?: number; username?: string; lastReadMessageId?: number })
+        : null
+      const evChannelId = event.channelId || payload?.channelId || 0
+      const readerId = event.userId || payload?.userId || 0
+      const readerName = (event.username || payload?.username || '').trim()
+      const upToId = payload?.lastReadMessageId || 0
+      if (!evChannelId || !readerId) return
+      if (readerId === currentUserId) {
+        setChannels((prev) => prev.map((ch) => (ch.id === evChannelId ? { ...ch, unread_count: 0, manual_unread: false } : ch)))
+        return
+      }
+      if (evChannelId !== activeChannelIdRef.current || !readerName) return
+      setMessages((prev) => prev.map((msg) => {
+        if (msg.sender_type === 'user' && msg.sender_id === readerId) return msg
+        if (upToId > 0 && msg.id > upToId) return msg
+        const existingNames = (msg.staff_read_names || '').split(',').map((s) => s.trim()).filter(Boolean)
+        if (existingNames.includes(readerName)) return msg
+        const nextNames = [...existingNames, readerName].sort()
+        return {
+          ...msg,
+          staff_read_count: nextNames.length,
+          staff_read_names: nextNames.join(', '),
+        }
+      }))
+    })
+
+    return () => {
+      offMsg()
+      offRead()
+      if (markReadTimerRef.current) window.clearTimeout(markReadTimerRef.current)
+    }
+  }, [currentUserId, loadChannels, loadMessages, markChannelRead, playNotificationSound])
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -1266,9 +1483,11 @@ export default function ChannelsPage() {
 
   // Position synchronously BEFORE browser paint so entering a channel or AI
   // assistant chat opens immediately at the newest message (zero top-to-bottom jump).
+  const lastLoadedMessageId = messages[messages.length - 1]?.id ?? 0
   useLayoutEffect(() => {
     const viewport = messagesViewportRef.current
     if (!viewport || !activeChannelId || loadedMessagesChannelIdRef.current !== activeChannelId) return
+    if (highlightPendingRef.current) return
     const pendingScroll = pendingMessageScrollRef.current
     if (pendingScroll === 'bottom') {
       viewport.scrollTop = viewport.scrollHeight
@@ -1290,7 +1509,7 @@ export default function ChannelsPage() {
     } else {
       setShowScrollToLatest(true)
     }
-  }, [activeChannelId, loadingMessages, messages.length])
+  }, [activeChannelId, loadingMessages, lastLoadedMessageId])
 
   useEffect(() => {
     if (!highlightMessageId || loadedMessagesChannelIdRef.current !== activeChannelId) return
@@ -1298,7 +1517,10 @@ export default function ChannelsPage() {
       const target = document.querySelector<HTMLElement>(`[data-message-id="${highlightMessageId}"]`)
       target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     })
-    const timer = window.setTimeout(() => setHighlightMessageId(null), 3200)
+    const timer = window.setTimeout(() => {
+      highlightPendingRef.current = null
+      setHighlightMessageId(null)
+    }, 3200)
     return () => {
       window.cancelAnimationFrame(frame)
       window.clearTimeout(timer)
@@ -1512,11 +1734,14 @@ export default function ChannelsPage() {
     setAskingAI(Boolean(selectedAskAssistantId))
     setError('')
     shouldStickToBottomRef.current = true
+    const targetChannelId = activeChannelId
     let sentAttachmentCount = 0
     const preserveUnsentAttachments = async () => {
       const totalAttachments = pendingFiles.length || pendingGalleryImages.length
       if (sentAttachmentCount <= 0 || totalAttachments === 0 || sentAttachmentCount >= totalAttachments) return
+      if (activeChannelIdRef.current !== targetChannelId) return
       setMessageText('')
+      draftsByChannelRef.current.delete(targetChannelId)
       if (pendingFiles.length > 0) {
         setPendingFiles(pendingFiles.slice(sentAttachmentCount))
       } else {
@@ -1526,7 +1751,7 @@ export default function ChannelsPage() {
       setMakePendingTablePublic(false)
       setReplyingToMessage(null)
       setNotice(`已发送 ${sentAttachmentCount} 张图片，剩余 ${totalAttachments - sentAttachmentCount} 张待重试`)
-      await Promise.all([loadMessages(activeChannelId, true), loadChannels(true)])
+      await Promise.all([loadMessages(targetChannelId, true), loadChannels(true)])
     }
     try {
       if (selectedAskAssistantId) {
@@ -1539,7 +1764,7 @@ export default function ChannelsPage() {
           }
           attachmentId = uploadRes.data.id
         }
-        const response = await api.post<ChannelAIAskResult>(`/channels/${activeChannelId}/ai/ask`, {
+        const response = await api.post<ChannelAIAskResult>(`/channels/${targetChannelId}/ai/ask`, {
           assistant_id: selectedAskAssistantId,
           content: messageText.trim(),
           reply_to_message_id: replyingToMessage?.id,
@@ -1551,21 +1776,32 @@ export default function ChannelsPage() {
           setError(response.message || '机器人回答失败')
           return
         }
-        setMessageText('')
-        setPendingFiles([])
-        setPendingGalleryImages([])
-        setPendingTable(null)
-        setMakePendingTablePublic(false)
-        setReplyingToMessage(null)
-        if (fileInputRef.current) fileInputRef.current.value = ''
-        if (imageInputRef.current) imageInputRef.current.value = ''
-        if (activeChannel?.channel_type !== 'ai_private') setSelectedAskAssistantId(null)
+        draftsByChannelRef.current.delete(targetChannelId)
+        if (activeChannelIdRef.current === targetChannelId) {
+          setMessageText('')
+          setPendingFiles([])
+          setPendingGalleryImages([])
+          setPendingTable(null)
+          setMakePendingTablePublic(false)
+          setReplyingToMessage(null)
+          if (fileInputRef.current) fileInputRef.current.value = ''
+          if (imageInputRef.current) imageInputRef.current.value = ''
+          if (activeChannel?.channel_type !== 'ai_private') setSelectedAskAssistantId(null)
+          const aiAdded = [response.data.user_message, response.data.assistant_message].filter(Boolean) as ChannelMessage[]
+          if (aiAdded.length > 0) {
+            shouldStickToBottomRef.current = true
+            setMessages((prev) => {
+              const map = new Map(prev.map((m) => [m.id, m]))
+              for (const m of aiAdded) map.set(m.id, m)
+              return Array.from(map.values()).sort((a, b) => a.id - b.id)
+            })
+          }
+        }
         notifyDataChanged({
           source: 'ai',
           sheetIds: response.data.changed_sheet_ids || response.data.touched_sheet_ids || [],
           resourcesChanged: Boolean(response.data.resources_changed),
         })
-        await Promise.all([loadMessages(activeChannelId, true), loadChannels(true)])
         return
       }
 
@@ -1574,6 +1810,7 @@ export default function ChannelsPage() {
         : pendingGalleryImages.length > 0
           ? pendingGalleryImages.map((galleryImage) => ({ galleryImage }))
           : [{}]
+      const createdMessages: ChannelMessage[] = []
       for (let index = 0; index < attachmentsToSend.length; index += 1) {
         const { file, galleryImage } = attachmentsToSend[index]
         const isFirstMessage = index === 0
@@ -1591,30 +1828,37 @@ export default function ChannelsPage() {
           formData.append('save_to_gallery', 'true')
           if (selectedDirectoryId) formData.append('gallery_directory_id', selectedDirectoryId)
         }
-        const res = await fetch(`${API_BASE}/channels/${activeChannelId}/messages`, {
-          method: 'POST',
-          headers: authHeaders(),
-          body: formData,
-        })
-        const data = await res.json()
-        if (!res.ok || data.code !== 0) {
+        const data = await api.form<ChannelMessage>(`/channels/${targetChannelId}/messages`, formData, 'POST')
+        if (data.code !== 0) {
           await preserveUnsentAttachments()
           setError(data.message || '发送失败')
           return
         }
+        if (data.data) createdMessages.push(data.data)
         if (file || galleryImage) sentAttachmentCount += 1
       }
-      setMessageText('')
-      setPendingFiles([])
-      setPendingGalleryImages([])
-      setPendingTable(null)
-      setMakePendingTablePublic(false)
-      setReplyingToMessage(null)
-      setSavePendingImage(false)
-      setSelectedDirectoryId('')
-      if (fileInputRef.current) fileInputRef.current.value = ''
-      if (imageInputRef.current) imageInputRef.current.value = ''
-      await Promise.all([loadMessages(activeChannelId, true), loadChannels(true), loadDirectories()])
+      draftsByChannelRef.current.delete(targetChannelId)
+      if (activeChannelIdRef.current === targetChannelId) {
+        setMessageText('')
+        setPendingFiles([])
+        setPendingGalleryImages([])
+        setPendingTable(null)
+        setMakePendingTablePublic(false)
+        setReplyingToMessage(null)
+        setSavePendingImage(false)
+        setSelectedDirectoryId('')
+        if (fileInputRef.current) fileInputRef.current.value = ''
+        if (imageInputRef.current) imageInputRef.current.value = ''
+        if (createdMessages.length > 0) {
+          shouldStickToBottomRef.current = true
+          setMessages((prev) => {
+            const map = new Map(prev.map((m) => [m.id, m]))
+            for (const m of createdMessages) map.set(m.id, m)
+            return Array.from(map.values()).sort((a, b) => a.id - b.id)
+          })
+        }
+      }
+      if (savePendingImage) void loadDirectories()
     } catch (sendError) {
       await preserveUnsentAttachments()
       setError(sendError instanceof Error ? sendError.message : '发送失败')
@@ -1625,6 +1869,29 @@ export default function ChannelsPage() {
   }
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionQuery !== null && mentionCandidates.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setMentionSelectedIndex((idx) => (idx + 1) % mentionCandidates.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setMentionSelectedIndex((idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length)
+        return
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.nativeEvent.isComposing) {
+        event.preventDefault()
+        const picked = mentionCandidates[Math.min(mentionSelectedIndex, mentionCandidates.length - 1)]
+        if (picked) handlePickMention(picked)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMentionQuery(null)
+        return
+      }
+    }
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
     // On-screen keyboards use Enter for new lines; the send button sends.
     if (matchesMedia(COARSE_POINTER_QUERY) && matchesMedia(MOBILE_QUERY)) return
@@ -2531,9 +2798,8 @@ export default function ChannelsPage() {
   }
 
   const selectHistoryResult = (result: ChannelMessageSearchResult) => {
-    setHighlightMessageId(result.id)
     if (compactLayout) setHistorySearchOpen(false)
-    openChannel(result.channel_id)
+    void jumpToMessage(result.channel_id, result.id)
   }
 
   const updateSoundEnabled = (enabled: boolean) => {
@@ -2544,9 +2810,9 @@ export default function ChannelsPage() {
   }
 
   const markAllChannelsRead = async () => {
-    const unreadChannelIds = channels.filter((channel) => channel.unread_count > 0).map((channel) => channel.id)
+    const unreadChannelIds = channels.filter((channel) => channel.unread_count > 0 || channel.manual_unread).map((channel) => channel.id)
     if (unreadChannelIds.length === 0) return
-    await Promise.all(unreadChannelIds.map((channelId) => markChannelRead(channelId)))
+    await Promise.all(unreadChannelIds.map((channelId) => markChannelRead(channelId, true)))
     await loadChannels(true)
   }
 
@@ -2860,13 +3126,19 @@ export default function ChannelsPage() {
   const handleMessagesScroll = () => {
     const viewport = messagesViewportRef.current
     if (!viewport || viewport.offsetParent === null) return
-    shouldStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
-    setShowScrollToLatest(!shouldStickToBottomRef.current)
+    const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
+    shouldStickToBottomRef.current = nearBottom
+    setShowScrollToLatest(!nearBottom)
+    if (viewport.scrollTop < 120 && hasOlderMessages && !loadingOlderMessages) {
+      void loadOlderMessages()
+    }
     if (activeChannelId && currentUserId && loadedMessagesChannelIdRef.current === activeChannelId) {
-      localStorage.setItem(
-        channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-        shouldStickToBottomRef.current ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
-      )
+      const chId = activeChannelId
+      const scrollVal = nearBottom ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
+      if (scrollPersistTimerRef.current) window.clearTimeout(scrollPersistTimerRef.current)
+      scrollPersistTimerRef.current = window.setTimeout(() => {
+        localStorage.setItem(channelStorageKey(currentUserId, `message-scroll:${chId}`), scrollVal)
+      }, 250)
     }
   }
 
@@ -2886,10 +3158,11 @@ export default function ChannelsPage() {
 
   const handleChannelListScroll = () => {
     if (!channelListRef.current || !currentUserId || sidebarSearchMode !== 'channels') return
-    localStorage.setItem(
-      channelStorageKey(currentUserId, 'channel-list-scroll'),
-      String(Math.max(0, Math.round(channelListRef.current.scrollTop)))
-    )
+    const top = Math.max(0, Math.round(channelListRef.current.scrollTop))
+    if (channelListScrollTimerRef.current) window.clearTimeout(channelListScrollTimerRef.current)
+    channelListScrollTimerRef.current = window.setTimeout(() => {
+      localStorage.setItem(channelStorageKey(currentUserId, 'channel-list-scroll'), String(top))
+    }, 250)
   }
 
   const handleToggleReaction = async (message: ChannelMessage, emoji: string) => {
@@ -2914,12 +3187,16 @@ export default function ChannelsPage() {
     if (!window.confirm('确认永久删除该条消息吗？删除后群内所有成员都将不再看到。')) return
     setDeletingMessageId(message.id)
     try {
-      const res = await api.delete(`/channels/${message.channel_id}/messages/${message.id}`)
+      const res = await api.delete<ChannelMessage>(`/channels/${message.channel_id}/messages/${message.id}`)
       if (res.code !== 0) {
         setError(res.message || '删除消息失败')
         return
       }
-      setMessages((prev) => prev.filter((item) => item.id !== message.id))
+      if (res.data) {
+        setMessages((prev) => prev.map((item) => (item.id === message.id ? res.data! : item)))
+      } else {
+        setMessages((prev) => prev.map((item) => (item.id === message.id ? { ...item, recalled_at: new Date().toISOString(), content: '' } : item)))
+      }
       setNotice('消息已删除')
     } catch {
       setError('删除消息失败')
@@ -2964,8 +3241,10 @@ export default function ChannelsPage() {
     const atMatch = beforeCaret.match(/(?:^|\s)@([^\s@]{0,20})$/)
     if (atMatch) {
       setMentionQuery(atMatch[1])
+      setMentionSelectedIndex(0)
     } else {
       setMentionQuery(null)
+      setMentionSelectedIndex(0)
     }
   }
 
@@ -3450,7 +3729,7 @@ export default function ChannelsPage() {
                       backgroundImage: 'radial-gradient(rgba(36, 129, 204, 0.06) 1px, transparent 1px)',
                       backgroundSize: '20px 20px',
                     }}
-                    className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#E9EFF5] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 md:px-8"
+                    className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#E9EFF5] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 lg:px-7"
                   >
                     {loadingMessages ? (
                       <div className="flex h-full items-center justify-center text-xs text-slate-400">正在加载聊天记录...</div>
@@ -3462,7 +3741,20 @@ export default function ChannelsPage() {
                         <span className="font-medium text-slate-500">发送第一条消息，开启高效团队协作</span>
                       </div>
                     ) : (
-                      <div className="mx-auto w-full max-w-4xl space-y-2">
+                      <div className="w-full space-y-2.5">
+                        {hasOlderMessages && (
+                          <div className="flex justify-center py-1">
+                            <button
+                              type="button"
+                              onClick={() => void loadOlderMessages()}
+                              disabled={loadingOlderMessages}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/90 px-3.5 py-1 text-xs font-medium text-slate-600 shadow-2xs transition hover:border-[#2481CC]/40 hover:text-[#2481CC] disabled:opacity-50"
+                            >
+                              {loadingOlderMessages ? <RefreshCw className="h-3 w-3 animate-spin" /> : null}
+                              {loadingOlderMessages ? '正在加载更早消息...' : '加载更早消息'}
+                            </button>
+                          </div>
+                        )}
                         {messages.map((message, idx) => {
                           const isAI = message.sender_type === 'ai'
                           const isMine = !isAI && message.sender_type !== 'whatsapp' && currentUserId === message.sender_id
@@ -3523,11 +3815,17 @@ export default function ChannelsPage() {
                                     {isAI ? <Bot className="h-4 w-4" /> : message.sender_avatar ? <img src={message.sender_avatar} alt={senderName} className="h-full w-full object-cover" /> : initials(senderName)}
                                   </div>
                                 )}
-                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(78%,640px)] ${isMine ? 'items-end' : 'items-start'}`}>
+                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(74%,760px)] ${isMine ? 'items-end' : 'items-start'}`}>
                                   {message.forwarded_from_message_id && (
                                     <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-[#2481CC] shadow-2xs">
                                       <Share2 className="h-2.5 w-2.5" />
                                       转发自团队频道
+                                    </div>
+                                  )}
+                                  {!sameSenderAsPrev && !isMine && !(message.content || message.reply_to_message_id || message.reply_external_message_id) && (
+                                    <div className="mb-1 flex items-center gap-1.5 px-1 text-[11.5px]">
+                                      <span className={`truncate font-bold ${isAI ? 'text-indigo-600' : 'text-[#2481CC]'}`}>{senderName}</span>
+                                      {isAI && <span className="inline-flex items-center rounded bg-indigo-50 px-1 py-0.5 text-[9.5px] font-bold leading-none text-indigo-600">AI</span>}
                                     </div>
                                   )}
                                   <div className={`flex max-w-full items-center gap-1.5 ${isMine ? 'flex-row-reverse' : ''}`}>
@@ -3542,10 +3840,8 @@ export default function ChannelsPage() {
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            if (message.reply_to_message_id) {
-                                              setHighlightMessageId(message.reply_to_message_id)
-                                              const target = document.querySelector<HTMLElement>(`[data-message-id="${message.reply_to_message_id}"]`)
-                                              target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+                                            if (message.reply_to_message_id && activeChannelId) {
+                                              void jumpToMessage(activeChannelId, message.reply_to_message_id)
                                             }
                                           }}
                                           className={`mb-1.5 block w-full min-w-0 rounded-lg border-l-[3px] px-2.5 py-1 text-left text-xs transition ${isMine ? 'border-[#2481CC] bg-[#2481CC]/8 text-slate-700 hover:bg-[#2481CC]/12' : 'border-[#2481CC] bg-sky-50/80 text-slate-600 hover:bg-sky-50'}`}
@@ -3807,11 +4103,13 @@ export default function ChannelsPage() {
                         </div>
                       )}
 
+                      {/* Always-mounted file/image inputs so mobile Safari / Flutter WebView triggers never fail */}
+                      <input ref={fileInputRef} type="file" className="hidden" onChange={(event) => { selectPendingFiles(Array.from(event.target.files || [])); event.target.value = '' }} />
+                      <input ref={imageInputRef} type="file" accept="image/*" multiple={!selectedAskAssistantId} className="hidden" onChange={(event) => { selectPendingFiles(Array.from(event.target.files || [])); event.target.value = '' }} />
+
                       {/* WeChat Desktop Toolbar Above Editor */}
                       <div className="hidden items-center justify-between gap-2 pb-1.5 md:flex">
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
-                          <input ref={fileInputRef} type="file" className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
-                          <input ref={imageInputRef} type="file" accept="image/*" multiple={!selectedAskAssistantId} className="hidden" onChange={(event) => selectPendingFiles(Array.from(event.target.files || []))} />
                           <div className="relative">
                             <button
                               type="button"
@@ -3873,12 +4171,13 @@ export default function ChannelsPage() {
                       {mentionQuery !== null && mentionCandidates.length > 0 && (
                         <div className="mb-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
                           <div className="px-2.5 py-1 text-[10px] font-semibold text-slate-400">选择要 @ 提及的成员或 AI 助手</div>
-                          {mentionCandidates.map((cand) => (
+                          {mentionCandidates.map((cand, candIdx) => (
                             <button
                               key={cand.key}
                               type="button"
                               onClick={() => handlePickMention(cand)}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
+                              onMouseEnter={() => setMentionSelectedIndex(candIdx)}
+                              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${candIdx === mentionSelectedIndex ? 'bg-emerald-50 text-emerald-900' : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-900'}`}
                             >
                               <span className={`flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full text-[10px] font-bold text-white ${cand.kind === 'ai' ? 'bg-indigo-600' : 'bg-[#2481CC]'}`}>
                                 {cand.kind === 'ai' ? <Bot className="h-3.5 w-3.5" /> : cand.avatar ? <img src={cand.avatar} alt={cand.label} className="h-full w-full object-cover" /> : initials(cand.label)}
@@ -3895,7 +4194,7 @@ export default function ChannelsPage() {
                         <button type="button" onClick={() => setComposerSheetOpen(true)} disabled={sending || Boolean(editingMessage)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="添加图片、文件或表格" aria-label="添加图片、文件或表格">
                           <Plus className="h-6 w-6" />
                         </button>
-                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-36 md:min-h-[80px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
+                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-32 md:min-h-[52px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
                         <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
                           <Camera className="h-5 w-5" />
                         </button>
@@ -5039,21 +5338,23 @@ export default function ChannelsPage() {
                   {contextMenu.channel.is_muted ? <Bell className="h-4 w-4 text-slate-400" /> : <BellOff className="h-4 w-4 text-slate-400" />}
                   {contextMenu.channel.is_muted ? '取消免打扰' : '消息免打扰'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ch = contextMenu.channel
-                    setContextMenu(null)
-                    if (ch) {
-                      openChannel(ch.id)
-                      setIsManageOpen(true)
-                    }
-                  }}
-                  className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"
-                >
-                  <Settings className="h-4 w-4 text-slate-400" />
-                  群设置与成员管理
-                </button>
+                {contextMenu.channel.can_manage && contextMenu.channel.channel_type !== 'ai_private' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ch = contextMenu.channel
+                      setContextMenu(null)
+                      if (ch) {
+                        openChannel(ch.id)
+                        window.setTimeout(() => openManageChannel(), 50)
+                      }
+                    }}
+                    className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    <Settings className="h-4 w-4 text-slate-400" />
+                    群设置与成员管理
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -5178,7 +5479,7 @@ export default function ChannelsPage() {
                 {canRecallMessage(contextMenu.message, currentUserId) && (
                   <button type="button" onClick={() => { const message = contextMenu.message; if (message) void handleRecallMessage(message) }} disabled={recallingMessageId === contextMenu.message.id} className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50"><Undo2 className="h-4 w-4" />撤回消息</button>
                 )}
-                {!contextMenu.message.recalled_at && (activeChannel?.can_manage || contextMenu.message.sender_id === currentUserId) && (
+                {!contextMenu.message.recalled_at && (activeChannel?.can_manage || (contextMenu.message.sender_type === 'user' && contextMenu.message.sender_id === currentUserId)) && (
                   <button
                     type="button"
                     onClick={() => { const message = contextMenu.message; if (message) void handleDeleteMessageByManager(message) }}

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,17 +20,32 @@ import (
 	"yaerp/config"
 	"yaerp/migrations"
 	miniopkg "yaerp/pkg/minio"
+
+	"github.com/robfig/cron/v3"
 )
 
 type BackupService struct {
-	cfg       *config.Config
-	db        *sql.DB
-	minio     *miniopkg.Client
-	restoreMu sync.Mutex
-	backupMu  sync.Mutex
+	cfg            *config.Config
+	db             *sql.DB
+	minio          *miniopkg.Client
+	restoreMu      sync.Mutex
+	backupMu       sync.Mutex
+	opMu           sync.Mutex
+	activeJob      *BackupJob
+	activeCancel   context.CancelFunc
+	recentJobs     []*BackupJob
+	uploadsMu      sync.Mutex
+	uploads        map[string]*backupUploadSession
+	cronMu         sync.Mutex
+	cronEngine     *cron.Cron
+	cronEntryID    cron.EntryID
+	onRestoredHook func()
 }
 
-var ErrBackupTooLarge = errors.New("backup exceeds configured size limit")
+var (
+	ErrBackupTooLarge = errors.New("backup exceeds configured size limit")
+	ErrBackupBusy     = errors.New("another backup or restore job is currently running")
+)
 
 const backupCommandTimeout = 2 * time.Hour
 
@@ -76,7 +90,16 @@ type backupManifest struct {
 }
 
 func NewBackupService(cfg *config.Config, db *sql.DB, minioClient *miniopkg.Client) *BackupService {
-	return &BackupService{cfg: cfg, db: db, minio: minioClient}
+	return &BackupService{
+		cfg:     cfg,
+		db:      db,
+		minio:   minioClient,
+		uploads: make(map[string]*backupUploadSession),
+	}
+}
+
+func (s *BackupService) SetOnRestoredHook(fn func()) {
+	s.onRestoredHook = fn
 }
 
 func (s *BackupService) CreateAutomaticDatabaseBackup() (*AutomaticBackupStatus, error) {
@@ -165,39 +188,7 @@ func (s *BackupService) GetAutomaticBackupStatus() (*AutomaticBackupStatus, erro
 }
 
 func (s *BackupService) StartAutomaticBackups(ctx context.Context) {
-	if !s.cfg.Backup.AutomaticEnabled {
-		return
-	}
-	interval := time.Duration(s.cfg.Backup.IntervalHours) * time.Hour
-	for {
-		status, err := s.GetAutomaticBackupStatus()
-		if err != nil {
-			log.Printf("inspect automatic database backups: %v", err)
-			if !waitForBackupSchedule(ctx, 15*time.Minute) {
-				return
-			}
-			continue
-		}
-		if status.LatestAt != nil && time.Since(*status.LatestAt) < interval {
-			if !waitForBackupSchedule(ctx, interval-time.Since(*status.LatestAt)) {
-				return
-			}
-			continue
-		}
-		created, err := s.CreateAutomaticDatabaseBackup()
-		if err != nil {
-			log.Printf("automatic database backup failed: %v", err)
-			retryDelay := 15 * time.Minute
-			if interval < retryDelay {
-				retryDelay = interval
-			}
-			if !waitForBackupSchedule(ctx, retryDelay) {
-				return
-			}
-			continue
-		}
-		log.Printf("automatic database backup created: %s", created.LatestFile)
-	}
+	s.StartDynamicScheduler(ctx)
 }
 
 func waitForBackupSchedule(ctx context.Context, delay time.Duration) bool {

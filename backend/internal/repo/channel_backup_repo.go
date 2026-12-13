@@ -10,7 +10,7 @@ import (
 
 func (r *ChannelRepo) ListAllMessages(channelID int64) ([]model.ChannelMessage, error) {
 	rows, err := r.db.Query(
-		channelMessageSelectSQL()+` WHERE m.channel_id = $1 ORDER BY m.created_at ASC, m.id ASC`,
+		channelMessageFastSelectSQL()+` WHERE m.channel_id = $1 ORDER BY m.created_at ASC, m.id ASC`,
 		channelID,
 	)
 	if err != nil {
@@ -39,7 +39,16 @@ func (r *ChannelRepo) CreateBackup(backup *model.ChannelBackup) error {
 	).Scan(&backup.ID, &backup.CreatedAt)
 }
 
-func (r *ChannelRepo) ListBackups(userID int64) ([]model.ChannelBackup, error) {
+func (r *ChannelRepo) ListBackups(userID int64, isAdmin bool) ([]model.ChannelBackup, error) {
+	whereClause := `WHERE b.created_by = $1 OR EXISTS (
+		        SELECT 1 FROM channels c
+		         WHERE c.id = b.source_channel_id AND c.owner_id = $1
+		  )`
+	args := []any{userID}
+	if isAdmin {
+		whereClause = ""
+		args = nil
+	}
 	rows, err := r.db.Query(
 		`SELECT b.id, b.source_channel_id, b.source_channel_name, b.created_by,
 		        COALESCE(u.username, ''), b.filename, b.attachment_id, b.message_count, b.size,
@@ -48,13 +57,9 @@ func (r *ChannelRepo) ListBackups(userID int64) ([]model.ChannelBackup, error) {
 		   FROM channel_backups b
 		   LEFT JOIN users u ON u.id = b.created_by
 		   LEFT JOIN channel_backup_restores br ON br.backup_id = b.id
-		  WHERE b.created_by = $1 OR EXISTS (
-		        SELECT 1 FROM channels c
-		        LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
-		         WHERE c.id = b.source_channel_id AND (c.owner_id = $1 OR cm.user_id IS NOT NULL)
-		  )
+		  `+whereClause+`
 		  GROUP BY b.id, u.username
-		  ORDER BY b.created_at DESC`, userID,
+		  ORDER BY b.created_at DESC`, args...,
 	)
 	if err != nil {
 		return nil, err

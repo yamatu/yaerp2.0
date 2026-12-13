@@ -1970,6 +1970,7 @@ export interface TradeBossCurrencySummary {
   revenue: number;
   goods_revenue: number;
   freight_revenue: number;
+  fee_revenue?: number;
   product_cost: number;
   actual_freight_cost: number;
   additional_cost: number;
@@ -1977,9 +1978,13 @@ export interface TradeBossCurrencySummary {
   freight_profit: number;
   profit_amount: number;
   profit_margin: number;
+  shortage_refunded?: number;
+  shortage_credited?: number;
+  credit_applied?: number;
 }
 
 export interface TradeBossOrderItemSummary {
+  id?: number;
   order_item_id: number;
   line_no: number;
   sku: string;
@@ -1990,6 +1995,7 @@ export interface TradeBossOrderItemSummary {
   sales_unit_price: number;
   revenue: number;
   revenue_cny: number;
+  revenue_allocated?: boolean;
   supplier_name?: string;
   purchase_currency?: string;
   purchase_unit_price: number;
@@ -2007,14 +2013,22 @@ export interface TradeBossSalespersonSummary {
   finalized_orders: number;
   incomplete_orders: number;
   loss_orders?: number;
+  low_margin_orders?: number;
   ai_imported_orders: number;
   distinct_skus: number;
   total_quantity: number;
   revenue_cny: number;
+  goods_revenue_cny?: number;
+  freight_revenue_cny?: number;
+  fee_revenue_cny?: number;
   product_cost_cny: number;
   freight_cost_cny: number;
+  additional_cost_cny?: number;
   total_cost_cny: number;
+  freight_profit_cny?: number;
   profit_amount_cny: number;
+  shortage_refunded_cny?: number;
+  shortage_credited_cny?: number;
   previous_profit_cny?: number;
   previous_revenue_cny?: number;
   avg_order_profit_cny?: number;
@@ -2026,11 +2040,16 @@ export interface TradeBossOrderSummary {
   id: number;
   order_no: string;
   title: string;
+  customer_id?: number;
   customer_name: string;
   owner_id?: number;
   owner_name: string;
   stage: TradeStage;
   source?: string;
+  ordoro_order_number?: string;
+  pricing_mode?: string;
+  ordoro_gross_amount?: number;
+  exchange_rate_cny?: number;
   ai_import_id?: string;
   ai_import_note?: string;
   deal_date?: string;
@@ -2039,6 +2058,12 @@ export interface TradeBossOrderSummary {
   revenue: number;
   goods_revenue: number;
   freight_revenue: number;
+  fee_revenue?: number;
+  fee_revenue_cny?: number;
+  product_cost_cny?: number;
+  freight_cost_cny?: number;
+  additional_cost?: number;
+  additional_cost_cny?: number;
   total_cost: number;
   actual_freight_cost: number;
   freight_profit: number;
@@ -2048,6 +2073,11 @@ export interface TradeBossOrderSummary {
   total_cost_cny: number;
   profit_amount_cny: number;
   freight_profit_cny: number;
+  credit_applied?: number;
+  cash_due?: number;
+  shortage_refunded?: number;
+  shortage_credited?: number;
+  cancelled_quantity?: number;
   cost_complete: boolean;
   cny_complete: boolean;
   finalized: boolean;
@@ -2067,8 +2097,11 @@ export interface TradeBossPeriodSummary {
   incomplete_orders: number;
   profitable_orders: number;
   loss_orders: number;
+  low_margin_orders?: number;
+  freight_loss_orders?: number;
   revenue_cny: number;
   goods_revenue_cny: number;
+  bundled_revenue_cny?: number;
   freight_revenue_cny: number;
   fee_revenue_cny: number;
   product_cost_cny: number;
@@ -2078,6 +2111,10 @@ export interface TradeBossPeriodSummary {
   profit_amount_cny: number;
   profit_margin: number;
   average_profit_cny: number;
+  shortage_refunded_cny?: number;
+  shortage_credited_cny?: number;
+  credit_applied_cny?: number;
+  finalized_revenue_share_pct?: number;
 }
 
 export interface TradeBossTrendPoint {
@@ -2114,6 +2151,22 @@ export interface TradeBossPipelineStage {
   missing_cost_orders: number;
 }
 
+export interface TradeBossAnomalySummary {
+  loss_orders: number;
+  low_margin_orders: number;
+  low_margin_threshold_pct: number;
+  freight_loss_orders: number;
+  incomplete_orders: number;
+  missing_rate_orders: number;
+  missing_rate_currencies?: string[];
+}
+
+export interface TradeBossCreditSummary {
+  currency: string;
+  customer_count: number;
+  balance: number;
+}
+
 export interface TradeBossReport {
   period: TradeBossPeriod;
   year: number;
@@ -2125,18 +2178,27 @@ export interface TradeBossReport {
   summary: TradeBossPeriodSummary;
   previous: TradeBossPeriodSummary;
   trend: TradeBossTrendPoint[];
+  monthly_trend?: TradeBossTrendPoint[];
   customers: TradeBossBreakdown[];
   owners: TradeBossBreakdown[];
   salespersons?: TradeBossSalespersonSummary[];
   products: TradeBossBreakdown[];
+  bottom_products?: TradeBossBreakdown[];
   suppliers?: TradeBossBreakdown[];
   pipeline_stages?: TradeBossPipelineStage[];
   currencies: TradeBossCurrencySummary[];
   orders: TradeBossOrderSummary[];
+  anomalies?: TradeBossAnomalySummary;
+  customer_credits?: TradeBossCreditSummary[];
   active_orders: number;
   active_revenue_cny: number;
   active_missing_cost_orders?: number;
   total_orders: number;
+  total_period_orders?: number;
+  orders_truncated?: boolean;
+  total_customers?: number;
+  total_products?: number;
+  total_suppliers?: number;
   available_years: number[];
 }
 

@@ -4458,17 +4458,20 @@ export default function TradeWorkspacePage() {
           ))}
         </datalist>
 
-        <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]">
-          <div className="mx-auto flex min-h-12 max-w-[1680px] items-center justify-between gap-3 px-3 py-2 md:px-5">
-            <div className="flex min-w-0 items-center gap-2.5">
+        <header
+          data-yaerp-trade-header="true"
+          className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]"
+        >
+          <div className="mx-auto flex min-h-12 max-w-[1680px] items-center justify-between gap-2 px-3 py-2 md:gap-3 md:px-5">
+            <div className="flex min-w-0 items-center gap-2">
               <Link
                 href="/"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
+                className="yaerp-hide-in-apk inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
                 title="返回工作台"
               >
                 <ArrowLeft className="h-4 w-4" />
               </Link>
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white md:hidden">
+              <div className="yaerp-hide-in-apk hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white sm:flex md:hidden">
                 <BriefcaseBusiness className="h-4 w-4" />
               </div>
               <div className="min-w-0">
@@ -4485,14 +4488,14 @@ export default function TradeWorkspacePage() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setGuideInitialRole(undefined);
                   setGuideOpen(true);
                 }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12 sm:px-2.5"
                 title="开启浏览器分岗位实景操作引导"
               >
                 <Compass className="h-3.5 w-3.5" />
@@ -4500,7 +4503,7 @@ export default function TradeWorkspacePage() {
               </button>
               <Link
                 href="/trade/guide"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 sm:px-2.5"
                 title="外贸 ERP 完整岗位使用手册"
               >
                 <BookOpen className="h-3.5 w-3.5" />
@@ -4510,7 +4513,7 @@ export default function TradeWorkspacePage() {
                 type="button"
                 onClick={() => void loadData(true)}
                 disabled={refreshing}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                className="yaerp-hide-in-apk inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:opacity-40"
                 title="刷新业务数据"
               >
                 <RefreshCw
@@ -5231,6 +5234,66 @@ export default function TradeWorkspacePage() {
                     )}
                   </div>
                 )}
+                {/* Mobile / App Always-Visible Order Toolbar (Expand All Models + Quick Filter) */}
+                {filteredOrders.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/90 px-3 py-2 md:hidden">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500">
+                        共 <strong className="text-slate-900">{filteredOrders.length}</strong> 单
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderQuickFilter((cur) =>
+                            cur === "actionable" ? "all" : "actionable",
+                          )
+                        }
+                        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                          orderQuickFilter === "actionable"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : "border-slate-200 bg-white text-slate-600"
+                        }`}
+                      >
+                        <span>待处理</span>
+                        <span className="rounded-full bg-emerald-100/80 px-1.5 text-[10px] tabular-nums text-emerald-700">
+                          {quickFilterCounts.actionable}
+                        </span>
+                      </button>
+                    </div>
+                    {(() => {
+                      const allExpanded =
+                        filteredOrders.length > 0 &&
+                        filteredOrders.every((o) =>
+                          expandedOrderIdSet.has(o.id),
+                        );
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            startTransition(() => {
+                              setExpandedOrderIds(
+                                allExpanded
+                                  ? []
+                                  : filteredOrders.map((o) => o.id),
+                              );
+                            });
+                          }}
+                          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:scale-[0.98] ${
+                            allExpanded
+                              ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs"
+                              : "border-[#2F567E]/40 bg-white text-[#2F567E]"
+                          }`}
+                        >
+                          <Boxes className="h-3.5 w-3.5" />
+                          <span>
+                            {allExpanded ? "收起全部型号" : "展开全部型号"}
+                          </span>
+                        </button>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 <div className="divide-y divide-slate-100 pb-24 md:hidden">
                   {loading ? (
                     <div className="flex h-48 items-center justify-center text-sm text-slate-400">
@@ -5287,6 +5350,11 @@ export default function TradeWorkspacePage() {
                                   >
                                     {PRIORITY_LABELS[order.priority]}
                                   </span>
+                                  {order.can_operate_stage && (
+                                    <span className="rounded-full bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700">
+                                      待处理
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
                                   {order.title}
@@ -5318,47 +5386,73 @@ export default function TradeWorkspacePage() {
                             </div>
                           </div>
 
+                          {/* Always-visible compact SKU summary chips on mobile/App cards so models are never hidden */}
+                          {!isExpanded && items.length > 0 && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              {items.map((item, idx) => {
+                                const skuLabel = item.sku || item.product_name || "未填型号";
+                                const qtyVal = Number(item.quantity) || 0;
+                                return (
+                                  <button
+                                    key={item.id || idx}
+                                    type="button"
+                                    onClick={() => {
+                                      if (item.sku) void copyOrderModel(item.sku);
+                                      else toggleOrderExpanded(order.id);
+                                    }}
+                                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-slate-200/90 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-800 active:bg-slate-100"
+                                    title={item.sku ? `点按复制型号 ${item.sku}` : "展开型号详情"}
+                                  >
+                                    <span className="truncate font-mono font-semibold">
+                                      {skuLabel}
+                                    </span>
+                                    {qtyVal > 0 && (
+                                      <span className="shrink-0 font-mono text-[10px] font-bold text-[#2F567E]">
+                                        ×{qtyVal}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
                           <div className="mt-2.5 flex items-center justify-between gap-2">
                             <button
                               type="button"
                               onClick={() => toggleOrderExpanded(order.id)}
-                              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
+                              className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
                                 isExpanded
                                   ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
                                   : "border-slate-200 bg-slate-50 text-slate-700 hover:border-[#2F567E]/40"
                               }`}
                             >
-                              <Boxes className="h-3.5 w-3.5 text-[#2F567E]" />
-                              <span>
+                              <Boxes className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />
+                              <span className="whitespace-nowrap">
                                 {items.length || order.item_count} 个型号
                                 {totalQty > 0 ? ` · ${totalQty} 件` : ""}
                               </span>
                               <ChevronDown
-                                className={`h-3.5 w-3.5 transition ${isExpanded ? "rotate-180" : ""}`}
+                                className={`h-3.5 w-3.5 shrink-0 transition ${isExpanded ? "rotate-180" : ""}`}
                               />
                             </button>
                             <div className="flex shrink-0 items-center gap-1.5">
-                              {order.can_operate_stage && (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                  待处理
-                                </span>
-                              )}
                               <button
                                 type="button"
                                 onClick={() => setOrdoroLabelOrder(order)}
-                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 active:bg-slate-50"
+                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 active:bg-slate-50"
                                 title="Ordoro 装箱单"
                               >
-                                <Printer className="h-3.5 w-3.5" />
+                                <Printer className="h-3.5 w-3.5 shrink-0" />
                                 装箱单
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void openOrderDetail(order)}
-                                className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-[#2F567E]/[0.08] px-2.5 text-xs font-semibold text-[#2F567E] active:bg-[#2F567E]/15"
+                                className="inline-flex h-8 items-center gap-0.5 whitespace-nowrap rounded-lg bg-[#2F567E]/[0.08] px-2.5 text-xs font-semibold text-[#2F567E] active:bg-[#2F567E]/15"
                               >
                                 详情
-                                <ChevronRight className="h-3.5 w-3.5" />
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                               </button>
                             </div>
                           </div>
