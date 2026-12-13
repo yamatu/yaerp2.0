@@ -19,11 +19,13 @@ import {
   Copy,
   Eye,
   Grid3X3,
+  Lock,
   Minus,
   MousePointer2,
   MoveDown,
   MoveUp,
   Plus,
+  QrCode,
   Redo2,
   Rows3,
   Square,
@@ -38,6 +40,7 @@ import {
   Code2,
 } from "lucide-react";
 import { encodeCode128B } from "@/lib/code128";
+import { encodeQRCodeVector } from "@/lib/qrcodeSvg";
 import {
   CANVAS_FONT_OPTIONS,
   DYNAMIC_PLACEHOLDERS,
@@ -53,6 +56,7 @@ import {
   type CanvasFontKey,
   type CanvasLineElement,
   type CanvasLineStyle,
+  type CanvasQRCodeElement,
   type CanvasRectElement,
   type CanvasTableCell,
   type CanvasTableElement,
@@ -92,6 +96,35 @@ function BarcodeSVG({ value, color = "#000000" }: { value: string; color?: strin
       ))}
     </svg>
   );
+}
+
+function QRCodeSVG({ value, color = "#000000" }: { value: string; color?: string }) {
+  const vector = useMemo(() => encodeQRCodeVector(value || "YAERP1:PREVIEW", "M"), [value]);
+  if (!vector) {
+    return (
+      <div className="flex h-full w-full items-center justify-center border border-dashed border-slate-300 text-[9px] text-slate-400">
+        NO QR
+      </div>
+    );
+  }
+  return (
+    <svg
+      viewBox={`0 0 ${vector.size} ${vector.size}`}
+      preserveAspectRatio="xMidYMid meet"
+      shapeRendering="crispEdges"
+      className="block h-full w-full"
+    >
+      <rect x={0} y={0} width={vector.size} height={vector.size} fill="#ffffff" />
+      <path d={vector.path} fill={color} />
+    </svg>
+  );
+}
+
+function resolveQRCodePayload(el: CanvasQRCodeElement, ctx: LabelBindContext): string {
+  if (el.mode === "encrypted") {
+    return (ctx.encryptedQR || "").trim() || `YAERP1:PENDING:${ctx.orderNo}:${ctx.sku}`;
+  }
+  return resolveTemplateText(el.value || "{{sku}}", ctx) || ctx.sku || ctx.orderNo;
 }
 
 /**
@@ -274,6 +307,52 @@ function StaticElement({
     );
   }
 
+  if (el.type === "qrcode") {
+    const payload = resolveQRCodePayload(el, ctx);
+    const caption = (el.caption ?? (el.mode === "encrypted" ? "YaERP 专属码" : "")).trim();
+    return (
+      <div
+        style={{
+          position: "absolute",
+          left: `${el.x}mm`,
+          top: `${el.y}mm`,
+          width: `${el.w}mm`,
+          height: `${el.h}mm`,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          overflow: "hidden",
+          boxSizing: "border-box",
+          backgroundColor: "#ffffff",
+        }}
+      >
+        <div style={{ flex: 1, minHeight: 0, width: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <QRCodeSVG value={payload} color={el.color || "#000000"} />
+        </div>
+        {el.showCaption && caption && (
+          <div
+            style={{
+              textAlign: "center",
+              fontFamily: '"Microsoft YaHei", "PingFang SC", Arial, sans-serif',
+              fontSize: "6.5pt",
+              fontWeight: 700,
+              color: el.color || "#000000",
+              lineHeight: 1.1,
+              marginTop: "0.3mm",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              width: "100%",
+            }}
+          >
+            {caption}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Table element
   const covered = computeTableCoverage(el);
   const cols = normalizeFractions(el.colWidths);
@@ -415,6 +494,8 @@ export interface VisualLabelEditorProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  /** When true, hides {{variable}} placeholders and lets users directly edit plain text on double-click. */
+  plainTextMode?: boolean;
 }
 
 export function VisualLabelEditor({
@@ -425,6 +506,7 @@ export function VisualLabelEditor({
   canRedo,
   onUndo,
   onRedo,
+  plainTextMode = false,
 }: VisualLabelEditorProps) {
   const [tool, setTool] = useState<CanvasTool>("select");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -832,9 +914,24 @@ export function VisualLabelEditor({
             y: round1(top),
             w: round1(w < 12 ? Math.min(54, current.widthMM - left - 2) : w),
             h: round1(h < 8 ? 14 : h),
-            value: "{{sku}}",
+            value: plainTextMode ? (ctx.sku || ctx.orderNo) : "{{sku}}",
             showText: true,
             fontSizePt: 8,
+            color: "#000000",
+          };
+        } else if (drag.tool === "qrcode") {
+          const side = round1(Math.max(14, Math.min(w < 10 ? 22 : w, h < 10 ? 22 : h, current.widthMM - left - 2, current.heightMM - top - 2)));
+          created = {
+            id: uid("qr"),
+            type: "qrcode",
+            x: round1(left),
+            y: round1(top),
+            w: side,
+            h: round1(Math.min(current.heightMM - top - 1, side + 3.5)),
+            mode: "encrypted",
+            value: "{{qr_encrypted}}",
+            caption: "YaERP 专属码",
+            showCaption: true,
             color: "#000000",
           };
         } else if (drag.tool === "table") {
@@ -857,8 +954,8 @@ export function VisualLabelEditor({
               "0:1": { text: "Part number", fontFamily: "yahei", fontSizePt: 10, bold: true, align: "center", vAlign: "middle" },
               "0:2": { text: "QTY", fontFamily: "yahei", fontSizePt: 10, bold: true, align: "center", vAlign: "middle" },
               "1:0": { text: "1", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
-              "1:1": { text: "{{sku}}", fontFamily: "yahei", fontSizePt: 10, bold: true, align: "center", vAlign: "middle" },
-              "1:2": { text: "{{qty}}", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
+              "1:1": { text: plainTextMode ? (ctx.sku || "") : "{{sku}}", fontFamily: "yahei", fontSizePt: 10, bold: true, align: "center", vAlign: "middle" },
+              "1:2": { text: plainTextMode ? (ctx.qty || "1") : "{{qty}}", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
               "2:0": { text: "2", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
               "2:1": { text: "", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
               "2:2": { text: "", fontFamily: "yahei", fontSizePt: 10, align: "center", vAlign: "middle" },
@@ -1152,6 +1249,7 @@ export function VisualLabelEditor({
               { id: "table", label: "画表格", icon: Table2, title: "按住拖拽画一个自由可调行列的表格" },
               { id: "text", label: "加文字", icon: Type, title: "点一下画布直接输入文字 (T)" },
               { id: "barcode", label: "加条码", icon: BarcodeIcon, title: "拖拽放置 SKU/运单条码" },
+              { id: "qrcode", label: "加密二维码", icon: QrCode, title: "拖拽放置 AES-256 加密二维码（仅本软件可扫码解码）" },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -1202,33 +1300,35 @@ export function VisualLabelEditor({
           </button>
         </div>
 
-        {/* Insert Dynamic Field Dropdown */}
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setVarMenuOpen((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50"
-            title="往当前选中格子或画布插入订单动态字段（换订单打印时自动填充）"
-          >
-            <Code2 className="h-3.5 w-3.5 text-[#2F567E]" />
-            <span>插入订单字段</span>
-          </button>
-          {varMenuOpen && (
-            <div className="absolute left-0 top-full z-50 mt-1 grid w-64 grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
-              {DYNAMIC_PLACEHOLDERS.map((p) => (
-                <button
-                  key={p.token}
-                  type="button"
-                  onClick={() => insertPlaceholderToken(p.token)}
-                  className="rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5 text-left transition hover:border-[#2F567E]/40 hover:bg-sky-50"
-                >
-                  <div className="text-[11px] font-semibold text-slate-800">{p.label}</div>
-                  <div className="font-mono text-[10px] text-slate-400">{p.token}</div>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {/* Insert Dynamic Field Dropdown (hidden in plainTextMode so users never see {{keys}}) */}
+        {!plainTextMode && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setVarMenuOpen((v) => !v)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-50"
+              title="往当前选中格子或画布插入订单动态字段（换订单打印时自动填充）"
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#2F567E]" />
+              <span>插入订单字段</span>
+            </button>
+            {varMenuOpen && (
+              <div className="absolute left-0 top-full z-50 mt-1 grid w-64 grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+                {DYNAMIC_PLACEHOLDERS.map((p) => (
+                  <button
+                    key={p.token}
+                    type="button"
+                    onClick={() => insertPlaceholderToken(p.token)}
+                    className="rounded-lg border border-slate-100 bg-slate-50 px-2 py-1.5 text-left transition hover:border-[#2F567E]/40 hover:bg-sky-50"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-800">{p.label}</div>
+                    <div className="font-mono text-[10px] text-slate-400">{p.token}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="h-5 w-px shrink-0 bg-slate-200" />
 
@@ -1262,19 +1362,21 @@ export function VisualLabelEditor({
 
         {/* Grid / Snap / Preview toggle */}
         <div className="ml-auto inline-flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowBoundPreview((v) => !v)}
-            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium ${
-              showBoundPreview
-                ? "border-sky-200 bg-sky-50 text-[#2F567E]"
-                : "border-slate-200 bg-white text-slate-600"
-            }`}
-            title="切换显示实时订单数据还是模板变量占位符"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{showBoundPreview ? "实时数据" : "显示变量"}</span>
-          </button>
+          {!plainTextMode && (
+            <button
+              type="button"
+              onClick={() => setShowBoundPreview((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium ${
+                showBoundPreview
+                  ? "border-sky-200 bg-sky-50 text-[#2F567E]"
+                  : "border-slate-200 bg-white text-slate-600"
+              }`}
+              title="切换显示实时订单数据还是模板变量占位符"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{showBoundPreview ? "实时数据" : "显示变量"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1375,7 +1477,11 @@ export function VisualLabelEditor({
                     ? "自定义方框"
                     : selectedEl.type === "barcode"
                       ? "条码"
-                      : "文本框"}
+                      : selectedEl.type === "qrcode"
+                        ? selectedEl.mode === "encrypted"
+                          ? "加密二维码 · 仅本软件可扫"
+                          : "自定义二维码"
+                        : "文本框"}
             </span>
 
             {/* Typography controls for text or table cell */}
@@ -1683,7 +1789,7 @@ export function VisualLabelEditor({
             {selectedEl.type === "barcode" && (
               <>
                 <input
-                  value={selectedEl.value}
+                  value={plainTextMode ? resolveTemplateText(selectedEl.value, ctx) : selectedEl.value}
                   onChange={(e) =>
                     updateElement(
                       selectedEl.id,
@@ -1691,8 +1797,8 @@ export function VisualLabelEditor({
                       true,
                     )
                   }
-                  placeholder="条码内容或 {{sku}}"
-                  className="h-7 w-40 rounded-md border border-slate-200 bg-white px-2 font-mono text-xs"
+                  placeholder="输入条码文字（如 SKU 或单号）"
+                  className="h-7 w-44 rounded-md border border-slate-200 bg-white px-2 font-mono text-xs"
                 />
                 <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
                   <input
@@ -1707,6 +1813,83 @@ export function VisualLabelEditor({
                     }
                   />
                   显示字符
+                </label>
+              </>
+            )}
+
+            {/* QR Code properties */}
+            {selectedEl.type === "qrcode" && (
+              <>
+                <select
+                  value={selectedEl.mode}
+                  onChange={(e) =>
+                    updateElement(
+                      selectedEl.id,
+                      (el) =>
+                        el.type === "qrcode"
+                          ? {
+                              ...el,
+                              mode: e.target.value === "custom" ? "custom" : "encrypted",
+                              caption:
+                                e.target.value === "custom"
+                                  ? el.caption === "YaERP 专属码"
+                                    ? ""
+                                    : el.caption
+                                  : el.caption || "YaERP 专属码",
+                            }
+                          : el,
+                      true,
+                    )
+                  }
+                  className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800"
+                >
+                  <option value="encrypted">AES-256 加密专属码（仅本软件可扫）</option>
+                  <option value="custom">自定义普通二维码</option>
+                </select>
+                {selectedEl.mode === "custom" ? (
+                  <input
+                    value={plainTextMode ? resolveTemplateText(selectedEl.value, ctx) : selectedEl.value}
+                    onChange={(e) =>
+                      updateElement(
+                        selectedEl.id,
+                        (el) => (el.type === "qrcode" ? { ...el, value: e.target.value } : el),
+                        true,
+                      )
+                    }
+                    placeholder="输入自定义二维码内容"
+                    className="h-7 w-40 rounded-md border border-slate-200 bg-white px-2 font-mono text-xs"
+                  />
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700">
+                    <Lock className="h-3 w-3" />
+                    自动绑定本单产品密文，外部软件无法读取
+                  </span>
+                )}
+                <input
+                  value={selectedEl.caption ?? ""}
+                  onChange={(e) =>
+                    updateElement(
+                      selectedEl.id,
+                      (el) => (el.type === "qrcode" ? { ...el, caption: e.target.value } : el),
+                      true,
+                    )
+                  }
+                  placeholder="底部小字说明"
+                  className="h-7 w-28 rounded-md border border-slate-200 bg-white px-2 text-xs"
+                />
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={selectedEl.showCaption}
+                    onChange={(e) =>
+                      updateElement(
+                        selectedEl.id,
+                        (el) => (el.type === "qrcode" ? { ...el, showCaption: e.target.checked } : el),
+                        true,
+                      )
+                    }
+                  />
+                  显示说明
                 </label>
               </>
             )}
@@ -1809,7 +1992,8 @@ export function VisualLabelEditor({
                   key={el.id}
                   el={el}
                   ctx={ctx}
-                  showBoundPreview={showBoundPreview}
+                  showBoundPreview={plainTextMode ? true : showBoundPreview}
+                  plainTextMode={plainTextMode}
                   pxPerMM={pxPerMM}
                   zoom={zoom}
                   canvasW={scene.widthMM}
@@ -1979,6 +2163,7 @@ function InteractiveElement({
   el,
   ctx,
   showBoundPreview,
+  plainTextMode = false,
   pxPerMM,
   zoom,
   canvasW,
@@ -1996,6 +2181,7 @@ function InteractiveElement({
   el: CanvasElement;
   ctx: LabelBindContext;
   showBoundPreview: boolean;
+  plainTextMode?: boolean;
   pxPerMM: number;
   zoom: number;
   canvasW: number;
@@ -2203,7 +2389,7 @@ function InteractiveElement({
         {isEditing ? (
           <textarea
             autoFocus
-            value={el.text}
+            value={plainTextMode ? displayText(el.text) : el.text}
             onChange={(e) =>
               onUpdateElement((cur) => (cur.type === "text" ? { ...cur, text: e.target.value } : cur))
             }
@@ -2261,7 +2447,7 @@ function InteractiveElement({
         {isEditing ? (
           <input
             autoFocus
-            value={el.value}
+            value={plainTextMode ? resolved : el.value}
             onChange={(e) =>
               onUpdateElement((cur) => (cur.type === "barcode" ? { ...cur, value: e.target.value } : cur))
             }
@@ -2293,6 +2479,60 @@ function InteractiveElement({
           )
         )}
         {isSelected && !isEditing && <ResizeHandles el={el} onStartResize={startResize} />}
+      </div>
+    );
+  }
+
+  // --- ENCRYPTED / CUSTOM QR CODE ELEMENT ---
+  if (el.type === "qrcode") {
+    const payload = resolveQRCodePayload(el, ctx);
+    const caption = (el.caption ?? (el.mode === "encrypted" ? "YaERP 专属码" : "")).trim();
+    return (
+      <div
+        style={{
+          ...boxStyle,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: "#ffffff",
+          cursor: "move",
+        }}
+        onPointerDown={startMove}
+        title={
+          el.mode === "encrypted"
+            ? "AES-256 加密二维码（仅 YaERP App / 网页端扫码可解码产品与订单详情）"
+            : "自定义二维码"
+        }
+      >
+        <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+          <QRCodeSVG value={payload} color={el.color || "#000000"} />
+        </div>
+        {el.showCaption && caption && (
+          <div
+            style={{
+              textAlign: "center",
+              fontFamily: '"Microsoft YaHei", "PingFang SC", Arial, sans-serif',
+              fontSize: `${6.5 * zoom}pt`,
+              fontWeight: 700,
+              color: el.color || "#000000",
+              lineHeight: 1.1,
+              marginTop: 1,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              width: "100%",
+            }}
+          >
+            {caption}
+          </div>
+        )}
+        {el.mode === "encrypted" && isSelected && (
+          <div className="pointer-events-none absolute -bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-semibold text-white shadow">
+            AES-256 加密 · 仅本软件可扫
+          </div>
+        )}
+        {isSelected && <ResizeHandles el={el} onStartResize={startResize} />}
       </div>
     );
   }
@@ -2400,7 +2640,7 @@ function InteractiveElement({
                     {isCellEditing ? (
                       <textarea
                         autoFocus
-                        value={cell.text}
+                        value={plainTextMode ? displayText(cell.text) : cell.text}
                         onChange={(e) => {
                           const val = e.target.value;
                           onUpdateElement((cur) => {

@@ -62,6 +62,7 @@ type TradeService struct {
 	modulesCache     tradeModulesCache
 	bossCache        tradeBossReportCache
 	ordoroSecretKey  [32]byte
+	labelQRKey       [32]byte
 	ordoroBaseURL    string
 }
 
@@ -2405,26 +2406,52 @@ func (s *TradeService) hydrateTradePIProfile(profile *model.TradePIProfile) {
 	profile.BankDetailsImageURL, _ = s.uploadSvc.GetFileURL(*profile.BankDetailsImageAttachmentID)
 }
 
+func (s *TradeService) canEditOrderLabels(userID int64, order *model.TradeOrder) (bool, error) {
+	if order == nil || order.Stage == model.TradeStageCancelled {
+		return false, nil
+	}
+	if admin, err := s.isAdmin(userID); err == nil && admin {
+		return true, nil
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return false, err
+	}
+	if !s.canViewTradeOrder(userID, order, access) {
+		return false, nil
+	}
+	if access.profile.CanViewAllOrders || order.OwnerID == userID {
+		return true, nil
+	}
+	for _, stage := range []string{
+		model.TradeStagePacking,
+		model.TradeStageInspection,
+		model.TradeStageReceiving,
+		model.TradeStagePurchase,
+		model.TradeStageShipment,
+	} {
+		allowed, _, err := s.canOperateStageForStage(userID, order, stage)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *TradeService) UpdateLabelSettings(userID, orderID int64, request *model.UpdateTradeLabelSettingsRequest) (*model.TradeOrder, error) {
 	order, err := s.repo.GetOrder(orderID, userID, true)
 	if err != nil {
 		return nil, err
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStagePacking)
+	allowed, err := s.canEditOrderLabels(userID, order)
 	if err != nil {
 		return nil, err
 	}
 	if !allowed {
-		return nil, fmt.Errorf("没有修改装箱标签的权限")
-	}
-	if order.Stage != model.TradeStagePacking {
-		userAccess, accessErr := s.loadTradeUserAccess(userID)
-		if accessErr != nil {
-			return nil, accessErr
-		}
-		if !userAccess.profile.CanViewAllOrders {
-			return nil, fmt.Errorf("只有装箱环节可以修改标签排版")
-		}
+		return nil, fmt.Errorf("没有修改该订单标签的权限")
 	}
 	if request == nil || request.WidthMM < 20 || request.HeightMM < 15 || request.WidthMM > 300 || request.HeightMM > 300 {
 		return nil, fmt.Errorf("标签尺寸超出允许范围")
@@ -2467,6 +2494,34 @@ func (s *TradeService) UpdateLabelSettings(userID, orderID int64, request *model
 		return nil, fmt.Errorf("标签起始位置超出纸张范围")
 	}
 	if err := s.repo.UpdateLabelSettings(orderID, request); err != nil {
+		return nil, err
+	}
+	s.notifyOrderUpdated(orderID)
+	return s.GetOrder(userID, orderID)
+}
+
+func (s *TradeService) SaveOrderSKULabelScene(userID, orderID int64, sceneJSON json.RawMessage) (*model.TradeOrder, error) {
+	order, err := s.repo.GetOrder(orderID, userID, true)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := s.canEditOrderLabels(userID, order)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, fmt.Errorf("没有保存该订单产品标签的权限")
+	}
+	trimmed := strings.TrimSpace(string(sceneJSON))
+	if trimmed != "" && trimmed != "null" {
+		if len(trimmed) > 2*1024*1024 {
+			return nil, fmt.Errorf("产品标签画布数据过大")
+		}
+		if !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+			return nil, fmt.Errorf("产品标签画布数据格式无效")
+		}
+	}
+	if err := s.repo.UpdateOrderSKULabelScene(orderID, []byte(trimmed)); err != nil {
 		return nil, err
 	}
 	s.notifyOrderUpdated(orderID)

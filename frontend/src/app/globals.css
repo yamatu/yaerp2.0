@@ -575,6 +575,9 @@ select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):focus {
 select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):disabled {
   cursor: not-allowed;
 }
+select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *)::picker-icon {
+  display: none;
+}
 
 /* Global typography & vertical alignment polish outside Univer canvas internals */
 :where(button, a.inline-flex):not([data-u-comp] *):not(.univer-theme *) {
@@ -586,4 +589,92 @@ select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):disabled {
   background-color: #efeae2;
   background-image: radial-gradient(rgba(17, 27, 33, 0.055) 1px, transparent 0);
   background-size: 20px 20px;
+}
+
+/* WhatsApp-style live topbar notification pop-in + attention bounce */
+@keyframes wa-notify-enter-bounce {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.94);
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.02);
+  }
+  20% {
+    transform: translateY(-4px) scale(1);
+  }
+  28% {
+    transform: translateY(0) scale(1);
+  }
+  44% {
+    transform: translateY(0) scale(1);
+  }
+  52% {
+    transform: translateY(-4px) scale(1.015);
+  }
+  60% {
+    transform: translateY(0) scale(1);
+  }
+  76% {
+    transform: translateY(0) scale(1);
+  }
+  84% {
+    transform: translateY(-3px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wa-bell-ring {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  12% {
+    transform: rotate(16deg);
+  }
+  24% {
+    transform: rotate(-15deg);
+  }
+  36% {
+    transform: rotate(12deg);
+  }
+  48% {
+    transform: rotate(-10deg);
+  }
+  60% {
+    transform: rotate(6deg);
+  }
+  72% {
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes wa-ticker-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.animate-wa-notify-bounce {
+  animation: wa-notify-enter-bounce 2.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-wa-bell-ring {
+  transform-origin: top center;
+  animation: wa-bell-ring 0.85s ease-in-out 2;
+}
+
+.animate-wa-countdown {
+  transform-origin: left center;
+  animation: wa-ticker-countdown 14s linear forwards;
+}
+
+.group\/ticker:hover .animate-wa-countdown {
+  animation-play-state: paused;
 }

@@ -18,9 +18,11 @@ import (
 
 var errOrdoroNotConfigured = errors.New("你的账号还没有开通 Ordoro，请管理员在「外贸设置 → Ordoro 账号」中为你填写 Ordoro API 密钥")
 
-// SetOrdoroSecretKey derives the key that encrypts stored Ordoro secrets.
+// SetOrdoroSecretKey derives the key that encrypts stored Ordoro secrets
+// and the independent domain-separated key for encrypted product label QR codes.
 func (s *TradeService) SetOrdoroSecretKey(secret string) {
 	s.ordoroSecretKey = sha256.Sum256([]byte(secret + ":ordoro-account"))
+	s.labelQRKey = sha256.Sum256([]byte(secret + ":label-qr-v1"))
 }
 
 func (s *TradeService) sealOrdoroSecret(value string) (string, error) {

@@ -40,6 +40,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -113,6 +114,8 @@ import {
 import { OrdoroImportModal } from "@/components/trade/OrdoroImportModal";
 import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
 import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
+import { ProductLabelEditorModal } from "@/components/trade/ProductLabelEditorModal";
+import { TradeScanModal } from "@/components/trade/TradeScanModal";
 import TradeKpiStrip, { type TradeKpiItem } from "@/components/trade/TradeKpiStrip";
 import TradeEmptyOrdersNotice from "@/components/trade/TradeEmptyOrdersNotice";
 import TradeOrderQuickFilters, {
@@ -1019,6 +1022,8 @@ export default function TradeWorkspacePage() {
   const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
   const [syncingOrdersSheet, setSyncingOrdersSheet] = useState(false);
   const [ordoroLabelOrder, setOrdoroLabelOrder] = useState<TradeOrder | null>(null);
+  const [productLabelOrder, setProductLabelOrder] = useState<TradeOrder | null>(null);
+  const [scanModalState, setScanModalState] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
   const [batchPrintingLabels, setBatchPrintingLabels] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
@@ -4491,6 +4496,15 @@ export default function TradeWorkspacePage() {
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
+                onClick={() => setScanModalState({ open: true, initialCode: "" })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 sm:px-2.5"
+                title="扫描或输入 YaERP 加密二维码、Ordoro 条码或 SKU 查询对应产品与订单"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">扫码查单</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setGuideInitialRole(undefined);
                   setGuideOpen(true);
@@ -5417,11 +5431,11 @@ export default function TradeWorkspacePage() {
                             </div>
                           )}
 
-                          <div className="mt-2.5 flex items-center justify-between gap-2">
+                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
                             <button
                               type="button"
                               onClick={() => toggleOrderExpanded(order.id)}
-                              className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition active:scale-[0.98] ${
+                              className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-medium transition active:scale-[0.98] ${
                                 isExpanded
                                   ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
                                   : "border-slate-200 bg-slate-50 text-slate-700 hover:border-[#2F567E]/40"
@@ -5436,11 +5450,20 @@ export default function TradeWorkspacePage() {
                                 className={`h-3.5 w-3.5 shrink-0 transition ${isExpanded ? "rotate-180" : ""}`}
                               />
                             </button>
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setProductLabelOrder(order)}
+                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium text-[#2F567E] active:bg-[#2F567E]/15"
+                                title="自由编辑并打印本单产品标签贴纸"
+                              >
+                                <Tag className="h-3.5 w-3.5 shrink-0" />
+                                产品标签
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setOrdoroLabelOrder(order)}
-                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 active:bg-slate-50"
+                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 active:bg-slate-50"
                                 title="Ordoro 装箱单"
                               >
                                 <Printer className="h-3.5 w-3.5 shrink-0" />
@@ -5541,6 +5564,14 @@ export default function TradeWorkspacePage() {
                                 })
                               )}
                               <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setProductLabelOrder(order)}
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E]"
+                                >
+                                  <Tag className="h-3 w-3" />
+                                  产品标签
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => setOrdoroLabelOrder(order)}
@@ -5943,7 +5974,16 @@ export default function TradeWorkspacePage() {
                                 </td>
                                 <td className="max-w-[72px] truncate px-2 py-2.5 text-xs font-medium text-slate-700">{order.owner_name}</td>
                                 <td className="sticky right-0 z-10 whitespace-nowrap bg-white px-2.5 py-2.5 shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.16)] group-hover:bg-slate-50">
-                                  <div className="flex justify-end gap-0.5">
+                                  <div className="flex justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setProductLabelOrder(order)}
+                                      className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium leading-none text-[#2F567E] transition hover:border-[#2F567E]/50 hover:bg-[#2F567E]/[0.12]"
+                                      title="编辑并打印本单产品标签贴纸"
+                                    >
+                                      <Tag className="h-3.5 w-3.5 shrink-0" />
+                                      <span>产品标签</span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => setOrdoroLabelOrder(order)}
@@ -6033,6 +6073,14 @@ export default function TradeWorkspacePage() {
                                               复制全部型号
                                             </button>
                                           )}
+                                          <button
+                                            type="button"
+                                            onClick={() => setProductLabelOrder(order)}
+                                            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
+                                          >
+                                            <Tag className="h-3 w-3" />
+                                            产品标签
+                                          </button>
                                           <button
                                             type="button"
                                             onClick={() => setOrdoroLabelOrder(order)}
@@ -8344,6 +8392,34 @@ export default function TradeWorkspacePage() {
           />
         )}
 
+        {productLabelOrder && (
+          <ProductLabelEditorModal
+            order={productLabelOrder}
+            onClose={() => setProductLabelOrder(null)}
+            onOrderUpdated={(updated) => {
+              setOrders((curr) => curr.map((item) => (item.id === updated.id ? updated : item)));
+              if (detailOrder?.id === updated.id) setDetailOrder(updated);
+            }}
+            onTestScanToken={(token) => setScanModalState({ open: true, initialCode: token })}
+          />
+        )}
+
+        {scanModalState.open && (
+          <TradeScanModal
+            initialCode={scanModalState.initialCode}
+            onClose={() => setScanModalState({ open: false, initialCode: "" })}
+            onOpenOrder={(orderId) => {
+              setProductLabelOrder(null);
+              void openOrderByID(orderId);
+            }}
+            onSearchCode={(query) => {
+              setProductLabelOrder(null);
+              setSearch(query);
+              setActiveView("orders");
+            }}
+          />
+        )}
+
         {monthRateOpen && orderMonth !== "all" && (
           <MonthExchangeRateModal
             month={orderMonth}
@@ -9087,6 +9163,17 @@ export default function TradeWorkspacePage() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {detailOrder.stage !== "cancelled" && (
+                    <button
+                      type="button"
+                      onClick={() => setProductLabelOrder(detailOrder)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
+                      title="自由编辑并打印本单产品标签贴纸"
+                    >
+                      <Tag className="h-3.5 w-3.5" />
+                      产品标签
+                    </button>
+                  )}
                   {showPacking && (detailOrder.source==="ordoro" || detailOrder.ordoro_order_number) && <button
                     type="button"
                     onClick={() => setOrdoroLabelOrder(detailOrder)}

@@ -729,7 +729,8 @@ const tradeOrderSelect = `
 	       ) preview), ''),
 	       o.stage_updated_at, o.created_at, o.updated_at,
 	       o.deal_date, o.settlement_month, o.shipping_address, o.import_key,
-	       o.ordoro_order_number, o.ordoro_account_user_id
+	       o.ordoro_order_number, o.ordoro_account_user_id,
+	       COALESCE(o.sku_label_scene, 'null'::jsonb)
 	FROM (SELECT * FROM trade_orders WHERE deleted_at IS NULL) o
 	JOIN trade_customers c ON c.id = o.customer_id
 	LEFT JOIN users u ON u.id = o.owner_id
@@ -741,6 +742,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	var channelID sql.NullInt64
 	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID, ordoroAccountUserID sql.NullInt64
 	var aiMissingFieldsRaw []byte
+	var skuLabelSceneRaw []byte
 	if err := scanner.Scan(
 		&order.ID, &order.OrderNo, &order.CustomerID, &order.CustomerName, &order.CustomerCompany,
 		&order.CustomerAvatarURL, &order.OwnerID, &order.OwnerName, &order.Title, &order.Stage,
@@ -761,7 +763,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.ReworkReason, &order.ReworkCount, &order.ItemCount, &order.SKUPreview,
 		&order.StageUpdatedAt, &order.CreatedAt, &order.UpdatedAt,
 		&dealDate, &order.SettlementMonth, &order.ShippingAddress, &order.ImportKey,
-		&order.OrdoroOrderNumber, &ordoroAccountUserID,
+		&order.OrdoroOrderNumber, &ordoroAccountUserID, &skuLabelSceneRaw,
 	); err != nil {
 		return nil, err
 	}
@@ -789,6 +791,9 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	order.AIMissingFields = []string{}
 	if len(aiMissingFieldsRaw) > 0 {
 		_ = json.Unmarshal(aiMissingFieldsRaw, &order.AIMissingFields)
+	}
+	if trimmedScene := strings.TrimSpace(string(skuLabelSceneRaw)); trimmedScene != "" && trimmedScene != "null" {
+		order.SKULabelScene = json.RawMessage(trimmedScene)
 	}
 	return &order, nil
 }
@@ -2789,6 +2794,22 @@ func (r *TradeRepo) UpdateLabelSettings(orderID int64, request *model.UpdateTrad
 		request.PaperHeightMM, request.Orientation, request.MarginTopMM, request.MarginRightMM,
 		request.MarginBottomMM, request.MarginLeftMM, request.GapXMM, request.GapYMM,
 		request.ContentScale, request.StartSlot, offsetX, offsetY)
+	return err
+}
+
+func (r *TradeRepo) UpdateOrderSKULabelScene(orderID int64, sceneJSON []byte) error {
+	trimmed := strings.TrimSpace(string(sceneJSON))
+	if trimmed == "" || trimmed == "null" {
+		_, err := r.db.Exec(
+			`UPDATE trade_orders SET sku_label_scene = NULL, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+			orderID,
+		)
+		return err
+	}
+	_, err := r.db.Exec(
+		`UPDATE trade_orders SET sku_label_scene = $2::jsonb, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+		orderID, trimmed,
+	)
 	return err
 }
 

@@ -57,6 +57,7 @@ import { WhatsAppForwardChatModal } from '@/components/whatsapp/WhatsAppForwardC
 import { WhatsAppInfoDrawer } from '@/components/whatsapp/WhatsAppInfoDrawer'
 import { useBodyClass, useHistoryLayer, useMediaQuery } from '@/hooks/useMobileGestures'
 import api, { resolveApiPath } from '@/lib/api'
+import { setActiveConversationContext } from '@/lib/webNotifications'
 import { matchesWhatsAppChat } from '@/lib/whatsappSearch'
 import { wsClient } from '@/lib/ws'
 import type {
@@ -354,6 +355,34 @@ export default function WhatsAppWorkspacePage() {
 
   const connected = account?.status === 'ready'
   const canStart = !account || ['disconnected', 'error', 'auth_failure'].includes(account.status)
+
+  // Deep-link ?chat=<chatId> support from topbar / OS notifications
+  useEffect(() => {
+    if (typeof window === 'undefined' || !connected) return
+    const syncChatQuery = () => {
+      const params = new URLSearchParams(window.location.search)
+      const targetChat = params.get('chat')
+      if (!targetChat) return
+      setActiveChatId(targetChat)
+      const cleanUrl = new URL(window.location.href)
+      cleanUrl.searchParams.delete('chat')
+      window.history.replaceState(window.history.state, '', cleanUrl.toString())
+    }
+    syncChatQuery()
+    window.addEventListener('yaerp:url-query-changed', syncChatQuery)
+    return () => window.removeEventListener('yaerp:url-query-changed', syncChatQuery)
+  }, [connected])
+
+  // Track active WhatsApp chat so global notifications suppress redundant alerts while viewing it
+  useEffect(() => {
+    setActiveConversationContext({
+      kind: activeChatId ? 'whatsapp' : null,
+      id: activeChatId || null,
+    })
+    return () => {
+      setActiveConversationContext({ kind: null, id: null })
+    }
+  }, [activeChatId])
 
   // Auto-select first visible non-archived chat on desktop when connected
   useEffect(() => {

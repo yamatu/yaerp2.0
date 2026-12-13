@@ -1384,6 +1384,63 @@ func (h *TradeHandler) UpdateLabelSettings(c *gin.Context) {
 	response.OK(c, order)
 }
 
+func (h *TradeHandler) SaveOrderSKULabelScene(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	var request model.SaveTradeOrderSKULabelSceneRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "产品标签画布参数无效")
+		return
+	}
+	order, err := h.service.SaveOrderSKULabelScene(c.GetInt64("user_id"), orderID, request.SceneJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "业务单不存在")
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, order)
+}
+
+func (h *TradeHandler) GenerateOrderLabelQRTokens(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	tokens, err := h.service.GenerateOrderLabelQRTokens(c.GetInt64("user_id"), orderID)
+	if errors.Is(err, sql.ErrNoRows) {
+		response.NotFound(c, "业务单不存在")
+		return
+	}
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, tokens)
+}
+
+func (h *TradeHandler) ResolveTradeScanCode(c *gin.Context) {
+	var request struct {
+		Code string `json:"code" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "请提供扫码内容")
+		return
+	}
+	result, err := h.service.ResolveTradeScanCode(c.GetInt64("user_id"), request.Code, realOperatorID(c))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
 func (h *TradeHandler) ListLabelTemplates(c *gin.Context) {
 	list, err := h.service.ListLabelTemplates(c.GetInt64("user_id"))
 	if err != nil {

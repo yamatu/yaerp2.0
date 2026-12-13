@@ -6,7 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ArrowLeft,
   ArrowLeftRight,
-  Bell,
   ChevronDown,
   ChevronRight,
   Command,
@@ -22,6 +21,13 @@ import {
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { dispatchWebNotification } from '@/lib/webNotifications'
+import {
+  GlobalNotificationProvider,
+  NotificationTickerAware,
+  TopbarLiveMessagePill,
+  TopbarNotificationBell,
+} from './NotificationHub'
 import {
   ACT_AS_CHANGED_EVENT,
   clearTokens,
@@ -68,13 +74,13 @@ export default function AppShellNav() {
     return null
   }
   if (isAppTopBarHidden(pathname)) {
-    return <FullscreenImpersonationBanner />
+    return <FullscreenImpersonationBanner pathname={pathname} />
   }
 
   return <AppShellNavInner pathname={pathname} />
 }
 
-function FullscreenImpersonationBanner() {
+function FullscreenImpersonationBanner({ pathname }: { pathname: string }) {
   const [actAs, setActAs] = useState<ImpersonationTarget | null>(() => getActAsUser())
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser())
   const [exiting, setExiting] = useState(false)
@@ -95,33 +101,41 @@ function FullscreenImpersonationBanner() {
     }
   }, [actAs])
 
-  if (!actAs) return null
-  const readOnly = user?.impersonation_can_edit === false || actAs.can_edit === false
+  const readOnly = user?.impersonation_can_edit === false || actAs?.can_edit === false
 
   return (
-    <div className="print:hidden sticky top-0 z-[65] flex min-h-9 items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-1.5 text-xs text-amber-950 backdrop-blur">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-        <span className="truncate">
-          正在附着：<strong className="font-semibold">{actAs.username}</strong>
-        </span>
-        <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
-          {readOnly ? '只读查看' : '完全编辑'}
-        </span>
-      </div>
-      <button
-        type="button"
-        disabled={exiting}
-        onClick={() => {
-          setExiting(true)
-          void switchActAsUser(null, { reload: true }).catch(() => setExiting(false))
-        }}
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#2F567E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#254566] disabled:opacity-50"
-      >
-        <X className="h-3 w-3" />
-        退出附着
-      </button>
-    </div>
+    <GlobalNotificationProvider
+      user={user}
+      pathname={pathname}
+      totalBadgeUnread={0}
+      floatingMode="fullscreen-bottom-left"
+    >
+      {actAs && (
+        <div className="print:hidden sticky top-0 z-[65] flex min-h-9 items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-1.5 text-xs text-amber-950 backdrop-blur">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+            <span className="truncate">
+              正在附着：<strong className="font-semibold">{actAs.username}</strong>
+            </span>
+            <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
+              {readOnly ? '只读查看' : '完全编辑'}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={exiting}
+            onClick={() => {
+              setExiting(true)
+              void switchActAsUser(null, { reload: true }).catch(() => setExiting(false))
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#2F567E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#254566] disabled:opacity-50"
+          >
+            <X className="h-3 w-3" />
+            退出附着
+          </button>
+        </div>
+      )}
+    </GlobalNotificationProvider>
   )
 }
 
@@ -142,6 +156,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
   const impersonateRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
+  const prevMailUnreadRef = useRef<number | null>(null)
 
   useEffect(() => {
     try {
@@ -179,7 +194,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const loadBadges = useCallback(async () => {
     const [taskRes, mailRes, chanRes] = await Promise.allSettled([
       api.get<{ pending_approvals?: number; unread_notifications?: number; erp_tasks?: number }>('/tasks/summary'),
-      api.get<{ unread?: number }>('/mail/summary'),
+      api.get<{ unread?: number; address?: string }>('/mail/summary'),
       api.get<{ total_unread?: number }>('/channels/unread-summary'),
     ])
     setBadges((prev) => {
@@ -189,13 +204,35 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
         next.tasks = Number(d.pending_approvals || 0) + Number(d.unread_notifications || 0) + Number(d.erp_tasks || 0)
       }
       if (mailRes.status === 'fulfilled' && mailRes.value.code === 0 && mailRes.value.data) {
-        next.mail = Number(mailRes.value.data.unread || 0)
+        const nextMailUnread = Number(mailRes.value.data.unread || 0)
+        const prevMailUnread = prevMailUnreadRef.current
+        prevMailUnreadRef.current = nextMailUnread
+        next.mail = nextMailUnread
+        if (prevMailUnread !== null && nextMailUnread > prevMailUnread) {
+          const added = nextMailUnread - prevMailUnread
+          const mailbox = (mailRes.value.data.address || '').trim()
+          dispatchWebNotification({
+            id: `mail-${nextMailUnread}-${Math.floor(Date.now() / 5000)}`,
+            dedupeKey: `mail:${mailbox}:${nextMailUnread}`,
+            kind: 'mail',
+            title: mailbox ? `新邮件 · ${mailbox}` : '收到新邮件',
+            body: `有 ${added} 封新未读邮件（当前共 ${nextMailUnread} 封未读），点击进入企业邮箱查看。`,
+            href: '/mail',
+            senderInitial: '邮',
+            timestamp: Date.now(),
+            tag: `yaerp-mail-${mailbox || 'inbox'}`,
+          })
+        }
       }
       if (chanRes.status === 'fulfilled' && chanRes.value.code === 0 && chanRes.value.data) {
         next.channels = Number(chanRes.value.data.total_unread || 0)
       }
       return next
     })
+  }, [])
+
+  const incrementBadge = useCallback((kind: 'channels' | 'tasks' | 'mail') => {
+    setBadges((prev) => ({ ...prev, [kind]: prev[kind] + 1 }))
   }, [])
 
   const refreshShellState = useCallback(async () => {
@@ -229,7 +266,9 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     const onFocus = () => void loadBadges()
     window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
     window.addEventListener('focus', onFocus)
-    const timer = window.setInterval(() => void loadBadges(), 90000)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadBadges()
+    }, 30000)
     return () => {
       window.removeEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
       window.removeEventListener('focus', onFocus)
@@ -329,9 +368,16 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   }
 
   const realDisplayName = user?.real_user?.username || user?.username || '账号'
+  const totalBadgeUnread = badges.tasks + badges.mail + badges.channels
 
   return (
-    <>
+    <GlobalNotificationProvider
+      user={user}
+      pathname={pathname}
+      totalBadgeUnread={totalBadgeUnread}
+      onBadgeIncrement={incrementBadge}
+      onRefreshBadges={() => void loadBadges()}
+    >
       {/* Desktop Collapsible Enterprise Left Navigation Sidebar */}
       <aside
         aria-label="企业模块导航"
@@ -433,10 +479,12 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
       {/* Desktop Top Utility Bar + Impersonation Banner */}
       <div className="fixed inset-x-0 top-0 z-30 hidden flex-col transition-[padding-left] duration-200 md:flex md:pl-[var(--app-sidebar-width)] print:hidden">
+        <NotificationTickerAware>
+          {(hasActiveTicker) => (
         <div className="h-[48px] border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
-          <div className="flex h-full items-center justify-between gap-3 px-4">
+          <div className="flex h-full items-center justify-between gap-2.5 px-3.5 lg:gap-3 lg:px-4">
             {/* Left: Collapse Toggle + Enterprise Breadcrumb */}
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 onClick={toggleCollapsed}
@@ -456,7 +504,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                       title="返回经营工作台主页"
                     >
                       <Home className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span className="hidden leading-none lg:inline">主页</span>
+                      <span className={`leading-none ${hasActiveTicker ? 'hidden 2xl:inline' : 'hidden lg:inline'}`}>主页</span>
                     </Link>
                     <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
                   </>
@@ -465,19 +513,25 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   href={breadcrumb.domainHref}
                   onClick={(e) => handleHrefClick(e, breadcrumb.domainHref)}
                   title={breadcrumb.backLabel}
-                  className="hidden h-7 items-center gap-1 truncate rounded-md px-2 font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 md:inline-flex"
+                  className={`h-7 items-center gap-1 truncate rounded-md px-2 font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 ${
+                    hasActiveTicker ? 'hidden 2xl:inline-flex' : 'hidden md:inline-flex'
+                  }`}
                 >
                   <span className="truncate leading-none">{breadcrumb.domain}</span>
                 </Link>
-                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 md:inline" />
-                <span className="inline-flex h-7 items-center truncate rounded-md bg-slate-100/75 px-2.5 font-semibold leading-none text-slate-800">
+                <ChevronRight
+                  className={`h-3.5 w-3.5 shrink-0 text-slate-300 ${hasActiveTicker ? 'hidden 2xl:inline' : 'hidden md:inline'}`}
+                />
+                <span className="inline-flex h-7 max-w-[140px] items-center truncate rounded-md bg-slate-100/75 px-2.5 font-semibold leading-none text-slate-800">
                   {breadcrumb.page}
                 </span>
                 {pathname !== '/' && (
                   <Link
                     href={breadcrumb.backHref}
                     onClick={(e) => handleHrefClick(e, breadcrumb.backHref)}
-                    className="ml-1 hidden h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 xl:inline-flex"
+                    className={`ml-1 h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 ${
+                      hasActiveTicker ? 'hidden 2xl:inline-flex' : 'hidden xl:inline-flex'
+                    }`}
                     title={breadcrumb.backLabel}
                   >
                     <ArrowLeft className="h-3 w-3 shrink-0" />
@@ -487,8 +541,13 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
               </nav>
             </div>
 
-            {/* Right: Command Palette + Live Badges + Impersonation Switcher + User */}
-            <div className="flex shrink-0 items-center gap-2">
+            {/* Center: Inline WhatsApp-style Bouncing Live Incoming Message Pill (ALWAYS inline on md+, NEVER floats over page buttons) */}
+            <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden px-1.5">
+              <TopbarLiveMessagePill />
+            </div>
+
+            {/* Right: Command Palette + Live Notification Center + Mail + Impersonation + User */}
+            <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new Event('yaerp:open-command-palette'))}
@@ -496,25 +555,17 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                 title="全局搜索与模块跳转 (Ctrl/⌘ + K)"
               >
                 <Search className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">搜索模块 / 订单 / 工作簿</span>
-                <kbd className="hidden rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-medium text-slate-400 xl:inline">
+                <span className={hasActiveTicker ? 'hidden 2xl:inline' : 'hidden lg:inline'}>搜索模块 / 订单 / 工作簿</span>
+                <kbd
+                  className={`rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-medium text-slate-400 ${
+                    hasActiveTicker ? 'hidden 2xl:inline' : 'hidden xl:inline'
+                  }`}
+                >
                   <Command className="inline h-2.5 w-2.5" />K
                 </kbd>
               </button>
 
-              <Link
-                href="/tasks"
-                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
-                title="任务与待审批中心"
-                aria-label="任务与待审批中心"
-              >
-                <Bell className="h-3.5 w-3.5" />
-                {badges.tasks > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
-                    {badges.tasks > 99 ? '99+' : badges.tasks}
-                  </span>
-                )}
-              </Link>
+              <TopbarNotificationBell badges={badges} />
 
               <Link
                 href="/mail"
@@ -543,7 +594,9 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                     title="附着操控业务员账号"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
-                    <span>{actAs ? `附着：${actAs.username}` : '附着业务员'}</span>
+                    <span className={hasActiveTicker ? 'hidden xl:inline' : ''}>
+                      {actAs ? `附着：${actAs.username}` : '附着业务员'}
+                    </span>
                     <ChevronDown className="h-3 w-3 opacity-60" />
                   </button>
 
@@ -710,6 +763,8 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
             </div>
           </div>
         </div>
+          )}
+        </NotificationTickerAware>
 
         {/* Impersonation Status Banner (Desktop) */}
         {actAs && (
@@ -781,6 +836,6 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
           </div>
         </div>
       )}
-    </>
+    </GlobalNotificationProvider>
   )
 }

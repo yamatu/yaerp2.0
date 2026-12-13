@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	TradeStageInquiry       = "inquiry"
@@ -738,6 +741,7 @@ type TradeOrder struct {
 	LabelStartSlot               int                       `json:"label_start_slot"`
 	LabelOffsetXMM               float64                   `json:"label_offset_x_mm"`
 	LabelOffsetYMM               float64                   `json:"label_offset_y_mm"`
+	SKULabelScene                json.RawMessage           `json:"sku_label_scene,omitempty"`
 	InspectionGalleryDirectoryID *int64                    `json:"inspection_gallery_directory_id,omitempty"`
 	PaymentGalleryDirectoryID    *int64                    `json:"payment_gallery_directory_id,omitempty"`
 	ReworkRequired               bool                      `json:"rework_required"`
@@ -1472,6 +1476,10 @@ type UpdateTradeLabelSettingsRequest struct {
 	StartSlot      int      `json:"start_slot" binding:"gte=0,lte=500"`
 	OffsetXMM      *float64 `json:"offset_x_mm" binding:"omitempty,gte=0,lte=500"`
 	OffsetYMM      *float64 `json:"offset_y_mm" binding:"omitempty,gte=0,lte=500"`
+}
+
+type SaveTradeOrderSKULabelSceneRequest struct {
+	SceneJSON json.RawMessage `json:"scene_json"`
 }
 
 type TradeOrderFilter struct {

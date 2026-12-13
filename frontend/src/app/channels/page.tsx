@@ -69,6 +69,7 @@ import { AuthGuard } from '@/components/auth/AuthGuard'
 import { EmojiPickerPopover } from '@/components/chat/EmojiPickerPopover'
 import { ChannelBatchForwardModal } from '@/components/channels/ChannelBatchForwardModal'
 import { ChannelInfoDrawer } from '@/components/channels/ChannelInfoDrawer'
+import { ChannelManageModal } from '@/components/channels/ChannelManageModal'
 import { ChannelQuickEditModal } from '@/components/channels/ChannelQuickEditModal'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import AIMessageContent from '@/components/ai/AIMessageContent'
@@ -83,6 +84,15 @@ import { imageThumbnailUrl, imageTransformLabel, transformRemoteImage, type Imag
 import { FilePreviewModal, type FilePreviewItem } from '@/components/ui/FilePreviewModal'
 import { matchesWhatsAppChat, matchesWhatsAppSearch, normalizeWhatsAppSearchText } from '@/lib/whatsappSearch'
 import { wsClient } from '@/lib/ws'
+import {
+  getDesktopPermissionState,
+  playNotificationSound as playUnifiedNotificationSound,
+  requestDesktopPermission,
+  saveNotificationPrefs,
+  setActiveConversationContext,
+  subscribeNotificationPrefs,
+  type DesktopPermissionState,
+} from '@/lib/webNotifications'
 import { COARSE_POINTER_QUERY, MOBILE_QUERY, matchesMedia, useBodyClass, useHistoryLayer, useKeyboardViewport, useLongPress, useMediaQuery } from '@/hooks/useMobileGestures'
 import type { AIAssistant, Channel, ChannelAIAskResult, ChannelAIMember, ChannelBackup, ChannelBackupRestore, ChannelMember, ChannelMessage, ChannelMessageSearchResult, GalleryDirectory, GalleryImage, PageData, Sheet, User, WhatsAppAccount, WhatsAppChannelLink, WhatsAppChat, WhatsAppContactSyncResult, WhatsAppHistorySyncResult, Workbook, WorkbookImportResult } from '@/types'
 
@@ -348,6 +358,7 @@ export default function ChannelsPage() {
   const [notice, setNotice] = useState('')
   const [notificationSettingsOpen, setNotificationSettingsOpen] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(() => readChannelSoundSetting(getStoredUser()?.id || null))
+  const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() => getDesktopPermissionState())
 
   const [channelSearch, setChannelSearch] = useState('')
   const [sidebarSearchMode, setSidebarSearchMode] = useState<SidebarSearchMode>('channels')
@@ -516,7 +527,6 @@ export default function ChannelsPage() {
   const loadedMessagesChannelIdRef = useRef<number | null>(null)
   const externalDragDepthRef = useRef(0)
   const soundEnabledRef = useRef(soundEnabled)
-  const audioContextRef = useRef<AudioContext | null>(null)
   const whatsAppRequestSequenceRef = useRef(0)
   const whatsAppSearchRefreshRef = useRef('')
   const latestMessageIdsRef = useRef<Map<number, number>>(new Map())
@@ -552,6 +562,7 @@ export default function ChannelsPage() {
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
   const channelLoadSeqRef = useRef(0)
   const activeChannelIdRef = useRef<number | null>(null)
+  activeChannelIdRef.current = activeChannelId
   const prevChannelIdRef = useRef<number | null>(null)
   const draftsByChannelRef = useRef<Map<number, string>>(new Map())
   const messageTextRef = useRef(messageText)
@@ -814,40 +825,9 @@ export default function ChannelsPage() {
     return [...users.values()].sort((left, right) => left.username.localeCompare(right.username, 'zh-CN'))
   }, [currentUser, shareableUsers])
 
-  const ensureNotificationAudio = useCallback(async () => {
-    if (typeof window === 'undefined') return null
-    const AudioContextClass = window.AudioContext
-      || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AudioContextClass) return null
-    if (!audioContextRef.current) audioContextRef.current = new AudioContextClass()
-    if (audioContextRef.current.state === 'suspended') {
-      try {
-        await audioContextRef.current.resume()
-      } catch {
-        return null
-      }
-    }
-    return audioContextRef.current
-  }, [])
-
   const playNotificationSound = useCallback(async (force = false) => {
-    if (!force && !soundEnabledRef.current) return
-    const context = await ensureNotificationAudio()
-    if (!context) return
-    const oscillator = context.createOscillator()
-    const gain = context.createGain()
-    const now = context.currentTime
-    oscillator.type = 'sine'
-    oscillator.frequency.setValueAtTime(660, now)
-    oscillator.frequency.setValueAtTime(880, now + 0.12)
-    gain.gain.setValueAtTime(0.0001, now)
-    gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28)
-    oscillator.connect(gain)
-    gain.connect(context.destination)
-    oscillator.start(now)
-    oscillator.stop(now + 0.3)
-  }, [ensureNotificationAudio])
+    await playUnifiedNotificationSound('channel', { force, userId: currentUserId })
+  }, [currentUserId])
 
   const loadChannels = useCallback(async (silent = false) => {
     if (!silent) setLoadingChannels(true)
@@ -1076,31 +1056,7 @@ export default function ChannelsPage() {
     }
   }, [currentUserId, soundEnabled])
 
-  useEffect(() => {
-    const baseTitle = '频道 - YaERP 2.0'
-    document.title = totalUnreadCount > 0 ? `(${totalUnreadCount}) ${baseTitle}` : baseTitle
-    return () => {
-      document.title = 'YaERP 2.0'
-    }
-  }, [totalUnreadCount])
-
-  useEffect(() => {
-    const unlockAudio = () => {
-      if (soundEnabledRef.current) void ensureNotificationAudio()
-    }
-    window.addEventListener('pointerdown', unlockAudio, { once: true })
-    window.addEventListener('keydown', unlockAudio, { once: true })
-    return () => {
-      window.removeEventListener('pointerdown', unlockAudio)
-      window.removeEventListener('keydown', unlockAudio)
-    }
-  }, [ensureNotificationAudio])
-
-  useEffect(() => () => {
-    const context = audioContextRef.current
-    audioContextRef.current = null
-    if (context && context.state !== 'closed') void context.close()
-  }, [])
+  // GlobalNotificationProvider manages unified audio unlock and document.title flashing.
 
   // Support deep linking directly into a specific channel via /channels?channel=123
   useEffect(() => {
@@ -1231,6 +1187,29 @@ export default function ChannelsPage() {
     if (activeChannel?.channel_type !== 'ai_private' || !activeChannel.ai_assistant_id) return
     setSelectedAskAssistantId(activeChannel.ai_assistant_id)
   }, [activeChannel?.ai_assistant_id, activeChannel?.channel_type])
+
+  useEffect(() => {
+    setActiveConversationContext({
+      kind: activeChannelId ? 'channel' : null,
+      id: activeChannelId || null,
+    })
+    return () => {
+      setActiveConversationContext({ kind: null, id: null })
+    }
+  }, [activeChannelId])
+
+  useEffect(() => {
+    const syncPerm = () => setDesktopPerm(getDesktopPermissionState())
+    const unsubPrefs = subscribeNotificationPrefs((prefs) => {
+      soundEnabledRef.current = prefs.soundEnabled
+      setSoundEnabled(prefs.soundEnabled)
+    })
+    window.addEventListener('focus', syncPerm)
+    return () => {
+      unsubPrefs()
+      window.removeEventListener('focus', syncPerm)
+    }
+  }, [])
 
   useEffect(() => {
     if (!activeChannelId || !currentUserId) return
@@ -2541,14 +2520,17 @@ export default function ChannelsPage() {
     setManageChannelDescription(activeChannel.description || '')
     setMemberSearch('')
     setSelectedMemberIds([])
-    setChannelMembers([])
-    setChannelAIMembers([])
-    setSelectedChannelAssistantIds([])
     setWhatsAppChatSearch('')
     setBackupRestores([])
     setSelectedBackupId(null)
     setIsManageOpen(true)
-    void Promise.all([loadChannelMembers(activeChannel.id), loadShareableUsers(), loadAvailableAssistants(), loadChannelAIMembers(activeChannel.id), loadBackups()])
+    void Promise.all([
+      loadChannelMembers(activeChannel.id),
+      loadShareableUsers(),
+      loadAvailableAssistants(),
+      loadChannelAIMembers(activeChannel.id),
+      loadBackups(),
+    ])
   }
 
   const handleSaveAIMembers = async () => {
@@ -2667,7 +2649,7 @@ export default function ChannelsPage() {
   }
 
   const handleDeleteChannel = async () => {
-    if (!activeChannel || !window.confirm(`确定删除频道“${activeChannel.name}”吗？频道消息也会一并删除。`)) return
+    if (!activeChannel) return
     try {
       const res = await api.delete(`/channels/${activeChannel.id}`)
       if (res.code !== 0) {
@@ -2805,7 +2787,7 @@ export default function ChannelsPage() {
   const updateSoundEnabled = (enabled: boolean) => {
     soundEnabledRef.current = enabled
     setSoundEnabled(enabled)
-    if (currentUserId) localStorage.setItem(channelStorageKey(currentUserId, 'sound-enabled'), String(enabled))
+    saveNotificationPrefs({ soundEnabled: enabled }, currentUserId)
     if (enabled) void playNotificationSound(true)
   }
 
@@ -4387,6 +4369,34 @@ export default function ChannelsPage() {
                   </button>
                 </div>
 
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Bell className="h-4 w-4 text-emerald-600" />系统级桌面通知</div>
+                    <div className="mt-1 text-xs leading-5 text-slate-400">
+                      {desktopPerm === 'granted'
+                        ? '已授权：切换页面或后台运行时也会弹出系统通知。'
+                        : desktopPerm === 'denied'
+                          ? '浏览器已屏蔽：请点击地址栏左侧锁图标将「通知」设为允许。'
+                          : desktopPerm === 'default'
+                            ? '授权浏览器权限后，像 WhatsApp 一样在桌面弹出消息提醒。'
+                            : '需在 HTTPS 或 localhost 环境下开启系统通知。'}
+                    </div>
+                  </div>
+                  {desktopPerm === 'default' ? (
+                    <button
+                      type="button"
+                      onClick={() => void requestDesktopPermission().then((res) => setDesktopPerm(res))}
+                      className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      允许通知
+                    </button>
+                  ) : (
+                    <span className={`shrink-0 rounded-md px-2 py-1 text-xs font-semibold ${desktopPerm === 'granted' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                      {desktopPerm === 'granted' ? '已开启' : desktopPerm === 'denied' ? '已屏蔽' : '不可用'}
+                    </span>
+                  )}
+                </div>
+
                 <button type="button" onClick={() => void playNotificationSound(true)} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900">
                   <Volume2 className="h-4 w-4" />
                   播放测试音
@@ -4987,204 +4997,59 @@ export default function ChannelsPage() {
           </div>
         )}
 
-        {isManageOpen && activeChannel && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsManageOpen(false) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-lg bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                <div>
-                  <div className="text-base font-semibold text-slate-900">管理频道</div>
-                  <div className="mt-1 text-xs text-slate-400">{activeChannel.member_count || channelMembers.length || 1} 位成员</div>
-                </div>
-                <button type="button" onClick={() => setIsManageOpen(false)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="关闭"><X className="h-4 w-4" /></button>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                <section className="border-b border-slate-200 p-5">
-                  <div className="mb-3 text-sm font-semibold text-slate-800">频道信息</div>
-                  <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sky-600 text-white">
-                      <WhatsAppAvatarImage src={activeChannel.avatar_url} alt={activeChannel.name} fallback={<span className="text-sm font-semibold">{initials(activeChannel.name)}</span>} />
-                    </div>
-                    <div className="min-w-[9rem] flex-1">
-                      <div className="text-sm font-semibold text-slate-800">频道头像</div>
-                      <div className="mt-1 text-xs text-slate-400">支持直接上传图片，或从当前可访问的图库中选择。</div>
-                    </div>
-                    <input ref={channelAvatarInputRef} type="file" accept="image/*" className="hidden" onChange={(event) => void handleChannelAvatarUpload(event.target.files?.[0] || null)} />
-                    <div className="flex shrink-0 gap-2">
-                      <button type="button" onClick={() => channelAvatarInputRef.current?.click()} disabled={uploadingChannelAvatar} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-50"><ImageIcon className="h-4 w-4" />{uploadingChannelAvatar ? '上传中' : '上传'}</button>
-                      <button type="button" onClick={() => { setGalleryPickerMode('channel-avatar'); setIsGalleryPickerOpen(true) }} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600 hover:bg-slate-50"><Images className="h-4 w-4" />图库选择</button>
-                    </div>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
-                    <input value={manageChannelName} onChange={(event) => setManageChannelName(event.target.value)} placeholder="频道名称" className="h-10 rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-300" />
-                    <input value={manageChannelDescription} onChange={(event) => setManageChannelDescription(event.target.value)} placeholder="频道说明" className="h-10 rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-300" />
-                    <button type="button" onClick={() => void handleSaveChannelSettings()} disabled={savingChannel || !manageChannelName.trim()} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
-                      <Save className="h-4 w-4" />
-                      保存
-                    </button>
-                  </div>
-                </section>
-
-                <section className="border-b border-slate-200 p-5">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><DatabaseBackup className="h-4 w-4 text-sky-600" />聊天备份与恢复</div>
-                      <div className="mt-1 text-xs text-slate-500">备份包含频道消息、引用关系和附件，可下载，也可以恢复到当前频道。</div>
-                    </div>
-                    <button type="button" onClick={() => void handleCreateBackup()} disabled={creatingBackup} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">
-                      {creatingBackup ? <RefreshCw className="h-4 w-4 animate-spin" /> : <DatabaseBackup className="h-4 w-4" />}
-                      {creatingBackup ? '备份中' : '立即备份'}
-                    </button>
-                  </div>
-                  {loadingBackups ? (
-                    <div className="flex items-center gap-2 py-6 text-sm text-slate-400"><RefreshCw className="h-4 w-4 animate-spin" />正在读取备份记录...</div>
-                  ) : channelBackups.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">暂无频道备份记录</div>
-                  ) : (
-                    <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                      {channelBackups.map((backup) => (
-                        <div key={backup.id} className={`rounded-lg border p-3 ${backup.source_channel_id === activeChannel.id ? 'border-sky-200 bg-sky-50/50' : 'border-slate-200 bg-white'}`}>
-                          <div className="flex items-start gap-3">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-sky-700"><DatabaseBackup className="h-4 w-4" /></div>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-semibold text-slate-800">{backup.source_channel_name}</div>
-                              <div className="mt-1 text-xs text-slate-400">{backup.message_count} 条消息 · {formatFileSize(backup.size)} · {formatTime(backup.created_at)}</div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                                <span>创建人 {backup.created_by_name || '已删除账号'}{backup.restore_count > 0 ? ` · 已恢复 ${backup.restore_count} 次` : ''}</span>
-                                <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium ${backup.verified_at ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`} title={backup.verified_at ? `SHA-256 已校验${backup.checksum ? `：${backup.checksum}` : ''}` : '旧备份会在首次恢复前进行完整性校验'}>
-                                  <CheckCheck className="h-3 w-3" />
-                                  {backup.verified_at ? '完整性已校验' : '恢复前校验'}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <a href={backup.download_url} download={backup.filename} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-white hover:text-sky-700" title="下载备份"><Download className="h-4 w-4" /></a>
-                              <button type="button" onClick={() => void handleRestoreBackup(backup)} disabled={restoringBackupId === backup.id} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-white hover:text-emerald-700 disabled:opacity-50" title="恢复到当前频道">{restoringBackupId === backup.id ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ArchiveRestore className="h-4 w-4" />}</button>
-                              <button type="button" onClick={() => void loadBackupRestores(backup.id)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-white hover:text-sky-700" title="查看恢复记录"><RotateCcw className="h-4 w-4" /></button>
-                              {currentUser && (isAdmin(currentUser) || backup.created_by === currentUser.id) && <button type="button" onClick={() => void handleDeleteBackup(backup)} disabled={deletingBackupId === backup.id} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50" title="删除备份"><Trash2 className="h-4 w-4" /></button>}
-                            </div>
-                          </div>
-                          {selectedBackupId === backup.id && (
-                            <div className="mt-3 border-t border-slate-200 pt-2">
-                              {backupRestores.length === 0 ? <div className="text-xs text-slate-400">该备份还没有恢复记录。</div> : backupRestores.map((restore) => (
-                                <div key={restore.id} className="flex items-center justify-between gap-3 py-1 text-xs text-slate-500">
-                                  <span className="truncate">恢复到 {restore.target_channel_name || '已删除频道'} · {restore.message_count} 条</span>
-                                  <span className="shrink-0">{restore.restored_by_name || '已删除账号'} · {formatTime(restore.created_at)}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                <section className="border-b border-slate-200 p-5">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Bot className="h-4 w-4 text-[#2481CC]" />频道机器人</div>
-                    <span className="text-xs text-slate-400">已选择 {selectedChannelAssistantIds.length} 个</span>
-                  </div>
-                  <div className="mb-3 text-xs leading-5 text-slate-500">加入后，成员可以在输入区选择机器人，或右键消息通过 @机器人 继续提问。</div>
-                  {loadingAssistants ? (
-                    <div className="flex items-center gap-2 py-5 text-sm text-slate-400"><RefreshCw className="h-4 w-4 animate-spin" />正在加载机器人...</div>
-                  ) : availableAssistants.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">暂无已启用的 AI 机器人</div>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {availableAssistants.map((assistant) => {
-                        const selected = selectedChannelAssistantIds.includes(assistant.id)
-                        return (
-                          <button key={assistant.id} type="button" onClick={() => toggleSelectedAssistant(assistant.id)} className={`flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 hover:bg-slate-50'}`}>
-                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'}`}><Bot className="h-4 w-4" /></div>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-semibold text-slate-800">{assistant.name}</div>
-                              <div className="mt-0.5 truncate text-xs text-slate-400">{assistant.description || assistant.model}</div>
-                            </div>
-                            <div className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${selected ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white'}`}>{selected && <Check className="h-3.5 w-3.5" />}</div>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                  <div className="mt-3 flex justify-end">
-                    <button type="button" onClick={() => void handleSaveAIMembers()} disabled={savingAssistants || loadingAssistants} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
-                      {savingAssistants ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                      保存机器人
-                    </button>
-                  </div>
-                </section>
-
-                <section className="border-b border-slate-200 p-5">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Users className="h-4 w-4 text-sky-600" />频道成员</div>
-                    <span className="text-xs text-slate-400">{channelMembers.length} 人</span>
-                  </div>
-                  {loadingMembers ? (
-                    <div className="py-6 text-sm text-slate-400">正在加载成员...</div>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {channelMembers.map((member) => (
-                        <div key={member.user_id} className="flex min-w-0 items-center gap-3 rounded-lg border border-slate-200 px-3 py-2">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 text-xs font-semibold text-slate-600">{member.avatar ? <img src={member.avatar} alt="" className="h-full w-full object-cover" /> : initials(member.username)}</div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-sm font-semibold text-slate-800">{member.username}</span>
-                              {member.role === 'owner' && <span className="rounded-lg bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-700">创建者</span>}
-                            </div>
-                            <div className="truncate text-xs text-slate-400">{member.email}</div>
-                          </div>
-                          {member.role !== 'owner' && (
-                            <button type="button" onClick={() => void handleRemoveMember(member)} disabled={removingMemberId === member.user_id} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40" title="移除成员"><X className="h-4 w-4" /></button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                <section className="p-5">
-                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-800"><UserPlus className="h-4 w-4 text-sky-600" />添加成员</div>
-                  <label className="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500 focus-within:border-sky-300 focus-within:bg-white">
-                    <Search className="h-4 w-4 shrink-0" />
-                    <input value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} placeholder="搜索员工姓名或邮箱" className="min-w-0 flex-1 bg-transparent outline-none" />
-                  </label>
-                  <div className="mt-3 max-h-60 overflow-y-auto rounded-lg border border-slate-200">
-                    {filteredMemberCandidates.length === 0 ? (
-                      <div className="p-6 text-center text-sm text-slate-400">没有可添加的员工</div>
-                    ) : filteredMemberCandidates.map((user) => {
-                      const selected = selectedMemberIds.includes(user.id)
-                      return (
-                        <button key={user.id} type="button" onClick={() => toggleSelectedMember(user.id)} className={`flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-left last:border-b-0 ${selected ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-semibold text-slate-600">{initials(user.username)}</div>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium text-slate-800">{user.username}</div>
-                            <div className="truncate text-xs text-slate-400">{user.email}</div>
-                          </div>
-                          <div className={`flex h-5 w-5 items-center justify-center rounded border ${selected ? 'border-sky-600 bg-sky-600 text-white' : 'border-slate-300 bg-white'}`}>
-                            {selected && <Check className="h-3.5 w-3.5" />}
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="mt-3 flex items-center justify-between gap-3">
-                    <span className="text-xs text-slate-400">已选择 {selectedMemberIds.length} 人</span>
-                    <button type="button" onClick={() => void handleAddMembers()} disabled={addingMembers || selectedMemberIds.length === 0} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-40">
-                      <UserPlus className="h-4 w-4" />
-                      添加已选
-                    </button>
-                  </div>
-                </section>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => void handleDeleteChannel()} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg px-3 text-sm text-rose-600 hover:bg-rose-50"><Trash2 className="h-4 w-4" />删除频道</button>
-                <button type="button" onClick={() => setIsManageOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">完成</button>
-              </div>
-            </div>
-          </div>
-        )}
+        <ChannelManageModal
+          open={isManageOpen && Boolean(activeChannel)}
+          channel={activeChannel}
+          currentUser={currentUser}
+          isAdminUser={Boolean(currentUser && isAdmin(currentUser))}
+          name={manageChannelName}
+          description={manageChannelDescription}
+          onNameChange={setManageChannelName}
+          onDescriptionChange={setManageChannelDescription}
+          savingChannel={savingChannel}
+          onSaveChannel={handleSaveChannelSettings}
+          uploadingAvatar={uploadingChannelAvatar}
+          onUploadAvatar={handleChannelAvatarUpload}
+          onOpenGalleryPicker={() => {
+            setGalleryPickerMode('channel-avatar')
+            setIsGalleryPickerOpen(true)
+          }}
+          members={channelMembers}
+          loadingMembers={loadingMembers}
+          shareableUsers={shareableUsers}
+          memberSearch={memberSearch}
+          onMemberSearchChange={setMemberSearch}
+          selectedMemberIds={selectedMemberIds}
+          onToggleSelectedMember={toggleSelectedMember}
+          onClearSelectedMembers={() => setSelectedMemberIds([])}
+          addingMembers={addingMembers}
+          onAddMembers={handleAddMembers}
+          removingMemberId={removingMemberId}
+          onRemoveMember={handleRemoveMember}
+          availableAssistants={availableAssistants}
+          channelAIMembers={channelAIMembers}
+          loadingAssistants={loadingAssistants}
+          selectedAssistantIds={selectedChannelAssistantIds}
+          onToggleSelectedAssistant={toggleSelectedAssistant}
+          savingAssistants={savingAssistants}
+          onSaveAIMembers={handleSaveAIMembers}
+          backups={channelBackups}
+          loadingBackups={loadingBackups}
+          creatingBackup={creatingBackup}
+          onCreateBackup={handleCreateBackup}
+          restoringBackupId={restoringBackupId}
+          onRestoreBackup={handleRestoreBackup}
+          deletingBackupId={deletingBackupId}
+          onDeleteBackup={handleDeleteBackup}
+          selectedBackupId={selectedBackupId}
+          backupRestores={backupRestores}
+          onLoadBackupRestores={loadBackupRestores}
+          onDeleteChannel={handleDeleteChannel}
+          onClose={() => setIsManageOpen(false)}
+          initials={initials}
+          formatFileSize={formatFileSize}
+          formatTime={formatTime}
+        />
 
         {previewImageMessage?.attachment_url && (
           <FilePreviewModal

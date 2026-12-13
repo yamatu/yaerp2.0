@@ -56,7 +56,7 @@ type WhatsAppService struct {
 	httpClient     *http.Client
 	encryptionKey   [32]byte
 	inboundHook     func(*model.ChannelMessage)
-	directEventHook func(userID int64, eventType, chatID string)
+	directEventHook func(userID int64, event WhatsAppDirectEvent)
 	// externalProxyProvider returns the proxy URL forced by the global
 	// XTLS/Mihomo switch, or "" when WhatsApp traffic goes out directly.
 	externalProxyProvider func() string
@@ -179,8 +179,46 @@ func (s *WhatsAppService) invalidateChatsCache(userID int64) {
 
 func (s *WhatsAppService) SetInboundHook(hook func(*model.ChannelMessage)) { s.inboundHook = hook }
 
-func (s *WhatsAppService) SetDirectEventHook(hook func(userID int64, eventType, chatID string)) {
+type WhatsAppDirectEvent struct {
+	EventType  string `json:"eventType"`
+	ChatID     string `json:"chatId"`
+	MessageID  string `json:"messageId,omitempty"`
+	SenderName string `json:"senderName,omitempty"`
+	Preview    string `json:"preview,omitempty"`
+	FromMe     bool   `json:"fromMe,omitempty"`
+}
+
+func (s *WhatsAppService) SetDirectEventHook(hook func(userID int64, event WhatsAppDirectEvent)) {
 	s.directEventHook = hook
+}
+
+func buildWhatsAppEventPreview(msg *whatsAppIncomingMessage) string {
+	if msg == nil {
+		return ""
+	}
+	body := strings.TrimSpace(msg.Body)
+	if body != "" {
+		runes := []rune(body)
+		if len(runes) > 120 {
+			return string(runes[:120]) + "…"
+		}
+		return body
+	}
+	if msg.HasMedia {
+		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+		case "image", "sticker":
+			return "[图片]"
+		case "video":
+			return "[视频]"
+		case "audio", "ptt":
+			return "[语音]"
+		case "document":
+			return "[文件]"
+		default:
+			return "[媒体消息]"
+		}
+	}
+	return ""
 }
 
 func (s *WhatsAppService) GetSettings() (*model.WhatsAppSettings, error) {
@@ -1299,7 +1337,7 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 			s.applyRuntimeSnapshot(account, snapshot)
 		}
 		if s.directEventHook != nil {
-			s.directEventHook(account.UserID, "status", "")
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{EventType: "status"})
 		}
 		return nil
 	case "message":
@@ -1309,14 +1347,36 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 		}
 		s.invalidateChatsCache(account.UserID)
 		if s.directEventHook != nil {
-			s.directEventHook(account.UserID, "message", strings.TrimSpace(incoming.ChatID))
+			sender := strings.TrimSpace(incoming.SenderName)
+			if sender == "" {
+				sender = strings.TrimSpace(incoming.SenderNumber)
+			}
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{
+				EventType:  "message",
+				ChatID:     strings.TrimSpace(incoming.ChatID),
+				MessageID:  strings.TrimSpace(incoming.ID),
+				SenderName: sender,
+				Preview:    buildWhatsAppEventPreview(&incoming),
+				FromMe:     incoming.FromMe,
+			})
 		}
 		return s.handleIncomingMessage(account, &incoming)
 	case "message_create":
 		s.invalidateChatsCache(account.UserID)
 		var created whatsAppIncomingMessage
 		if err := json.Unmarshal(event.Payload, &created); err == nil && s.directEventHook != nil {
-			s.directEventHook(account.UserID, "message_create", strings.TrimSpace(created.ChatID))
+			sender := strings.TrimSpace(created.SenderName)
+			if sender == "" {
+				sender = strings.TrimSpace(created.SenderNumber)
+			}
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{
+				EventType:  "message_create",
+				ChatID:     strings.TrimSpace(created.ChatID),
+				MessageID:  strings.TrimSpace(created.ID),
+				SenderName: sender,
+				Preview:    buildWhatsAppEventPreview(&created),
+				FromMe:     created.FromMe,
+			})
 		}
 		return nil
 	case "message_revoke":
@@ -1325,7 +1385,7 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 		}
 		_ = json.Unmarshal(event.Payload, &revoked)
 		if s.directEventHook != nil {
-			s.directEventHook(account.UserID, "message_revoke", strings.TrimSpace(revoked.ChatID))
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{EventType: "message_revoke", ChatID: strings.TrimSpace(revoked.ChatID)})
 		}
 		return nil
 	case "message_edit":
@@ -1334,7 +1394,7 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 			return err
 		}
 		if s.directEventHook != nil {
-			s.directEventHook(account.UserID, "message_edit", strings.TrimSpace(incoming.ChatID))
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{EventType: "message_edit", ChatID: strings.TrimSpace(incoming.ChatID)})
 		}
 		if incoming.FromMe || strings.TrimSpace(incoming.ID) == "" {
 			return nil
@@ -1365,7 +1425,7 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 			return err
 		}
 		if s.directEventHook != nil {
-			s.directEventHook(account.UserID, "message_ack", strings.TrimSpace(ack.ChatID))
+			s.directEventHook(account.UserID, WhatsAppDirectEvent{EventType: "message_ack", ChatID: strings.TrimSpace(ack.ChatID)})
 		}
 		messageID, channelID, err := s.repo.UpdateMessageAck(account.ID, ack.ID, ack.Ack)
 		if errors.Is(err, sql.ErrNoRows) {

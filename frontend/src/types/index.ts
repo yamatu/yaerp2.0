@@ -2268,6 +2268,7 @@ export interface TradeOrder {
   label_start_slot: number;
   label_offset_x_mm: number;
   label_offset_y_mm: number;
+  sku_label_scene?: Record<string, unknown> | null;
   inspection_gallery_directory_id?: number;
   payment_gallery_directory_id?: number;
   rework_required: boolean;

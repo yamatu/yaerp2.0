@@ -291,8 +291,8 @@ func main() {
 		}
 	})
 	whatsAppService.SetInboundHook(broadcastChannelCreated)
-	whatsAppService.SetDirectEventHook(func(userID int64, eventType, chatID string) {
-		val, _ := json.Marshal(map[string]string{"eventType": eventType, "chatId": chatID})
+	whatsAppService.SetDirectEventHook(func(userID int64, event service.WhatsAppDirectEvent) {
+		val, _ := json.Marshal(event)
 		payload, err := json.Marshal(ws.Message{Type: "whatsapp_event", UserID: userID, Value: val})
 		if err == nil {
 			hub.BroadcastToUsers([]int64{userID}, payload)
@@ -592,6 +592,9 @@ func main() {
 		api.PUT("/trade/orders/:id/packing-groups", tradeHandler.UpdatePackingGroups)
 		api.POST("/trade/orders/:id/return-to-purchase", tradeHandler.ReturnOrderToPurchase)
 		api.PUT("/trade/orders/:id/label-settings", tradeHandler.UpdateLabelSettings)
+		api.PUT("/trade/orders/:id/sku-label-scene", tradeHandler.SaveOrderSKULabelScene)
+		api.POST("/trade/orders/:id/label-qr-tokens", tradeHandler.GenerateOrderLabelQRTokens)
+		api.POST("/trade/scan/resolve", tradeHandler.ResolveTradeScanCode)
 		api.GET("/trade/label-templates", tradeHandler.ListLabelTemplates)
 		api.POST("/trade/label-templates", tradeHandler.CreateLabelTemplate)
 		api.PUT("/trade/label-templates/:id", tradeHandler.UpdateLabelTemplate)

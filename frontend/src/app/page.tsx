@@ -538,7 +538,6 @@ export default function HomePage() {
   const channelNotificationsInitializedRef = useRef(false);
   const previousMailUnreadRef = useRef<number | null>(null);
   const mailSummaryPollingRef = useRef(false);
-  const notificationAudioContextRef = useRef<AudioContext | null>(null);
   const adminMode = isAdmin(profile);
   const workbookPageSize = 30;
   const currentFolderMeta =
@@ -565,71 +564,22 @@ export default function HomePage() {
   const totalTaskUnread =
     taskSummary.pending_approvals + taskSummary.unread_notifications;
 
-  const playHomeNotificationSound = useCallback(async () => {
-    if (
-      !profile?.id ||
-      localStorage.getItem(channelStorageKey(profile.id, "sound-enabled")) ===
-        "false"
-    )
-      return;
-    const AudioContextClass =
-      window.AudioContext ||
-      (window as Window & { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioContextClass) return;
-    if (!notificationAudioContextRef.current)
-      notificationAudioContextRef.current = new AudioContextClass();
-    const context = notificationAudioContextRef.current;
-    if (context.state === "suspended") {
-      try {
-        await context.resume();
-      } catch {
-        return;
-      }
-    }
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    const now = context.currentTime;
-    oscillator.frequency.setValueAtTime(660, now);
-    oscillator.frequency.setValueAtTime(880, now + 0.12);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.1, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start(now);
-    oscillator.stop(now + 0.3);
-  }, [profile?.id]);
-
   const loadChannelNotifications = useCallback(async () => {
     if (!profile?.id) return;
     try {
       const res = await api.get<Channel[]>("/channels");
       if (res.code !== 0 || !res.data) return;
       const nextIds = new Map<number, number>();
-      let hasNewColleagueMessage = false;
       res.data.forEach((channel) => {
-        const latestId = channel.last_message_id || 0;
-        nextIds.set(channel.id, latestId);
-        const previousId = latestChannelMessageIdsRef.current.get(channel.id);
-        if (
-          channelNotificationsInitializedRef.current &&
-          previousId !== undefined &&
-          latestId > previousId &&
-          channel.last_message_sender_id !== profile.id &&
-          channel.unread_count > 0
-        ) {
-          hasNewColleagueMessage = true;
-        }
+        nextIds.set(channel.id, channel.last_message_id || 0);
       });
       latestChannelMessageIdsRef.current = nextIds;
       channelNotificationsInitializedRef.current = true;
       setChannelNotifications(res.data);
-      if (hasNewColleagueMessage) void playHomeNotificationSound();
     } catch {
       // Workbook operations should remain available if channel polling fails.
     }
-  }, [playHomeNotificationSound, profile?.id]);
+  }, [profile?.id]);
 
   const loadTaskSummary = useCallback(async () => {
     if (!profile?.id) return;
@@ -663,7 +613,6 @@ export default function HomePage() {
         if (previous !== null && next.unread > previous) {
           setMailNotificationOpen(true);
           setChannelNotificationOpen(false);
-          void playHomeNotificationSound();
         }
       }
     } catch {
@@ -671,7 +620,7 @@ export default function HomePage() {
     } finally {
       mailSummaryPollingRef.current = false;
     }
-  }, [playHomeNotificationSound, profile?.id]);
+  }, [profile?.id]);
 
   const openChannelFromNotification = (channelId: number) => {
     if (profile?.id)
@@ -1179,24 +1128,6 @@ export default function HomePage() {
     };
   }, [loadChannelNotifications, loadMailSummary, loadTaskSummary, profile?.id]);
 
-  useEffect(() => {
-    const baseTitle = "YaERP 2.0";
-    const totalUnread = totalChannelUnread + totalTaskUnread + mailSummary.unread;
-    document.title =
-      totalUnread > 0 ? `(${totalUnread}) ${baseTitle}` : baseTitle;
-    return () => {
-      document.title = baseTitle;
-    };
-  }, [mailSummary.unread, totalChannelUnread, totalTaskUnread]);
-
-  useEffect(
-    () => () => {
-      const context = notificationAudioContextRef.current;
-      notificationAudioContextRef.current = null;
-      if (context && context.state !== "closed") void context.close();
-    },
-    [],
-  );
   const handleCreateWorkbook = async () => {
     if (!canWriteCurrentFolder || createSaving) return;
     if (!newName.trim()) return;

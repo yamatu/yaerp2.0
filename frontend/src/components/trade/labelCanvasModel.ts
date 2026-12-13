@@ -8,8 +8,67 @@ export type CanvasFontKey = "songti" | "yahei" | "heiti" | "arial" | "times" | "
 export type CanvasAlign = "left" | "center" | "right";
 export type CanvasVAlign = "top" | "middle" | "bottom";
 export type CanvasLineStyle = "solid" | "dashed" | "dotted" | "double";
-export type CanvasTool = "select" | "line" | "rect" | "text" | "table" | "barcode";
+export type CanvasTool = "select" | "line" | "rect" | "text" | "table" | "barcode" | "qrcode";
 export type LabelTemplateCategory = "sku" | "packing" | "custom";
+
+export interface A4LayoutConfig {
+  orientation: "portrait" | "landscape";
+  marginTopMM: number;
+  marginRightMM: number;
+  marginBottomMM: number;
+  marginLeftMM: number;
+  gapXMM: number;
+  gapYMM: number;
+  startSlot: number;
+  showCutLines: boolean;
+}
+
+export const DEFAULT_A4_LAYOUT: A4LayoutConfig = {
+  orientation: "portrait",
+  marginTopMM: 8,
+  marginRightMM: 8,
+  marginBottomMM: 8,
+  marginLeftMM: 8,
+  gapXMM: 3,
+  gapYMM: 3,
+  startSlot: 0,
+  showCutLines: true,
+};
+
+export function normalizeA4Layout(raw?: Partial<A4LayoutConfig> | null): A4LayoutConfig {
+  const clampNum = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    orientation: raw?.orientation === "landscape" ? "landscape" : "portrait",
+    marginTopMM: clampNum(raw?.marginTopMM, DEFAULT_A4_LAYOUT.marginTopMM, 0, 50),
+    marginRightMM: clampNum(raw?.marginRightMM, DEFAULT_A4_LAYOUT.marginRightMM, 0, 50),
+    marginBottomMM: clampNum(raw?.marginBottomMM, DEFAULT_A4_LAYOUT.marginBottomMM, 0, 50),
+    marginLeftMM: clampNum(raw?.marginLeftMM, DEFAULT_A4_LAYOUT.marginLeftMM, 0, 50),
+    gapXMM: clampNum(raw?.gapXMM, DEFAULT_A4_LAYOUT.gapXMM, 0, 30),
+    gapYMM: clampNum(raw?.gapYMM, DEFAULT_A4_LAYOUT.gapYMM, 0, 30),
+    startSlot: Math.max(0, Math.round(clampNum(raw?.startSlot, 0, 0, 200))),
+    showCutLines: raw?.showCutLines !== false,
+  };
+}
+
+export function computeA4GridMetrics(
+  labelWMM: number,
+  labelHMM: number,
+  layout: A4LayoutConfig,
+) {
+  const pageWMM = layout.orientation === "landscape" ? 297 : 210;
+  const pageHMM = layout.orientation === "landscape" ? 210 : 297;
+  const usableW = Math.max(10, pageWMM - layout.marginLeftMM - layout.marginRightMM);
+  const usableH = Math.max(10, pageHMM - layout.marginTopMM - layout.marginBottomMM);
+  const safeW = Math.max(15, labelWMM);
+  const safeH = Math.max(15, labelHMM);
+  const cols = Math.max(1, Math.floor((usableW + layout.gapXMM + 0.01) / (safeW + layout.gapXMM)));
+  const rows = Math.max(1, Math.floor((usableH + layout.gapYMM + 0.01) / (safeH + layout.gapYMM)));
+  const perPage = cols * rows;
+  return { pageWMM, pageHMM, usableW, usableH, cols, rows, perPage };
+}
 
 export const CANVAS_FONT_OPTIONS: Array<{ key: CanvasFontKey; label: string; css: string }> = [
   { key: "yahei", label: "微软雅黑 / 黑体", css: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", Arial, sans-serif' },
@@ -126,12 +185,28 @@ export interface CanvasBarcodeElement {
   color: string;
 }
 
+export interface CanvasQRCodeElement {
+  id: string;
+  type: "qrcode";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** "encrypted": server AES-256-GCM proprietary QR readable only by YaERP; "custom": custom plain content */
+  mode: "encrypted" | "custom";
+  value: string;
+  caption?: string;
+  showCaption: boolean;
+  color: string;
+}
+
 export type CanvasElement =
   | CanvasTableElement
   | CanvasLineElement
   | CanvasRectElement
   | CanvasTextElement
-  | CanvasBarcodeElement;
+  | CanvasBarcodeElement
+  | CanvasQRCodeElement;
 
 export interface LabelSceneDoc {
   version: 2;
@@ -144,6 +219,7 @@ export interface LabelSceneDoc {
   borderStyle: CanvasLineStyle | "none";
   borderRadiusMM: number;
   elements: CanvasElement[];
+  a4Layout?: A4LayoutConfig;
 }
 
 export interface LabelBindContext {
@@ -160,6 +236,7 @@ export interface LabelBindContext {
   spec: string;
   qty: string;
   unit: string;
+  encryptedQR?: string;
   items: Array<{
     sku: string;
     productName: string;
@@ -226,7 +303,8 @@ export function resolveTemplateText(raw: string, ctx: LabelBindContext): string 
     .replace(/\{\{\s*order_no\s*\}\}/gi, ctx.orderNo)
     .replace(/\{\{\s*tracking_no\s*\}\}/gi, ctx.trackingNo)
     .replace(/\{\{\s*carton_no\s*\}\}/gi, ctx.cartonNo)
-    .replace(/\{\{\s*date\s*\}\}/gi, ctx.date);
+    .replace(/\{\{\s*date\s*\}\}/gi, ctx.date)
+    .replace(/\{\{\s*qr_encrypted\s*\}\}/gi, ctx.encryptedQR || "");
 }
 
 export function labelItems(order?:TradeOrder|null) {
@@ -243,6 +321,7 @@ export function buildOrderBindContext(
   order: TradeOrder | null,
   activeItem?: TradeOrderItem | null,
   cartonNo = "1/1",
+  encryptedQR = "",
 ): LabelBindContext {
   const today = new Date().toISOString().slice(0, 10);
   if (!order) {
@@ -259,6 +338,7 @@ export function buildOrderBindContext(
       spec: "",
       qty: "1",
       unit: "PCS",
+      encryptedQR: encryptedQR || "YAERP1:PREVIEW_ENCRYPTED_QR",
       items: [
         { sku: "A660-2005-T506#L14R03", productName: "", spec: "", qty: 4, unit: "PCS" },
         { sku: "A90L-0001-0510", productName: "", spec: "", qty: 2, unit: "PCS" },
@@ -288,6 +368,7 @@ export function buildOrderBindContext(
     spec: (item?.specification || "").trim(),
     qty: formatQtyNumber(labelQty(item)),
     unit: (item?.unit || "PCS").trim(),
+    encryptedQR: encryptedQR || "",
     items: active.map((it) => ({
       sku: labelPartNumber(it.sku || it.product_name || `LINE-${it.line_no}`),
       productName: (it.product_name || "").trim(),
@@ -311,6 +392,13 @@ export function instantiateSceneForContext(scene: LabelSceneDoc, ctx: LabelBindC
       }
       if (el.type === "barcode") {
         return { ...el, value: resolveTemplateText(el.value, ctx) };
+      }
+      if (el.type === "qrcode") {
+        const val =
+          el.mode === "encrypted"
+            ? ctx.encryptedQR || resolveTemplateText(el.value, ctx)
+            : resolveTemplateText(el.value, ctx);
+        return { ...el, value: val };
       }
       if (el.type === "table") {
         const nextCells: Record<string, CanvasTableCell> = {};
@@ -362,30 +450,43 @@ export function buildSkuCompactPreset(): LabelSceneDoc {
       {
         id: "tbl-sku-main",
         type: "table",
-        x: 2.5,
-        y: 2.5,
-        w: 65,
-        h: 22,
-        colWidths: [0.24, 0.56, 0.2],
-        rowHeights: [0.55, 0.45],
+        x: 2,
+        y: 2,
+        w: 45,
+        h: 23,
+        colWidths: [0.24, 0.52, 0.24],
+        rowHeights: [0.54, 0.46],
         borderColor: "#000000",
-        borderWidth: 1.4,
+        borderWidth: 1.3,
         borderStyle: "solid",
         cells: {
-          "0:0": { text: "SKU", fontFamily: "arial", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f8fafc" },
-          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 11, bold: true, align: "center", vAlign: "middle" },
-          "0:2": { text: "QTY\n{{qty}}", fontFamily: "arial", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", rowSpan: 2 },
+          "0:0": { text: "SKU", fontFamily: "arial", fontSizePt: 8.5, bold: true, align: "center", vAlign: "middle", bgColor: "#f8fafc" },
+          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 10.5, bold: true, align: "center", vAlign: "middle" },
+          "0:2": { text: "QTY\n{{qty}}", fontFamily: "arial", fontSizePt: 8.5, bold: true, align: "center", vAlign: "middle", rowSpan: 2 },
           "1:0": { text: "品名", fontFamily: "yahei", fontSizePt: 8, bold: true, align: "center", vAlign: "middle", bgColor: "#f8fafc" },
           "1:1": { text: "{{product_name}}", fontFamily: "yahei", fontSizePt: 8, bold: false, align: "center", vAlign: "middle" },
         },
       },
       {
+        id: "qr-sku-encrypted",
+        type: "qrcode",
+        x: 48.5,
+        y: 2,
+        w: 19.5,
+        h: 23,
+        mode: "encrypted",
+        value: "{{qr_encrypted}}",
+        caption: "YaERP 专属码",
+        showCaption: true,
+        color: "#000000",
+      },
+      {
         id: "bc-sku-main",
         type: "barcode",
-        x: 6,
-        y: 25.5,
-        w: 58,
-        h: 12.5,
+        x: 4,
+        y: 26.5,
+        w: 62,
+        h: 11.5,
         value: "{{sku}}",
         showText: true,
         fontSizePt: 7.5,
@@ -410,33 +511,46 @@ export function buildSkuDetailedPreset(): LabelSceneDoc {
       {
         id: "tbl-sku-100x60",
         type: "table",
-        x: 3.5,
-        y: 3.5,
-        w: 93,
-        h: 35,
-        colWidths: [0.22, 0.56, 0.22],
+        x: 3,
+        y: 3,
+        w: 66,
+        h: 36,
+        colWidths: [0.24, 0.52, 0.24],
         rowHeights: [0.34, 0.34, 0.32],
         borderColor: "#000000",
-        borderWidth: 1.5,
+        borderWidth: 1.4,
         borderStyle: "solid",
         cells: {
-          "0:0": { text: "Part No.", fontFamily: "arial", fontSizePt: 10, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 13, bold: true, align: "center", vAlign: "middle", colSpan: 2 },
-          "1:0": { text: "品名/规格", fontFamily: "yahei", fontSizePt: 9.5, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "1:1": { text: "{{product_name}}", fontFamily: "yahei", fontSizePt: 10, bold: false, align: "center", vAlign: "middle" },
-          "1:2": { text: "QTY: {{qty}}", fontFamily: "arial", fontSizePt: 11, bold: true, align: "center", vAlign: "middle" },
-          "2:0": { text: "订单 / 客户", fontFamily: "yahei", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "2:1": { text: "{{order_no}} · {{country_customer}}", fontFamily: "yahei", fontSizePt: 9.5, bold: false, align: "center", vAlign: "middle" },
+          "0:0": { text: "Part No.", fontFamily: "arial", fontSizePt: 9.5, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
+          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 12, bold: true, align: "center", vAlign: "middle", colSpan: 2 },
+          "1:0": { text: "品名/规格", fontFamily: "yahei", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
+          "1:1": { text: "{{product_name}}", fontFamily: "yahei", fontSizePt: 9.5, bold: false, align: "center", vAlign: "middle" },
+          "1:2": { text: "QTY: {{qty}}", fontFamily: "arial", fontSizePt: 10.5, bold: true, align: "center", vAlign: "middle" },
+          "2:0": { text: "订单", fontFamily: "yahei", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
+          "2:1": { text: "{{order_no}}", fontFamily: "mono", fontSizePt: 9, bold: false, align: "center", vAlign: "middle" },
           "2:2": { text: "QC PASS", fontFamily: "arial", fontSizePt: 9, bold: true, align: "center", vAlign: "middle" },
         },
       },
       {
+        id: "qr-sku-100x60",
+        type: "qrcode",
+        x: 71,
+        y: 3,
+        w: 26,
+        h: 36,
+        mode: "encrypted",
+        value: "{{qr_encrypted}}",
+        caption: "YaERP 加密二维码",
+        showCaption: true,
+        color: "#000000",
+      },
+      {
         id: "bc-sku-100x60",
         type: "barcode",
-        x: 10,
-        y: 41,
-        w: 80,
-        h: 16,
+        x: 6,
+        y: 41.5,
+        w: 88,
+        h: 15.5,
         value: "{{sku}}",
         showText: true,
         fontSizePt: 8.5,

@@ -546,7 +546,7 @@ export function TradeBossPanel({
         </div>
 
         {/* Clean Section Navigation Tabs */}
-        <div className="print:hidden mt-3 flex items-center gap-1 overflow-x-auto border-t border-slate-100 pt-2.5">
+        <div className="print:hidden mt-3 flex items-center gap-1 overflow-x-auto border-t border-slate-100 pt-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {navTabs.map((tab) => {
             const Icon = tab.icon;
             const active = bossTab === tab.id;
