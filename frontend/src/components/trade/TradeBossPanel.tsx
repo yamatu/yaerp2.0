@@ -291,6 +291,8 @@ export function TradeBossPanel({
     setMonth(monthNumber);
   };
 
+  const [bossTab, setBossTab] = useState<"overview" | "salespersons" | "analytics" | "orders" | "all">("overview");
+
   const clearAllCrossFilters = () => {
     setSelectedKey(null);
     setSelectedOwner(null);
@@ -300,9 +302,14 @@ export function TradeBossPanel({
     setStatusFilter("all");
   };
 
+  const revealOrdersTab = () => {
+    setBossTab((cur) => (cur === "all" ? "all" : "orders"));
+    scrollToOrdersSection();
+  };
+
   const jumpToStatusFilter = (nextStatus: OrderFilter) => {
     setStatusFilter(nextStatus);
-    scrollToOrdersSection();
+    revealOrdersTab();
   };
 
   const syncBossReportToOnlineSheet = async () => {
@@ -721,89 +728,143 @@ export function TradeBossPanel({
           {/* Executive KPI Strip */}
           <KpiCards report={report} />
 
-          {/* In-Progress Fulfillment Pipeline Funnel */}
-          <PipelineStrip report={report} onOpenStage={onOpenStage} />
-
-          {/* Salesperson Profit Summary */}
-          <SalespersonProfitTable
-            report={report}
-            selectedOwner={selectedOwner}
-            onSelectOwner={(owner) => {
-              setSelectedOwner((current) => (current === owner ? null : owner));
-              if (owner) scrollToOrdersSection();
-            }}
-          />
-
-          {/* Daily / Monthly Trend */}
-          <TrendSection
-            report={report}
-            selectedKey={selectedKey}
-            onSelect={(point, index) => {
-              if (report.period === "year") openMonth(index + 1);
-              else {
-                setSelectedKey((current) => (current === point.key ? null : point.key));
-                scrollToOrdersSection();
-              }
-            }}
-          />
-
-          {/* Composition + Clickable Profit Status Donut */}
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-            <CompositionSection summary={report.summary} />
-            <OrderStatusSection
-              report={report}
-              activeFilter={statusFilter}
-              onSelectStatus={jumpToStatusFilter}
-            />
+          {/* Clean Enterprise BI Sub-Tab Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-3 py-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  ["overview", "经营总览"],
+                  ["salespersons", `业务员利润 (${(report.salespersons || []).length})`],
+                  ["analytics", "构成与排行"],
+                  ["orders", `订单与型号台账 (${(report.orders || []).length})`],
+                  ["all", "全景模式"],
+                ] as const
+              ).map(([tabKey, tabLabel]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setBossTab(tabKey)}
+                  className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold transition ${
+                    bossTab === tabKey
+                      ? "bg-[#2F567E] text-white shadow-2xs"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  {tabLabel}
+                </button>
+              ))}
+            </div>
+            {(selectedOwner || selectedCustomer || selectedSKU || selectedSupplier || selectedKey || statusFilter !== "all") && (
+              <button
+                type="button"
+                onClick={clearAllCrossFilters}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" />
+                清除交叉筛选
+              </button>
+            )}
           </div>
 
+          {/* In-Progress Fulfillment Pipeline Funnel */}
+          {(bossTab === "overview" || bossTab === "all") && (
+            <PipelineStrip report={report} onOpenStage={onOpenStage} />
+          )}
+
+          {/* Salesperson Profit Summary */}
+          {(bossTab === "overview" || bossTab === "salespersons" || bossTab === "all") && (
+            <SalespersonProfitTable
+              report={report}
+              selectedOwner={selectedOwner}
+              onSelectOwner={(owner) => {
+                setSelectedOwner((current) => (current === owner ? null : owner));
+                if (owner) revealOrdersTab();
+              }}
+            />
+          )}
+
+          {/* Daily / Monthly Trend */}
+          {(bossTab === "overview" || bossTab === "analytics" || bossTab === "all") && (
+            <TrendSection
+              report={report}
+              selectedKey={selectedKey}
+              onSelect={(point, index) => {
+                if (report.period === "year") openMonth(index + 1);
+                else {
+                  setSelectedKey((current) => (current === point.key ? null : point.key));
+                  revealOrdersTab();
+                }
+              }}
+            />
+          )}
+
+          {/* Composition + Clickable Profit Status Donut */}
+          {(bossTab === "analytics" || bossTab === "all") && (
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+              <CompositionSection summary={report.summary} />
+              <OrderStatusSection
+                report={report}
+                activeFilter={statusFilter}
+                onSelectStatus={jumpToStatusFilter}
+              />
+            </div>
+          )}
+
           {/* Top 10 Rankings: Customers / Salespersons / Products / Suppliers */}
-          <RankingSection
-            report={report}
-            selectedCustomer={selectedCustomer}
-            selectedOwner={selectedOwner}
-            selectedSKU={selectedSKU}
-            selectedSupplier={selectedSupplier}
-            onSelectCustomer={(customer) => {
-              setSelectedCustomer((current) => (current === customer ? null : customer));
-              scrollToOrdersSection();
-            }}
-            onSelectOwner={(owner) => {
-              setSelectedOwner((current) => (current === owner ? null : owner));
-              scrollToOrdersSection();
-            }}
-            onSelectSKU={(sku) => {
-              setSelectedSKU((current) => (current === sku ? null : sku));
-              scrollToOrdersSection();
-            }}
-            onSelectSupplier={(supplier) => {
-              setSelectedSupplier((current) => (current === supplier ? null : supplier));
-              scrollToOrdersSection();
-            }}
-          />
+          {(bossTab === "analytics" || bossTab === "all") && (
+            <RankingSection
+              report={report}
+              selectedCustomer={selectedCustomer}
+              selectedOwner={selectedOwner}
+              selectedSKU={selectedSKU}
+              selectedSupplier={selectedSupplier}
+              onSelectCustomer={(customer) => {
+                setSelectedCustomer((current) => (current === customer ? null : customer));
+                revealOrdersTab();
+              }}
+              onSelectOwner={(owner) => {
+                setSelectedOwner((current) => (current === owner ? null : owner));
+                revealOrdersTab();
+              }}
+              onSelectSKU={(sku) => {
+                setSelectedSKU((current) => (current === sku ? null : sku));
+                revealOrdersTab();
+              }}
+              onSelectSupplier={(supplier) => {
+                setSelectedSupplier((current) => (current === supplier ? null : supplier));
+                revealOrdersTab();
+              }}
+            />
+          )}
 
-          {report.period === "year" && <YearTable report={report} onOpenMonth={openMonth} />}
+          {(bossTab === "analytics" || bossTab === "all") && report.period === "year" && (
+            <YearTable report={report} onOpenMonth={openMonth} />
+          )}
 
-          <CurrencySection report={report} />
+          {(bossTab === "analytics" || bossTab === "all") && (
+            <CurrencySection report={report} />
+          )}
 
           {/* Cross-Filtered & Paginated Orders / SKU Profit Details */}
-          <OrdersSection
-            report={report}
-            selectedKey={selectedKey}
-            selectedOwner={selectedOwner}
-            selectedCustomer={selectedCustomer}
-            selectedSKU={selectedSKU}
-            selectedSupplier={selectedSupplier}
-            filter={statusFilter}
-            onFilterChange={setStatusFilter}
-            onSelectOwner={setSelectedOwner}
-            onClearSelectedKey={() => setSelectedKey(null)}
-            onClearCustomer={() => setSelectedCustomer(null)}
-            onClearSKU={() => setSelectedSKU(null)}
-            onClearSupplier={() => setSelectedSupplier(null)}
-            onClearAll={clearAllCrossFilters}
-            onOpenOrder={onOpenOrder}
-          />
+          {(bossTab === "orders" || bossTab === "salespersons" || bossTab === "all") && (
+            <OrdersSection
+              report={report}
+              selectedKey={selectedKey}
+              selectedOwner={selectedOwner}
+              selectedCustomer={selectedCustomer}
+              selectedSKU={selectedSKU}
+              selectedSupplier={selectedSupplier}
+              filter={statusFilter}
+              onFilterChange={setStatusFilter}
+              onSelectOwner={setSelectedOwner}
+              onClearSelectedKey={() => setSelectedKey(null)}
+              onClearCustomer={() => setSelectedCustomer(null)}
+              onClearSKU={() => setSelectedSKU(null)}
+              onClearSupplier={() => setSelectedSupplier(null)}
+              onClearAll={clearAllCrossFilters}
+              onOpenOrder={onOpenOrder}
+            />
+          )}
         </div>
       )}
     </div>

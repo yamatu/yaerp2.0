@@ -54,11 +54,17 @@ export function TradeShortageModal({
   const parsedFreightRefund = Math.min(item.freight_amount || 0, amountValue(freightRefund));
   const effectiveQty = Math.max(0, (item.quantity || 0) - parsedCancelQty);
 
+  const prorate = order.pricing_mode==="ordoro_bundled" && !item.quoted_price && !!order.ordoro_gross_amount;
   const preview = useMemo(() => {
+    if(prorate){
+      const qty=(order.items||[]).filter(it=>it.cancelled_quantity||!(it.workflow_data?.supplier_unavailable||it.workflow_data?.customer_declined)).reduce((total,it)=>total+it.quantity,0);
+      const amount=qty?Math.round(Math.max(0,(order.ordoro_gross_amount||0)-(order.payment_fee_amount||0))*parsedCancelQty/qty*100)/100:0;
+      return {goodsDeduct:amount,totalDeduct:amount};
+    }
     const goodsDeduct = parsedCancelQty * (item.quoted_price || 0);
     const totalDeduct = Math.round((goodsDeduct + parsedFreightRefund) * 100) / 100;
     return { goodsDeduct, totalDeduct };
-  }, [parsedCancelQty, parsedFreightRefund, item.quoted_price]);
+  }, [prorate,order,parsedCancelQty, parsedFreightRefund, item.quoted_price]);
 
   const handleQtyChange = (raw: string) => {
     const clean = sanitizeTypedNumber(raw);
@@ -252,7 +258,7 @@ export function TradeShortageModal({
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-amber-900">
               <AlertTriangle className="h-4 w-4 text-amber-700" />
-              保存后的账务变动预览
+              {prorate?"缺少分项价格，按货款及运费小计的数量占比计算，已含运费。请先核对金额。":"保存后的账务变动预览"}
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 text-slate-700">
               <div>

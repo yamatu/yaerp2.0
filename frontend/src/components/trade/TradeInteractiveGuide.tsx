@@ -73,22 +73,22 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
       },
       {
         id: "boss-panel",
-        title: "3. 老板面板：业务员月利润与产品排行",
-        summary: "切换到「老板面板」，按月/按年查看每位业务员的成交额、真实成本、净利率与订单型号明细。",
+        title: "3. 老板面板：5 页签企业 BI 与业务员月利润",
+        summary: "重构后的「老板面板」拆分为「经营总览 / 业务员利润 / 构成与排行 / 订单与型号台账 / 全景模式」五大页签，层次清晰不卡顿。",
         bullets: [
-          "点击任意业务员行可展开他本月每笔订单的 SKU、有效数量、货代运费与真实利润。",
-          "支持按自定义账期（如每月 1 号～月末）与结汇汇率统一口径汇总。",
+          "默认「经营总览」直接呈现 KPI、异常预警、在途管道、每位业务员本月利润汇总表与日/月利润趋势。",
+          "点击任意业务员、客户、SKU 或异常提示，会自动切到「订单与型号台账」精确展开该业务员每笔订单的型号与毛利详情，支持一键同步在线表格或导出 Excel。",
         ],
         target: "trade-tab-boss",
         preferredView: "boss",
       },
       {
         id: "boss-profit",
-        title: "4. 订单真实利润公式（PayPal 手续费不虚增利润）",
-        summary: "系统已统一按外贸真实收支核算，避免平台手续费或货代运费遗漏造成假利润。",
+        title: "4. 双模板真实利润公式（Ordoro 打包 vs 逐项明细）",
+        summary: "系统按订单来源与收款方式采用双模板核算，所有外币均按您明确填写的结汇汇率折算，客户付手续费计入收入。",
         bullets: [
-          "我方净收入 = 有效产品卖价 + 客户付运费（运费可含毛利）；客户代付的 PayPal 5% 手续费由平台扣走，仅展示在对账总额里、不计入利润。",
-          "真实利润 (CNY) = 净收入折合 CNY − 采购成本 − 国内货代实际运费 − 附加成本。",
+          "模板 A（Ordoro 整单打包）：导入总额 = 产品报价×数量 + 报价运费 + 5% PayPal 费用；实际利润(CNY) = 导入总额 × 汇率 − 采购单价×有效数量 − 货代实际运费。",
+          "模板 B（逐项明细报价）：适用于信用卡/T/T/AI 表格订单，按每行「单件卖价×有效数量 + 客户付运费」汇总并加上客户付手续费，再按汇率减去采购与货代成本。",
         ],
         target: "trade-detail-profit",
         needsOrderDetail: true,
@@ -96,20 +96,20 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
       {
         id: "boss-shortage",
         title: "5. 缺货退款 vs 客户挂账余额抵扣",
-        summary: "完美解决「客户已付全款但部分型号无货」与「Ordoro 老客户不退 PayPal、下次下单抵扣」两种场景。",
+        summary: "完整解决「已付全款但部分型号无货」与「Ordoro 老客户不走 PayPal 退款、下次下单直接抵扣」两种外贸常见对账痛点。",
         bullets: [
-          "在订单产品行点「缺货/退款」：选择「原路退款」直接扣减本单收入；选择「转为客户挂账余额」则自动记入客户余额账本。",
-          "客户下一次下单时，打开「价格与成本核算」可一键抵扣挂账余额：仅减少客户本次实付金额，不影响新单真实利润！",
+          "在订单详情的「产品与流程数据」行末点「缺货/退款」：选「原路退款」直接扣减本单收入与成本；选「转为客户挂账余额」则自动记入客户挂账账本。",
+          "下次客户下单时，在「价格与成本核算」里一键抵扣挂账余额：仅减少客户本次实付现金，绝不压低新订单的真实利润！",
         ],
         target: "trade-detail-items",
         needsOrderDetail: true,
       },
       {
         id: "boss-credits",
-        title: "6. 客户 CRM 挂账余额账本",
-        summary: "在「客户」页签可随时查看每位老客户当前未抵扣余额与完整往来流水。",
+        title: "6. 客户 CRM 与「仅看有挂账余额」筛选",
+        summary: "在「客户」页签顶部可一键勾选「仅看有挂账余额」，快速盘点所有老客户未抵扣余额与完整往来流水。",
         bullets: [
-          "支持查看每笔余额来源订单、已抵扣订单，也可手工登记「已原路退还结清」或期初历史余额。",
+          "点击任意客户行的「挂账余额」按钮，即可核对缺货转入、新单抵扣、手工期初或退还结清明细。",
         ],
         target: "trade-tab-customers",
         preferredView: "customers",
@@ -123,10 +123,10 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
     steps: [
       {
         id: "sales-create",
-        title: "1. 四种录单入口：Ordoro / 信用卡手录 / Excel / AI",
-        summary: "无论是 Ordoro 一件代发，还是不走 Ordoro 的信用卡直单，都能 10 秒建单且自动防重。",
+        title: "1. 四种录单入口 + Ordoro 重新导入",
+        summary: "无论 Ordoro 一件代发还是信用卡/T/T 直单，都能快速建单、自动防重，并支持对旧 Ordoro 订单一键重新导入纠正金额。",
         bullets: [
-          "「导入订单 ▾」支持：从 Ordoro 一键同步（自动识别已导入单号）、导入月度 Excel、或让 AI 读工作簿表格自动建单（按客户+日期智能去重）。",
+          "「导入订单 ▾」支持：同步 Ordoro（已导入订单支持点「重新导入」按整单总金额重算，同时完整保留已录的采购价、供应商、货代运费和实拍图）、导入 Excel 或让 AI 读表自动防重建单。",
           "「录入成交订单」适合信用卡/电汇直单：支持直接从 Excel 复制多行 SKU/数量/售价/采购价一键粘贴。",
         ],
         target: "trade-create-actions",
@@ -134,21 +134,22 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
       },
       {
         id: "sales-orders",
-        title: "2. 订单列表、型号展开与状态筛选",
-        summary: "列表支持按环节、月度账期、负责人快速筛选，并可直接展开查看每个订单里的全部型号与数量。",
+        title: "2. 订单列表展开型号 + 关闭详情记忆滚动位置",
+        summary: "列表支持按环节、月度账期、快捷筛选排查订单，直接点击行首箭头即可展开全部型号与数量，无需反复进详情。",
         bullets: [
-          "点击任意订单即可在右侧滑出详情抽屉，一站式完成核算、缺货处理、打印面单与推进流程。",
+          "打开右侧订单详情抽屉后，关闭抽屉会自动停留在你刚才浏览的列表位置，不会跳回页面顶部。",
+          "订单顶部显示当前环节。点击待补提示可定位到相应区域，资料齐全后即可推进。",
         ],
         target: "trade-view-tabs",
         preferredView: "orders",
       },
       {
         id: "sales-pricing",
-        title: "3. 统一「价格与成本核算」窗口",
-        summary: "原先分散的编辑价格、成本与汇率已合并为一个窗口，不再来回切换。",
+        title: "3. 统一「价格与成本核算」窗口（实时双模板预览）",
+        summary: "从「价格与成本核算」核对售价、采购单价、货代运费、汇率和挂账。",
         bullets: [
-          "售价和采购价均填「单件价格」，系统自动乘以有效数量展示小计；多件产品时「客户付运费」填该行总运费。",
-          "同一窗口内直接填「国内货代实际运费 (CNY)」「PayPal 5% 手续费」与「客户挂账余额抵扣」，实时预览真实利润。",
+          "Ordoro 含费总额直接计入收入。客户支付的 PayPal 附加费包含在总额中，核对后填入采购单价、汇率和实际运费。",
+          "手工/信用卡订单使用「逐项明细模板」，填单件卖价、客户付运费、采购单价与实际运费；缺货抵扣与后端保存结果逐分一致。",
         ],
         target: "trade-detail-actions",
         needsOrderDetail: true,
@@ -272,22 +273,22 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
   {
     id: "packing",
     label: "装箱打单",
-    shortDesc: "Ordoro 原版面单/装箱单、自定义 SKU 标签与装箱图",
+    shortDesc: "Ordoro 装箱单、外箱标签和装箱实拍图",
     steps: [
       {
         id: "pack-ordoro",
-        title: "1. 打印 Ordoro 物流面单与原版装箱单",
-        summary: "点击订单顶栏最左侧蓝色按钮「Ordoro 面单与装箱单」，直接导出 Ordoro 配置好的原版 PDF。",
+        title: "1. 打印 Ordoro 装箱单",
+        summary: "点击「装箱单」，核对 Ordoro 单号，预览并打印。",
         bullets: [
-          "支持同步已生成面单与运单号，也可切换使用自定义模板打印中文无乱码装箱单。",
+          "使用 Letter 横向双栏排版，显示客户价格和总额，打印前请核对收货人和商品。",
         ],
         target: "trade-detail-actions",
         needsOrderDetail: true,
       },
       {
         id: "pack-sku",
-        title: "2. 自定义画布编辑 SKU 标签并保存模板",
-        summary: "点击「SKU 标签」进入可视化画布编辑器，支持拖拽/手动画线调整格子尺寸，双击文字直接改内容。",
+        title: "2. 编辑外箱标签并保存模板",
+        summary: "点击「外箱标签」，设置纸张宽高，在表格中编辑内容并核对型号和数量。",
         bullets: [
           "调整好样式后可保存为公司通用或客户专属模板，下次同客户直接套用打印。",
         ],
@@ -430,20 +431,37 @@ export function TradeInteractiveGuide({
     });
   }, [open, step]);
 
-  // Smooth-scroll target into view when step changes
+  // Smooth-scroll target into view and watch DOM mutations when step changes
   useEffect(() => {
     if (!open || !step?.target) {
       setRect(null);
       return;
     }
-    const timer = window.setTimeout(() => {
+    let scrolled = false;
+    const locate = () => {
       const el = document.querySelector<HTMLElement>(`[data-tour="${step.target}"]`);
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        if (!scrolled) {
+          scrolled = true;
+          el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        }
+        window.requestAnimationFrame(measureTarget);
+      } else {
+        setRect(null);
       }
-      window.setTimeout(measureTarget, 220);
-    }, 80);
-    return () => window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(locate, 60);
+    const settleTimer = window.setTimeout(measureTarget, 260);
+    const observer =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => locate())
+        : null;
+    observer?.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(settleTimer);
+      observer?.disconnect();
+    };
   }, [open, step, hasOrderDetailOpen, measureTarget]);
 
   useLayoutEffect(() => {

@@ -19,12 +19,14 @@ import {
   X,
 } from "lucide-react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+import { CartonSheetEditor } from "@/components/trade/CartonSheetEditor";
 import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
 import {
   BUILTIN_CANVAS_PRESETS,
   buildOrderBindContext,
   buildPhotoPackingPreset,
-  buildSkuCompactPreset,
+  labelItems,
+  expandLabelRows,
   loadLastScene,
   loadLocalTemplates,
   saveLastScene,
@@ -40,7 +42,7 @@ import {
 } from "@/components/trade/VisualLabelEditor";
 import api from "@/lib/api";
 import { consumeReturnTarget } from "@/lib/returnNavigation";
-import { tradeActiveItems } from "@/lib/tradeItems";
+
 import type { TradeOrder, TradeOrderItem } from "@/types";
 
 type PrintBatchMode = "sku" | "whole_order" | "packing_groups";
@@ -65,7 +67,7 @@ export default function TradeLabelStudioPage() {
   const [notice, setNotice] = useState("");
 
   // Scene & Undo/Redo history
-  const [scene, setScene] = useState<LabelSceneDoc>(() => loadLastScene() || buildSkuCompactPreset());
+  const [scene, setScene] = useState<LabelSceneDoc>(() => buildPhotoPackingPreset());
   const historyRef = useRef<LabelSceneDoc[]>([]);
   const historyIdxRef = useRef(-1);
   const [historyTick, setHistoryTick] = useState(0);
@@ -82,6 +84,7 @@ export default function TradeLabelStudioPage() {
   const [savingTemplate, setSavingTemplate] = useState(false);
 
   // Batch & print settings
+  const [gridMode,setGridMode]=useState(true);
   const [batchMode, setBatchMode] = useState<PrintBatchMode>("sku");
   const [paperMode, setPaperMode] = useState<PrintPaperMode>("thermal");
   const [sheetGapMM, setSheetGapMM] = useState(4);
@@ -166,7 +169,7 @@ export default function TradeLabelStudioPage() {
         }
         const loaded = res.data;
         setOrder(loaded);
-        const items = tradeActiveItems(loaded.items || []);
+        const items = labelItems(loaded);
         setSelectedItemIds(items.map((it) => it.id));
         setPreviewItemId(items[0]?.id ?? null);
         setItemCopies(
@@ -175,7 +178,8 @@ export default function TradeLabelStudioPage() {
 
         // Initialize history with initial scene
         const stored = loadLastScene();
-        const initialScene = stored || buildSkuCompactPreset();
+        const initialScene = stored?.elements.some(el=>el.id==="carton-grid") ? stored : buildPhotoPackingPreset();
+        setBatchMode(loaded.packing_groups?.length?"packing_groups":"whole_order");
         setScene(initialScene);
         historyRef.current = [JSON.parse(JSON.stringify(initialScene)) as LabelSceneDoc];
         historyIdxRef.current = 0;
@@ -188,7 +192,7 @@ export default function TradeLabelStudioPage() {
     })();
   }, [orderID]);
 
-  const activeItems = useMemo(() => tradeActiveItems(order?.items || []), [order]);
+  const activeItems = useMemo(() => labelItems(order), [order]);
 
   const previewItem: TradeOrderItem | null = useMemo(() => {
     if (!activeItems.length) return null;
@@ -201,8 +205,8 @@ export default function TradeLabelStudioPage() {
   );
 
   // Build printable label jobs based on batchMode & selected copies
-  const printableJobs: PrintableJob[] = useMemo(() => {
-    if (!order) return [];
+  const rawJobs: PrintableJob[] = useMemo(() => {
+    if (!order || !activeItems.length) return [];
     if (batchMode === "whole_order") {
       const copies = Math.max(1, Math.min(200, wholeCopies));
       return Array.from({ length: copies }, (_, idx) => ({
@@ -211,7 +215,7 @@ export default function TradeLabelStudioPage() {
         ctx: buildOrderBindContext(order, activeItems[0] || null, `${idx + 1}/${copies}`),
       }));
     }
-    if (batchMode === "packing_groups" && (order.packing_groups || []).length > 0) {
+    if (batchMode === "packing_groups") {
       const jobs: PrintableJob[] = [];
       const groups = order.packing_groups || [];
       groups.forEach((grp, gIdx) => {
@@ -222,7 +226,8 @@ export default function TradeLabelStudioPage() {
             return matched ? { ...matched, packed_quantity: gi.quantity } : null;
           })
           .filter(Boolean) as TradeOrderItem[];
-        const baseOrder = { ...order, items: grpItems.length > 0 ? grpItems : activeItems };
+        if (!grpItems.length) return;
+        const baseOrder = { ...order, items: grpItems };
         for (let c = 0; c < copies; c += 1) {
           jobs.push({
             key: `grp-${grp.id}-${c}`,
@@ -235,7 +240,7 @@ export default function TradeLabelStudioPage() {
     }
     // Per-SKU batch printing
     const chosen = activeItems.filter((it) => selectedItemIds.includes(it.id));
-    const list = chosen.length > 0 ? chosen : activeItems.slice(0, 1);
+    const list = chosen;
     const jobs: PrintableJob[] = [];
     list.forEach((item) => {
       const count = Math.max(1, Math.min(200, itemCopies[item.id] || 1));
@@ -243,17 +248,29 @@ export default function TradeLabelStudioPage() {
         jobs.push({
           key: `sku-${item.id}-${i}`,
           title: `${item.sku || item.product_name} (${i + 1}/${count})`,
-          ctx: buildOrderBindContext(order, item, `${i + 1}/${count}`),
+          ctx: buildOrderBindContext({...order, items:[item]}, item, `${i + 1}/${count}`),
         });
       }
     });
     return jobs;
   }, [activeItems, batchMode, itemCopies, order, selectedItemIds, wholeCopies]);
+  const printableJobs=useMemo(()=>{
+    const table=scene.elements.find(el=>el.type==="table" && el.id==="carton-grid");
+    if(table?.type!=="table"||!table.autoBindItems)return rawJobs;
+    const capacity=Math.max(1,Math.floor(table.h*(table.rowHeights[table.dataStartRow??2]||0)/7));
+    return rawJobs.flatMap(job=>Array.from({length:Math.ceil(job.ctx.items.length/capacity)},(_,index)=>({
+      ...job,key:job.key+"-"+index,ctx:{...job.ctx,rowOffset:index*capacity,items:job.ctx.items.slice(index*capacity,(index+1)*capacity)}
+    })));
+  },[scene,rawJobs]);
+  const [previewIndex,setPreviewIndex]=useState(0);
+  const shownIndex=Math.min(previewIndex,Math.max(0,printableJobs.length-1));
+
 
   const applyBuiltinPreset = (presetKey: string) => {
     const found = BUILTIN_CANVAS_PRESETS.find((p) => p.key === presetKey);
     if (!found) return;
     const built = found.build(activeCtx);
+    setGridMode(built.elements.length===1 && built.elements[0]?.type==="table");
     handleSceneChange(built, true);
     setActiveTemplateId(null);
     setActiveTemplateName(found.name);
@@ -270,6 +287,7 @@ export default function TradeLabelStudioPage() {
       widthMM: tpl.width_mm || tpl.scene_json.widthMM || 100,
       heightMM: tpl.height_mm || tpl.scene_json.heightMM || 60,
     };
+    setGridMode(loadedScene.elements.length===1 && loadedScene.elements[0]?.type==="table");
     handleSceneChange(loadedScene, true);
     setActiveTemplateId(tpl.id);
     setActiveTemplateName(tpl.name);
@@ -280,8 +298,8 @@ export default function TradeLabelStudioPage() {
   };
 
   const openSaveTemplateModal = () => {
-    setSaveName(activeTemplateName || (batchMode === "whole_order" ? "自定义装箱单模板" : "自定义 SKU 标签"));
-    setSaveCategory(batchMode === "whole_order" ? "packing" : "sku");
+    setSaveName(activeTemplateName || (batchMode === "whole_order" ? "自定义装箱单模板" : "自定义外箱标签"));
+    setSaveCategory(batchMode === "sku" ? "sku" : "packing");
     setSaveModalOpen(true);
   };
 
@@ -463,7 +481,7 @@ export default function TradeLabelStudioPage() {
               <div className="flex items-center gap-1.5">
                 <Tag className="h-4 w-4 shrink-0 text-[#2F567E]" />
                 <h1 className="truncate text-sm font-bold text-slate-900">
-                  画图式 SKU 标签 / 装箱单设计器
+                  外箱标签
                 </h1>
                 {order && (
                   <span className="hidden rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 md:inline">
@@ -481,6 +499,12 @@ export default function TradeLabelStudioPage() {
 
           {/* Center/Right Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
+            <button className="h-8 rounded-lg border px-2 text-xs" onClick={()=>{
+              if(!gridMode && (scene.elements.length!==1||scene.elements[0].type!=="table")){
+                handleSceneChange(buildPhotoPackingPreset());setActiveTemplateId(null);setActiveTemplateName("");
+              }
+              setGridMode(!gridMode);
+            }}>{gridMode?"自由画布":"表格编辑"}</button>
             {/* Template Switcher Dropdown */}
             <div className="relative">
               <button
@@ -533,7 +557,7 @@ export default function TradeLabelStudioPage() {
                                 </div>
                                 <div className="text-[10px] text-slate-400">
                                   {Math.round(tpl.width_mm)}×{Math.round(tpl.height_mm)}mm ·{" "}
-                                  {tpl.category === "packing" ? "装箱单" : tpl.category === "sku" ? "SKU标签" : "自定义"}
+                                  {tpl.category === "packing" ? "装箱单" : tpl.category === "sku" ? "外箱标签" : "自定义"}
                                   {tpl.creator_name ? ` · ${tpl.creator_name}` : ""}
                                 </div>
                               </button>
@@ -601,7 +625,7 @@ export default function TradeLabelStudioPage() {
                 className="hidden h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex"
               >
                 <Package className="h-3.5 w-3.5 text-[#2F567E]" />
-                Ordoro 原版装箱单
+                Ordoro 装箱单
               </button>
             )}
 
@@ -615,7 +639,7 @@ export default function TradeLabelStudioPage() {
               }`}
             >
               <Settings2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">批量与纸张</span>
+              <span >批量与纸张</span>
               <span className="rounded bg-slate-100 px-1 font-mono text-[10px] text-slate-700">
                 {printableJobs.length}张
               </span>
@@ -667,6 +691,10 @@ export default function TradeLabelStudioPage() {
           ) : (
             <>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {gridMode && scene.elements.length===1 && scene.elements[0]?.type==="table" ?
+                  <CartonSheetEditor scene={scene} table={scene.elements[0]} ctx={printableJobs[shownIndex]?.ctx||activeCtx}
+                    onChange={handleSceneChange} onUndo={handleUndo} onRedo={handleRedo} canUndo={canUndo} canRedo={canRedo}
+                    index={shownIndex} count={printableJobs.length} onIndex={setPreviewIndex} /> :
                 <VisualLabelEditor
                   scene={scene}
                   ctx={activeCtx}
@@ -675,10 +703,10 @@ export default function TradeLabelStudioPage() {
                   canRedo={canRedo}
                   onUndo={handleUndo}
                   onRedo={handleRedo}
-                />
+                />}
 
                 {/* Bottom SKU / Order Quick Switch Bar */}
-                {activeItems.length > 0 && (
+                {!gridMode && activeItems.length > 0 && (
                   <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-t border-slate-200 bg-white px-3 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] pr-16 text-xs [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:pr-28">
                     <span className="shrink-0 text-[11px] font-semibold text-slate-500">
                       预览绑定 SKU：
@@ -914,7 +942,7 @@ export default function TradeLabelStudioPage() {
                         className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         <Package className="h-3.5 w-3.5 text-[#2F567E]" />
-                        打开 Ordoro 原版装箱单与面单
+                        打开 Ordoro 装箱单
                       </button>
                     )}
                     <button
@@ -974,7 +1002,7 @@ export default function TradeLabelStudioPage() {
                 <div className="grid grid-cols-3 gap-1.5 text-xs">
                   {(
                     [
-                      ["sku", "SKU 标签"],
+                      ["sku", "外箱标签"],
                       ["packing", "外贸装箱单"],
                       ["custom", "自由自定义"],
                     ] as const
@@ -1001,7 +1029,7 @@ export default function TradeLabelStudioPage() {
                   onChange={(e) => setSaveShared(e.target.checked)}
                   className="h-4 w-4 accent-[#2F567E]"
                 />
-                共享给团队成员使用（所有人打开装箱单/SKU 标签均可套用）
+                共享给团队成员使用（所有人打开装箱单/外箱标签均可套用）
               </label>
             </div>
             <div className="mt-5 flex justify-end gap-2">
@@ -1032,7 +1060,6 @@ export default function TradeLabelStudioPage() {
           order={order}
           onClose={() => setOrdoroModalOpen(false)}
           onOrderUpdated={(updated) => setOrder(updated)}
-          onOpenSKULabels={() => setOrdoroModalOpen(false)}
         />
       )}
 
@@ -1047,7 +1074,7 @@ export default function TradeLabelStudioPage() {
                   breakAfter: idx < printableJobs.length - 1 ? "page" : "auto",
                 }}
               >
-                <VisualLabelStaticRenderer scene={scene} ctx={job.ctx} />
+                <VisualLabelStaticRenderer scene={expandLabelRows(scene,job.ctx)} ctx={job.ctx} />
               </div>
             ))
           : multiUpPages.map((pageJobs, pIdx) => (
@@ -1070,7 +1097,7 @@ export default function TradeLabelStudioPage() {
                 }}
               >
                 {pageJobs.map((job) => (
-                  <VisualLabelStaticRenderer key={job.key} scene={scene} ctx={job.ctx} />
+                  <VisualLabelStaticRenderer key={job.key} scene={expandLabelRows(scene,job.ctx)} ctx={job.ctx} />
                 ))}
               </div>
             ))}

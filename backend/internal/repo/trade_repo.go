@@ -20,8 +20,8 @@ type TradeRepo struct {
 }
 
 var (
-	ErrLastTradeOrderItem = errors.New("trade order must keep at least one item")
-	ErrAIImportInProgress = errors.New("AI trade order import is already in progress")
+	ErrLastTradeOrderItem        = errors.New("trade order must keep at least one item")
+	ErrAIImportInProgress        = errors.New("AI trade order import is already in progress")
 	ErrTradeOrderAlreadyImported = errors.New("trade order row was already imported")
 )
 
@@ -634,20 +634,7 @@ func (r *TradeRepo) DeleteOrderItem(orderID, itemID int64) error {
 		return fmt.Errorf("renumber trade order items: %w", err)
 	}
 	if _, err := tx.Exec(
-		`UPDATE trade_orders SET
-		 quoted_goods_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0),
-		 total_amount=CASE
-		   WHEN pricing_mode = 'ordoro_bundled' AND ordoro_gross_amount > 0 THEN
-		     CASE
-		       WHEN COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0) <= 0
-		        AND COALESCE((SELECT SUM(cancelled_quantity) FROM trade_order_items WHERE order_id=$1),0) > 0
-		       THEN 0
-		       ELSE GREATEST(ordoro_gross_amount - payment_fee_amount, 0)
-		     END
-		   ELSE COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount
-		 END,
-		 updated_at=NOW()
-		 WHERE id=$1 AND deleted_at IS NULL`, orderID,
+		tradeRecalculateSQL, orderID,
 	); err != nil {
 		return fmt.Errorf("recalculate trade order after item deletion: %w", err)
 	}
@@ -1150,21 +1137,26 @@ func (r *TradeRepo) UpdateOrderProfitSettings(orderID int64, additionalCost floa
 // impossible to source nor left out by the customer.
 const tradeActiveItemSQL = `COALESCE(workflow_data->>'supplier_unavailable','')<>'true' AND COALESCE(workflow_data->>'customer_declined','')<>'true'`
 
+const tradeRecalculateSQL = `WITH lines AS (
+ SELECT *, SUM(quantity) OVER () AS original_qty
+ FROM trade_order_items WHERE order_id=$1 AND ((` + tradeActiveItemSQL + `) OR cancelled_quantity>0)
+), totals AS (
+ SELECT COALESCE(SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price),0) goods,
+ COALESCE(SUM(GREATEST(freight_amount-cancel_freight_refund,0)) FILTER(WHERE quantity>cancelled_quantity),0) freight,
+ COALESCE(SUM(ROUND((cancelled_quantity*quoted_price+cancel_freight_refund)::numeric,2)) FILTER(WHERE quoted_price>0),0) refund,
+ COALESCE(SUM(cancelled_quantity),0)>0 AND COALESCE(SUM(GREATEST(quantity-cancelled_quantity,0)),0)=0 cancelled
+ FROM lines
+)
+UPDATE trade_orders o SET quoted_goods_amount=t.goods,
+ total_amount=CASE WHEN t.cancelled THEN 0
+ WHEN pricing_mode='ordoro_bundled' AND ordoro_gross_amount>0 THEN
+ GREATEST(0,ordoro_gross_amount-t.refund-COALESCE((SELECT SUM(ROUND((GREATEST(o.ordoro_gross_amount-o.payment_fee_amount,0)*cancelled_quantity/NULLIF(original_qty,0))::numeric,2)) FROM lines WHERE quoted_price<=0),0))
+ ELSE t.goods+t.freight+quoted_freight_amount+payment_fee_amount END,
+ updated_at=NOW() FROM totals t WHERE o.id=$1 AND o.deleted_at IS NULL`
+
 func (r *TradeRepo) RecalculateOrderTotal(orderID int64) error {
 	_, err := r.db.Exec(
-		`UPDATE trade_orders SET
-		 quoted_goods_amount=COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0),
-		 total_amount=CASE
-		   WHEN pricing_mode = 'ordoro_bundled' AND ordoro_gross_amount > 0 THEN
-		     CASE
-		       WHEN COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0) <= 0
-		        AND COALESCE((SELECT SUM(cancelled_quantity) FROM trade_order_items WHERE order_id=$1),0) > 0
-		       THEN 0
-		       ELSE GREATEST(ordoro_gross_amount - payment_fee_amount, 0)
-		     END
-		   ELSE COALESCE((SELECT SUM(GREATEST(quantity-cancelled_quantity,0)*quoted_price+GREATEST(freight_amount-cancel_freight_refund,0)) FROM trade_order_items WHERE order_id=$1 AND `+tradeActiveItemSQL+`),0)+quoted_freight_amount
-		 END,
-		 updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL`,
+		tradeRecalculateSQL,
 		orderID,
 	)
 	return err

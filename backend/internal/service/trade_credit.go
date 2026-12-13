@@ -128,18 +128,13 @@ func (s *TradeService) SettleOrderItemShortage(
 	// Sync customer store credit ledger idempotently for this order line.
 	creditAmount := 0.0
 	if settlement == model.TradeShortageSettlementCredit && cancelledQty > 0 {
-		if order.PricingMode == model.TradePricingModeOrdoroBundled && target.QuotedPrice <= 0 && order.OrdoroGrossAmount > 0 {
-			totalQty := 0.0
-			for _, it := range items {
+		totalQty := 0.0
+		for _, it := range items {
+			if (!tradeItemUnavailable(&it) && !tradeItemDeclined(&it)) || it.CancelledQuantity > 0 {
 				totalQty += nonNegativeTradeValue(it.Quantity)
 			}
-			baseNet := math.Max(0, order.OrdoroGrossAmount-nonNegativeTradeValue(order.PaymentFeeAmount))
-			if totalQty > 0 {
-				creditAmount = math.Round(baseNet*(cancelledQty/totalQty)*100) / 100
-			}
-		} else {
-			creditAmount = math.Round((cancelledQty*nonNegativeTradeValue(target.QuotedPrice)+freightRefund)*100) / 100
 		}
+		creditAmount = tradeShortageValue(order, target, cancelledQty, freightRefund, totalQty)
 	}
 	skuLabel := firstNonEmptyTrade(target.SKU, target.ProductName, fmt.Sprintf("第%d行", target.LineNo))
 	note := fmt.Sprintf("订单 %s 产品 %s 缺货 %g 件转客户挂账余额", order.OrderNo, skuLabel, cancelledQty)

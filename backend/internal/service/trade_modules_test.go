@@ -109,19 +109,19 @@ func TestConfirmedOrderProfitUsesCNYCostAndRate(t *testing.T) {
 
 func TestProfitCountsLineFreightAndPaymentFee(t *testing.T) {
 	// Customer pays goods 1000 + freight 80 + PayPal fee 20 = 1100 USD gross.
-	// PayPal deducts the 20 USD fee, so our net revenue is 1080 USD (goods + customer freight).
+	// The customer-paid fee is revenue.
 	order := &model.TradeOrder{Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 20, TotalAmount: 1080}
 	items := []model.TradeOrderItem{
 		{ID: 1, LineNo: 1, SKU: "A", Quantity: 10, QuotedPrice: 80, FreightAmount: 50, PurchaseCurrency: "CNY", PurchasePrice: 300},
 		{ID: 2, LineNo: 2, SKU: "B", Quantity: 1, QuotedPrice: 200, FreightAmount: 30, PurchaseCurrency: "CNY", PurchasePrice: 900},
 	}
 	summary := buildTradeProfitSummary(order, items)
-	if !near(summary.FreightRevenue, 80) || !near(summary.FeeRevenue, 20) || !near(summary.Revenue, 1080) || !near(summary.GrossPayment, 1100) {
+	if !near(summary.FreightRevenue, 80) || !near(summary.FeeRevenue, 20) || !near(summary.Revenue, 1100) || !near(summary.GrossPayment, 1100) {
 		t.Fatalf("revenue parts = goods %v freight %v fee %v net %v gross %v", summary.GoodsRevenue, summary.FreightRevenue, summary.FeeRevenue, summary.Revenue, summary.GrossPayment)
 	}
 	// Freight is charged but domestic forwarder actual cost is not entered yet.
-	if !near(summary.ProfitAmountCNY, 1080*7-3900) || summary.CostComplete {
-		t.Fatalf("profit CNY = %v (complete %v, %v), want %v", summary.ProfitAmountCNY, summary.CostComplete, summary.Warnings, 1080*7-3900)
+	if !near(summary.ProfitAmountCNY, 1100*7-3900) || summary.CostComplete {
+		t.Fatalf("profit CNY = %v (complete %v, %v), want %v", summary.ProfitAmountCNY, summary.CostComplete, summary.Warnings, 1100*7-3900)
 	}
 }
 
@@ -285,31 +285,31 @@ func TestShortageCreditAndNextOrderOffsetAccounting(t *testing.T) {
 	}
 
 	// Order #2: Customer buys 500 goods + 40 shipping + 27 PayPal fee (= 567 gross), deducts 520 credit -> CashDue = 47,
-	// while real revenue stays 540 USD (3780 CNY) and profit calculates on full 540 USD!
+	// while real revenue stays 567 USD including the fee.
 	order2 := &model.TradeOrder{
 		Currency: "USD", QuoteExchangeRateCNY: 7, PaymentFeeAmount: 27,
-		CreditAppliedAmount: 520,
+		CreditAppliedAmount:   520,
 		ActualFreightCurrency: "CNY", ActualFreightAmount: 140, ActualFreightToCNYRate: 1,
 	}
 	items2 := []model.TradeOrderItem{
 		{ID: 2, LineNo: 1, SKU: "NEXT", Quantity: 2, QuotedPrice: 250, FreightAmount: 40, PurchaseCurrency: "CNY", PurchasePrice: 1200},
 	}
 	s2 := buildTradeProfitSummary(order2, items2)
-	if !near(s2.Revenue, 540) || !near(s2.GrossPayment, 567) || !near(s2.CreditApplied, 520) || !near(s2.CashDue, 47) {
+	if !near(s2.Revenue, 567) || !near(s2.GrossPayment, 567) || !near(s2.CreditApplied, 520) || !near(s2.CashDue, 47) {
 		t.Fatalf("order2 reconciliation wrong: rev=%v gross=%v credit=%v cashDue=%v", s2.Revenue, s2.GrossPayment, s2.CreditApplied, s2.CashDue)
 	}
-	// Real profit = 540*7 - 2*1200 - 140 = 3780 - 2540 = 1240 CNY (unaffected by credit deduction!)
-	if !near(s2.ProfitAmountCNY, 1240) {
-		t.Fatalf("order2 real profit CNY = %v, want 1240", s2.ProfitAmountCNY)
+	// Real profit = 567*7 - 2*1200 - 140 = 3969 - 2540 = 1429 CNY (unaffected by credit deduction!)
+	if !near(s2.ProfitAmountCNY, 1429) {
+		t.Fatalf("order2 real profit CNY = %v, want 1429", s2.ProfitAmountCNY)
 	}
 }
 
 func TestOrdoroBundledTemplateProfitFormula(t *testing.T) {
 	// Real order 1-1-32649 (1062540, qty 5):
-	// Ordoro imported gross = $667.80, PayPal 5% fee = $31.80 -> net receipt = $636.00.
+	// Ordoro imported gross = $667.80, PayPal 5% fee = $31.80 -> subtotal = $636.00.
 	// NO fake per-SKU selling price (QuotedPrice = 0)!
 	// Purchase = CNY 400 * 5 = CNY 2,000; Forwarder freight = CNY 1,200; Rate = 7.0.
-	// Profit = (667.80 - 31.80) * 7.0 - 2000 - 1200 = 4452 - 3200 = CNY 1,252.00!
+	// Profit = 667.80 * 7.0 - 2000 - 1200 = 4674.6 - 3200 = CNY 1,474.60!
 	order := &model.TradeOrder{
 		Currency:               "USD",
 		PricingMode:            model.TradePricingModeOrdoroBundled,
@@ -328,7 +328,7 @@ func TestOrdoroBundledTemplateProfitFormula(t *testing.T) {
 	if !summary.CostComplete || !summary.CNYComplete || !summary.Finalized {
 		t.Fatalf("ordoro bundled without fake unit quote must be complete & finalized: %#v", summary)
 	}
-	if !near(summary.Revenue, 636.00) || !near(summary.RevenueCNY, 4452.00) || !near(summary.ProductCostCNY, 2000.00) || !near(summary.FreightCostCNY, 1200.00) || !near(summary.ProfitAmountCNY, 1252.00) {
+	if !near(summary.Revenue, 667.80) || !near(summary.RevenueCNY, 4674.60) || !near(summary.ProductCostCNY, 2000.00) || !near(summary.FreightCostCNY, 1200.00) || !near(summary.ProfitAmountCNY, 1474.60) {
 		t.Fatalf("ordoro bundled math wrong: rev=%v revCNY=%v prodCNY=%v frtCNY=%v profitCNY=%v",
 			summary.Revenue, summary.RevenueCNY, summary.ProductCostCNY, summary.FreightCostCNY, summary.ProfitAmountCNY)
 	}
@@ -337,7 +337,7 @@ func TestOrdoroBundledTemplateProfitFormula(t *testing.T) {
 	// system automatically reconciles quoted shipping = $636 - $360 = $276 while keeping exact same profit!
 	items[0].QuotedPrice = 72
 	summarySplit := buildTradeProfitSummary(order, items)
-	if !near(summarySplit.GoodsRevenue, 360.00) || !near(summarySplit.FreightRevenue, 276.00) || !near(summarySplit.Revenue, 636.00) || !near(summarySplit.ProfitAmountCNY, 1252.00) {
+	if !near(summarySplit.GoodsRevenue, 360.00) || !near(summarySplit.FreightRevenue, 276.00) || !near(summarySplit.Revenue, 667.80) || !near(summarySplit.ProfitAmountCNY, 1474.60) {
 		t.Fatalf("optional PI breakdown wrong: goods=%v freight=%v rev=%v profit=%v",
 			summarySplit.GoodsRevenue, summarySplit.FreightRevenue, summarySplit.Revenue, summarySplit.ProfitAmountCNY)
 	}

@@ -49,7 +49,7 @@ export function StageFlowActions({
       </div>
 
       {blockers.length > 0 && (
-        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5">
+        <div className="mt-3 hidden rounded-lg border border-amber-200 bg-amber-50 md:block px-3 py-2.5">
           <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
             <ClipboardCheck className="h-4 w-4" />
             推进前还需完成
@@ -103,7 +103,7 @@ export function StageFlowActions({
             onClick={onAdvance}
             disabled={flowing || blockers.length > 0}
             title={blockers.length > 0 ? "请先完成本环节必填资料" : "推进到下一业务环节"}
-            className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+            className="hidden h-9 items-center gap-2 rounded-lg bg-slate-900 md:inline-flex px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
           >
             {flowing ? (
               <Loader2 className="h-4 w-4 animate-spin" />

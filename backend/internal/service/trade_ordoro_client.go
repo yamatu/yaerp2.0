@@ -85,6 +85,9 @@ type ordoroWarehouse struct {
 var errOrdoroNoLabelData = errors.New("Ordoro 中这单还没有生成面单（无电子面单 PDF）")
 
 type ordoroOrder struct {
+	ShippingAmount          float64       `json:"shipping_amount"`
+	TaxAmount               float64       `json:"tax_amount"`
+	DiscountAmount          float64       `json:"discount_amount"`
 	OrderNumber             string        `json:"order_number"`
 	Barcode                 string        `json:"barcode"`
 	OrderPlacedDate         string        `json:"order_placed_date"`

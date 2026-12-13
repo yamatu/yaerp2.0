@@ -38,7 +38,7 @@ const QUICK_TAGS_INSPECTION = [
 ];
 
 interface PackingPhotoUploadCardProps {
-  mode: "packing" | "inspection" | "shipment";
+  mode: "packing" | "inspection" | "shipment" | "receiving";
   photos: TradeInspectionPhoto[];
   items: TradeOrderItem[];
   canUpload: boolean;

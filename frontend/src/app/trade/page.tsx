@@ -63,7 +63,9 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { labelPartNumber } from "@/lib/trade/parts";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+import { buildRoleAwareOrdersCsv } from "@/lib/trade/format";
 import {
   MOBILE_QUERY,
   useBodyClass,
@@ -313,7 +315,7 @@ const MODULE_OPTIONS: Array<{
   {
     key: "packing",
     label: "装箱贴标",
-    description: "装箱分组、箱数和 SKU 标签打印。",
+    description: "装箱分组、箱数和外箱标签打印。",
   },
   {
     key: "shipment",
@@ -390,7 +392,7 @@ function formatTradeDestination(...values: Array<string | undefined>) {
 }
 
 function itemSKU(item: { sku?: string; product_name?: string; line_no?: number }) {
-  return (
+  return labelPartNumber(
     item.sku?.trim() ||
     item.product_name?.trim() ||
     (item.line_no ? `第 ${item.line_no} 行` : "-")
@@ -732,6 +734,25 @@ const INLINE_HIDDEN_FIELDS = [
   ...STATUS_FIELD_KEYS,
 ];
 
+function stageFieldMissing(item: TradeOrderItem, key: string) {
+  const qty = Math.max(0, item.quantity - (item.cancelled_quantity || 0));
+  if (!qty || tradeItemExcluded(item)) return false;
+  switch (key) {
+    case "received_quantity":
+      return (item.received_quantity || 0) < qty;
+    case "accepted_quantity":
+      return (item.accepted_quantity || 0) < (item.received_quantity || qty);
+    case "packed_quantity":
+      return (item.packed_quantity || 0) < (item.accepted_quantity || item.received_quantity || qty);
+    case "carton_count":
+      return !item.carton_count;
+    case "purchase_price":
+      return !item.purchase_price;
+    default:
+      return false;
+  }
+}
+
 function stageColumnsFor(stage: TradeStage, order: TradeOrder): StageDataField[] {
   const access = order.access;
   return (STAGE_DATA_FIELDS[stage] || []).filter((field) => {
@@ -781,11 +802,22 @@ function stageItemStatus(stage: TradeStage, item: TradeOrderItem) {
     case "purchase":
       return normalizePurchaseStatus(String(workflow.purchase_status || item.status || ""));
     case "receiving":
-      return String(workflow.receipt_status || item.status || "待到货");
+      return String(
+        workflow.receipt_status ||
+          (item.received_quantity > 0
+            ? item.received_quantity >= item.quantity - (item.cancelled_quantity || 0)
+              ? "全部到货"
+              : "部分到货"
+            : "待到货"),
+      );
     case "inspection":
-      return String(workflow.inspection_result || item.status || "待检");
+      return String(workflow.inspection_result || "待检");
     case "packing":
       return item.packed_quantity > 0 ? "装箱中" : "待装箱";
+    case "shipment":
+      return "发货跟踪";
+    case "completed":
+      return "已完成";
     default:
       return item.status || "-";
   }
@@ -1083,6 +1115,12 @@ export default function TradeWorkspacePage() {
     newOrderItem(),
   ]);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [contractImage,setContractImage] = useState<File | null>(null);
+  const [contractSheets,setContractSheets] = useState<string[]>([]);
+  const [sheetName,setSheetName] = useState("");
+  const contractBook=useRef<import("xlsx").WorkBook | null>(null);
+  const [readingContract,setReadingContract]=useState(false);
+  const [paidContract,setPaidContract]=useState(true);
   const [aiImportOpen, setAIImportOpen] = useState(false);
   const [aiImportRawText, setAIImportRawText] = useState("");
   const [aiImportDraft, setAIImportDraft] =
@@ -1160,6 +1198,10 @@ export default function TradeWorkspacePage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [flowing, setFlowing] = useState(false);
   const [completingAIImport, setCompletingAIImport] = useState(false);
+  const [parcelDirty,setParcelDirty]=useState(false);
+  const [savingStage,setSavingStage]=useState(false);
+  const stageQueue=useRef(Promise.resolve());
+  const lastStageSave=useRef<TradeOrder|null>(null);
   const [advanceNote, setAdvanceNote] = useState("");
   const [inspectionItemID, setInspectionItemID] = useState<
     number | "" | null
@@ -1210,11 +1252,27 @@ export default function TradeWorkspacePage() {
   const [piAction, setPIAction] = useState<
     "preview" | "download" | "send" | null
   >(null);
-  const [printingOrdoroLabel, setPrintingOrdoroLabel] = useState(false);
-  const [ordoroLabelError, setOrdoroLabelError] = useState<{
-    orderId: number;
-    message: string;
-  } | null>(null);
+  const [customerOnlyCredit, setCustomerOnlyCredit] = useState(false);
+
+  const patchOrderInList = useCallback((updated: TradeOrder) => {
+    setOrders((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+  }, []);
+
+  const refreshOrdersAndDashboard = useCallback(async () => {
+    try {
+      const requestedMonth = orderMonthRef.current;
+      const [dashboardRes, ordersRes, monthsRes] = await Promise.all([
+        api.get<TradeDashboard>("/trade/dashboard"),
+        api.get<TradeOrder[]>(tradeOrdersPath(requestedMonth)),
+        api.get<TradeSettlementMonth[]>("/trade/settlement-months"),
+      ]);
+      if (dashboardRes.code === 0 && dashboardRes.data) setDashboard(dashboardRes.data);
+      if (ordersRes.code === 0 && orderMonthRef.current === requestedMonth) setOrders(ordersRes.data || []);
+      if (monthsRes.code === 0 && monthsRes.data) setSettlementMonths(monthsRes.data);
+    } catch {
+      // non-fatal background sync
+    }
+  }, []);
 
   const loadData = useCallback(
     async (quiet = false) => {
@@ -1514,14 +1572,24 @@ export default function TradeWorkspacePage() {
       }
       const tourParam = params.get("tour");
       const tourRoleParam = params.get("role") as TradeGuideRoleId | null;
-      if (tourParam === "1") {
-        if (
-          tourRoleParam &&
-          ["boss", "sales", "buyer", "receiving", "inspection", "packing", "shipment"].includes(
-            tourRoleParam,
-          )
-        ) {
-          setGuideInitialRole(tourRoleParam);
+      const validTourRoles: TradeGuideRoleId[] = [
+        "boss",
+        "sales",
+        "buyer",
+        "receiving",
+        "inspection",
+        "packing",
+        "shipment",
+      ];
+      if (tourParam === "1" || (tourParam && validTourRoles.includes(tourParam as TradeGuideRoleId))) {
+        const resolvedRole =
+          tourParam !== "1" && validTourRoles.includes(tourParam as TradeGuideRoleId)
+            ? (tourParam as TradeGuideRoleId)
+            : tourRoleParam && validTourRoles.includes(tourRoleParam)
+              ? tourRoleParam
+              : undefined;
+        if (resolvedRole) {
+          setGuideInitialRole(resolvedRole);
         }
         setGuideOpen(true);
       }
@@ -1784,59 +1852,22 @@ export default function TradeWorkspacePage() {
   }, [orders]);
 
   const exportOrdersCsv = useCallback((rows: TradeOrder[], filenamePrefix: string) => {
-    const headers = [
-      "业务单号",
-      "订单标题",
-      "客户名称",
-      "客户公司",
-      "当前环节",
-      "负责职位",
-      "SKU数",
-      "SKU预览",
-      "目的国家/港口",
-      "成交日期",
-      "币种",
-      "客户实付",
-      "结汇汇率",
-      "Ordoro单号",
-      "业务员",
-    ];
-    const escapeCell = (val: unknown) => {
-      const s = String(val ?? "");
-      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const lines = [
-      headers.map(escapeCell).join(","),
-      ...rows.map((o) =>
-        [
-          o.order_no,
-          o.title,
-          o.customer_name,
-          o.customer_company,
-          stageDefinition(o.stage)?.label || o.stage,
-          o.required_position_name || "",
-          o.item_count,
-          o.sku_preview || "",
-          formatTradeDestination(o.destination_country, o.destination_port),
-          o.deal_date ? formatDealDay(o.deal_date) : "",
-          o.currency || "",
-          o.total_amount || 0,
-          o.quote_exchange_rate_cny || "",
-          o.ordoro_order_number || "",
-          o.owner_name || "",
-        ]
-          .map(escapeCell)
-          .join(","),
-      ),
-    ];
-    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+    const csvContent = buildRoleAwareOrdersCsv({
+      rows,
+      stageLabel: (stage) => stageDefinition(stage)?.label || stage,
+      formatDestination: formatTradeDestination,
+      formatDealDate: formatDealDay,
+      canViewCustomerIdentity: tradeAccess?.can_view_customers !== false,
+      canViewCustomerPricing: tradeAccess?.can_view_customer_pricing !== false,
+    });
+    const blob = new Blob([csvContent], {
       type: "text/csv;charset=utf-8",
     });
     triggerTradeDownload(
       blob,
       `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`,
     );
-  }, []);
+  }, [tradeAccess?.can_view_customer_pricing, tradeAccess?.can_view_customers]);
 
   const latestActiveSettlementMonth = useMemo(() => {
     const candidates = settlementMonths
@@ -1940,6 +1971,8 @@ export default function TradeWorkspacePage() {
     return customers.filter((customer) => {
       if (showOnlyMine && profile?.id && customer.owner_id !== profile.id)
         return false;
+      if (customerOnlyCredit && !(customer.credit_balances && customer.credit_balances.some((cb) => cb.balance > 0)))
+        return false;
       if (!keyword) return true;
       return [
         customer.customer_code,
@@ -1952,7 +1985,7 @@ export default function TradeWorkspacePage() {
         customer.owner_name,
       ].some((value) => value?.toLowerCase().includes(keyword));
     });
-  }, [customers, profile?.id, search, showOnlyMine]);
+  }, [customerOnlyCredit, customers, profile?.id, search, showOnlyMine]);
 
   const filteredSuppliers = useMemo(() => {
     const keyword = search.trim().toLowerCase();
@@ -2212,6 +2245,10 @@ export default function TradeWorkspacePage() {
 
   const openAIImport = async () => {
     setAIImportOpen(true);
+    setContractImage(null);
+    setContractSheets([]);
+    contractBook.current=null;
+    setPaidContract(true);
     setAIImportDraft(null);
     setAIImportRawText("");
     setError("");
@@ -2235,20 +2272,94 @@ export default function TradeWorkspacePage() {
     }
   };
 
+  const chooseContractSheet = async (name: string) => {
+    setAIImportDraft(null);
+    setSheetName(name);
+    const XLSX = await import("xlsx");
+    const sheet = contractBook.current?.Sheets[name];
+    if (!sheet) throw new Error("请重新选择工作表");
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: false,
+      blankrows: false,
+      defval: "",
+    });
+    const text = rows
+      .map((row) =>
+        row
+          .map((cell) =>
+            String(cell ?? "")
+              .replace(/[\t\r\n]+/g, " ")
+              .trim(),
+          )
+          .join("\t")
+          .trimEnd(),
+      )
+      .filter(Boolean)
+      .join("\n");
+    if (!text || text.length > 100000) throw new Error("工作表为空或超过 10 万字符，请选择单份合同。");
+    setAIImportRawText(text);
+  };
+  const readContract = async (file: File) => {
+    setReadingContract(true);
+    setError("");
+    setAIImportDraft(null);
+    setContractImage(null);
+    setContractSheets([]);
+    setAIImportRawText("");
+    try {
+      if (file.type.startsWith("image/")) {
+        if (file.size > 8 * 1024 * 1024) throw new Error("合同图片不能超过 8 MB");
+        setContractImage(file);
+        const vision = aiImportAssistants.find((a) => a.supports_vision);
+        if (vision) setAIImportAssistantID(vision.id);
+      } else {
+        if (file.size > 20 * 1024 * 1024) throw new Error("合同 Excel 不能超过 20 MB");
+        const XLSX = await import("xlsx");
+        const book = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        contractBook.current = book;
+        setContractSheets(book.SheetNames);
+        await chooseContractSheet(book.SheetNames[0]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "合同读取失败");
+    } finally {
+      setReadingContract(false);
+    }
+  };
+  const contractStage = paidContract
+    ? (["purchase", "receiving", "inspection", "packing", "shipment", "completed"] as const).find((st) =>
+        tradeStageEnabled(st, modules),
+      ) || "completed"
+    : "receiving";
+  const contractSum =
+    aiImportDraft?.items.reduce((v, row) => v + Number(row.quantity) * Number(row.sales_unit_price), 0) || 0;
+
   const parseAIImport = async () => {
-    if (!aiImportRawText.trim()) {
+    if (!aiImportRawText.trim() && !contractImage) {
       setError("请先粘贴聊天、报价或付款资料。");
       return;
     }
     setParsingAIImport(true);
     setError("");
     try {
+      let attachmentID:number|undefined;
+      if (contractImage) {
+        const form=new FormData();
+        form.append("file",contractImage);
+        const upload=await api.form<UploadedAttachment>("/upload",form);
+        if(upload.code!==0||!upload.data)throw new Error(upload.message||"合同图片上传失败");
+        attachmentID=upload.data.id;
+      }
       const response = await api.post<AITradeOrderImportDraft>(
         "/ai/erp/import/preview",
         {
           assistant_id: aiImportAssistantID || undefined,
-          raw_text: aiImportRawText.trim(),
-          target_stage: "receiving",
+          raw_text: aiImportRawText,
+          sheet: contractSheets.length>0,
+          attachment_id: attachmentID,
+          target_stage: contractStage,
+          paid_contract: paidContract,
         },
       );
       if (response.code !== 0 || !response.data)
@@ -2298,12 +2409,25 @@ export default function TradeWorkspacePage() {
       setError("请补全订单主题、产品 SKU 和有效数量后再创建。");
       return;
     }
+    if (paidContract) {
+      const missing = aiImportDraft.items.findIndex(item => !item.sku.trim() || item.sales_unit_price <= 0);
+      if (missing >= 0) {
+        setError(`第 ${missing + 1} 行请填写型号和销售单价。`);
+        return;
+      }
+      if (Math.abs(contractSum-aiImportDraft.goods_amount)>0.005 ||
+          Math.abs(contractSum+aiImportDraft.shipping_cost+(aiImportDraft.payment_fee_amount||0)-aiImportDraft.total_amount)>0.005) {
+        setError("请核对商品金额与明细小计，并确认货款、运费和手续费之和等于含费总额。");
+        return;
+      }
+    }
     setApplyingAIImport(true);
     setError("");
     try {
       const response = await api.post<TradeOrder>("/ai/erp/import/apply", {
         draft: {
           ...aiImportDraft,
+          paid_contract: paidContract,
           items: aiImportDraft.items.map((item) => ({
             ...item,
             sku: item.sku.trim() || item.product_name.trim(),
@@ -2318,9 +2442,9 @@ export default function TradeWorkspacePage() {
       setAIImportRawText("");
       setDetailOrder(response.data);
       detailOrderIDRef.current = response.data.id;
-      setDetailViewStage("receiving");
+      setDetailViewStage(response.data.stage as Exclude<TradeStage,"cancelled">);
       setNotice(
-        `${response.data.order_no} 已由 AI 创建并进入仓库到货，未识别字段可继续人工补充。`,
+        `${response.data.order_no} 已创建，当前环节为${stageDefinition(response.data.stage)?.label}。`,
       );
       await loadData(true);
     } catch (applyError) {
@@ -2453,26 +2577,69 @@ export default function TradeWorkspacePage() {
   };
 
   // One field of one product in the current stage, saved like the modal does.
-  const saveStageCell = async (
-    item: TradeOrderItem,
-    key: string,
-    value: string,
-  ) => {
+  const saveStageCell = async (item: TradeOrderItem, key: string, value: string) => {
     if (!detailOrder) return;
-    const draft = { ...stageDraftForItem(detailOrder.stage, item), [key]: value };
-    setError("");
-    const response = await api.put<TradeOrder>(
-      `/trade/orders/${detailOrder.id}/stage-data`,
-      { items: [stagePayloadForItem(detailOrder.stage, item, draft)] },
-    );
-    if (response.code !== 0 || !response.data) {
-      setError(response.message || "保存失败");
-      return;
+    const orderID = detailOrder.id;
+    const stage = detailOrder.stage;
+    setSavingStage(true);
+    const pending = stageQueue.current
+      .then(async () => {
+        const prev = lastStageSave.current;
+        const fresh =
+          prev?.id === orderID && prev.stage === stage
+            ? prev.items?.find((row) => row.id === item.id) || item
+            : item;
+        const draft = { ...stageDraftForItem(stage, fresh), [key]: value };
+        // A manual quantity correction takes precedence over a previous "all received" shortcut.
+        if (stage === "receiving" && key === "received_quantity" && draft.receipt_status !== "数量异常") {
+          draft.receipt_status =
+            Number(value) >= fresh.quantity - (fresh.cancelled_quantity || 0)
+              ? "全部到货"
+              : Number(value) > 0
+                ? "部分到货"
+                : "待到货";
+        }
+        if (
+          stage === "inspection" &&
+          key === "accepted_quantity" &&
+          draft.inspection_result === "合格" &&
+          Number(value) < (fresh.received_quantity || fresh.quantity - (fresh.cancelled_quantity || 0))
+        ) {
+          draft.inspection_result = "待检";
+        }
+        if (
+          stage === "purchase" &&
+          key === "purchase_price" &&
+          Number(value) > 0 &&
+          draft.purchase_status === "待采购"
+        ) {
+          draft.purchase_status = "已采购";
+          draft.purchase_currency ||= "CNY";
+        }
+        const response = await api.put<TradeOrder>(`/trade/orders/${orderID}/stage-data`, {
+          items: [stagePayloadForItem(stage, fresh, draft)],
+        });
+        if (response.code !== 0 || !response.data) throw new Error(response.message || "保存失败");
+        lastStageSave.current = response.data;
+        if (detailOrderIDRef.current === orderID) {
+          setDetailOrder(response.data);
+          patchOrderInList(response.data);
+          setError("");
+        }
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "保存失败");
+      });
+    stageQueue.current = pending;
+    await pending;
+    if (stageQueue.current === pending) {
+      lastStageSave.current = null;
+      setSavingStage(false);
     }
-    await applyEditedOrder(response.data);
   };
 
   // Product, price, freight and cost of one line, through the pricing API.
+
   const savePricingCell = async (
     item: TradeOrderItem,
     patch: Record<string, string | number>,
@@ -2539,8 +2706,9 @@ export default function TradeWorkspacePage() {
     const value = stageItemValue(item, field);
     const editable =
       editableStageFields.some((candidate) => candidate.key === field.key) &&
-      !(tradeItemExcluded(item) && detailOrder?.stage !== "purchase");
-    const display =
+      !(tradeItemExcluded(item) && detailOrder?.stage !== "purchase") && (item.cancelled_quantity||0)<item.quantity;
+    const missing = editable && stageFieldMissing(item,field.key);
+    const display = missing && !Number(value) ? <span className="font-medium text-amber-700">请填写</span> :
       field.key === "purchase_price"
         ? item.purchase_price > 0
           ? formatMoney(item.purchase_currency || "CNY", item.purchase_price)
@@ -3031,45 +3199,6 @@ export default function TradeWorkspacePage() {
     }
   };
 
-  const printOrdoroLabel = async (type: "single_page" | "multi_page") => {
-    if (!detailOrder) return;
-    // Opened before the request so the browser does not block the tab.
-    const target = window.open("", "_blank");
-    setPrintingOrdoroLabel(true);
-    setOrdoroLabelError(null);
-    try {
-      const response = await api.download(
-        `/trade/orders/${detailOrder.id}/ordoro-label?type=${type}`,
-      );
-      if (!response.ok) {
-        let message = "读取 Ordoro 面单失败。";
-        try {
-          const body = (await response.json()) as { message?: string };
-          if (body.message) message = body.message;
-        } catch {
-          // Binary endpoints may not return JSON for transport errors.
-        }
-        throw new Error(message);
-      }
-      const pdf = new Blob([await response.blob()], { type: "application/pdf" });
-      if (target) {
-        const url = window.URL.createObjectURL(pdf);
-        target.location.href = url;
-        window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
-      } else {
-        triggerTradeDownload(pdf, `ordoro-label-${detailOrder.order_no}.pdf`);
-      }
-    } catch (labelError) {
-      target?.close();
-      setOrdoroLabelError({
-        orderId: detailOrder.id,
-        message: labelError instanceof Error ? labelError.message : "读取 Ordoro 面单失败。",
-      });
-    } finally {
-      setPrintingOrdoroLabel(false);
-    }
-  };
-
   useEffect(() => {
     if (!importMenuOpen) return;
     const close = (event: PointerEvent) => {
@@ -3259,7 +3388,7 @@ export default function TradeWorkspacePage() {
   };
 
   const flowOrder = async (targetStage: TradeStage) => {
-    if (!detailOrder) return;
+    if (!detailOrder || flowing || savingStage || parcelDirty || uploadingInspection) return;
     setFlowing(true);
     setError("");
     try {
@@ -3275,6 +3404,7 @@ export default function TradeWorkspacePage() {
         setDetailViewStage(response.data.stage as Exclude<TradeStage, "cancelled">);
       detailOrderIDRef.current = handedOff ? null : response.data.id;
       setAdvanceNote("");
+      requestAnimationFrame(()=>detailDrawerScrollRef.current?.scrollTo({top:0}));
       setNotice(
         `${response.data.order_no} 已进入${stageDefinition(targetStage)?.label || targetStage}阶段${handedOff ? "，任务已交接给下一岗位。" : "。"}`,
       );
@@ -3368,13 +3498,14 @@ export default function TradeWorkspacePage() {
       current = response.data;
     }
     setDetailOrder(current);
+    patchOrderInList(current);
     setDetailViewStage(current.stage as Exclude<TradeStage, "cancelled">);
     setNotice(
       convert
         ? `${current.order_no} 已转为成交订单，当前阶段：${stageDefinition(current.stage)?.label || current.stage}。`
         : "售价与成本已保存，利润已重新计算。",
     );
-    await loadData(true);
+    await refreshOrdersAndDashboard();
   };
 
   const completeAIImport = async () => {
@@ -4213,19 +4344,53 @@ export default function TradeWorkspacePage() {
     detailOrder.can_operate_stage
       ? STAGE_DATA_FIELDS[detailOrder.stage] || []
       : [];
+  const showFinancial = ["quotation", "inquiry", "completed"].includes(detailViewStage);
+  const showPacking = ["packing", "shipment", "completed"].includes(detailViewStage);
+  const showPhotos =
+    ["receiving", "inspection", "packing", "shipment"].includes(detailViewStage) &&
+    Boolean(
+      detailOrder?.access?.can_view_inspection ||
+      detailOrder?.access?.can_view_packing ||
+      (detailViewStage === "receiving" && detailOrder?.access?.can_view_receiving),
+    );
+  const canHandleMoney = showFinancial || detailViewStage === "purchase";
+  const stagePending = savingStage || uploadingInspection || parcelDirty;
+  const blockers = parcelDirty ? ["请先保存包裹资料"] : detailOrder?.advance_blockers || [];
+  const goToTask = (msg: string) => {
+    if (!detailOrder) return;
+    const proof = msg.includes("付款凭证");
+    const id = proof
+      ? "quotation"
+      : msg.includes("照片")
+        ? "photos"
+        : msg.includes("导入")
+          ? "import"
+          : detailOrder.stage === "shipment"
+            ? "shipment"
+            : detailOrder.stage === "supplier_quote"
+              ? "quotes"
+              : detailOrder.stage === "quotation"
+                ? "quotation"
+                : "items";
+    setDetailViewStage(proof ? "quotation" : (detailOrder.stage as Exclude<TradeStage, "cancelled">));
+    requestAnimationFrame(() =>
+      document.getElementById("trade-drawer-" + id)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+    );
+  };
+
   const stageColumns = detailOrder ? stageColumnsFor(detailViewStage, detailOrder) : [];
   const canEditPurchaseStage = editableStageFields.some(
     (field) => field.key === "purchase_price",
   );
   const showSupplierColumns = Boolean(
-    detailOrder?.access?.can_view_supplier &&
+    (canHandleMoney || detailViewStage==="supplier_quote") && detailOrder?.access?.can_view_supplier &&
       !stageColumns.some((field) => field.key === "supplier_name") &&
       (detailOrder.access.can_view_profit ||
         detailOrder.access.can_view_supplier_pricing ||
         detailViewStage === "supplier_quote"),
   );
   const showPurchaseColumn = Boolean(
-    detailOrder?.access?.can_view_supplier_pricing &&
+    (canHandleMoney || detailViewStage==="supplier_quote") && detailOrder?.access?.can_view_supplier_pricing &&
       !stageColumns.some((field) => field.key === "purchase_price") &&
       (detailOrder.access.can_view_profit ||
         detailOrder.access.can_view_supplier_pricing ||
@@ -4427,8 +4592,8 @@ export default function TradeWorkspacePage() {
                           <Sparkles className="h-4 w-4" />
                         </span>
                         <span>
-                          <span className="block text-xs font-semibold text-slate-900">AI 智能建单</span>
-                          <span className="block text-[11px] text-slate-400">粘贴聊天/邮件/表格文本自动识别</span>
+                          <span className="block text-xs font-semibold text-slate-900">合同导入</span>
+                          <span className="block text-[11px] text-slate-400">图片、Excel 工作表或粘贴文本</span>
                         </span>
                       </button>
                     </div>
@@ -5153,10 +5318,10 @@ export default function TradeWorkspacePage() {
                                 type="button"
                                 onClick={() => setOrdoroLabelOrder(order)}
                                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 active:bg-slate-50"
-                                title="面单与配货单"
+                                title="Ordoro 装箱单"
                               >
                                 <Printer className="h-3.5 w-3.5" />
-                                面单
+                                装箱单
                               </button>
                               <button
                                 type="button"
@@ -5259,7 +5424,7 @@ export default function TradeWorkspacePage() {
                                   className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600"
                                 >
                                   <Printer className="h-3 w-3" />
-                                  面单 / 配货单
+                                  Ordoro 装箱单
                                 </button>
                                 <button
                                   type="button"
@@ -5357,7 +5522,7 @@ export default function TradeWorkspacePage() {
                           {tradeAccess?.is_procurement_only ? "成交 / 采购成本" : "成交 / 金额"}
                         </th>
                         <th className="whitespace-nowrap px-2 py-2.5">业务员</th>
-                        <th className="whitespace-nowrap px-2 py-2.5 text-right">操作</th>
+                        <th className="sticky right-0 z-10 whitespace-nowrap bg-slate-50/95 px-2.5 py-2.5 text-right shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.16)]">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -5654,7 +5819,7 @@ export default function TradeWorkspacePage() {
                                   )}
                                 </td>
                                 <td className="max-w-[72px] truncate px-2 py-2.5 text-xs font-medium text-slate-700">{order.owner_name}</td>
-                                <td className="whitespace-nowrap px-2 py-2.5">
+                                <td className="sticky right-0 z-10 whitespace-nowrap bg-white px-2.5 py-2.5 shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.16)] group-hover:bg-slate-50">
                                   <div className="flex justify-end gap-0.5">
                                     <button
                                       type="button"
@@ -5666,12 +5831,12 @@ export default function TradeWorkspacePage() {
                                       }`}
                                       title={
                                         hasOrdoro
-                                          ? "打印 Ordoro 面单与对应产品配货单"
-                                          : "绑定 Ordoro 单号或打印产品配货单"
+                                          ? "打印 Ordoro 装箱单"
+                                          : "绑定 Ordoro 单号"
                                       }
                                     >
                                       <Printer className="h-3.5 w-3.5 shrink-0" />
-                                      <span>{hasOrdoro ? "面单" : "配货/面单"}</span>
+                                      <span>{hasOrdoro ? "装箱单" : "关联 Ordoro"}</span>
                                     </button>
                                     {order.channel_id && (
                                       <button
@@ -5751,7 +5916,7 @@ export default function TradeWorkspacePage() {
                                             className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-[#2F567E]"
                                           >
                                             <Printer className="h-3 w-3" />
-                                            面单 / 装箱单
+                                            Ordoro 装箱单
                                           </button>
                                           <button
                                             type="button"
@@ -5965,6 +6130,26 @@ export default function TradeWorkspacePage() {
             )}
 
             {activeView === "customers" && (
+              <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerOnlyCredit((prev) => !prev)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                      customerOnlyCredit
+                        ? "border-amber-300 bg-amber-50 text-amber-800 shadow-2xs"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Wallet className="h-3.5 w-3.5" />
+                    仅看有挂账余额 ({customers.filter((c) => c.credit_balances?.some((b) => b.balance > 0)).length})
+                  </button>
+                </div>
+                <span className="text-slate-500">
+                  显示 <strong className="text-slate-800">{filteredCustomers.length}</strong> / {customers.length} 位客户
+                </span>
+              </div>
               <div className="divide-y divide-slate-100">
                 {loading ? (
                   <div className="flex h-56 items-center justify-center text-sm text-slate-400">
@@ -6186,6 +6371,7 @@ export default function TradeWorkspacePage() {
                   })
                 )}
               </div>
+              </>
             )}
 
             {activeView === "suppliers" && (
@@ -6210,14 +6396,31 @@ export default function TradeWorkspacePage() {
                         </div>
                       </div>
                       {tradeAccess?.can_manage_suppliers && (
-                        <button
-                          type="button"
-                          onClick={() => openEditSupplierModal(supplier)}
-                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600"
-                          aria-label="编辑供应商"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditSupplierModal(supplier)}
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600"
+                            aria-label="编辑供应商"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          {tradeAccess?.can_view_all_orders && (
+                            <button
+                              type="button"
+                              onClick={() => void deleteSupplier(supplier)}
+                              disabled={deletingSupplierID === supplier.id}
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-200 text-rose-600 disabled:opacity-40"
+                              aria-label="删除供应商"
+                            >
+                              {deletingSupplierID === supplier.id ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-4 w-4" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   ))
@@ -6538,13 +6741,10 @@ export default function TradeWorkspacePage() {
 
         {aiImportOpen && (
           <div
-            data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
+            data-movable-dialog
+            className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
             onMouseDown={(event) => {
-              if (
-                event.target === event.currentTarget &&
-                !parsingAIImport &&
-                !applyingAIImport
-              )
+              if (event.target === event.currentTarget && !parsingAIImport && !applyingAIImport)
                 setAIImportOpen(false);
             }}
           >
@@ -6555,9 +6755,11 @@ export default function TradeWorkspacePage() {
                     <Bot className="h-4 w-4" />
                   </span>
                   <div className="min-w-0">
-                    <h2 className="font-semibold">AI 智能建单</h2>
+                    <h2 className="font-semibold">合同导入</h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      先识别为可编辑草稿；确认后创建业务单，并直接进入仓库到货。
+                      {paidContract
+                        ? "核对买家、型号、数量和含费总额，再确认收款。"
+                        : "仅用于补录已采购的历史订单，导入后请核验到货资料。"}
                     </p>
                   </div>
                 </div>
@@ -6575,12 +6777,67 @@ export default function TradeWorkspacePage() {
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
                 <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_240px]">
                   <label className="text-sm font-medium text-slate-700">
-                    粘贴原始资料
+                    <span className="block">选择合同图片或 Excel</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.xlsm,.png,.jpg,.jpeg,.webp"
+                      disabled={readingContract || parsingAIImport}
+                      className="my-2 block w-full text-xs file:mr-3 file:rounded-md file:bg-sky-50 file:p-2 file:text-sky-800"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void readContract(file);
+                        e.target.value = "";
+                      }}
+                    />
+                    {contractSheets.length > 0 && (
+                      <select
+                        aria-label="选择合同工作表"
+                        className="mb-3 h-10 w-full rounded-lg border px-2"
+                        value={sheetName}
+                        disabled={readingContract || parsingAIImport}
+                        onChange={(e) => {
+                          setAIImportRawText("");
+                          setError("");
+                          void chooseContractSheet(e.target.value).catch((err) => setError(err.message));
+                        }}
+                      >
+                        {contractSheets.map((name) => (
+                          <option key={name}>{name}</option>
+                        ))}
+                      </select>
+                    )}
+                    {contractImage && (
+                      <span className="block text-xs text-sky-700">
+                        {contractImage.name} · 点击识别后发送给所选识图助手{" "}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContractImage(null);
+                            setAIImportDraft(null);
+                          }}
+                        >
+                          移除
+                        </button>
+                      </span>
+                    )}
+                    <span className="block text-xs text-slate-500">
+                      {contractSheets.length
+                        ? "所选工作表内容"
+                        : contractImage
+                          ? "补充说明（可选）"
+                          : "或粘贴订单资料"}
+                    </span>
                     <textarea
                       value={aiImportRawText}
-                      onChange={(event) => setAIImportRawText(event.target.value)}
+                      disabled={parsingAIImport || readingContract}
+                      onChange={(event) => {
+                        setAIImportRawText(event.target.value);
+                        setAIImportDraft(null);
+                      }}
                       className="mt-1.5 min-h-40 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm leading-6 outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100"
-                      placeholder={"A860-0309-T302 $104 卖3个\n104*3=$312\nShipping cost:$78\nTotal:$390\nPay MXN:6942.00\n墨西哥Cristain\n供应商汤米 A860-0309-T302 原装3500 单价"}
+                      placeholder={
+                        "A860-0309-T302 $104 卖3个\n104*3=$312\nShipping cost:$78\nTotal:$390\nPay MXN:6942.00\n墨西哥Cristain\n供应商汤米 A860-0309-T302 原装3500 单价"
+                      }
                     />
                   </label>
                   <div className="space-y-3">
@@ -6589,9 +6846,7 @@ export default function TradeWorkspacePage() {
                       <select
                         value={aiImportAssistantID}
                         onChange={(event) =>
-                          setAIImportAssistantID(
-                            event.target.value ? Number(event.target.value) : "",
-                          )
+                          setAIImportAssistantID(event.target.value ? Number(event.target.value) : "")
                         }
                         className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none"
                       >
@@ -6599,25 +6854,35 @@ export default function TradeWorkspacePage() {
                         {aiImportAssistants.map((assistant) => (
                           <option key={assistant.id} value={assistant.id}>
                             {assistant.name} · {assistant.model}
+                            {assistant.supports_vision ? " · 可识图" : ""}
                           </option>
                         ))}
                       </select>
                     </label>
                     <div className="rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2.5">
-                      <div className="text-xs font-medium text-cyan-800">
-                        目标环节
-                      </div>
+                      <div className="text-xs font-medium text-cyan-800">目标环节</div>
                       <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-cyan-950">
-                        <Warehouse className="h-4 w-4" />仓库到货
+                        <Warehouse className="h-4 w-4" />
+                        {stageDefinition(contractStage)?.label}
                       </div>
                       <div className="mt-1 text-xs leading-5 text-cyan-700">
-                        实到数量保持为 0，等待仓库手动登记。
+                        <input
+                          type="checkbox"
+                          checked={paidContract}
+                          disabled={parsingAIImport || applyingAIImport}
+                          onChange={(e) => {
+                            setPaidContract(e.target.checked);
+                            setAIImportDraft(null);
+                            setError("");
+                          }}
+                        />{" "}
+                        已收款合同（取消勾选仅用于历史到货资料）
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => void parseAIImport()}
-                      disabled={parsingAIImport || !aiImportRawText.trim()}
+                      disabled={parsingAIImport || readingContract || (!aiImportRawText.trim() && !contractImage)}
                       className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-40"
                     >
                       {parsingAIImport ? (
@@ -6634,13 +6899,9 @@ export default function TradeWorkspacePage() {
                   <div className="mt-5 space-y-5 border-t border-slate-200 pt-5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-semibold text-slate-900">
-                          识别结果
-                        </h3>
+                        <h3 className="text-sm font-semibold text-slate-900">识别结果</h3>
                         <p className="mt-0.5 text-xs text-slate-500">
-                          {aiImportDraft.model
-                            ? `模型 ${aiImportDraft.model}`
-                            : "本地规则识别"}
+                          {aiImportDraft.model ? `模型 ${aiImportDraft.model}` : "本地规则识别"}
                           {` · 置信度 ${Math.round(aiImportDraft.confidence * 100)}%`}
                         </p>
                       </div>
@@ -6653,8 +6914,7 @@ export default function TradeWorkspacePage() {
                       </span>
                     </div>
 
-                    {(aiImportDraft.warnings.length > 0 ||
-                      aiImportDraft.missing_fields.length > 0) && (
+                    {(aiImportDraft.warnings.length > 0 || aiImportDraft.missing_fields.length > 0) && (
                       <div className="grid gap-3 lg:grid-cols-2">
                         {aiImportDraft.missing_fields.length > 0 && (
                           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-800">
@@ -6686,11 +6946,8 @@ export default function TradeWorkspacePage() {
                                       customer_id: customerID,
                                       customer_name: customer.name,
                                       customer_query: customer.name,
-                                      country:
-                                        current.country || customer.country,
-                                      destination_country:
-                                        current.destination_country ||
-                                        customer.country,
+                                      country: current.country || customer.country,
+                                      destination_country: current.destination_country || customer.country,
                                     }
                                   : current,
                               )
@@ -6727,9 +6984,7 @@ export default function TradeWorkspacePage() {
                           value={aiImportDraft.title}
                           onChange={(event) =>
                             setAIImportDraft((current) =>
-                              current
-                                ? { ...current, title: event.target.value }
-                                : current,
+                              current ? { ...current, title: event.target.value } : current,
                             )
                           }
                           className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none"
@@ -6796,8 +7051,7 @@ export default function TradeWorkspacePage() {
                               current
                                 ? {
                                     ...current,
-                                    priority: event.target
-                                      .value as AITradeOrderImportDraft["priority"],
+                                    priority: event.target.value as AITradeOrderImportDraft["priority"],
                                   }
                                 : current,
                             )
@@ -6813,71 +7067,92 @@ export default function TradeWorkspacePage() {
                       </label>
                     </div>
 
+                    <label className="block text-sm">
+                      收货地址
+                      <textarea
+                        value={aiImportDraft.shipping_address || ""}
+                        onChange={(e) => setAIImportDraft({ ...aiImportDraft, shipping_address: e.target.value })}
+                        className="mt-1 block w-full rounded-lg border p-2"
+                      />
+                    </label>
+                    <div className="text-sm font-semibold text-sky-800">
+                      明细货款 {contractSum.toFixed(2)} + 运费 {aiImportDraft.shipping_cost} + 手续费{" "}
+                      {aiImportDraft.payment_fee_amount || 0} ={" "}
+                      {(
+                        contractSum +
+                        aiImportDraft.shipping_cost +
+                        (aiImportDraft.payment_fee_amount || 0)
+                      ).toFixed(2)}{" "}
+                      {aiImportDraft.currency}
+                    </div>
                     <div className="grid gap-3 border-y border-slate-200 py-4 sm:grid-cols-2 lg:grid-cols-5">
                       {[
                         ["goods_amount", "商品金额", aiImportDraft.currency],
-                        ["shipping_cost", "报价运费", aiImportDraft.currency],
+                        ["shipping_cost", "客户支付运费", aiImportDraft.currency],
+                        ["payment_fee_amount", "客户付手续费", aiImportDraft.currency],
+                        ["exchange_rate_cny", "结算汇率（可后补）", "CNY"],
                         ["total_amount", "订单总额", aiImportDraft.currency],
-                        [
-                          "settlement_amount",
-                          "付款指令金额",
-                          aiImportDraft.settlement_currency || "币种待补",
-                        ],
-                      ].map(([key, label, unit]) => (
-                        <label key={key} className="text-sm font-medium text-slate-700">
-                          {label}
-                          <div className="mt-1.5 flex h-10 overflow-hidden rounded-lg border border-slate-200">
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={String(aiImportDraft[key as keyof AITradeOrderImportDraft] || "")}
-                              onChange={(event) =>
-                                setAIImportDraft((current) =>
-                                  current
-                                    ? {
-                                        ...current,
-                                        [key]: Number(event.target.value || 0),
-                                      }
-                                    : current,
-                                )
-                              }
-                              className="min-w-0 flex-1 px-3 text-sm outline-none"
-                            />
-                            <span className="flex items-center border-l border-slate-200 bg-slate-50 px-2 text-xs text-slate-500">
-                              {unit}
-                            </span>
-                          </div>
+                        ["settlement_amount", "付款指令金额", aiImportDraft.settlement_currency || "币种待补"],
+                      ]
+                        .filter(([key]) => !paidContract || key !== "settlement_amount")
+                        .map(([key, label, unit]) => (
+                          <label key={key} className="text-sm font-medium text-slate-700">
+                            {label}
+                            <div className="mt-1.5 flex h-10 overflow-hidden rounded-lg border border-slate-200">
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={String(aiImportDraft[key as keyof AITradeOrderImportDraft] || "")}
+                                onChange={(event) =>
+                                  setAIImportDraft((current) =>
+                                    current
+                                      ? {
+                                          ...current,
+                                          [key]: Number(event.target.value || 0),
+                                        }
+                                      : current,
+                                  )
+                                }
+                                className="min-w-0 flex-1 px-3 text-sm outline-none"
+                              />
+                              <span className="flex items-center border-l border-slate-200 bg-slate-50 px-2 text-xs text-slate-500">
+                                {unit}
+                              </span>
+                            </div>
+                          </label>
+                        ))}
+                      {!paidContract && (
+                        <label className="text-sm font-medium text-slate-700">
+                          付款指令币种
+                          <input
+                            value={aiImportDraft.settlement_currency}
+                            onChange={(event) =>
+                              setAIImportDraft((current) =>
+                                current
+                                  ? {
+                                      ...current,
+                                      settlement_currency: event.target.value.toUpperCase(),
+                                    }
+                                  : current,
+                              )
+                            }
+                            className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 uppercase outline-none"
+                          />
                         </label>
-                      ))}
-                      <label className="text-sm font-medium text-slate-700">
-                        付款指令币种
-                        <input
-                          value={aiImportDraft.settlement_currency}
-                          onChange={(event) =>
-                            setAIImportDraft((current) =>
-                              current
-                                ? {
-                                    ...current,
-                                    settlement_currency:
-                                      event.target.value.toUpperCase(),
-                                  }
-                                : current,
-                            )
-                          }
-                          className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 uppercase outline-none"
-                        />
-                      </label>
+                      )}
                     </div>
 
                     <div>
                       <div className="flex items-center justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold text-slate-900">
-                            产品与采购数据
+                            {paidContract ? "合同商品" : "产品与采购数据"}
                           </h3>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            未识别的采购币种保持空白，不会自动猜测。
+                            {paidContract
+                              ? "核对型号、数量和销售单价。采购成本在采购环节填写。"
+                              : "未识别的采购币种保持空白。"}
                           </p>
                         </div>
                         <button
@@ -6892,9 +7167,10 @@ export default function TradeWorkspacePage() {
                                 : current,
                             )
                           }
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                         >
-                          <Plus className="h-3.5 w-3.5" />添加产品
+                          <Plus className="h-3.5 w-3.5" />
+                          添加产品
                         </button>
                       </div>
                       <div className="mt-3 space-y-3">
@@ -6903,64 +7179,62 @@ export default function TradeWorkspacePage() {
                             key={index}
                             className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-12"
                           >
-                            <input
-                              value={item.sku}
-                              onChange={(event) =>
-                                updateAIImportItem(index, "sku", event.target.value)
-                              }
-                              placeholder="SKU *"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm font-medium outline-none lg:col-span-5"
-                            />
-                            <input
-                              value={item.specification}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "specification",
-                                  event.target.value,
-                                )
-                              }
-                              placeholder="规格/材质/颜色"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-3"
-                            />
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.quantity}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "quantity",
-                                  Number(event.target.value || 0),
-                                )
-                              }
-                              placeholder="数量"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-1"
-                            />
-                            <input
-                              value={item.unit}
-                              onChange={(event) =>
-                                updateAIImportItem(index, "unit", event.target.value)
-                              }
-                              placeholder="单位"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-1"
-                            />
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.sales_unit_price || ""}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "sales_unit_price",
-                                  Number(event.target.value || 0),
-                                )
-                              }
-                              placeholder="对客单价"
-                              className="h-9 rounded-lg border border-sky-200 bg-sky-50/50 px-3 text-sm outline-none lg:col-span-1"
-                            />
+                            <label className="min-w-0 text-xs text-slate-600 lg:col-span-5">
+                              型号 / SKU *
+                              <input
+                                required
+                                value={item.sku}
+                                onChange={(event) => updateAIImportItem(index, "sku", event.target.value)}
+                                placeholder="SKU *"
+                                className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-medium outline-none"
+                              />
+                            </label>
+                            <label className="min-w-0 text-xs text-slate-600 lg:col-span-3">
+                              规格
+                              <input
+                                value={item.specification}
+                                onChange={(event) => updateAIImportItem(index, "specification", event.target.value)}
+                                placeholder="规格/材质/颜色"
+                                className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                              />
+                            </label>
+                            <label className="min-w-0 text-xs text-slate-600 lg:col-span-1">
+                              数量 *
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={item.quantity}
+                                onChange={(event) =>
+                                  updateAIImportItem(index, "quantity", Number(event.target.value || 0))
+                                }
+                                placeholder="数量"
+                                className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                              />
+                            </label>
+                            <label className="min-w-0 text-xs text-slate-600 lg:col-span-1">
+                              单位
+                              <input
+                                value={item.unit}
+                                onChange={(event) => updateAIImportItem(index, "unit", event.target.value)}
+                                placeholder="单位"
+                                className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                              />
+                            </label>
+                            <label className="min-w-0 text-xs text-slate-600 lg:col-span-1">
+                              销售单价{paidContract && " *"}
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={item.sales_unit_price || ""}
+                                onChange={(event) =>
+                                  updateAIImportItem(index, "sales_unit_price", Number(event.target.value || 0))
+                                }
+                                placeholder="对客单价"
+                                className="mt-1 w-full h-9 rounded-lg border border-sky-200 bg-sky-50/50 px-3 text-sm outline-none"
+                              />
+                            </label>
                             <button
                               type="button"
                               onClick={() =>
@@ -6971,79 +7245,88 @@ export default function TradeWorkspacePage() {
                                         items:
                                           current.items.length === 1
                                             ? [newAIImportItem()]
-                                            : current.items.filter(
-                                                (_, itemIndex) =>
-                                                  itemIndex !== index,
-                                              ),
+                                            : current.items.filter((_, itemIndex) => itemIndex !== index),
                                       }
                                     : current,
                                 )
                               }
-                              className="inline-flex h-9 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 lg:col-span-1"
+                              className="inline-flex self-end h-9 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 lg:col-span-1"
                               title="删除产品"
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
-                            <input
-                              value={item.supplier_name}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "supplier_name",
-                                  event.target.value,
-                                )
-                              }
-                              placeholder="供应商"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-3"
-                            />
-                            <input
-                              value={item.purchase_currency}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "purchase_currency",
-                                  event.target.value.toUpperCase(),
-                                )
-                              }
-                              placeholder="采购币种（待确认可留空）"
-                              className="h-9 rounded-lg border border-amber-200 bg-amber-50/50 px-3 text-sm uppercase outline-none lg:col-span-3"
-                            />
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={item.purchase_unit_price || ""}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "purchase_unit_price",
-                                  Number(event.target.value || 0),
-                                )
-                              }
-                              placeholder="采购单价"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-2"
-                            />
-                            <input
-                              value={item.description}
-                              onChange={(event) =>
-                                updateAIImportItem(
-                                  index,
-                                  "description",
-                                  event.target.value,
-                                )
-                              }
-                              placeholder="补充说明"
-                              className="h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none lg:col-span-4"
-                            />
+                            {!paidContract && (
+                              <>
+                                <label className="min-w-0 text-xs text-slate-600 lg:col-span-3">
+                                  供应商
+                                  <input
+                                    value={item.supplier_name}
+                                    onChange={(event) =>
+                                      updateAIImportItem(index, "supplier_name", event.target.value)
+                                    }
+                                    placeholder="供应商"
+                                    className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                                  />
+                                </label>
+                                <label className="min-w-0 text-xs text-slate-600 lg:col-span-3">
+                                  采购币种
+                                  <input
+                                    value={item.purchase_currency}
+                                    onChange={(event) =>
+                                      updateAIImportItem(
+                                        index,
+                                        "purchase_currency",
+                                        event.target.value.toUpperCase(),
+                                      )
+                                    }
+                                    placeholder="采购币种（待确认可留空）"
+                                    className="mt-1 w-full h-9 rounded-lg border border-amber-200 bg-amber-50/50 px-3 text-sm uppercase outline-none"
+                                  />
+                                </label>
+                                <label className="min-w-0 text-xs text-slate-600 lg:col-span-2">
+                                  采购单价
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={item.purchase_unit_price || ""}
+                                    onChange={(event) =>
+                                      updateAIImportItem(
+                                        index,
+                                        "purchase_unit_price",
+                                        Number(event.target.value || 0),
+                                      )
+                                    }
+                                    placeholder="采购单价"
+                                    className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                                  />
+                                </label>
+                                <label className="min-w-0 text-xs text-slate-600 lg:col-span-4">
+                                  补充说明
+                                  <input
+                                    value={item.description}
+                                    onChange={(event) =>
+                                      updateAIImportItem(index, "description", event.target.value)
+                                    }
+                                    placeholder="补充说明"
+                                    className="mt-1 w-full h-9 rounded-lg border border-slate-200 px-3 text-sm outline-none"
+                                  />
+                                </label>
+                              </>
+                            )}
                           </div>
                         ))}
                       </div>
                     </div>
-
                   </div>
                 )}
               </div>
 
+              {error && (
+                <div role="alert" className="bg-rose-50 px-4 py-2 text-sm text-rose-700">
+                  {error}
+                </div>
+              )}
               <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
                 <p className="hidden text-xs text-slate-400 sm:block">
                   创建后会保留原文、识别模型和待补字段，便于后续核验。
@@ -7060,7 +7343,7 @@ export default function TradeWorkspacePage() {
                   <button
                     type="button"
                     onClick={() => void applyAIImport()}
-                    disabled={!aiImportDraft || applyingAIImport}
+                    disabled={!aiImportDraft || applyingAIImport || parsingAIImport}
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
                   >
                     {applyingAIImport ? (
@@ -7068,7 +7351,7 @@ export default function TradeWorkspacePage() {
                     ) : (
                       <Warehouse className="h-4 w-4" />
                     )}
-                    创建并进入到货
+                    {paidContract ? "确认已收款，创建订单" : "创建历史到货单"}
                   </button>
                 </div>
               </div>
@@ -7934,10 +8217,6 @@ export default function TradeWorkspacePage() {
               if (detailOrder?.id === updated.id) setDetailOrder(updated);
               setOrdoroLabelOrder(updated);
             }}
-            onOpenSKULabels={(orderID) => {
-              setOrdoroLabelOrder(null);
-              rememberAndNavigate(`/trade/labels/${orderID}`);
-            }}
           />
         )}
 
@@ -7976,8 +8255,9 @@ export default function TradeWorkspacePage() {
             onClose={() => setShortageItem(null)}
             onUpdated={async (updated) => {
               setDetailOrder(updated);
+              patchOrderInList(updated);
               setNotice(`已更新 ${updated.order_no} 的缺货处理与实时利润核算。`);
-              await loadData(true);
+              await refreshOrdersAndDashboard();
             }}
           />
         )}
@@ -8643,15 +8923,31 @@ export default function TradeWorkspacePage() {
             }}
           >
             <aside className="absolute inset-y-0 right-0 flex w-full max-w-5xl flex-col bg-white shadow-2xl xl:max-w-6xl 2xl:max-w-7xl">
-              <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/40 px-4 py-3.5">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-400">
-                    {detailOrder.order_no}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs font-bold text-slate-600">
+                      {detailOrder.order_no}
+                    </span>
+                    <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${stageDefinition(detailOrder.stage)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage)?.color || "text-slate-600"}`}>
+                      {stageDefinition(detailOrder.stage)?.label || detailOrder.stage}
+                    </span>
+                    {showFinancial && detailOrder.access?.can_view_customer_pricing !== false && (
+                      <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${detailOrder.pricing_mode === "ordoro_bundled" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
+                        {detailOrder.pricing_mode === "ordoro_bundled" ? "Ordoro 整单打包模板" : "逐项明细模板"}
+                      </span>
+                    )}
+                    {showFinancial && detailOrder.source === "ai_import" && (
+                      <span className="inline-flex items-center gap-0.5 rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
+                        <Sparkles className="h-2.5 w-2.5" />
+                        AI 导入
+                      </span>
+                    )}
                   </div>
-                  <h2 className="mt-1 truncate text-lg font-semibold">
+                  <h2 className="mt-1 truncate text-base font-bold text-slate-900 sm:text-lg">
                     {detailOrder.title}
                   </h2>
-                  <div className="mt-1 text-sm text-slate-500">
+                  <div className="mt-0.5 text-xs text-slate-500">
                     {detailOrder.access?.can_view_customer
                       ? [
                           detailOrder.customer_name,
@@ -8667,15 +8963,15 @@ export default function TradeWorkspacePage() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
+                  {showPacking && (detailOrder.source==="ordoro" || detailOrder.ordoro_order_number) && <button
                     type="button"
                     onClick={() => setOrdoroLabelOrder(detailOrder)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                    title="打开 Ordoro 物流面单与对应产品配货核对中心"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
+                    title="打印 Ordoro 装箱单"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    面单与配货
-                  </button>
+                    装箱单
+                  </button>}
                   {(() => {
                     const custEmail = customers.find(
                       (c) => c.id === detailOrder.customer_id,
@@ -8712,7 +9008,20 @@ export default function TradeWorkspacePage() {
                   </div>
                 ) : (
                   <>
-                    {/* Mobile Compact Stage Pill Bar (zero horizontal cramping) */}
+                    <div className="sticky top-0 z-20 border-b border-slate-200 bg-white px-4 py-2.5" aria-live="polite">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <strong className="text-sm text-[#21486f]">当前 · {stageDefinition(detailOrder.stage)?.label || "已取消"}</strong>
+                        <span className="text-slate-500">{savingStage?"正在保存…":nextStage(detailOrder) ? "下一步 · "+stageDefinition(nextStage(detailOrder)!)?.shortLabel : "流程结束"}</span>
+                      </div>
+                      {detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(detailOrder.stage as Exclude<TradeStage,"cancelled">)}>正在查看{stageDefinition(detailViewStage)?.shortLabel} · 回到当前环节</button>}
+                      {error && <div role="alert" className="text-sm text-rose-700">{error}</div>}
+                    </div>
+                    {detailOrder.can_operate_stage && detailViewStage===detailOrder.stage && nextStage(detailOrder) && blockers.length>0 &&
+                      <section className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+                        <strong>推进前还需完成 {blockers.length} 项</strong>
+                        {blockers.map(msg=><button type="button" key={msg} className="flex min-h-9 w-full items-center justify-between gap-2 text-left text-xs" onClick={()=>goToTask(msg)}>{msg}<ChevronRight className="h-4 w-4 shrink-0"/></button>)}
+                      </section>}
+                    {/* Stage navigation */}
                     <div className="border-b border-slate-200 bg-slate-50/70 px-3 py-2.5 md:hidden">
                       <div className="flex items-center gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
                         {detailStages.map((stage) => {
@@ -8801,94 +9110,15 @@ export default function TradeWorkspacePage() {
                         })}
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-800">
-                      <span>
-                        {detailOrder.access?.scope_label && (
-                          <span className="mr-2 inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 font-medium text-slate-600 ring-1 ring-slate-200">
-                            <ShieldCheck className="h-3 w-3" />
-                            {detailOrder.access.scope_label}
-                          </span>
-                        )}
-                        正在查看：
-                        <strong className="ml-1">
-                          {stageDefinition(detailViewStage)?.label || detailViewStage}
-                        </strong>
-                        {detailViewStage !== detailOrder.stage && (
-                          <span className="ml-2 text-sky-600">
-                            （当前业务处于{stageDefinition(detailOrder.stage)?.label || detailOrder.stage}）
-                          </span>
-                        )}
-                      </span>
-                      {detailViewStage !== detailOrder.stage && (
-                        <button
-                          type="button"
-                          onClick={() => setDetailViewStage(detailOrder.stage as Exclude<TradeStage, "cancelled">)}
-                          className="inline-flex h-7 items-center rounded-md border border-sky-200 bg-white px-2.5 font-semibold text-sky-700 hover:bg-sky-100"
-                        >
-                          回到当前环节
-                        </button>
-                      )}
-                    </div>
                     {detailOrder.rework_required && (
                       <div className="border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
                         <strong>采购异常待重购：</strong>
                         {detailOrder.rework_reason || "请重新核对采购资料后继续。"}
                       </div>
                     )}
-                    {(detailOrder.source === "ordoro" || detailOrder.ordoro_order_number) && (
-                      <div className="flex flex-col gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-800 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          Ordoro 关联单号{" "}
-                          <strong className="font-mono text-slate-950">
-                            {detailOrder.ordoro_order_number ||
-                              (detailOrder.import_key || "").replace(/^ordoro:/, "")}
-                          </strong>
-                          {!detailOrder.deal_date &&
-                            detailOrder.stage !== "cancelled" &&
-                            " · 未成交记录，Ordoro 发货后再次导入即可转为成交订单"}
-                          {ordoroLabelError?.orderId === detailOrder.id && (
-                            <div className="mt-1 font-medium text-rose-700">
-                              {ordoroLabelError.message}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 flex-wrap gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setOrdoroLabelOrder(detailOrder)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#2F567E] px-3 font-semibold text-white transition hover:bg-[#254668]"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                            对应产品与面单中心
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void printOrdoroLabel("single_page")}
-                            disabled={printingOrdoroLabel}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            {printingOrdoroLabel ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Printer className="h-3.5 w-3.5" />
-                            )}
-                            热敏面单
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void printOrdoroLabel("multi_page")}
-                            disabled={printingOrdoroLabel}
-                            className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white px-2.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-                            title="多张面单排在同一页（A4）"
-                          >
-                            A4 多联
-                          </button>
-                        </div>
-                      </div>
-                    )}
                     {detailOrder.source === "ai_import" &&
                       detailOrder.data_status !== "ready" && (
-                        <div className="flex flex-col gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+                        <div id="trade-drawer-import" className="scroll-mt-16 flex flex-col gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0">
                             <div className="font-semibold">
                               {detailOrder.data_status === "importing"
@@ -8919,79 +9149,8 @@ export default function TradeWorkspacePage() {
                           )}
                         </div>
                       )}
-                    {detailOrder.source === "ai_import" &&
-                      detailOrder.data_status === "ready" && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/80 bg-sky-50/70 px-4 py-2.5 text-xs text-[#2F567E]">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <Sparkles className="h-4 w-4 shrink-0" />
-                            <div className="min-w-0">
-                              <span className="font-semibold">
-                                {detailOrder.stage === "completed"
-                                  ? "AI 自动导入 · 已完成订单"
-                                  : "AI 自动导入订单"}
-                              </span>
-                              <span className="ml-2 text-slate-600">
-                                {detailOrder.notes ||
-                                  "由 AI 智能体从表格自动识别、按客户与成交日期防重校验后导入并标记完成，已同步计入老板面板。"}
-                              </span>
-                            </div>
-                          </div>
-                          {detailOrder.ai_import_id && (
-                            <span className="shrink-0 rounded bg-white/80 px-2 py-0.5 font-mono text-[10px] text-slate-500">
-                              批次 {detailOrder.ai_import_id}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    {/* Sticky Quick-Jump Section Bar inside Order Detail Drawer */}
-                    <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 py-2 backdrop-blur-xs">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="mr-0.5 text-[11px] font-semibold text-slate-400">快捷定位</span>
-                        {[
-                          { id: "trade-drawer-overview", label: "成交概览" },
-                          ...(detailOrder.access?.can_view_profit && detailOrder.profit_summary
-                            ? [{ id: "trade-drawer-profit", label: "利润汇率" }]
-                            : []),
-                          { id: "trade-drawer-items", label: "产品明细" },
-                          ...(detailOrder.access?.can_view_packing || detailOrder.access?.can_view_inspection
-                            ? [
-                                {
-                                  id: "trade-drawer-photos",
-                                  label: `装箱 / 实拍图${(detailOrder.inspection_photos || []).length > 0 ? ` (${(detailOrder.inspection_photos || []).length})` : ""}`,
-                                },
-                              ]
-                            : []),
-                          { id: "trade-drawer-flow", label: "推进流转" },
-                        ].map((tab) => (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => {
-                              if (
-                                tab.id === "trade-drawer-photos" &&
-                                detailViewStage !== "packing" &&
-                                detailViewStage !== "inspection" &&
-                                detailViewStage !== "shipment"
-                              ) {
-                                setDetailViewStage(
-                                  detailOrder.access?.can_view_packing
-                                    ? "packing"
-                                    : "inspection",
-                                );
-                                window.setTimeout(() => {
-                                  document.getElementById(tab.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-                                }, 80);
-                                return;
-                              }
-                              document.getElementById(tab.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-                            }}
-                            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-200/90 bg-slate-50/80 px-2.5 text-xs font-medium leading-none text-slate-700 transition hover:border-[#2F567E]/40 hover:bg-[#2F567E]/[0.06] hover:text-[#2F567E]"
-                          >
-                            {tab.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <details key={detailViewStage} open={showFinancial || detailViewStage==="shipment"}>
+                      <summary className="cursor-pointer px-4 py-2 text-xs font-medium text-slate-600">订单信息与收货地址</summary>
                     <div id="trade-drawer-overview" className="grid scroll-mt-12 grid-cols-2 gap-px border-b border-slate-200 bg-slate-200 sm:grid-cols-4">
                       <div className="bg-white px-4 py-3">
                         <div className="text-xs text-slate-400">币种</div>
@@ -9045,10 +9204,12 @@ export default function TradeWorkspacePage() {
                       startDay={settlementStartDay}
                       onSaved={(saved) => {
                         setDetailOrder(saved);
+                        patchOrderInList(saved);
                         setNotice(`${saved.order_no} 的成交日期与账期已保存。`);
-                        void loadData(true);
+                        void refreshOrdersAndDashboard();
                       }}
                     />
+                    </details>
                     <div className="p-4">
                       {/* Decluttered Layered Order Action Bar: Unified Primary CTAs + Secondary More Menu */}
                       <div
@@ -9056,30 +9217,7 @@ export default function TradeWorkspacePage() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setOrdoroLabelOrder(detailOrder)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                            title="绑定 Ordoro 单号、打印物流面单及原版/自定义装箱单"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                            Ordoro 面单与装箱单
-                          </button>
-                          {detailOrder.access?.can_view_packing && modules.packing && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                rememberAndNavigate(
-                                  `/trade/labels/${detailOrder.id}`,
-                                )
-                              }
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
-                            >
-                              <Tag className="h-3.5 w-3.5" />
-                              SKU 标签
-                            </button>
-                          )}
-                          {(canEditDetailPricing || detailOrder.access?.can_view_profit) && (
+                          {canHandleMoney && (canEditDetailPricing || detailOrder.access?.can_view_profit) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -9092,35 +9230,32 @@ export default function TradeWorkspacePage() {
                                   openProfitSettings();
                                 }
                               }}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
                               title="统一编辑产品售价、客户付运费、采购单价、国内货代实际运费、汇率与客户挂账抵扣"
                             >
-                              <Calculator className="h-3.5 w-3.5 text-[#2F567E]" />
+                              <Calculator className="h-3.5 w-3.5" />
                               价格与成本核算
                             </button>
                           )}
-                          {(detailOrder.access?.can_manage_inspection_photos ||
-                            detailOrder.access?.can_view_packing) && (
+                          {showPacking && detailOrder.access?.can_view_packing && modules.packing && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (
-                                  detailViewStage !== "packing" &&
-                                  detailViewStage !== "inspection" &&
-                                  detailViewStage !== "shipment"
-                                ) {
-                                  setDetailViewStage("packing");
-                                }
-                                window.setTimeout(() => {
-                                  document
-                                    .getElementById("trade-drawer-photos")
-                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                                }, 80);
-                              }}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12"
+                              onClick={() =>
+                                rememberAndNavigate(
+                                  `/trade/labels/${detailOrder.id}`,
+                                )
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
                             >
+                              <Tag className="h-3.5 w-3.5" />
+                              外箱标签
+                            </button>
+                          )}
+                          {showPhotos && (
+                            <button type="button" onClick={()=>document.getElementById("trade-drawer-photos")?.scrollIntoView({block:"start"})}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-2.5 text-xs font-semibold text-[#2F567E]">
                               <Camera className="h-3.5 w-3.5" />
-                              上传装箱图
+                              {detailViewStage==="receiving"?"到货拍照":detailViewStage==="inspection"?"质检照片":"装箱照片"}
                               {(detailOrder.inspection_photos || []).length > 0 && (
                                 <span className="rounded-full bg-white px-1.5 text-[10px] font-bold">
                                   {(detailOrder.inspection_photos || []).length}
@@ -9230,7 +9365,7 @@ export default function TradeWorkspacePage() {
                           )}
                         </div>
                       </div>
-                      {detailOrder.access?.can_view_profit &&
+                      {showFinancial && detailOrder.access?.can_view_profit &&
                         detailOrder.profit_summary && (() => {
                           const summary = detailOrder.profit_summary!;
                           const currency = summary.currency || detailOrder.currency;
@@ -9240,7 +9375,7 @@ export default function TradeWorkspacePage() {
                             (summary.ordoro_gross_amount || detailOrder.ordoro_gross_amount || 0) > 0;
                           const ordoroGross = summary.ordoro_gross_amount || detailOrder.ordoro_gross_amount || 0;
                           const fee = summary.fee_revenue || 0;
-                          const grossPayment = summary.gross_payment ?? summary.revenue + fee;
+                          const grossPayment = summary.gross_payment ?? summary.revenue;
                           const creditApplied = summary.credit_applied || 0;
                           const cashDue = summary.cash_due ?? Math.max(0, grossPayment - creditApplied);
                           const productCostCNY =
@@ -9383,14 +9518,14 @@ export default function TradeWorkspacePage() {
                                         <div className="mt-0.5 text-[10px] text-slate-400">客户实付 PayPal 原始金额</div>
                                       </div>
                                       <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
-                                        <div className="text-[11px] text-slate-500">− PayPal 平台手续费</div>
-                                        <div className="mt-1 text-sm font-semibold tabular-nums text-rose-700">
-                                          - {formatFinancialMoney(currency, fee)}
+                                        <div className="text-[11px] text-slate-500">其中客户付 PayPal 费</div>
+                                        <div className="mt-1 text-sm font-semibold tabular-nums text-slate-700">
+                                          {formatFinancialMoney(currency, fee)}
                                         </div>
-                                        <div className="mt-0.5 text-[10px] text-slate-400">平台扣走，不计入利润</div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">已包含在收入中</div>
                                       </div>
                                       <div className="rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-3 py-2.5">
-                                        <div className="text-[11px] font-medium text-[#2F567E]">= 我方实收净额</div>
+                                        <div className="text-[11px] font-medium text-[#2F567E]">订单收入</div>
                                         <div className="mt-1 text-sm font-bold tabular-nums text-[#2F567E]">
                                           {formatFinancialMoney(currency, summary.revenue)}
                                         </div>
@@ -9421,7 +9556,7 @@ export default function TradeWorkspacePage() {
                                           <strong className="text-slate-800">{formatFinancialMoney(currency, ordoroGross)}</strong>
                                         </>
                                       ) : (
-                                        <>Ordoro 整单打包收款：不强拆假单件售价，直接按实收净额扣除采购成本和货代运费算实际利润。</>
+                                        <>仅有总额时按整单核算，填写货款或运费后可核对拆分。</>
                                       )}
                                     </div>
                                   </>
@@ -9444,7 +9579,7 @@ export default function TradeWorkspacePage() {
                                       <div className="mt-0.5 text-[10px] text-slate-400">向客户收取的运费收入</div>
                                     </div>
                                     <div className="rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-3 py-2.5">
-                                      <div className="text-[11px] font-medium text-[#2F567E]">= 我方实收净额（进利润）</div>
+                                      <div className="text-[11px] font-medium text-[#2F567E]">订单收入（含手续费）</div>
                                       <div className="mt-1 text-sm font-bold tabular-nums text-[#2F567E]">
                                         {formatFinancialMoney(currency, summary.revenue)}
                                       </div>
@@ -9457,13 +9592,13 @@ export default function TradeWorkspacePage() {
                                       </div>
                                     </div>
                                     <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
-                                      <div className="text-[11px] text-slate-500">支付手续费（独立列示）</div>
+                                      <div className="text-[11px] text-slate-500">客户支付手续费（已计入）</div>
                                       <div className="mt-1 text-sm font-semibold tabular-nums text-slate-700">
                                         {formatFinancialMoney(currency, fee)}
                                       </div>
                                       <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
                                         {fee > 0
-                                          ? `平台扣走不计利润 · 水单打款 ${formatFinancialMoney(currency, grossPayment)}`
+                                          ? `已计入收入 · 水单打款 ${formatFinancialMoney(currency, grossPayment)}`
                                           : "无平台代付手续费"}
                                       </div>
                                     </div>
@@ -9474,7 +9609,7 @@ export default function TradeWorkspacePage() {
                                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
                                     <span>
                                       历史客户挂账抵扣：<strong>- {formatFinancialMoney(currency, creditApplied)}</strong>
-                                      （仅抵扣客户本次实付，本单真实利润仍按全额实收净额核算）
+                                      （仅抵扣客户本次实付，本单真实利润仍按全额订单收入核算）
                                     </span>
                                     <span className="font-bold tabular-nums">
                                       本次客户实需打款：{formatFinancialMoney(currency, cashDue)}
@@ -9528,14 +9663,12 @@ export default function TradeWorkspacePage() {
                               {/* Section 3: Actual Profit & Explicit Transparent Calculation */}
                               <div className="flex flex-col gap-2 bg-emerald-50/45 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                                 <div>
-                                  <div className="text-xs font-semibold text-slate-700">③ 实际利润（严格按所填汇率核算）</div>
+                                  <div className="text-xs font-semibold text-slate-700">③ {summary.cost_complete?"利润":"暂估利润 · 成本待补"}（按所填汇率核算）</div>
                                   <div className="mt-1 text-xs text-slate-600 tabular-nums">
                                     {summary.cny_complete ? (
                                       <>
                                         验算：
-                                        {isOrdoroBundled
-                                          ? `(${fmtNum(ordoroGross)} − ${fmtNum(fee)}) × ${rate}`
-                                          : `(${fmtNum(summary.goods_revenue)} + ${fmtNum(summary.freight_revenue)}) × ${rate}`}
+                                        {`${fmtNum(summary.revenue)} × ${rate}`}
                                         {` − 采 ${fmtNum(productCostCNY)} − 货代 ${fmtNum(summary.freight_cost_cny)}`}
                                         {addCostCNY > 0 ? ` − 附加 ${fmtNum(addCostCNY)}` : ""}
                                         {" = "}
@@ -9550,7 +9683,7 @@ export default function TradeWorkspacePage() {
                                 </div>
                                 <div className="flex items-baseline gap-4 shrink-0">
                                   <div className="text-right">
-                                    <div className="text-[11px] text-slate-500">实际利润</div>
+                                    <div className="text-[11px] text-slate-500">{summary.cost_complete?"利润":"暂估利润"}</div>
                                     <div
                                       className={`text-lg font-bold tabular-nums ${
                                         !summary.cny_complete
@@ -9564,7 +9697,7 @@ export default function TradeWorkspacePage() {
                                     </div>
                                   </div>
                                   <div className="text-right">
-                                    <div className="text-[11px] text-slate-500">真实净利率</div>
+                                    <div className="text-[11px] text-slate-500">{summary.cost_complete?"利润率":"暂估利润率"}</div>
                                     <div className="text-base font-semibold tabular-nums text-slate-800">
                                       {summary.cny_complete ? formatPercent(summary.profit_margin) : "-"}
                                     </div>
@@ -9630,14 +9763,14 @@ export default function TradeWorkspacePage() {
                       <div id="trade-drawer-items" data-tour="trade-detail-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold">
-                            产品与流程数据
+                            {stageDefinition(detailViewStage)?.shortLabel} · 产品明细
                           </h3>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            售价与采购价显示「单价 + 有效数量小计」；缺货型号可点行末「缺货/退款」一键原路退或转客户挂账余额。
+                            {({purchase:"填入供应商单价自动标记已采购，按有效数量计算成本。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",shipment:"填写物流公司、单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-end gap-2">
-                          {detailOrder.access?.can_add_items && (
+                          {canHandleMoney && detailOrder.access?.can_add_items && (
                             <button
                               type="button"
                               onClick={openAddItems}
@@ -9661,7 +9794,7 @@ export default function TradeWorkspacePage() {
                             extras.push(`报价 ${formatMoney(detailOrder.currency, item.quoted_price)}`);
                           if (detailViewStage === "supplier_quote" && detailOrder.access?.can_view_supplier && item.supplier_name)
                             extras.push(item.supplier_name);
-                          const canInspect = detailOrder.stage === "inspection" && detailOrder.can_operate_stage;
+                          const canInspect = showPhotos && detailViewStage===detailOrder.stage && detailOrder.can_operate_stage;
                           const canInquiryImage = !canInspect && detailOrder.access?.can_manage_item_images;
                           return (
                             <div key={item.id} className={`p-3 ${isFullyCancelled ? "bg-slate-50/75" : ""}`}>
@@ -9738,7 +9871,7 @@ export default function TradeWorkspacePage() {
                                 )}
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                                   <span className="min-w-24">{renderStatusCell(item)}</span>
-                                  {detailOrder.access?.can_view_customer_pricing && (
+                                  {showFinancial && detailOrder.access?.can_view_customer_pricing && (
                                     <span className="min-w-24 text-xs">
                                       <EditableCell
                                         label={`第 ${item.line_no} 行售价`}
@@ -9760,7 +9893,7 @@ export default function TradeWorkspacePage() {
                                       />
                                     </span>
                                   )}
-                                  {detailOrder.access?.can_view_customer_pricing && effFreight > 0 && (
+                                  {showFinancial && detailOrder.access?.can_view_customer_pricing && effFreight > 0 && (
                                     <span className="text-slate-500">
                                       运费 {formatMoney(detailOrder.currency, effFreight)}
                                     </span>
@@ -9778,7 +9911,7 @@ export default function TradeWorkspacePage() {
                                       {extra}
                                     </span>
                                   ))}
-                                  {canEditDetailPricing && detailOrder.stage !== "cancelled" && (
+                                  {canHandleMoney && canEditDetailPricing && detailOrder.stage !== "cancelled" && (
                                     <button
                                       type="button"
                                       onClick={() => setShortageItem(item)}
@@ -9809,7 +9942,7 @@ export default function TradeWorkspacePage() {
                                 <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg bg-slate-50 px-2.5 py-2 text-sm">
                                   {stageColumns.map((field) => (
                                     <div key={field.key} className="min-w-0">
-                                      <dt className="text-[11px] text-slate-400">{field.label}</dt>
+                                      <dt className="text-xs text-slate-600">{field.label}{editableStageFields.length>0 && stageFieldMissing(item,field.key) && <span className="ml-1 text-amber-700">{field.key==="purchase_price"?"待补成本":"* 必填"}</span>}</dt>
                                       <dd className="min-w-0 truncate">{renderStageFieldCell(item, field, true)}</dd>
                                     </div>
                                   ))}
@@ -9830,7 +9963,7 @@ export default function TradeWorkspacePage() {
                                 {modules.quotation ? "询价数量" : "数量"}
                               </th>
                               <th className="px-3 py-2">环节状态</th>
-                              {detailOrder.access?.can_view_customer_pricing && (
+                              {showFinancial && detailOrder.access?.can_view_customer_pricing && (
                                 <>
                                   <th className="px-3 py-2 text-right">
                                     单件售价 / 小计（{detailOrder.currency}）
@@ -9854,7 +9987,7 @@ export default function TradeWorkspacePage() {
                                   {field.label}
                                 </th>
                               ))}
-                              {(canEditDetailPricing || canDeleteEarlyItems) && (
+                              {((canHandleMoney && canEditDetailPricing) || canDeleteEarlyItems) && (
                                 <th className="px-2 py-2 text-right">操作</th>
                               )}
                             </tr>
@@ -10023,7 +10156,7 @@ export default function TradeWorkspacePage() {
                                 <td className="px-3 py-2">
                                   {renderStatusCell(item)}
                                 </td>
-                                {detailOrder.access?.can_view_customer_pricing && (
+                                {showFinancial && detailOrder.access?.can_view_customer_pricing && (
                                   <>
                                     <td className="px-3 py-2 text-right tabular-nums">
                                       <EditableCell
@@ -10127,10 +10260,10 @@ export default function TradeWorkspacePage() {
                                     {renderStageFieldCell(item, field)}
                                   </td>
                                 ))}
-                                {(canEditDetailPricing || canDeleteEarlyItems) && (
+                                {((canHandleMoney && canEditDetailPricing) || canDeleteEarlyItems) && (
                                   <td className="px-2 py-2 text-right">
                                     <div className="inline-flex items-center justify-end gap-1">
-                                      {canEditDetailPricing && detailOrder.stage !== "cancelled" && (
+                                      {canHandleMoney && canEditDetailPricing && detailOrder.stage !== "cancelled" && (
                                         <button
                                           type="button"
                                           onClick={() => setShortageItem(item)}
@@ -10177,7 +10310,8 @@ export default function TradeWorkspacePage() {
                       </div>
                       {detailViewStage === "shipment" &&
                         detailOrder.access?.can_view_shipment && (
-                          <TradeParcelsPanel
+                          <div id="trade-drawer-shipment" className="scroll-mt-16"><TradeParcelsPanel
+                            onDirtyChange={setParcelDirty}
                             order={detailOrder}
                             editable={
                               shipmentEditable ||
@@ -10188,11 +10322,11 @@ export default function TradeWorkspacePage() {
                               )
                             }
                             onSaved={applyEditedOrder}
-                          />
+                          /></div>
                         )}
                       {detailViewStage === "quotation" &&
                         detailOrder.access?.can_view_customer_pricing && (
-                        <section className="mt-6">
+                        <section id="trade-drawer-quotation" className="mt-6 scroll-mt-16">
                           <div className="flex items-center justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-semibold">
@@ -10666,7 +10800,7 @@ export default function TradeWorkspacePage() {
                       {detailViewStage === "supplier_quote" &&
                         detailOrder.access?.can_view_supplier && (
                         <>
-                          <div id="trade-drawer-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
+                          <div id="trade-drawer-quotes" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-semibold">
                                 供应商比价
@@ -10958,11 +11092,7 @@ export default function TradeWorkspacePage() {
                             )}
                           </section>
                         )}
-                      {(detailViewStage === "packing" ||
-                        detailViewStage === "inspection" ||
-                        detailViewStage === "shipment") &&
-                        (detailOrder.access?.can_view_inspection ||
-                          detailOrder.access?.can_view_packing) && (
+                      {showPhotos && (detailViewStage==="receiving" || detailViewStage==="packing" || detailViewStage==="inspection" || detailViewStage==="shipment") && (
                           <PackingPhotoUploadCard
                             mode={detailViewStage}
                             photos={detailOrder.inspection_photos || []}
@@ -11002,9 +11132,9 @@ export default function TradeWorkspacePage() {
                               detailOrder.required_position_name ||
                               "业务负责人"
                             }
-                            blockers={detailOrder.advance_blockers || []}
+                            blockers={blockers}
                             note={advanceNote}
-                            flowing={flowing}
+                            flowing={flowing || stagePending}
                             returnLabel={
                               previousStage(detailOrder)
                                 ? stageDefinition(
@@ -11048,7 +11178,8 @@ export default function TradeWorkspacePage() {
                           />
                         )}
                       </div>
-                      <div id="trade-drawer-items" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
+                      <details><summary className="mt-4 cursor-pointer text-sm text-slate-500">查看历史记录</summary>
+                      <div id="trade-drawer-timeline" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-semibold">
                             {detailOrder.access?.can_view_timeline
@@ -11127,80 +11258,22 @@ export default function TradeWorkspacePage() {
                           );
                         })}
                       </div>
+                      </details>
                     </div>
                   </>
                 )}
               </div>
-
-              {/* Sticky Thumb-Friendly Mobile Bottom Action Bar inside Order Detail Drawer */}
-              {!detailLoading && (
-                <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white/95 px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur md:hidden">
-                  {(detailOrder.access?.can_manage_inspection_photos ||
-                    detailOrder.access?.can_view_packing) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (
-                          detailViewStage !== "packing" &&
-                          detailViewStage !== "inspection" &&
-                          detailViewStage !== "shipment"
-                        ) {
-                          setDetailViewStage("packing");
-                        }
-                        window.setTimeout(() => {
-                          document
-                            .getElementById("trade-drawer-photos")
-                            ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                        }, 80);
-                      }}
-                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#2F567E]/30 bg-[#2F567E]/[0.07] px-2.5 text-xs font-semibold text-[#2F567E] active:scale-[0.98]"
-                    >
-                      <Camera className="h-4 w-4 shrink-0" />
-                      <span>传装箱图</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setOrdoroLabelOrder(detailOrder)}
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 active:bg-slate-50"
-                  >
-                    <Printer className="h-4 w-4 shrink-0" />
-                    <span>面单</span>
+              {!detailLoading && detailOrder.can_operate_stage && nextStage(detailOrder) && (
+                <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden">
+                  <button className="h-11 rounded-lg border px-3 text-sm" onClick={()=>{setDetailViewStage(detailOrder.stage as Exclude<TradeStage,"cancelled">);detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage)?.shortLabel}</button>
+                  <button type="button" disabled={flowing||savingStage||uploadingInspection} className="h-11 flex-1 rounded-lg bg-[#2F567E] px-2 text-sm font-semibold text-white disabled:opacity-50"
+                    onClick={()=>{
+                      if(detailViewStage!==detailOrder.stage){setDetailViewStage(detailOrder.stage as Exclude<TradeStage,"cancelled">);detailDrawerScrollRef.current?.scrollTo({top:0});return}
+                      if(blockers.length){goToTask(blockers[0]);return}
+                      void flowOrder(nextStage(detailOrder)!);
+                    }}>
+                    {detailViewStage!==detailOrder.stage ? "回到当前环节" : savingStage ? "保存中…" : parcelDirty ? "去保存包裹" : blockers.length ? `去补充 · 还差 ${blockers.length} 项` : flowing?"交接中…":"推进到"+stageDefinition(nextStage(detailOrder)!)?.shortLabel}
                   </button>
-                  {detailOrder.can_operate_stage && nextStage(detailOrder) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (detailViewStage !== detailOrder.stage) {
-                          setDetailViewStage(
-                            detailOrder.stage as Exclude<TradeStage, "cancelled">,
-                          );
-                        }
-                        window.setTimeout(() => {
-                          document
-                            .getElementById("trade-drawer-flow")
-                            ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                        }, 80);
-                      }}
-                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-sm active:scale-[0.98]"
-                    >
-                      <span>推进到{stageDefinition(nextStage(detailOrder)!)?.shortLabel || "下一环节"}</span>
-                      <ChevronRight className="h-4 w-4 shrink-0" />
-                    </button>
-                  ) : (
-                    canEditDetailPricing && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPricingOrder({ order: detailOrder, convert: false })
-                        }
-                        className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-sm active:scale-[0.98]"
-                      >
-                        <Pencil className="h-3.5 w-3.5 shrink-0" />
-                        <span>编辑价格</span>
-                      </button>
-                    )
-                  )}
                 </div>
               )}
             </aside>

@@ -151,13 +151,13 @@ func TestFlagOrdoroSplitAmounts(t *testing.T) {
 		rows = append(rows, buildOrdoroRow(order, nil))
 	}
 	flagOrdoroSplitAmounts(rows)
-	// The shipped part is flagged; the unshipped part is a record without an amount.
-	if !strings.Contains(strings.Join(rows[1].Problems, ";"), "1-1-32332-1、1-1-32332") {
-		t.Fatalf("%s not flagged: %v", rows[1].OrderNumber, rows[1].Problems)
+	// Both parts need review before a repeated amount can be imported.
+	if len(rows[0].Problems) != 0 {
+		t.Fatalf("%s flagged: %v", rows[0].OrderNumber, rows[0].Problems)
 	}
-	for _, index := range []int{0, 2} {
-		if len(rows[index].Problems) != 0 {
-			t.Fatalf("%s flagged: %v", rows[index].OrderNumber, rows[index].Problems)
+	for _, index := range []int{1, 2} {
+		if !strings.Contains(strings.Join(rows[index].Problems, ";"), "1-1-32332-1、1-1-32332") {
+			t.Fatalf("%s not flagged: %v", rows[index].OrderNumber, rows[index].Problems)
 		}
 	}
 }
@@ -188,7 +188,7 @@ func TestSplitOrdoroGrossAmountRealPI1062540(t *testing.T) {
 		t.Fatalf("unit price = %v, want 72.00", unit)
 	}
 
-	// Without splitting shipping: net is still $636.00 and PayPal fee $31.80 is excluded from profit!
+	// Without splitting shipping: the pre-fee subtotal is $636.00. Revenue still includes $31.80.
 	goodsBundled, freightZero, fee2, net2, err := splitOrdoroGrossAmount(667.80, 5, 0)
 	if err != nil {
 		t.Fatal(err)

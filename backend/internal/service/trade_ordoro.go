@@ -17,8 +17,7 @@ import (
 // Ordoro (ordoro.com) holds the orders a reseller forwards for drop-shipping.
 // Line prices are empty there; the gross customer PayPal total is written in
 // the internal note (e.g. $667.80 = ($360 goods + $276 shipping) * 1.05).
-// Only shipped orders count as deals: other orders are kept as records without
-// prices or payments.
+// Operators can confirm receipt for awaiting fulfillment orders.
 
 const (
 	ordoroImportPrefix            = "ordoro:"
@@ -390,7 +389,7 @@ func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdor
 			order, err = s.reimportOrdoroOrder(userID, access, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input)
 			outcome.Status = "updated"
 			if err == nil {
-				outcome.Message = "已按 Ordoro 总金额模板重算（旧单价已清除，采购成本与物流已保留）"
+				outcome.Message = "已按 Ordoro 总金额重算，保留采购成本与物流"
 			}
 		case row.Action == model.TradeOrdoroActionDeal || row.Action == model.TradeOrdoroActionRecord:
 			order, err = s.importOrdoroOrder(userID, ownerID, mode, request.ExchangeRate, request.FeeIncluded, request.FeePercent, row, input, createdCustomers)
@@ -454,7 +453,7 @@ type ordoroDealAmounts struct {
 
 // splitOrdoroGrossAmount separates Ordoro's gross customer payment
 // (e.g. $667.80 = (goods + shipping) * 1.05) into net goods, optional
-// customer-paid shipping, and pass-through PayPal payment fee.
+// customer-paid shipping, and customer-paid PayPal payment fee.
 func splitOrdoroGrossAmount(gross, feePercent, freight float64) (goodsTotal, freightOut, paymentFee, netTotal float64, err error) {
 	gross = math.Round(nonNegativeTradeValue(gross)*100) / 100
 	feePercent = nonNegativeTradeValue(feePercent)
@@ -470,7 +469,7 @@ func splitOrdoroGrossAmount(gross, feePercent, freight float64) (goodsTotal, fre
 		paymentFee = 0
 	}
 	if freight > netTotal+0.005 {
-		return 0, 0, 0, 0, fmt.Errorf("拆分运费（%.2f）不能大于扣手续费后的实收净额（%.2f）", freight, netTotal)
+		return 0, 0, 0, 0, fmt.Errorf("拆分运费（%.2f）不能大于货款与运费小计（%.2f）", freight, netTotal)
 	}
 	if freight > netTotal {
 		freight = netTotal
@@ -595,6 +594,9 @@ func (s *TradeService) importOrdoroOrder(
 	if len(row.Lines) == 0 {
 		return nil, fmt.Errorf("Ordoro 订单没有产品")
 	}
+	if input.Paid && row.Status == "awaiting_fulfillment" && input.GrossAmount <= 0 && row.GrossAmount <= 0 {
+		return nil, fmt.Errorf("已收款订单请填写客户实付金额")
+	}
 	var amounts ordoroDealAmounts
 	hasRecordAmount := !deal && row.Status != "cancelled" && (input.GrossAmount > 0 || row.GrossAmount > 0)
 	if deal {
@@ -610,9 +612,11 @@ func (s *TradeService) importOrdoroOrder(
 		if fallbackInput.GrossAmount <= 0 && fallbackInput.GoodsAmount <= 0 {
 			fallbackInput.GrossAmount = row.GrossAmount
 		}
-		if parsed, err := ordoroDealInput(row, reqIncluded, reqPercent, fallbackInput); err == nil {
-			amounts = parsed
+		parsed, err := ordoroDealInput(row, reqIncluded, reqPercent, fallbackInput)
+		if err != nil {
+			return nil, err
 		}
+		amounts = parsed
 	}
 	shipTo := firstNonEmptyTrade(row.ShipToCompany, row.ShipToName, row.OrderNumber)
 	customerID, err := s.ordoroCustomer(ownerID, mode, row, shipTo, createdCustomers)
@@ -632,11 +636,15 @@ func (s *TradeService) importOrdoroOrder(
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	items := make([]model.CreateTradeOrderItemRequest, 0, len(row.Lines))
 	// In Ordoro bundled mode, NEVER divide the bundled order total into fake
-	// per-SKU unit prices — profit is computed directly from OrdoroGrossAmount - PayPal Fee.
+	// per-SKU unit prices — profit is computed directly from OrdoroGrossAmount.
 	// Optional freight split is stored only as PI reference (GoodsRevenue is auto-reconciled).
 	explicitFreight := (deal || hasRecordAmount) && amounts.FreightAmount > 0
+	priced := ordoroLinesPriced(row.Lines, amounts.GoodsAmount)
 	for i, line := range row.Lines {
 		item := model.CreateTradeOrderItemRequest{SKU: line.SKU, ProductName: line.ProductName, Quantity: line.Quantity}
+		if priced {
+			item.SalesPrice = line.UnitPrice
+		}
 		if explicitFreight {
 			item.FreightAmount = lineFreights[i]
 		}
@@ -650,13 +658,13 @@ func (s *TradeService) importOrdoroOrder(
 	notes := []string{fmt.Sprintf("Ordoro 订单 %s（渠道单号 %s）", row.OrderNumber, firstNonEmptyTrade(row.CartOrderID, "-"))}
 	if deal || (hasRecordAmount && amounts.GrossAmount > 0) {
 		if amounts.PaymentFee > 0 {
-			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f − PayPal %g%% 手续费 USD %.2f = 我方净收 USD %.2f（整单核算模板）",
+			notes = append(notes, fmt.Sprintf("Ordoro 收入 USD %.2f（含客户支付 PayPal %g%% 手续费 USD %.2f，货款及运费 USD %.2f）",
 				amounts.GrossAmount, amounts.FeePercent, amounts.PaymentFee, amounts.GoodsAmount+amounts.FreightAmount))
 		} else if amounts.GrossAmount > 0 {
 			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f（整单核算模板）", amounts.GrossAmount))
 		}
 		if !deal {
-			notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（已同步总金额，发货后再同步即可自动标记完成）")
+			notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（已同步总金额）")
 		}
 	} else {
 		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"，未成交，不含金额和付款")
@@ -669,7 +677,8 @@ func (s *TradeService) importOrdoroOrder(
 		ShippingAddress: row.ShippingAddress, Notes: strings.Join(notes, "\n"),
 		ImportKey: row.ImportKey, Items: items,
 	}
-	if deal {
+	paid := input.Paid && row.Status == "awaiting_fulfillment" && amounts.GrossAmount > 0
+	if deal || paid {
 		request.Confirmed, request.ExchangeRateCNY = true, rate
 		request.PricingMode = model.TradePricingModeOrdoroBundled
 		request.OrdoroGrossAmount = amounts.GrossAmount
@@ -678,7 +687,11 @@ func (s *TradeService) importOrdoroOrder(
 		if amounts.PaymentFee > 0 {
 			request.PaymentMethod = "PayPal"
 		}
-		request.ImportStage = model.TradeStageCompleted
+		if deal {
+			request.ImportStage = model.TradeStageCompleted
+		} else {
+			request.ImportStage = confirmedOrderStartStage(s.Modules())
+		}
 	} else {
 		if hasRecordAmount && amounts.GrossAmount > 0 {
 			request.PricingMode = model.TradePricingModeOrdoroBundled
@@ -700,15 +713,13 @@ func (s *TradeService) importOrdoroOrder(
 	if err != nil {
 		return nil, err
 	}
-	if !deal && hasRecordAmount && amounts.GrossAmount > 0 {
-		var pmPtr *string
-		if amounts.PaymentFee > 0 {
-			pm := "PayPal"
-			pmPtr = &pm
+	if !deal && !paid && hasRecordAmount && amounts.GrossAmount > 0 {
+		if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, nil); err != nil {
+			return order, err
 		}
-		_ = s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, pmPtr)
-		_ = s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount)
-		_ = s.repo.RecalculateOrderTotal(order.ID)
+		if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
+			return order, err
+		}
 	}
 	if !deal && row.Status == "cancelled" {
 		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
@@ -837,10 +848,15 @@ func (s *TradeService) upgradeOrdoroOrder(
 		item.Status = "客户确认"
 		// Never assign a fake average unit price in Ordoro bundled mode; clear
 		// any legacy QuotedPrice and store optional freight split only if given.
-		item.QuotedPrice = 0
+		if order.PricingMode != model.TradePricingModeOrdoroBundled {
+			item.QuotedPrice = 0
+		}
+		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
+			item.QuotedPrice = row.Lines[index].UnitPrice
+		}
 		if explicitFreight {
 			item.FreightAmount = lineFreights[index]
-		} else {
+		} else if order.PricingMode != model.TradePricingModeOrdoroBundled {
 			item.FreightAmount = 0
 		}
 		if err := s.repo.SaveOrderItem(item); err != nil {
@@ -935,12 +951,17 @@ func (s *TradeService) reimportOrdoroOrder(
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	for index := range items {
 		item := &items[index]
-		// Wipe out legacy wrong unit prices so profit uses OrdoroGrossAmount - PayPal Fee.
+		// Wipe out legacy wrong unit prices so profit uses OrdoroGrossAmount.
 		// Keep purchase_price, supplier_name, purchase_currency, images, and workflow_data intact!
-		item.QuotedPrice = 0
+		if order.PricingMode != model.TradePricingModeOrdoroBundled {
+			item.QuotedPrice = 0
+		}
+		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
+			item.QuotedPrice = row.Lines[index].UnitPrice
+		}
 		if amounts.FreightAmount > 0 {
 			item.FreightAmount = lineFreights[index]
-		} else {
+		} else if order.PricingMode != model.TradePricingModeOrdoroBundled {
 			item.FreightAmount = 0
 		}
 		if err := s.repo.SaveOrderItem(item); err != nil {
@@ -970,6 +991,14 @@ func (s *TradeService) reimportOrdoroOrder(
 		return nil, err
 	}
 
+	if input.Paid && row.Status == "awaiting_fulfillment" && order.Stage == model.TradeStageInquiry {
+		if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, s.Modules().SettlementMonthFor(amounts.DealDate), nil); err != nil {
+			return nil, err
+		}
+		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, confirmedOrderStartStage(s.Modules()), "Ordoro 已确认收款"); err != nil {
+			return nil, err
+		}
+	}
 	// If it was still an unshipped inquiry record and Ordoro now shows shipped, upgrade it too.
 	if ordoroIsDeal(row.Status) && order.DealDate == nil {
 		month := s.Modules().SettlementMonthFor(amounts.DealDate)
@@ -1026,10 +1055,16 @@ func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrd
 		if row.CartOrderID == "" {
 			row.CartOrderID = strings.TrimSpace(line.CartOrderID)
 		}
-		row.Lines = append(row.Lines, model.TradeOrdoroLine{
-			SKU: strings.TrimSpace(line.SKU), ProductName: strings.TrimSpace(line.ProductName), Quantity: line.Quantity,
-		})
-		lineTotal += line.TotalPrice
+		if line.Quantity <= 0 {
+			continue
+		}
+		unit := line.ItemPrice
+		if line.TotalPrice > 0 {
+			unit = line.TotalPrice / line.Quantity
+		}
+		name := firstNonEmptyTrade(line.OrderLineProductName, line.ProductName, line.SKU)
+		row.Lines = append(row.Lines, model.TradeOrdoroLine{SKU: importedPartNumber(firstNonEmptyTrade(line.SKU, name)), ProductName: name, Quantity: line.Quantity, UnitPrice: unit})
+		lineTotal += unit * line.Quantity
 	}
 	if row.CartOrderID == "" {
 		if _, rest, ok := strings.Cut(row.OrderNumber, "-"); ok {
@@ -1043,10 +1078,17 @@ func buildOrdoroRow(order ordoroOrder, channels map[int64]string) model.TradeOrd
 		row.PaymentFeeAmount = math.Round((row.GrossAmount-netTotal)*100) / 100
 		row.FeeIncluded = true
 		row.AmountSource = "notes"
+		if lineTotal > 0 && lineTotal <= netTotal && ordoroLinesPriced(row.Lines, lineTotal) {
+			row.FreightAmount = math.Round((netTotal-lineTotal)*100) / 100
+			row.GoodsAmount = math.Round(lineTotal*100) / 100
+		}
+	} else if len(ordoroAmountPattern.FindAllString(order.InternalNotes, 2)) > 1 {
+		row.Problems = append(row.Problems, "备注含多笔金额，未识别最终实付，请手动核对总额")
 	} else if lineTotal > 0 {
-		rounded := math.Round(lineTotal*100) / 100
+		row.FreightAmount = nonNegativeTradeValue(order.ShippingAmount)
+		rounded := math.Round((lineTotal+row.FreightAmount+order.TaxAmount-order.DiscountAmount)*100) / 100
 		row.GrossAmount = rounded
-		row.GoodsAmount = rounded
+		row.GoodsAmount = rounded - row.FreightAmount
 		row.FeeIncluded = false
 		row.AmountSource = "lines"
 	}
@@ -1109,7 +1151,7 @@ func flagOrdoroSplitAmounts(rows []model.TradeOrdoroRow) {
 			numbers = append(numbers, rows[index].OrderNumber)
 		}
 		for _, index := range indexes {
-			if rows[index].Action != model.TradeOrdoroActionDeal {
+			if rows[index].Action != model.TradeOrdoroActionDeal && rows[index].Status != "awaiting_fulfillment" {
 				continue
 			}
 			rows[index].Problems = append(rows[index].Problems,
@@ -1118,7 +1160,30 @@ func flagOrdoroSplitAmounts(rows []model.TradeOrdoroRow) {
 	}
 }
 
+func ordoroLinesPriced(lines []model.TradeOrdoroLine, goods float64) bool {
+	if goods <= 0 || len(lines) == 0 {
+		return false
+	}
+	total := 0.0
+	for _, line := range lines {
+		if line.UnitPrice <= 0 {
+			return false
+		}
+		total += line.Quantity * line.UnitPrice
+	}
+	return math.Abs(total-goods) < 0.005
+}
+
+var ordoroPaidPattern = regexp.MustCompile(`(?i)(?:\bpaid|\btotal|实付|总计)\s*[:：=]?\s*(?:USD\s*)?\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)`)
+
 func ordoroNoteAmount(note string) (float64, bool) {
+	matches := ordoroPaidPattern.FindAllStringSubmatch(note, -1)
+	if len(matches) > 0 {
+		return parseTradeSheetAmount(matches[len(matches)-1][1])
+	}
+	if len(ordoroAmountPattern.FindAllString(note, 2)) > 1 {
+		return 0, false
+	}
 	match := ordoroAmountPattern.FindStringSubmatch(note)
 	if match == nil {
 		return 0, false

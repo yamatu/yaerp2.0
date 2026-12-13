@@ -34,7 +34,38 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.repo.ListAllOrderItems()
+	now := time.Now()
+	modules := s.Modules()
+	_, current, previous, rangeErr := tradeBossRanges(period, year, month, now, modules)
+	var items []model.TradeOrderItem
+	if rangeErr == nil {
+		location := now.Location()
+		relevantIDs := make([]int64, 0, len(orders))
+		for index := range orders {
+			order := &orders[index]
+			if order.Stage == model.TradeStageCancelled {
+				continue
+			}
+			if order.Stage != model.TradeStageCompleted {
+				relevantIDs = append(relevantIDs, order.ID)
+				continue
+			}
+			sm := tradeOrderSettlementMonth(order, modules, location)
+			if current.holds(sm) || previous.holds(sm) {
+				relevantIDs = append(relevantIDs, order.ID)
+			}
+		}
+		itemsByOrder, err := s.repo.ListOrderItemsByOrderIDs(relevantIDs)
+		if err != nil {
+			return nil, err
+		}
+		items = make([]model.TradeOrderItem, 0, len(relevantIDs))
+		for _, id := range relevantIDs {
+			items = append(items, itemsByOrder[id]...)
+		}
+	} else {
+		items, err = s.repo.ListAllOrderItems()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +79,7 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 			orders[index].Parcels = []model.TradeParcel{{ParcelNo: 1}}
 		}
 	}
-	return buildTradeBossReport(orders, items, period, year, month, time.Now(), s.Modules())
+	return buildTradeBossReport(orders, items, period, year, month, now, modules)
 }
 
 // tradeBossRange is the period being reported: deal dates in [start, end)

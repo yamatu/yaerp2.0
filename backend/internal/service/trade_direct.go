@@ -51,7 +51,7 @@ func applyTradeItemPricing(item *model.TradeOrderItem, input model.TradeOrderPri
 	if item.PurchaseCurrency == "" {
 		item.PurchaseCurrency = "CNY"
 	}
-	if item.PurchasePrice > 0 && tradeWorkflowString(item, "purchase_status") == "" {
+	if item.PurchasePrice > 0 && (tradeWorkflowString(item, "purchase_status") == "" || tradeWorkflowString(item, "purchase_status") == tradePurchasePending) {
 		setTradeWorkflowValue(item, "purchase_status", tradePurchaseBought)
 		if !tradeStageAtOrAfter(orderStage, model.TradeStageReceiving) {
 			item.Status = tradePurchaseBought
@@ -71,6 +71,12 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 		input := request.Items[index]
 		item := &items[index]
 		item.Status = "客户确认"
+		if request.ImportKey == "" && request.Confirmed {
+			if item.WorkflowData == nil {
+				item.WorkflowData = map[string]any{}
+			}
+			item.WorkflowData["paid_contract"] = true
+		}
 		applyTradeItemPricing(item, model.TradeOrderPricingItem{
 			SalesPrice: input.SalesPrice, FreightAmount: input.FreightAmount, SupplierName: input.SupplierName,
 			PurchaseCurrency: input.PurchaseCurrency, PurchasePrice: input.PurchasePrice,

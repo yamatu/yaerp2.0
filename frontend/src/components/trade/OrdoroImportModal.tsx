@@ -42,7 +42,7 @@ function isLocked(row: TradeOrdoroRow) {
 function needsAmount(row: TradeOrdoroRow) {
   if (row.action === "deal" || row.action === "upgrade") return true;
   if (isReimportCandidate(row) && row.status !== "cancelled") return true;
-  if (row.action === "record" && row.status !== "cancelled" && ((row.gross_amount || 0) > 0 || row.goods_amount > 0)) {
+  if (row.action === "record" && row.status !== "cancelled") {
     return true;
   }
   return false;
@@ -67,7 +67,7 @@ function splitGross(gross: number, feeIncluded: boolean, feePercent: number, fre
 
 function editFor(row: TradeOrdoroRow): RowEdit {
   const rawGross = row.gross_amount && row.gross_amount > 0 ? row.gross_amount : row.goods_amount;
-  const autoCheck = row.action !== "" && !row.skip && (!requiresPositiveAmount(row) || rawGross > 0);
+  const autoCheck = row.action !== "" && !row.skip && !row.problems?.some(p=>p.includes("重复") || p.includes("多笔")) && (!requiresPositiveAmount(row) || rawGross > 0);
   return {
     import: autoCheck,
     deal_date: row.placed_date,
@@ -89,7 +89,7 @@ function ActionLabel({ row }: { row: TradeOrdoroRow }) {
         <span className="font-medium text-slate-700">
           {row.status !== "cancelled" && (row.gross_amount || 0) > 0
             ? "待发货单（同步总金额）"
-            : "未成交记录（不带金额）"}
+            : "待核对记录"}
         </span>
       );
     case "upgrade":
@@ -132,6 +132,7 @@ export function OrdoroImportModal({
   const [edits, setEdits] = useState<Record<string, RowEdit>>({});
   const [customerMode, setCustomerMode] = useState<CustomerMode>("channel");
   const [rate, setRate] = useState("");
+  const [paid, setPaid] = useState(false);
   const [feeIncluded, setFeeIncluded] = useState(true);
   const [feePercent, setFeePercent] = useState("5");
   const [ownerId, setOwnerId] = useState(0);
@@ -267,6 +268,7 @@ export function OrdoroImportModal({
       freight_amount: includeMoney ? calc.freight : 0,
       fee_included: useFee,
       fee_percent: feePctVal,
+      paid: paid && row.status === "awaiting_fulfillment",
       force_reimport: forceReimport,
     };
   };
@@ -282,7 +284,7 @@ export function OrdoroImportModal({
     const useFee = feeIncluded && row.amount_source !== "lines";
     const calc = splitGross(grossVal, useFee, feePctVal, amountValue(edit.freight_amount));
     if (calc.invalidFreight) {
-      setError(`${row.order_number} 拆出的运费（${calc.freight.toFixed(2)}）不能大于扣手续费后的实收净额（${calc.net.toFixed(2)}）`);
+      setError(`${row.order_number} 拆出的运费（${calc.freight.toFixed(2)}）不能大于货款和运费小计（${calc.net.toFixed(2)}）`);
       return;
     }
     setReimportingOrder(row.order_number);
@@ -334,7 +336,7 @@ export function OrdoroImportModal({
     }
     for (const row of selectedRows) {
       const edit = edits[row.order_number];
-      if (requiresPositiveAmount(row) && (!edit?.deal_date || amountValue(edit.gross_amount) <= 0)) {
+      if ((requiresPositiveAmount(row) || (paid && row.status==="awaiting_fulfillment")) && (!edit?.deal_date || amountValue(edit.gross_amount) <= 0)) {
         setError(`${row.order_number} 需要成交日期和客户总付 USD 金额`);
         return;
       }
@@ -342,7 +344,7 @@ export function OrdoroImportModal({
         const useFee = feeIncluded && row.amount_source !== "lines";
         const calc = splitGross(amountValue(edit.gross_amount), useFee, feePctVal, amountValue(edit.freight_amount));
         if (calc.invalidFreight) {
-          setError(`${row.order_number} 拆出的运费（${calc.freight.toFixed(2)}）不能大于扣手续费后的实收净额（${calc.net.toFixed(2)}）`);
+          setError(`${row.order_number} 拆出的运费（${calc.freight.toFixed(2)}）不能大于货款和运费小计（${calc.net.toFixed(2)}）`);
           return;
         }
       }
@@ -388,7 +390,7 @@ export function OrdoroImportModal({
             </h2>
             <p className="mt-0.5 truncate text-xs text-slate-500">
               {preview
-                ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 统一按「整单总金额 − 5% PayPal 手续费」核算利润，支持勾选已导入订单一键重新导入重算`
+                ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 统一按「整单收入含客户付 PayPal 费」核算利润，支持勾选已导入订单一键重新导入重算`
                 : "正在从 Ordoro 读取订单..."}
             </p>
           </div>
@@ -493,7 +495,7 @@ export function OrdoroImportModal({
                     <span className="text-xs text-slate-500">%</span>
                   </div>
                   <span className="mt-0.5 block text-[11px] text-slate-500">
-                    我方净收 = 导入总金额 ÷ {feeIncluded ? (1 + feePctVal / 100).toFixed(2) : "1.00"}（默认 5%）
+                    货款及运费 = 导入总金额 ÷ {feeIncluded ? (1 + feePctVal / 100).toFixed(2) : "1.00"}（仅用于拆分）
                   </span>
                 </div>
 
@@ -530,10 +532,13 @@ export function OrdoroImportModal({
               <div className="flex items-start gap-2 rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.04] px-3.5 py-2.5 text-xs text-slate-700">
                 <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
                 <div>
-                  <strong className="text-slate-900">Ordoro 整单总金额利润公式（不再拆分错误单价）：</strong>
+                  <label className="flex items-center gap-2 mb-2 font-semibold text-slate-900">
+                  <input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)} />
+                  已核实所选待发货单已收款，导入后进入采购（未勾选只作记录）
+                  </label>
                   导入总金额 = 产品报价×数量 + 报价运费 + 5% PayPal 费用；
-                  <strong>实际利润 = (导入总金额 − 5% PayPal) × 汇率 − 采购单价×数量 − 货代运费</strong>。
-                  之前已导入的订单可直接勾选或点击行内「<strong>重新导入</strong>」一键切换为总金额模板，系统会自动清除旧假单价，并<strong>保留已填的采购价、货代运费、装箱图与物流</strong>！
+                  <strong>实际利润 = 导入总金额 × 汇率 − 采购单价×数量 − 货代运费</strong>。
+                  之前已导入的订单可直接勾选或点击行内「<strong>重新导入</strong>」一键切换为总金额模板，系统按总额核算并<strong>保留已填的采购价、货代运费、装箱图与物流</strong>！
                 </div>
               </div>
 
@@ -750,22 +755,22 @@ export function OrdoroImportModal({
                             {withAmount && calc.gross > 0 ? (
                               <div className="leading-snug">
                                 <div className="font-semibold text-[#2F567E]">
-                                  净收 {money(calc.net)}
+                                  收入 {money(calc.gross)}
                                   {rateValue > 0 && (
                                     <span className="ml-1 font-normal text-slate-500">
-                                      (¥{(calc.net * rateValue).toFixed(0)})
+                                      (¥{(calc.gross * rateValue).toFixed(0)})
                                     </span>
                                   )}
                                 </div>
                                 {calc.fee > 0 && (
                                   <div className="text-[11px] text-slate-500">
-                                    − PayPal {feePctVal}%：{money(calc.fee)}
+                                    含 PayPal {feePctVal}%：{money(calc.fee)}
                                   </div>
                                 )}
                                 {calc.freight > 0 ? (
                                   <div className={`text-[11px] ${calc.invalidFreight ? "font-semibold text-rose-600" : "text-emerald-700"}`}>
                                     {calc.invalidFreight
-                                      ? "运费超过净收！"
+                                      ? "运费超过小计！"
                                       : `PI参考：货 $${calc.goods.toFixed(2)} + 运 $${calc.freight.toFixed(2)}`}
                                   </div>
                                 ) : (
@@ -862,9 +867,9 @@ export function OrdoroImportModal({
                   <>（新导入 {selectedNewCount} + 重新导入 <strong className="text-amber-700">{selectedReimportCount}</strong>）</>
                 )}
                 ：客户总付 <strong>{money(totals.gross)}</strong> ·{" "}
-                <strong className="text-[#2F567E]">我方净收 {money(totals.net)}</strong>
-                {rateValue > 0 && <>（≈ ¥{(totals.net * rateValue).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}）</>}
-                {totals.fee > 0 && <> · PayPal 手续费 {money(totals.fee)}（不计利润）</>}
+                <strong className="text-[#2F567E]">货款及运费 {money(totals.net)}</strong>
+                {rateValue > 0 && <>（≈ ¥{(totals.gross * rateValue).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}）</>}
+                {totals.fee > 0 && <> · PayPal 手续费 {money(totals.fee)}（已计入收入）</>}
               </>
             )}
           </div>

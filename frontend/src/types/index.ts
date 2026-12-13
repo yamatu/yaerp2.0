@@ -922,7 +922,10 @@ export interface AITradeOrderImportDraft {
   raw_text: string;
   assistant_id?: number;
   model?: string;
-  target_stage: "receiving";
+  target_stage: TradeStage;
+  shipping_address: string;
+  payment_fee_amount: number;
+  exchange_rate_cny: number;
   customer_id?: number;
   customer_query: string;
   customer_name: string;

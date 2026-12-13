@@ -68,10 +68,12 @@ const inputClass =
 export function TradeParcelsPanel({
   order,
   editable,
+  onDirtyChange,
   onSaved,
 }: {
   order: TradeOrder;
   editable: boolean;
+  onDirtyChange?: (dirty:boolean)=>void;
   onSaved: (order: TradeOrder) => void | Promise<void>;
 }) {
   const showFreight = Boolean(order.access?.can_view_profit);
@@ -85,6 +87,8 @@ export function TradeParcelsPanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+
+  useEffect(()=>{ onDirtyChange?.(dirty || saving); return ()=>onDirtyChange?.(false); },[dirty,saving,onDirtyChange]);
 
   // Follow updates from elsewhere (another user, a reload) while not editing.
   useEffect(() => {
@@ -227,9 +231,9 @@ export function TradeParcelsPanel({
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <label className="block text-xs text-slate-500">
-                物流公司
+                物流公司 *
                 <input
-                  value={draft.carrier}
+                  required value={draft.carrier}
                   list="trade-parcel-carriers"
                   disabled={!editable}
                   onChange={(event) => change(draft.key, { carrier: event.target.value })}
@@ -239,9 +243,9 @@ export function TradeParcelsPanel({
                 />
               </label>
               <label className="block text-xs text-slate-500 sm:col-span-2">
-                物流单号
+                物流单号 *
                 <input
-                  value={draft.tracking_no}
+                  required value={draft.tracking_no}
                   disabled={!editable}
                   onChange={(event) => change(draft.key, { tracking_no: event.target.value })}
                   aria-label={`包裹 ${index + 1} 物流单号`}
@@ -249,7 +253,7 @@ export function TradeParcelsPanel({
                 />
               </label>
               <label className="block text-xs text-slate-500">
-                状态
+                状态 *（完成前选已发货）
                 <select
                   value={draft.shipping_status}
                   disabled={!editable}

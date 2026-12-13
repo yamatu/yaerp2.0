@@ -1,6 +1,7 @@
 "use client";
 
 import type { TradeOrder, TradeOrderItem } from "@/types";
+import { labelPartNumber } from "@/lib/trade/parts";
 import { tradeActiveItems } from "@/lib/tradeItems";
 
 export type CanvasFontKey = "songti" | "yahei" | "heiti" | "arial" | "times" | "mono";
@@ -146,6 +147,7 @@ export interface LabelSceneDoc {
 }
 
 export interface LabelBindContext {
+  rowOffset?: number;
   orderNo: string;
   country: string;
   customer: string;
@@ -227,6 +229,16 @@ export function resolveTemplateText(raw: string, ctx: LabelBindContext): string 
     .replace(/\{\{\s*date\s*\}\}/gi, ctx.date);
 }
 
+export function labelItems(order?:TradeOrder|null) {
+  return tradeActiveItems(order?.items || []).filter(it=>it.quantity>(it.cancelled_quantity||0));
+}
+
+function labelQty(item?:TradeOrderItem|null) {
+  if(!item)return 0;
+  const effective=Math.max(0,item.quantity-(item.cancelled_quantity||0));
+  return Math.min(item.packed_quantity || effective, effective);
+}
+
 export function buildOrderBindContext(
   order: TradeOrder | null,
   activeItem?: TradeOrderItem | null,
@@ -253,7 +265,7 @@ export function buildOrderBindContext(
       ],
     };
   }
-  const active = tradeActiveItems(order.items || []);
+  const active = labelItems(order);
   const item = activeItem || active[0];
   const country = (order.destination_country || "").trim();
   const customer = (order.customer_name || "").trim();
@@ -271,16 +283,16 @@ export function buildOrderBindContext(
     trackingNo,
     cartonNo,
     date: today,
-    sku: (item?.sku || item?.product_name || order.order_no).trim(),
+    sku: labelPartNumber(item?.sku || item?.product_name || order.order_no),
     productName: (item?.product_name || item?.sku || "").trim(),
     spec: (item?.specification || "").trim(),
-    qty: formatQtyNumber(item?.packed_quantity || item?.quantity || 1),
+    qty: formatQtyNumber(labelQty(item)),
     unit: (item?.unit || "PCS").trim(),
     items: active.map((it) => ({
-      sku: (it.sku || it.product_name || `LINE-${it.line_no}`).trim(),
+      sku: labelPartNumber(it.sku || it.product_name || `LINE-${it.line_no}`),
       productName: (it.product_name || "").trim(),
       spec: (it.specification || "").trim(),
-      qty: it.packed_quantity || it.quantity || 1,
+      qty: labelQty(it),
       unit: (it.unit || "PCS").trim(),
     })),
   };
@@ -434,101 +446,50 @@ export function buildSkuDetailedPreset(): LabelSceneDoc {
   };
 }
 
-export function buildPhotoPackingPreset(ctx: LabelBindContext): LabelSceneDoc {
-  const items = ctx.items.length > 0
-    ? ctx.items.slice(0, 8)
-    : [{ sku: ctx.sku, productName: ctx.productName, spec: ctx.spec, qty: Number(ctx.qty) || 1, unit: ctx.unit }];
-
-  const totalRows = 2 + items.length;
-  const bannerFrac = 0.28;
-  const headerFrac = 0.14;
-  const bodyEachFrac = (1 - bannerFrac - headerFrac) / Math.max(1, items.length);
-  const rowHeights = [bannerFrac, headerFrac, ...items.map(() => bodyEachFrac)];
-
-  const cells: Record<string, CanvasTableCell> = {
-    "0:0": {
-      text: "国家：",
-      fontFamily: "songti",
-      fontSizePt: 16,
-      bold: false,
-      align: "center",
-      vAlign: "middle",
-    },
-    "0:1": {
-      text: ctx.countryCustomer || "{{country_customer}}",
-      colSpan: 2,
-      fontFamily: "songti",
-      fontSizePt: 28,
-      bold: false,
-      align: "center",
-      vAlign: "middle",
-    },
-    "1:0": { text: "No.", fontFamily: "yahei", fontSizePt: 13, bold: true, align: "center", vAlign: "middle" },
-    "1:1": { text: "Part number", fontFamily: "yahei", fontSizePt: 13, bold: true, align: "center", vAlign: "middle" },
-    "1:2": { text: "QTY", fontFamily: "yahei", fontSizePt: 13, bold: true, align: "center", vAlign: "middle" },
-  };
-
-  items.forEach((it, idx) => {
-    const r = 2 + idx;
-    const partText =
-      it.productName && it.productName.toLowerCase() !== it.sku.toLowerCase()
-        ? `${it.sku}\n${it.productName}`
-        : it.sku;
-    cells[cellKey(r, 0)] = {
-      text: String(idx + 1),
-      fontFamily: "yahei",
-      fontSizePt: 13,
-      bold: false,
-      align: "center",
-      vAlign: "middle",
-    };
-    cells[cellKey(r, 1)] = {
-      text: partText,
-      fontFamily: "yahei",
-      fontSizePt: 12.5,
-      bold: true,
-      align: "center",
-      vAlign: "middle",
-    };
-    cells[cellKey(r, 2)] = {
-      text: formatQtyNumber(it.qty),
-      fontFamily: "yahei",
-      fontSizePt: 13,
-      bold: false,
-      align: "center",
-      vAlign: "middle",
-    };
-  });
-
+// The row template stays editable. Expand only at preview/print time so
+// saving a layout never binds the next order to today's customer or SKUs.
+export function buildPhotoPackingPreset(_ctx?: LabelBindContext): LabelSceneDoc {
+  const cell=(text:string,size=11,bold=true):CanvasTableCell=>({text,fontFamily:"arial",fontSizePt:size,bold,align:"center",vAlign:"middle"});
   return {
-    version: 2,
-    category: "packing",
-    widthMM: 150,
-    heightMM: 100,
-    backgroundColor: "#ffffff",
-    borderColor: "#000000",
-    borderWidth: 0,
-    borderStyle: "none",
-    borderRadiusMM: 0,
-    elements: [
-      {
-        id: "tbl-packing-photo",
-        type: "table",
-        x: 6,
-        y: 6,
-        w: 138,
-        h: 88,
-        colWidths: [0.16, 0.67, 0.17],
-        rowHeights: normalizeFractions(rowHeights),
-        borderColor: "#000000",
-        borderWidth: 1.8,
-        borderStyle: "solid",
-        cells,
-        autoBindItems: true,
-        dataStartRow: 2,
-      },
-    ],
+    version:2,category:"packing",widthMM:100,heightMM:40,backgroundColor:"#ffffff",
+    borderColor:"#000000",borderWidth:0,borderStyle:"none",borderRadiusMM:0,
+    elements:[{
+      id:"carton-grid",type:"table",x:3,y:2,w:94,h:36,
+      colWidths:[.18,.66,.16],rowHeights:[.42,.27,.31],
+      borderColor:"#000000",borderWidth:1.3,borderStyle:"solid",
+      cells:{
+        "0:0":{...cell("国家",11,false),fontFamily:"songti"},
+        "0:1":{...cell("{{country_customer}}",12,false),fontFamily:"songti",colSpan:2},
+        "1:0":cell("No.",10),"1:1":cell("Part number",10),"1:2":cell("QTY",10),
+        "2:0":cell("{{index}}"),"2:1":cell("{{sku}}"),"2:2":cell("{{qty}}")
+      }, autoBindItems:true,dataStartRow:2,
+    }],
   };
+}
+
+export function expandLabelRows(scene:LabelSceneDoc,ctx:LabelBindContext):LabelSceneDoc {
+  return {...scene,elements:scene.elements.map(el=>{
+    if(el.type!=="table" || !el.autoBindItems || el.id!=="carton-grid" || !ctx.items.length)return el;
+    const start=el.dataStartRow??2;
+    if(start>=el.rowHeights.length)return el;
+    const cells:CanvasTableElement["cells"]={};
+    const rowHeights:number[]=[];
+    el.rowHeights.forEach((weight,r)=>{
+      const repeat=r===start?ctx.items.length:1;
+      for(let n=0;n<repeat;n++){
+        const row=rowHeights.length;
+        rowHeights.push(weight/repeat);
+        el.colWidths.forEach((_,c)=>{
+          const cell=el.cells[cellKey(r,c)];
+          if(!cell)return;
+          const it=ctx.items[n];
+          const binding=r===start?{...ctx,...it,qty:formatQtyNumber(it.qty)}:ctx;
+          cells[cellKey(row,c)]={...cell,text:resolveTemplateText(cell.text.replace(/\{\{index\}\}/g,String((ctx.rowOffset||0)+n+1)),binding)};
+        });
+      }
+    });
+    return {...el,cells,rowHeights};
+  })};
 }
 
 export function buildBlankCanvasPreset(): LabelSceneDoc {
@@ -580,8 +541,8 @@ export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
   },
   {
     key: "packing-photo-150x100",
-    name: "外贸装箱单 · 实拍图同款 (150×100mm)",
-    description: "宋体国家+客户合并表头，黑框三列，直接拖线改格与双击改字",
+    name: "外箱标签 (100×40mm)",
+    description: "国家、客户、型号和每箱数量，随订单自动填充",
     category: "packing",
     build: (ctx) => buildPhotoPackingPreset(ctx),
   },

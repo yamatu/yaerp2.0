@@ -483,6 +483,9 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 		for index := range orders {
 			if items := itemsByOrder[orders[index].ID]; len(items) > 0 {
 				orders[index].Items = items
+				if orders[index].PricingMode == model.TradePricingModeOrdoroBundled || orders[index].PaymentFeeAmount > 0 {
+					orders[index].TotalAmount = buildTradeProfitSummary(&orders[index], items).GrossPayment
+				}
 			}
 		}
 	}
@@ -536,6 +539,9 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 	}
 	order.Parcels = parcels
 	order.ProfitSummary = buildTradeProfitSummary(order, items)
+	if order.PricingMode == model.TradePricingModeOrdoroBundled || order.PaymentFeeAmount > 0 {
+		order.TotalAmount = order.ProfitSummary.GrossPayment
+	}
 	if quotes, quoteErr := s.repo.ListSupplierQuotes(orderID); quoteErr == nil {
 		order.SupplierQuotes = quotes
 	} else {
@@ -981,7 +987,7 @@ func (s *TradeService) UpdateStageData(userID, orderID int64, request *model.Upd
 		if strings.EqualFold(shipment.ActualFreightCurrency, "CNY") {
 			shipment.ActualFreightToCNYRate = 1
 		}
-		if order.FreightMode == "customer_forwarder" {
+		if order.FreightMode == "customer_forwarder" && order.PricingMode != model.TradePricingModeOrdoroBundled {
 			shipment.ActualFreightAmount = 0
 			shipment.ActualFreightToCNYRate = 1
 			shipment.ActualFreightNotes = "客户自有货代，无我方运费"
@@ -1074,12 +1080,13 @@ func applyTradeStageItemUpdate(stage string, item *model.TradeOrderItem, input *
 		item.ReceivedQuantity = nonNegativeTradeValue(input.ReceivedQuantity)
 		copyTradeWorkflowFields(item.WorkflowData, input.WorkflowData, "warehouse_location", "received_date", "receipt_status")
 		// The status and the quantity follow each other, so either one is enough.
+		expected := math.Max(0, item.Quantity-item.CancelledQuantity)
 		switch status := tradeWorkflowString(item, "receipt_status"); {
-		case status == "全部到货" && item.ReceivedQuantity < item.Quantity:
-			item.ReceivedQuantity = item.Quantity
-		case item.ReceivedQuantity >= item.Quantity && item.Quantity > 0 && (status == "" || status == "待到货" || status == "部分到货"):
+		case status == "全部到货" && item.ReceivedQuantity < expected:
+			item.ReceivedQuantity = expected
+		case item.ReceivedQuantity >= expected && expected > 0 && (status == "" || status == "待到货" || status == "部分到货"):
 			setTradeWorkflowValue(item, "receipt_status", "全部到货")
-		case item.ReceivedQuantity > 0 && item.ReceivedQuantity < item.Quantity && (status == "" || status == "待到货"):
+		case item.ReceivedQuantity > 0 && item.ReceivedQuantity < expected && (status == "" || status == "待到货"):
 			setTradeWorkflowValue(item, "receipt_status", "部分到货")
 		}
 		item.Status = firstNonEmptyTrade(tradeWorkflowString(item, "receipt_status"), item.Status)
@@ -1087,7 +1094,7 @@ func applyTradeStageItemUpdate(stage string, item *model.TradeOrderItem, input *
 		item.AcceptedQuantity = nonNegativeTradeValue(input.AcceptedQuantity)
 		copyTradeWorkflowFields(item.WorkflowData, input.WorkflowData, "sample_qty", "inspection_result", "inspection_issue", "inspector", "inspection_date")
 		if tradeWorkflowString(item, "inspection_result") == "合格" {
-			if expected := firstNonZeroTrade(item.ReceivedQuantity, item.Quantity); item.AcceptedQuantity < expected {
+			if expected := firstNonZeroTrade(item.ReceivedQuantity, math.Max(0, item.Quantity-item.CancelledQuantity)); item.AcceptedQuantity < expected {
 				item.AcceptedQuantity = expected
 			}
 		}
@@ -1122,288 +1129,7 @@ func copyTradeWorkflowFields(target, source map[string]any, keys ...string) {
 	}
 }
 
-func nonNegativeTradeValue(value float64) float64 {
-	if value < 0 {
-		return 0
-	}
-	return value
-}
-
-func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderItem) *model.TradeProfitSummary {
-	if order == nil {
-		return &model.TradeProfitSummary{CostComplete: false, Warnings: []string{"业务单不存在"}}
-	}
-	currency := strings.ToUpper(firstNonEmptyTrade(order.Currency, "未设置"))
-	pricingMode := strings.TrimSpace(order.PricingMode)
-	if pricingMode != model.TradePricingModeOrdoroBundled {
-		pricingMode = model.TradePricingModeItemized
-	}
-	ordoroBundled := pricingMode == model.TradePricingModeOrdoroBundled && order.OrdoroGrossAmount > 0
-	summary := &model.TradeProfitSummary{
-		PricingMode:         pricingMode,
-		OrdoroGrossAmount:   nonNegativeTradeValue(order.OrdoroGrossAmount),
-		Currency:            currency,
-		AdditionalCost:      nonNegativeTradeValue(order.AdditionalCostAmount),
-		AdditionalCostNotes: strings.TrimSpace(order.AdditionalCostNotes),
-		CostComplete:        true,
-		CNYComplete:         true,
-		Warnings:            []string{},
-		Lines:               make([]model.TradeProfitLine, 0, len(items)),
-	}
-	warnings := make(map[string]struct{})
-	addWarning := func(message string) {
-		if _, exists := warnings[message]; exists {
-			return
-		}
-		warnings[message] = struct{}{}
-		summary.Warnings = append(summary.Warnings, message)
-	}
-	quoteRateCNY := nonNegativeTradeValue(order.QuoteExchangeRateCNY)
-	if strings.EqualFold(currency, "CNY") {
-		quoteRateCNY = 1
-	} else if quoteRateCNY <= 0 {
-		summary.CNYComplete = false
-		addWarning(fmt.Sprintf("缺少 %s 兑人民币的结算汇率（请明确填写汇率后按该汇率折算利润）", currency))
-	}
-	summary.ExchangeRateCNY = quoteRateCNY
-	if len(items) == 0 {
-		summary.CostComplete = false
-		addWarning("订单没有产品明细")
-	}
-	lineFreight := 0.0
-	activeLineCount := 0
-	productCostCNY := 0.0
-	for _, item := range items {
-		if (tradeItemUnavailable(&item) || tradeItemDeclined(&item)) && item.CancelledQuantity <= 0 {
-			continue
-		}
-		origQty := nonNegativeTradeValue(item.Quantity)
-		cancelQty := math.Min(origQty, nonNegativeTradeValue(item.CancelledQuantity))
-		effQty := origQty - cancelQty
-		origFreight := nonNegativeTradeValue(item.FreightAmount)
-		refundFreight := math.Min(origFreight, nonNegativeTradeValue(item.CancelFreightRefund))
-		effFreight := origFreight - refundFreight
-
-		summary.TotalQuantity += origQty
-		summary.EffectiveQuantity += effQty
-		summary.CancelledQuantity += cancelQty
-
-		if cancelQty > 0 || refundFreight > 0 {
-			shortageAmt := cancelQty*nonNegativeTradeValue(item.QuotedPrice) + refundFreight
-			switch item.CancelSettlement {
-			case model.TradeShortageSettlementCredit:
-				summary.ShortageCredited += shortageAmt
-			case model.TradeShortageSettlementRefunded:
-				summary.ShortageRefunded += shortageAmt
-			}
-		}
-
-		// Fully cancelled/refunded/credited line: exclude from active revenue,
-		// purchase cost, and cost-completeness warnings so it never inflates
-		// revenue or blocks profit finalization.
-		if effQty <= 0 && cancelQty > 0 {
-			summary.Lines = append(summary.Lines, model.TradeProfitLine{
-				OrderItemID: item.ID, LineNo: item.LineNo, SKU: item.SKU, ProductName: item.ProductName,
-				OriginalQuantity: origQty, CancelledQuantity: cancelQty, CancelSettlement: item.CancelSettlement,
-				Quantity: 0, SalesUnitPrice: item.QuotedPrice, Revenue: 0, FreightAmount: 0,
-				PurchaseCurrency: tradePurchaseCurrency(&item), PurchaseUnitPrice: item.PurchasePrice,
-				CostExchangeRate: 0, PurchaseCost: 0, ProfitAmount: 0, ProfitMargin: 0, CostComplete: true,
-			})
-			continue
-		}
-
-		activeLineCount++
-		lineFreight += effFreight
-		lineComplete := true
-		quantity := effQty
-		revenue := quantity * nonNegativeTradeValue(item.QuotedPrice)
-		if quantity <= 0 {
-			lineComplete = false
-			addWarning(fmt.Sprintf("第 %d 行尚未录入有效数量", item.LineNo))
-		}
-		// In ordoro_bundled mode, revenue comes from Ordoro's order-level gross total
-		// minus 5% PayPal fee; per-SKU unit selling prices are OPTIONAL breakdown only.
-		if !ordoroBundled && item.QuotedPrice <= 0 {
-			lineComplete = false
-			addWarning(fmt.Sprintf("第 %d 行尚未录入对客报价", item.LineNo))
-		}
-		purchaseCurrency := tradePurchaseCurrency(&item)
-		if purchaseCurrency == "" {
-			purchaseCurrency = "待补"
-		}
-		rate := tradeProfitExchangeRate(currency, quoteRateCNY, &item)
-		if item.PurchasePrice <= 0 {
-			lineComplete = false
-			addWarning(fmt.Sprintf("第 %d 行尚未录入采购价", item.LineNo))
-		}
-		// Compute purchase cost directly in CNY whenever purchase currency is CNY
-		// to eliminate any floating-point drift from dividing & re-multiplying by rate
-		// and so CNY purchase cost is always visible even before setting exchange rate.
-		lineCostCNY := 0.0
-		purchaseCost := 0.0
-		if strings.EqualFold(purchaseCurrency, "CNY") {
-			lineCostCNY = quantity * nonNegativeTradeValue(item.PurchasePrice)
-			if quoteRateCNY > 0 {
-				purchaseCost = lineCostCNY / quoteRateCNY
-			}
-		} else {
-			if rate <= 0 {
-				lineComplete = false
-				addWarning(fmt.Sprintf("第 %d 行缺少 %s 转 %s 的成本换算率", item.LineNo, purchaseCurrency, currency))
-			} else {
-				purchaseCost = quantity * nonNegativeTradeValue(item.PurchasePrice) * rate
-				if quoteRateCNY > 0 {
-					lineCostCNY = purchaseCost * quoteRateCNY
-				}
-			}
-		}
-		lineProfit := revenue - purchaseCost
-		lineMargin := 0.0
-		if revenue != 0 {
-			lineMargin = lineProfit / revenue * 100
-		}
-		summary.GoodsRevenue += revenue
-		summary.ProductCost += purchaseCost
-		productCostCNY += lineCostCNY
-		summary.CostComplete = summary.CostComplete && lineComplete
-		summary.Lines = append(summary.Lines, model.TradeProfitLine{
-			OrderItemID: item.ID, LineNo: item.LineNo, SKU: item.SKU, ProductName: item.ProductName,
-			OriginalQuantity: origQty, CancelledQuantity: cancelQty, CancelSettlement: item.CancelSettlement,
-			Quantity: quantity, SalesUnitPrice: item.QuotedPrice, Revenue: revenue,
-			FreightAmount: effFreight,
-			PurchaseCurrency: purchaseCurrency, PurchaseUnitPrice: item.PurchasePrice,
-			CostExchangeRate: rate, PurchaseCost: purchaseCost, ProfitAmount: lineProfit,
-			ProfitMargin: lineMargin, CostComplete: lineComplete,
-		})
-	}
-	summary.ProductCostCNY = productCostCNY
-	summary.FeeRevenue = nonNegativeTradeValue(order.PaymentFeeAmount)
-
-	if ordoroBundled {
-		// Ordoro bundled-total template:
-		//   OrdoroGrossAmount = Goods + Shipping + PayPal 5% Fee
-		//   Net Revenue       = OrdoroGrossAmount - PayPal Fee
-		//   Profit (CNY)      = Net Revenue * Rate - ProductCostCNY - ActualFreightCNY - AdditionalCostCNY
-		baseNet := math.Max(0, summary.OrdoroGrossAmount-summary.FeeRevenue)
-		summary.FreightRevenue = lineFreight
-		if activeLineCount == 0 && summary.CancelledQuantity > 0 {
-			summary.Revenue = 0
-			summary.GoodsRevenue = 0
-			summary.FreightRevenue = 0
-		} else {
-			// If user optionally entered per-SKU quote OR shipping quote, auto-reconcile
-			// the complementary half against baseNet so the split breakdown adds up cleanly.
-			if summary.GoodsRevenue > 0 && summary.FreightRevenue == 0 && summary.GoodsRevenue <= baseNet {
-				summary.FreightRevenue = math.Round((baseNet-summary.GoodsRevenue)*100) / 100
-			} else if summary.GoodsRevenue == 0 && summary.FreightRevenue > 0 && summary.FreightRevenue <= baseNet {
-				summary.GoodsRevenue = math.Round((baseNet-summary.FreightRevenue)*100) / 100
-			}
-			// Deduct any partial shortage cancellation cleanly.
-			if summary.CancelledQuantity > 0 {
-				shortageDeduct := summary.ShortageRefunded + summary.ShortageCredited
-				if shortageDeduct <= 0 && summary.TotalQuantity > 0 {
-					shortageDeduct = math.Round(baseNet*(summary.CancelledQuantity/summary.TotalQuantity)*100) / 100
-				}
-				summary.Revenue = math.Max(0, math.Round((baseNet-shortageDeduct)*100)/100)
-			} else {
-				summary.Revenue = math.Round(baseNet*100) / 100
-			}
-		}
-		summary.GrossPayment = math.Round((summary.Revenue+summary.FeeRevenue)*100) / 100
-		if activeLineCount == 0 && summary.CancelledQuantity > 0 {
-			summary.GrossPayment = 0
-		}
-	} else {
-		// Standard itemized template (credit card / T/T / manual / AI Excel orders):
-		//   GoodsRevenue   = SUM(effQty * unitQuote)
-		//   FreightRevenue = quoted/line customer shipping
-		//   Net Revenue    = GoodsRevenue + FreightRevenue (PayPal fee excluded from profit!)
-		if summary.GoodsRevenue == 0 && activeLineCount == 0 && summary.CancelledQuantity == 0 && order.QuotedGoodsAmount > 0 {
-			summary.GoodsRevenue = order.QuotedGoodsAmount
-		}
-		freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
-		if freightMode == "quoted" && (activeLineCount > 0 || summary.CancelledQuantity == 0) {
-			summary.FreightRevenue = nonNegativeTradeValue(order.QuotedFreightAmount)
-			if summary.FreightRevenue <= 0 && lineFreight <= 0 {
-				summary.CostComplete = false
-				addWarning("已选择我方报价运费，但尚未填写报价运费")
-			}
-		}
-		summary.FreightRevenue += lineFreight
-		summary.Revenue = summary.GoodsRevenue + summary.FreightRevenue
-		if summary.Revenue == 0 && summary.CancelledQuantity == 0 && order.TotalAmount > 0 {
-			summary.Revenue = math.Max(0, order.TotalAmount-summary.FeeRevenue)
-		}
-		summary.GrossPayment = summary.Revenue + summary.FeeRevenue
-	}
-	summary.CreditApplied = nonNegativeTradeValue(order.CreditAppliedAmount)
-	summary.CashDue = math.Max(0, summary.GrossPayment-summary.CreditApplied)
-
-	actualFreightCNY := 0.0
-	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
-	explicitCustomerForwarder := strings.EqualFold(strings.TrimSpace(order.FreightMode), "customer_forwarder")
-	// Always deduct domestic/forwarder actual freight whenever entered (> 0) for
-	// Ordoro bundled orders, quoted-freight orders, or orders without explicit
-	// customer-arranged forwarder mode; warn when shipping is part of the deal.
-	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || ordoroBundled || lineFreight > 0)
-	expectsFreightCost := (ordoroBundled || freightMode == "quoted" || lineFreight > 0) && (activeLineCount > 0 || summary.CancelledQuantity == 0)
-	if hasActualFreight || expectsFreightCost {
-		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
-		actualRate := nonNegativeTradeValue(order.ActualFreightToCNYRate)
-		if strings.EqualFold(actualCurrency, "CNY") {
-			actualRate = 1
-		}
-		if !hasActualFreight {
-			summary.CostComplete = false
-			if tradeStageAtOrAfter(order.Stage, model.TradeStageShipment) {
-				addWarning("尚未录入国内货代/实际快递费（CNY）")
-			} else {
-				addWarning("货代实际运费尚未录入，当前利润为暂估")
-			}
-		} else if actualRate <= 0 {
-			summary.CostComplete = false
-			summary.CNYComplete = false
-			addWarning(fmt.Sprintf("缺少实际运费 %s 兑人民币汇率", actualCurrency))
-		} else {
-			actualFreightCNY = nonNegativeTradeValue(order.ActualFreightAmount) * actualRate
-			if quoteRateCNY > 0 {
-				summary.ActualFreightCost = actualFreightCNY / quoteRateCNY
-			} else {
-				summary.CostComplete = false
-			}
-		}
-	}
-	if activeLineCount == 0 && summary.CancelledQuantity > 0 {
-		// Entire order was refunded or converted to customer credit -> zero revenue, zero cost, zero profit.
-		summary.AdditionalCost = 0
-		summary.ActualFreightCost = 0
-		summary.ProductCostCNY = 0
-		actualFreightCNY = 0
-	}
-	summary.TotalCost = summary.ProductCost + summary.AdditionalCost + summary.ActualFreightCost
-	summary.GoodsProfit = summary.GoodsRevenue - summary.ProductCost - summary.AdditionalCost
-	summary.FreightProfit = summary.FreightRevenue - summary.ActualFreightCost
-	summary.ProfitAmount = summary.Revenue - summary.TotalCost
-	if summary.Revenue != 0 {
-		summary.ProfitMargin = summary.ProfitAmount / summary.Revenue * 100
-	}
-	summary.FreightCostCNY = actualFreightCNY
-	if quoteRateCNY > 0 {
-		summary.RevenueCNY = summary.Revenue * quoteRateCNY
-		summary.FreightRevenueCNY = summary.FreightRevenue * quoteRateCNY
-		summary.FreightProfitCNY = summary.FreightRevenueCNY - actualFreightCNY
-		summary.AdditionalCostCNY = summary.AdditionalCost * quoteRateCNY
-		summary.TotalCostCNY = summary.ProductCostCNY + actualFreightCNY + summary.AdditionalCostCNY
-		summary.ProfitAmountCNY = summary.RevenueCNY - summary.TotalCostCNY
-		if summary.RevenueCNY != 0 {
-			summary.ProfitMargin = summary.ProfitAmountCNY / summary.RevenueCNY * 100
-		}
-	} else {
-		summary.TotalCostCNY = summary.ProductCostCNY + actualFreightCNY
-	}
-	summary.Finalized = order.Stage == model.TradeStageCompleted && summary.CostComplete && summary.CNYComplete && summary.Revenue > 0
-	return summary
-}
+// Profit calculation lives in trade_profit.go (buildTradeProfitSummary).
 
 func tradeStageAtOrAfter(stage, target string) bool {
 	stageIndex, targetIndex := -1, -1
@@ -3043,7 +2769,7 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 			}
 			order.SupplierQuotes = quotes
 		}
-	case model.TradeStageQuotation:
+	case model.TradeStageQuotation, model.TradeStagePurchase:
 		if order.CustomerQuotes == nil {
 			quotes, err := s.repo.ListCustomerQuoteRounds(order.ID)
 			if err != nil {
@@ -3101,6 +2827,24 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 		}
 	}
 	return tradeOrderAdvanceBlockersWith(order, s.Modules()), nil
+}
+
+// Direct imports have no accepted ERP quote to attach a proof to.
+func tradeDirectImport(order *model.TradeOrder) bool {
+	if order == nil || order.DealDate == nil || len(order.CustomerQuotes) != 0 {
+		return false
+	}
+	if order.Source == "ordoro" {
+		return order.PricingMode == model.TradePricingModeOrdoroBundled
+	}
+	if order.Source == "ai_import" || order.Source == "manual" {
+		for _, item := range order.Items {
+			if item.WorkflowData["paid_contract"] == true {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func tradeOrderAdvanceBlockers(order *model.TradeOrder) []string {
@@ -3168,11 +2912,11 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 			blockers = append(blockers, "尚未有客户接受的对客报价；如客户砍价，请记录反馈并创建下一轮报价")
 		}
 	case model.TradeStagePurchase:
-		if modules.Quotation {
+		if modules.Quotation && !tradeDirectImport(order) {
 			if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
 				return strings.TrimSpace(item.SupplierName) == "" || item.PurchasePrice <= 0 || !tradePurchaseStatusReady(item.Status)
 			}); labels != "" {
-				blockers = append(blockers, "尚未确认采购下单："+labels)
+				blockers = append(blockers, "请补齐供应商、采购单价并标记已采购："+labels)
 			}
 			break
 		}
@@ -3181,7 +2925,7 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
 			return !tradePurchaseStatusReady(item.Status)
 		}); labels != "" {
-			blockers = append(blockers, "还有产品是待采购："+labels)
+			blockers = append(blockers, "请填写采购单价或确认已采购："+labels)
 		}
 	case model.TradeStageReceiving:
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
@@ -3192,7 +2936,11 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}
 	case model.TradeStageInspection:
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
-			return item.ReceivedQuantity <= 0 || item.AcceptedQuantity < item.ReceivedQuantity
+			expected := item.ReceivedQuantity
+			if !modules.Receiving && expected <= 0 {
+				expected = math.Max(0, item.Quantity-item.CancelledQuantity)
+			}
+			return expected <= 0 || item.AcceptedQuantity < expected
 		}); labels != "" {
 			blockers = append(blockers, "尚未完成质检合格数量："+labels)
 		}
@@ -3235,7 +2983,7 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}
 		// Payment proofs hang off accepted quotes; without the quotation module
 		// orders are entered already paid.
-		if !paymentProofFound && modules.Quotation {
+		if !paymentProofFound && modules.Quotation && !tradeDirectImport(order) {
 			blockers = append(blockers, "完成订单前必须上传客户付款凭证")
 		}
 		if shipment := order.Shipment; order.FreightMode == "quoted" && len(order.Parcels) == 0 && shipment != nil {
@@ -3294,7 +3042,7 @@ func tradeMissingItemLabels(items []model.TradeOrderItem, missing func(model.Tra
 	labels := make([]string, 0, 3)
 	total := 0
 	for _, item := range items {
-		if tradeItemExcluded(&item) || !missing(item) {
+		if tradeItemExcluded(&item) || (item.Quantity > 0 && item.CancelledQuantity >= item.Quantity) || !missing(item) {
 			continue
 		}
 		total++

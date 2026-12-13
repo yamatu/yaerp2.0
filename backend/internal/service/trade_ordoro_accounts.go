@@ -363,7 +363,7 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 			SKU:           item.SKU,
 			ProductName:   item.ProductName,
 			Specification: item.Specification,
-			Quantity:      item.Quantity,
+			Quantity:      item.Quantity - item.CancelledQuantity,
 			Unit:          item.Unit,
 		})
 	}
@@ -375,6 +375,7 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 		}
 	}
 	if remote != nil {
+		doc.Shipping, doc.Discount, doc.Tax = remote.ShippingAmount, remote.DiscountAmount, remote.TaxAmount
 		doc.Barcode = strings.TrimSpace(remote.Barcode)
 		doc.ShipToName = strings.TrimSpace(remote.ShippingAddress.Name)
 		doc.ShipToCompany = strings.TrimSpace(remote.ShippingAddress.Company)
@@ -419,6 +420,7 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 				}
 				name := firstNonEmptyTrade(strings.TrimSpace(line.OrderLineProductName), strings.TrimSpace(line.ProductName))
 				remoteLines = append(remoteLines, ordoroLabelLine{
+					Price: line.ItemPrice, LineTotal: line.TotalPrice,
 					SKU:         strings.TrimSpace(line.SKU),
 					ProductName: name,
 					Details:     strings.TrimSpace(line.Details),
@@ -525,6 +527,9 @@ func (s *TradeService) OrdoroLabel(userID, orderID int64, pdfType, overrideOrder
 		return nil, "", "", fmt.Errorf("该订单尚未关联可用的 Ordoro 附加单据")
 	}
 
+	if pdfType == "ordoro_packing_list" && (remote == nil || len(remote.Lines) == 0) {
+		return nil, "", "", fmt.Errorf("未读取到 Ordoro 商品明细，请核对关联单号和账号后刷新装箱单")
+	}
 	doc := buildOrdoroLabelDoc(order, number, remote)
 	source := "smart_generated"
 	filePrefix := "shipping-label"
@@ -601,8 +606,14 @@ func (s *TradeService) OrdoroBatchLabels(userID int64, request *model.BatchOrdor
 				chosenClient = client
 				chosenAccountUserID = accountUserID
 			} else if chosenAccountUserID != accountUserID {
+				if isOrdoroPacking {
+					return nil, "", "", fmt.Errorf("所选订单来自不同 Ordoro 账号，请按账号分批打印以匹配各自模板")
+				}
 				canUseOfficialBatch = false
 			}
+		}
+		if pdfType == "ordoro_packing_list" && (remote == nil || len(remote.Lines) == 0) {
+			return nil, "", "", fmt.Errorf("订单 %s 未读取到 Ordoro 商品明细，请核对关联单号和账号后重试", order.OrderNo)
 		}
 		docs = append(docs, buildOrdoroLabelDoc(order, number, remote))
 		remotes = append(remotes, remote)
@@ -690,6 +701,7 @@ func (s *TradeService) SearchOrdoroOrders(userID int64, query string, realActorI
 				hit.CartOrderID = strings.TrimSpace(line.CartOrderID)
 			}
 			hit.Lines = append(hit.Lines, model.TradeOrdoroLine{
+
 				SKU:         strings.TrimSpace(line.SKU),
 				ProductName: firstNonEmptyTrade(strings.TrimSpace(line.OrderLineProductName), strings.TrimSpace(line.ProductName)),
 				Quantity:    line.Quantity,
@@ -822,6 +834,7 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 		remoteLines := make([]model.TradeOrdoroLine, 0, len(remote.Lines))
 		for _, line := range remote.Lines {
 			remoteLines = append(remoteLines, model.TradeOrdoroLine{
+
 				SKU:         strings.TrimSpace(line.SKU),
 				ProductName: firstNonEmptyTrade(strings.TrimSpace(line.OrderLineProductName), strings.TrimSpace(line.ProductName)),
 				Quantity:    line.Quantity,

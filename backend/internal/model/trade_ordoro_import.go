@@ -43,6 +43,7 @@ type TradeOrdoroPreview struct {
 }
 
 type TradeOrdoroLine struct {
+	UnitPrice   float64 `json:"unit_price,omitempty"`
 	SKU         string  `json:"sku"`
 	ProductName string  `json:"product_name"`
 	Quantity    float64 `json:"quantity"`
@@ -90,11 +91,11 @@ type TradeOrdoroRow struct {
 	ShipDate       string `json:"ship_date"`
 	CustomerNotes  string `json:"customer_notes"`
 	// Existing customer for the ship-to party and for the sales channel.
-	MatchedCustomerID   int64  `json:"matched_customer_id,omitempty"`
-	MatchedCustomerName string `json:"matched_customer_name,omitempty"`
-	ChannelCustomerID   int64  `json:"channel_customer_id,omitempty"`
-	ChannelCustomerName string `json:"channel_customer_name,omitempty"`
-	ImportKey           string `json:"import_key"`
+	MatchedCustomerID   int64   `json:"matched_customer_id,omitempty"`
+	MatchedCustomerName string  `json:"matched_customer_name,omitempty"`
+	ChannelCustomerID   int64   `json:"channel_customer_id,omitempty"`
+	ChannelCustomerName string  `json:"channel_customer_name,omitempty"`
+	ImportKey           string  `json:"import_key"`
 	ExistingOrderID     int64   `json:"existing_order_id,omitempty"`
 	ExistingOrderNo     string  `json:"existing_order_no,omitempty"`
 	ExistingPricingMode string  `json:"existing_pricing_mode,omitempty"`
@@ -131,6 +132,7 @@ type TradeOrdoroApplyRequest struct {
 }
 
 type TradeOrdoroApplyOrder struct {
+	Paid          bool     `json:"paid"`
 	OrderNumber   string   `json:"order_number"`
 	DealDate      string   `json:"deal_date"`
 	GrossAmount   float64  `json:"gross_amount,omitempty"`
@@ -142,12 +144,12 @@ type TradeOrdoroApplyOrder struct {
 }
 
 type TradeOrdoroImportResult struct {
-	Created  int                          `json:"created"`
-	Updated  int                          `json:"updated"`
-	Skipped  int                          `json:"skipped"`
-	Failed   int                          `json:"failed"`
-	Months   []string                     `json:"months"`
-	Rows     []TradeOrdoroImportRowResult `json:"rows"`
+	Created int                          `json:"created"`
+	Updated int                          `json:"updated"`
+	Skipped int                          `json:"skipped"`
+	Failed  int                          `json:"failed"`
+	Months  []string                     `json:"months"`
+	Rows    []TradeOrdoroImportRowResult `json:"rows"`
 }
 
 type TradeOrdoroImportRowResult struct {

@@ -4,45 +4,48 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"time"
 )
 
 // ordoroLabelDoc carries everything needed to render Ordoro configured packing
 // lists (Full Page / 4x6 Thermal) and smart shipping + product label PDFs.
 type ordoroLabelDoc struct {
-	OrderNo           string
-	OrdoroOrderNumber string
-	CartOrderID       string
-	CustomerName      string
-	OwnerName         string
-	Country           string
-	OrderDate         string
-	ShipToName        string
-	ShipToCompany     string
-	ShipToPhone       string
-	ShippingAddress   string
-	BillingAddress    string
-	ShipFromName      string
-	ShipFromAddress   string
-	Carrier           string
-	ShippingMethod    string
-	TrackingNumber    string
-	ShipDate          string
-	Barcode           string
-	CustomerNotes     string
-	Notes             string
-	Profile           *ordoroPackingList
-	LogoDataURL       string
-	Lines             []ordoroLabelLine
+	Shipping, Discount, Tax float64
+	OrderNo                 string
+	OrdoroOrderNumber       string
+	CartOrderID             string
+	CustomerName            string
+	OwnerName               string
+	Country                 string
+	OrderDate               string
+	ShipToName              string
+	ShipToCompany           string
+	ShipToPhone             string
+	ShippingAddress         string
+	BillingAddress          string
+	ShipFromName            string
+	ShipFromAddress         string
+	Carrier                 string
+	ShippingMethod          string
+	TrackingNumber          string
+	ShipDate                string
+	Barcode                 string
+	CustomerNotes           string
+	Notes                   string
+	Profile                 *ordoroPackingList
+	LogoDataURL             string
+	Lines                   []ordoroLabelLine
 }
 
 type ordoroLabelLine struct {
-	SKU           string
-	ProductName   string
-	Specification string
-	Details       string
-	UPC           string
-	Quantity      float64
-	Unit          string
+	Price, LineTotal float64
+	SKU              string
+	ProductName      string
+	Specification    string
+	Details          string
+	UPC              string
+	Quantity         float64
+	Unit             string
 }
 
 // Code 128B patterns (values 0..106) for crisp vector SVG barcodes in PDFs.
@@ -132,7 +135,7 @@ func renderSmartOrdoroLabelsPDF(docs []*ordoroLabelDoc, pdfType string) ([]byte,
 	switch pdfType {
 	case "ordoro_packing_list":
 		htmlDoc = buildOrdoroConfiguredPackingListHTML(docs)
-		layout = sheetPDFLayout{CSSPageSize: "letter portrait", PageWidthMM: 215.9, MarginMM: 0, Scale: 1}
+		layout = sheetPDFLayout{CSSPageSize: "letter landscape", PageWidthMM: 279.4, MarginMM: 0, Scale: 1}
 	case "ordoro_packing_list_thermal":
 		htmlDoc = buildOrdoroConfiguredThermalPackingListHTML(docs)
 		layout = sheetPDFLayout{CSSPageSize: "100mm 150mm", PageWidthMM: 100, MarginMM: 0, Scale: 1}
@@ -150,305 +153,94 @@ func escapeMultiline(text string) string {
 	return strings.ReplaceAll(html.EscapeString(strings.TrimSpace(text)), "\n", "<br/>")
 }
 
-// buildOrdoroConfiguredPackingListHTML renders a faithful, clean full-page
-// packing list directly driven by the account's Ordoro Packing List Profile
-// (company name/logo, custom_text address, phone, email, website, footer) +
-// live Ordoro order, barcode, shipping/billing address, and product lines.
+// Letter landscape, two orders per sheet. CSS columns allow long lists to
+// continue on the right or the next page without scaling down the text.
 func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 	var body strings.Builder
-	for idx, doc := range docs {
-		pageBreak := ""
-		if idx < len(docs)-1 {
-			pageBreak = "page-break-after:always;"
+	for i, d := range docs {
+		p := d.Profile
+		if p == nil {
+			p = &ordoroPackingList{}
 		}
-		profile := doc.Profile
-		companyTitle := ""
-		customText := ""
-		phone := ""
-		email := ""
-		website := ""
-		footer := ""
-		notesLabel := "Customer Notes"
-		if profile != nil {
-			companyTitle = firstNonEmptyTrade(strings.TrimSpace(profile.ShipFromAliasName), strings.TrimSpace(profile.Name))
-			customText = strings.TrimSpace(profile.CustomText)
-			phone = strings.TrimSpace(profile.Phone)
-			email = strings.TrimSpace(profile.Email)
-			website = strings.TrimSpace(profile.Website)
-			footer = strings.TrimSpace(profile.Footer)
-			if lbl := strings.TrimSpace(profile.CustomerNotesLabel); lbl != "" {
-				notesLabel = lbl
+		esc := html.EscapeString
+		no := firstNonEmptyTrade(d.OrdoroOrderNumber, d.OrderNo)
+		code := firstNonEmptyTrade(d.Barcode, no)
+		date := d.OrderDate
+		if t, err := time.Parse("2006-01-02", date); err == nil {
+			date = t.Format("Jan 2, 2006")
+		}
+		logo := esc(firstNonEmptyTrade(p.ShipFromAliasName, p.Name, d.ShipFromName))
+		if strings.HasPrefix(d.LogoDataURL, "data:image/") {
+			logo = `<img src="` + esc(d.LogoDataURL) + `">`
+		}
+		addr := strings.TrimSuffix(strings.TrimSpace(d.ShippingAddress), "\nUS")
+		recipient := strings.Join(nonEmptyOrdoroParts(d.ShipToName, d.ShipToCompany), " - ")
+		contact := strings.Join(nonEmptyOrdoroParts(firstNonEmptyTrade(p.CustomText, d.ShipFromAddress), p.Email, p.Phone), "\n")
+		fmt.Fprintf(&body, `<article><header><div class="code">%s%s</div>
+    <div class="brand"><strong>%s</strong><div>%s<br><b>%s</b></div></div>
+    <div class="no">%s</div><b class="date">Order Date:</b> <span class="date">%s</span>
+    <div><b class="tray">TRAY #%d</b></div><div class="ship"><b>SHIP TO:</b><div>%s`,
+			encodeCode128BSVG(code, 43), esc(code), logo, escapeMultiline(contact), esc(p.Website), esc(no), esc(date), i+1, escapeMultiline(strings.Join(nonEmptyOrdoroParts(recipient, addr), "\n")))
+		if d.ShipToPhone != "" {
+			fmt.Fprintf(&body, "<br><b>P:</b> %s", esc(d.ShipToPhone))
+		}
+		fmt.Fprintf(&body, `</div></div><div class="method"><b>Requested Shipping:</b> %s</div></header>
+  <table><colgroup><col style="width:29.4%%"><col style="width:43%%"><col style="width:11.6%%"><col></colgroup>
+  <thead><tr><th>SKU</th><th>Desc</th><th>Price</th><th>Qty</th></tr></thead><tbody>`, esc(d.ShippingMethod))
+		subtotal := 0.0
+		for _, line := range d.Lines {
+			if line.Quantity <= 0 {
+				continue
 			}
-		}
-		if companyTitle == "" {
-			companyTitle = firstNonEmptyTrade(doc.ShipFromName, "PACKING LIST")
-		}
-		if customText == "" {
-			customText = doc.ShipFromAddress
-		}
-		refNo := firstNonEmptyTrade(doc.OrdoroOrderNumber, doc.OrderNo)
-		barcodeVal := firstNonEmptyTrade(doc.Barcode, refNo)
-
-		var contactBits []string
-		if phone != "" {
-			contactBits = append(contactBits, "Phone: "+html.EscapeString(phone))
-		}
-		if email != "" {
-			contactBits = append(contactBits, "Email: "+html.EscapeString(email))
-		}
-		if website != "" {
-			contactBits = append(contactBits, html.EscapeString(website))
-		}
-
-		logoHTML := ""
-		if strings.HasPrefix(doc.LogoDataURL, "data:image/") {
-			logoHTML = fmt.Sprintf(`<img src="%s" alt="Logo" class="company-logo" />`, html.EscapeString(doc.LogoDataURL))
-		}
-
-		shipToLines := make([]string, 0, 6)
-		if strings.TrimSpace(doc.ShipToCompany) != "" {
-			shipToLines = append(shipToLines, fmt.Sprintf(`<div class="addr-strong">%s</div>`, html.EscapeString(doc.ShipToCompany)))
-		}
-		if strings.TrimSpace(doc.ShipToName) != "" && !strings.EqualFold(doc.ShipToName, doc.ShipToCompany) {
-			shipToLines = append(shipToLines, fmt.Sprintf(`<div class="addr-name">%s</div>`, html.EscapeString(doc.ShipToName)))
-		}
-		if strings.TrimSpace(doc.ShippingAddress) != "" {
-			shipToLines = append(shipToLines, fmt.Sprintf(`<div class="addr-lines">%s</div>`, escapeMultiline(doc.ShippingAddress)))
-		} else {
-			fallback := strings.Join(nonEmptyOrdoroParts(doc.CustomerName, doc.Country), " / ")
-			if fallback != "" {
-				shipToLines = append(shipToLines, fmt.Sprintf(`<div class="addr-lines">%s</div>`, html.EscapeString(fallback)))
+			price, total := line.Price, line.LineTotal
+			if total == 0 {
+				total = price * line.Quantity
+			} else if price == 0 {
+				price = total / line.Quantity
 			}
+			subtotal += total
+			desc := strings.Join(nonEmptyOrdoroParts(line.ProductName, line.Specification, line.Details), "\n")
+			fmt.Fprintf(&body, `<tr><td><b>%s</b></td><td>%s</td><td>$%.2f</td><td><b>%s</b></td></tr>`, esc(line.SKU), escapeMultiline(desc), price, formatLabelQty(line.Quantity, ""))
 		}
-		if strings.TrimSpace(doc.ShipToPhone) != "" && !strings.Contains(doc.ShippingAddress, doc.ShipToPhone) {
-			shipToLines = append(shipToLines, fmt.Sprintf(`<div class="addr-phone">Tel: %s</div>`, html.EscapeString(doc.ShipToPhone)))
+		body.WriteString("</tbody></table><aside>")
+		for _, v := range []struct {
+			key string
+			n   float64
+		}{{"Subtotal", subtotal}, {"Discount", d.Discount}, {"Shipping", d.Shipping}, {"Tax", d.Tax}, {"TOTAL", subtotal - d.Discount + d.Shipping + d.Tax}} {
+			fmt.Fprintf(&body, `<div><b>%s:</b><span>$%.2f</span></div>`, v.key, v.n)
 		}
-
-		var rows strings.Builder
-		totalQty := 0.0
-		for i, line := range doc.Lines {
-			totalQty += line.Quantity
-			sku := firstNonEmptyTrade(line.SKU, fmt.Sprintf("ITEM-%d", i+1))
-			desc := firstNonEmptyTrade(line.ProductName, line.SKU, "-")
-			extra := make([]string, 0, 2)
-			if strings.TrimSpace(line.Details) != "" {
-				extra = append(extra, html.EscapeString(line.Details))
-			}
-			if strings.TrimSpace(line.Specification) != "" && !strings.Contains(desc, line.Specification) {
-				extra = append(extra, html.EscapeString(line.Specification))
-			}
-			if strings.TrimSpace(line.UPC) != "" {
-				extra = append(extra, "UPC: "+html.EscapeString(line.UPC))
-			}
-			extraHTML := ""
-			if len(extra) > 0 {
-				extraHTML = fmt.Sprintf(`<div class="item-extra">%s</div>`, strings.Join(extra, " · "))
-			}
-			rows.WriteString(fmt.Sprintf(
-				`<tr><td class="col-qty">%s</td><td class="col-sku">%s</td><td class="col-desc"><div class="item-name">%s</div>%s</td></tr>`,
-				html.EscapeString(formatLabelQty(line.Quantity, "")),
-				html.EscapeString(sku),
-				html.EscapeString(desc),
-				extraHTML,
-			))
+		body.WriteString("</aside>")
+		if d.CustomerNotes != "" {
+			fmt.Fprintf(&body, "<p><b>%s:</b> %s</p>", esc(firstNonEmptyTrade(p.CustomerNotesLabel, "Customer Notes")), escapeMultiline(d.CustomerNotes))
 		}
-
-		trackingBlock := ""
-		if strings.TrimSpace(doc.TrackingNumber) != "" {
-			trackingBlock = fmt.Sprintf(
-				`<div class="meta-row"><span class="meta-k">Tracking #:</span><span class="meta-v mono">%s</span></div>`,
-				html.EscapeString(doc.TrackingNumber),
-			)
-		}
-		cartRow := ""
-		if strings.TrimSpace(doc.CartOrderID) != "" && doc.CartOrderID != refNo {
-			cartRow = fmt.Sprintf(
-				`<div class="meta-row"><span class="meta-k">Channel Order:</span><span class="meta-v mono">%s</span></div>`,
-				html.EscapeString(doc.CartOrderID),
-			)
-		}
-		billBlock := ""
-		if strings.TrimSpace(doc.BillingAddress) != "" {
-			billBlock = fmt.Sprintf(
-				`<div class="addr-col"><div class="box-title">BILL TO</div><div class="addr-lines">%s</div></div>`,
-				escapeMultiline(doc.BillingAddress),
-			)
-		} else {
-			shipMeta := make([]string, 0, 4)
-			if doc.Carrier != "" {
-				shipMeta = append(shipMeta, fmt.Sprintf(`<div class="meta-row"><span class="meta-k">Carrier:</span><span class="meta-v">%s</span></div>`, html.EscapeString(doc.Carrier)))
-			}
-			if doc.ShippingMethod != "" {
-				shipMeta = append(shipMeta, fmt.Sprintf(`<div class="meta-row"><span class="meta-k">Ship Method:</span><span class="meta-v">%s</span></div>`, html.EscapeString(doc.ShippingMethod)))
-			}
-			if trackingBlock != "" {
-				shipMeta = append(shipMeta, trackingBlock)
-			}
-			if doc.ShipDate != "" {
-				shipMeta = append(shipMeta, fmt.Sprintf(`<div class="meta-row"><span class="meta-k">Ship Date:</span><span class="meta-v">%s</span></div>`, html.EscapeString(doc.ShipDate)))
-			}
-			if len(shipMeta) == 0 {
-				shipMeta = append(shipMeta, `<div class="addr-muted">Standard Fulfillment</div>`)
-			}
-			billBlock = fmt.Sprintf(`<div class="addr-col"><div class="box-title">SHIPPING DETAILS</div>%s</div>`, strings.Join(shipMeta, ""))
-		}
-
-		notesBlock := ""
-		if strings.TrimSpace(doc.CustomerNotes) != "" {
-			notesBlock = fmt.Sprintf(
-				`<div class="notes-box"><div class="notes-title">%s</div><div class="notes-body">%s</div></div>`,
-				html.EscapeString(notesLabel),
-				escapeMultiline(doc.CustomerNotes),
-			)
-		}
-
-		footerBlock := ""
-		if footer != "" {
-			footerBlock = fmt.Sprintf(`<footer class="pl-footer">%s</footer>`, escapeMultiline(footer))
-		}
-
-		body.WriteString(fmt.Sprintf(`<section class="pl-page" style="%s">
-  <header class="pl-header">
-    <div class="brand-col">
-      %s
-      <div class="company-name">%s</div>
-      %s
-      %s
-    </div>
-    <div class="title-col">
-      <div class="doc-title">PACKING LIST</div>
-      <div class="order-meta">
-        <div class="meta-row"><span class="meta-k">Order #:</span><span class="meta-v mono strong">%s</span></div>
-        %s
-        %s
-        %s
-      </div>
-      <div class="header-barcode">
-        %s
-        <div class="barcode-caption">%s</div>
-      </div>
-    </div>
-  </header>
-
-  <div class="addr-grid">
-    <div class="addr-col">
-      <div class="box-title">SHIP TO</div>
-      %s
-    </div>
-    %s
-  </div>
-
-  <table class="pl-table">
-    <thead>
-      <tr>
-        <th class="col-qty">QTY</th>
-        <th class="col-sku">SKU</th>
-        <th class="col-desc">ITEM / DESCRIPTION</th>
-      </tr>
-    </thead>
-    <tbody>%s</tbody>
-    <tfoot>
-      <tr>
-        <td class="col-qty total-cell">%s</td>
-        <td colspan="2" class="total-label">Total Items: %d line(s) · Total Quantity: %s</td>
-      </tr>
-    </tfoot>
-  </table>
-
-  %s
-  %s
-</section>`,
-			pageBreak,
-			logoHTML,
-			html.EscapeString(companyTitle),
-			func() string {
-				if customText == "" {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="company-addr">%s</div>`, escapeMultiline(customText))
-			}(),
-			func() string {
-				if len(contactBits) == 0 {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="company-contact">%s</div>`, strings.Join(contactBits, "<br/>"))
-			}(),
-			html.EscapeString(refNo),
-			cartRow,
-			func() string {
-				if doc.OrderDate == "" {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="meta-row"><span class="meta-k">Order Date:</span><span class="meta-v">%s</span></div>`, html.EscapeString(doc.OrderDate))
-			}(),
-			func() string {
-				if doc.ShipDate == "" {
-					return ""
-				}
-				return fmt.Sprintf(`<div class="meta-row"><span class="meta-k">Ship Date:</span><span class="meta-v">%s</span></div>`, html.EscapeString(doc.ShipDate))
-			}(),
-			encodeCode128BSVG(barcodeVal, 38),
-			html.EscapeString(barcodeVal),
-			strings.Join(shipToLines, ""),
-			billBlock,
-			rows.String(),
-			html.EscapeString(formatLabelQty(totalQty, "")),
-			len(doc.Lines),
-			html.EscapeString(formatLabelQty(totalQty, "")),
-			notesBlock,
-			footerBlock,
-		))
+		fmt.Fprintf(&body, "<footer>%s</footer></article>", escapeMultiline(p.Footer))
 	}
-
-	return `<!doctype html><html><head><meta charset="utf-8"><style>
-` + ordoroPDFFontFaceCSS() + `
-@page { size: letter portrait; margin: 0; }
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: #fff; color: #111827; font-family: "Helvetica Neue", Arial, "` + sheetPDFBaseFontFamily + `", "Noto Sans CJK SC", "Noto Sans SC", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-.pl-page { width: 215.9mm; min-height: 279.4mm; padding: 14mm 15mm 13mm; display: flex; flex-direction: column; }
-.pl-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10mm; border-bottom: 2pt solid #111827; padding-bottom: 5mm; }
-.brand-col { flex: 1; min-width: 0; }
-.company-logo { max-width: 58mm; max-height: 20mm; object-fit: contain; margin-bottom: 2.5mm; display: block; }
-.company-name { font-size: 18pt; font-weight: 800; color: #0f172a; letter-spacing: 0.3px; line-height: 1.15; }
-.company-addr { margin-top: 2mm; font-size: 9.5pt; line-height: 1.42; color: #334155; }
-.company-contact { margin-top: 1.8mm; font-size: 9pt; line-height: 1.45; color: #475569; }
-.title-col { width: 76mm; text-align: right; }
-.doc-title { font-size: 19pt; font-weight: 900; letter-spacing: 1px; color: #0f172a; line-height: 1.1; }
-.order-meta { margin-top: 2.5mm; font-size: 9pt; line-height: 1.48; }
-.meta-row { display: flex; justify-content: space-between; gap: 3mm; }
-.meta-k { color: #64748b; font-weight: 600; white-space: nowrap; }
-.meta-v { color: #0f172a; text-align: right; word-break: break-word; }
-.meta-v.strong { font-weight: 800; font-size: 10pt; }
-.mono { font-family: "Courier New", Courier, monospace; }
-.header-barcode { margin-top: 3mm; padding-top: 2mm; border-top: 0.6pt solid #cbd5e1; }
-.barcode-caption { font-family: "Courier New", Courier, monospace; font-size: 8pt; text-align: center; color: #334155; margin-top: 0.8mm; letter-spacing: 0.6px; }
-.addr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; margin-top: 6mm; }
-.addr-col { border: 0.9pt solid #cbd5e1; border-radius: 2mm; padding: 3.5mm 4mm; background: #f8fafc; }
-.box-title { font-size: 8pt; font-weight: 800; letter-spacing: 0.8px; color: #475569; border-bottom: 0.6pt solid #e2e8f0; padding-bottom: 1.4mm; margin-bottom: 2mm; }
-.addr-strong { font-size: 10.5pt; font-weight: 800; color: #0f172a; line-height: 1.3; }
-.addr-name { font-size: 9.8pt; font-weight: 700; color: #1e293b; margin-top: 0.6mm; }
-.addr-lines { font-size: 9.3pt; line-height: 1.45; color: #1e293b; margin-top: 1mm; }
-.addr-phone { font-size: 8.8pt; color: #475569; margin-top: 1.2mm; }
-.addr-muted { font-size: 9pt; color: #64748b; }
-.addr-col .meta-row { display: flex; justify-content: space-between; align-items: baseline; gap: 3mm; font-size: 9.3pt; line-height: 1.55; }
-.addr-col .meta-v { font-size: 9.3pt; font-weight: 600; }
-.pl-table { width: 100%; border-collapse: collapse; margin-top: 6.5mm; border: 1pt solid #1e293b; }
-.pl-table thead th { background: #0f172a; color: #fff; font-size: 9pt; font-weight: 700; letter-spacing: 0.5px; padding: 2.6mm 3mm; text-align: left; }
-.pl-table tbody td { border-top: 0.7pt solid #cbd5e1; padding: 3mm; vertical-align: middle; font-size: 9.5pt; }
-.pl-table tbody tr:nth-child(even) td { background: #f8fafc; }
-.pl-table tfoot td { border-top: 1.2pt solid #1e293b; background: #f1f5f9; padding: 2.5mm 3mm; font-size: 9pt; font-weight: 700; }
-.col-qty { width: 18mm; text-align: center !important; font-weight: 800; font-size: 11pt !important; }
-.col-sku { width: 46mm; font-family: "Courier New", Courier, monospace; font-weight: 700; word-break: break-all; }
-.col-desc { text-align: left; }
-.item-name { font-weight: 600; color: #0f172a; line-height: 1.38; }
-.item-extra { margin-top: 1mm; font-size: 8.3pt; color: #475569; }
-.total-cell { font-size: 11pt !important; color: #0f172a; }
-.total-label { text-align: right; color: #334155; }
-.notes-box { margin-top: 5mm; border: 0.8pt solid #cbd5e1; border-radius: 2mm; padding: 3mm 4mm; background: #fffbeb; }
-.notes-title { font-size: 8.2pt; font-weight: 800; text-transform: uppercase; color: #92400e; margin-bottom: 1mm; }
-.notes-body { font-size: 9.2pt; line-height: 1.45; color: #1e293b; }
-.pl-footer { margin-top: auto; padding-top: 5mm; border-top: 1pt solid #cbd5e1; text-align: center; font-size: 9.2pt; line-height: 1.5; color: #334155; }
-</style></head><body>` + body.String() + `</body></html>`
+	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
+ @page{size:letter landscape;margin:12pt}
+ *{box-sizing:border-box}
+ body{margin:0;color:black;font:9pt/1.27 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;column-count:2;column-gap:24pt;column-fill:auto;overflow-wrap:anywhere}
+ article+article{break-before:column}
+ header,aside,footer,tr{break-inside:avoid}
+ .code{width:230pt;margin:2pt auto 0;text-align:center;font:7.5pt/12pt "Courier New",monospace}
+ .brand{display:flex;align-items:center;justify-content:space-between;text-align:right;margin-top:10pt;border-bottom:.6pt solid #999;padding-bottom:10pt}
+ .brand strong{max-width:30%;text-align:left;font-size:12pt}
+ img{width:57.75pt;max-height:42pt;object-fit:contain;vertical-align:middle}
+ .no{font-size:12pt;font-weight:bold;margin-top:7pt}
+ .date,.tray{font-size:10.5pt}
+ .tray{display:inline-block;border:.6pt solid #999;margin-top:2pt;padding:1pt 9pt}
+ .ship{display:grid;grid-template-columns:66pt 1fr;padding:11pt 0 6pt;border-bottom:1pt dashed #777}
+ .ship>div{padding-left:9pt;border-left:.6pt dashed #999}
+ .method{margin:6pt 0 25pt}
+ table{width:100%;table-layout:fixed;border-collapse:collapse;border-bottom:.8pt solid}
+ th{text-align:left;border-bottom:2pt solid;padding:0 0 3pt}
+ td{padding:7pt 5pt 8pt 0;vertical-align:top}
+ td:nth-child(n+3),th:nth-child(n+3){text-align:right;padding-right:0}
+ aside{text-align:right;padding-top:4pt}
+ aside div{line-height:18pt}
+ aside div:last-child{margin-top:5pt;line-height:11pt}
+ aside span{display:inline-block;width:60pt;text-align:left;padding-left:7pt}
+ footer{border-top:.8pt solid;text-align:center;padding:9pt 45pt}
+ </style></head><body>` + body.String() + `</body></html>`
 }
 
 // buildOrdoroConfiguredThermalPackingListHTML renders a 4x6 (100x150mm) thermal
