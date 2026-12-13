@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"fmt"
+	"hash/fnv"
 	"net/http"
 	"sync"
 	"time"
@@ -8,101 +10,195 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const maxRateLimitEntries = 10000
+const (
+	rateLimitShards          = 32
+	maxRateLimitPerShard     = 512
+)
 
-// ipCounter tracks request counts for a single IP address within a
-// one-minute window.
-type ipCounter struct {
+type rateCounter struct {
 	count     int
 	expiresAt time.Time
 }
 
-// RateLimitMiddleware enforces a per-IP fixed-window rate limit.
-// Security note: unverified Authorization headers are intentionally NEVER used
-// as bucket keys before authentication, preventing rate-limit bypass and
-// memory-exhaustion DoS via randomized Bearer tokens.
-func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
+type rateShard struct {
+	mu       sync.Mutex
+	counters map[string]*rateCounter
+}
+
+type shardedLimiter struct {
+	shards [rateLimitShards]rateShard
+	limit  int
+}
+
+func newShardedLimiter(requestsPerMinute int) *shardedLimiter {
 	if requestsPerMinute <= 0 {
-		requestsPerMinute = 300
+		requestsPerMinute = 600
 	}
-
-	var mu sync.Mutex
-	counters := make(map[string]*ipCounter)
-
-	// Background cleanup: remove expired entries every 2 minutes.
+	l := &shardedLimiter{limit: requestsPerMinute}
+	for i := range l.shards {
+		l.shards[i].counters = make(map[string]*rateCounter)
+	}
 	go func() {
 		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			now := time.Now()
-			mu.Lock()
-			for ip, c := range counters {
-				if now.After(c.expiresAt) {
-					delete(counters, ip)
+			for i := range l.shards {
+				shard := &l.shards[i]
+				shard.mu.Lock()
+				for k, counter := range shard.counters {
+					if now.After(counter.expiresAt) {
+						delete(shard.counters, k)
+					}
 				}
+				shard.mu.Unlock()
 			}
-			mu.Unlock()
 		}
 	}()
+	return l
+}
 
+func (l *shardedLimiter) allow(key string) (bool, int) {
+	if key == "" {
+		key = "unknown"
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	shard := &l.shards[h.Sum32()%rateLimitShards]
+	now := time.Now()
+
+	shard.mu.Lock()
+	entry, exists := shard.counters[key]
+	if !exists || now.After(entry.expiresAt) {
+		if !exists && len(shard.counters) >= maxRateLimitPerShard {
+			for oldKey, counter := range shard.counters {
+				if now.After(counter.expiresAt) {
+					delete(shard.counters, oldKey)
+				}
+			}
+			if len(shard.counters) >= maxRateLimitPerShard {
+				var oldestKey string
+				var oldestExpiry time.Time
+				for candidateKey, counter := range shard.counters {
+					if oldestKey == "" || counter.expiresAt.Before(oldestExpiry) {
+						oldestKey = candidateKey
+						oldestExpiry = counter.expiresAt
+					}
+				}
+				if oldestKey != "" {
+					delete(shard.counters, oldestKey)
+				}
+			}
+		}
+		shard.counters[key] = &rateCounter{
+			count:     1,
+			expiresAt: now.Add(time.Minute),
+		}
+		shard.mu.Unlock()
+		return true, 0
+	}
+	if entry.count >= l.limit {
+		retryAfter := int(time.Until(entry.expiresAt).Seconds()) + 1
+		if retryAfter < 3 {
+			retryAfter = 3
+		}
+		if retryAfter > 60 {
+			retryAfter = 60
+		}
+		shard.mu.Unlock()
+		return false, retryAfter
+	}
+	entry.count++
+	shard.mu.Unlock()
+	return true, 0
+}
+
+func writeRateLimitExceeded(c *gin.Context, retryAfter int, msg string) {
+	if retryAfter < 1 {
+		retryAfter = 5
+	}
+	c.Header("Retry-After", fmt.Sprintf("%d", retryAfter))
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+		"code":        http.StatusTooManyRequests,
+		"message":     msg,
+		"error":       msg,
+		"retry_after": retryAfter,
+	})
+}
+
+// RateLimitMiddleware enforces a sharded per-IP fixed-window rate limit.
+// Security note: unverified Authorization headers are intentionally NEVER used
+// as bucket keys before authentication.
+func RateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
+	limiter := newShardedLimiter(requestsPerMinute)
 	return func(c *gin.Context) {
 		if c.Request.URL.Path == "/ws" {
 			c.Next()
 			return
 		}
-
-		key := c.ClientIP()
-		if key == "" {
-			key = "unknown"
+		if ok, retryAfter := limiter.allow(c.ClientIP()); !ok {
+			writeRateLimitExceeded(c, retryAfter, "rate limit exceeded, please try again later")
+			return
 		}
-		limit := requestsPerMinute
-		now := time.Now()
+		c.Next()
+	}
+}
 
-		mu.Lock()
-		entry, exists := counters[key]
-		if !exists || now.After(entry.expiresAt) {
-			if !exists && len(counters) >= maxRateLimitEntries {
-				for oldKey, counter := range counters {
-					if now.After(counter.expiresAt) {
-						delete(counters, oldKey)
-					}
-				}
-				// If still full under a distributed flood, evict the soonest-expiring
-				// bucket instead of blocking every legitimate user globally.
-				if len(counters) >= maxRateLimitEntries {
-					var oldestKey string
-					var oldestExpiry time.Time
-					for candidateKey, counter := range counters {
-						if oldestKey == "" || counter.expiresAt.Before(oldestExpiry) {
-							oldestKey = candidateKey
-							oldestExpiry = counter.expiresAt
-						}
-					}
-					if oldestKey != "" {
-						delete(counters, oldestKey)
-					}
-				}
+func rateLimitUserKey(c *gin.Context) string {
+	if uid := c.GetInt64("real_user_id"); uid > 0 {
+		return fmt.Sprintf("u:%d", uid)
+	}
+	if uid := c.GetInt64("user_id"); uid > 0 {
+		return fmt.Sprintf("u:%d", uid)
+	}
+	return "ip:" + c.ClientIP()
+}
+
+// UserRateLimitMiddleware enforces a per-authenticated-user fixed-window rate
+// limit AFTER AuthMiddleware so 200+ office employees behind a single NAT IP
+// each get their own independent quota instead of competing in one IP bucket.
+func UserRateLimitMiddleware(requestsPerMinute int) gin.HandlerFunc {
+	limiter := newShardedLimiter(requestsPerMinute)
+	return func(c *gin.Context) {
+		if ok, retryAfter := limiter.allow(rateLimitUserKey(c)); !ok {
+			writeRateLimitExceeded(c, retryAfter, "操作过于频繁，请稍后再试")
+			return
+		}
+		c.Next()
+	}
+}
+
+// UserSplitRateLimitMiddleware separates authenticated reads (GET/HEAD),
+// mutations (POST/PUT/PATCH/DELETE), and WebSocket ticket issuance into
+// independent per-user buckets so rapid page refreshes or a reconnecting WS
+// client can never starve normal API usage with HTTP 429.
+func UserSplitRateLimitMiddleware(readPerMinute, writePerMinute, wsTicketPerMinute int) gin.HandlerFunc {
+	readLimiter := newShardedLimiter(readPerMinute)
+	writeLimiter := newShardedLimiter(writePerMinute)
+	wsLimiter := newShardedLimiter(wsTicketPerMinute)
+	return func(c *gin.Context) {
+		userKey := rateLimitUserKey(c)
+		path := c.Request.URL.Path
+		if path == "/api/auth/ws-ticket" {
+			if ok, retryAfter := wsLimiter.allow(userKey); !ok {
+				writeRateLimitExceeded(c, retryAfter, "实时连接重连过于频繁，请稍候自动恢复")
+				return
 			}
-			counters[key] = &ipCounter{
-				count:     1,
-				expiresAt: now.Add(1 * time.Minute),
-			}
-			mu.Unlock()
 			c.Next()
 			return
 		}
-
-		if entry.count >= limit {
-			mu.Unlock()
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error": "rate limit exceeded, please try again later",
-			})
-			return
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			if ok, retryAfter := readLimiter.allow(userKey); !ok {
+				writeRateLimitExceeded(c, retryAfter, "刷新过于频繁，请稍候片刻再试")
+				return
+			}
+		default:
+			if ok, retryAfter := writeLimiter.allow(userKey); !ok {
+				writeRateLimitExceeded(c, retryAfter, "提交操作过于频繁，请稍后再试")
+				return
+			}
 		}
-
-		entry.count++
-		mu.Unlock()
-
 		c.Next()
 	}
 }

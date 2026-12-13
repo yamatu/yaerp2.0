@@ -128,6 +128,21 @@ func (r *UserRepo) Update(id int64, req *model.UpdateUserRequest) error {
 	return nil
 }
 
+func (r *UserRepo) ClearAvatar(id int64) error {
+	result, err := r.db.Exec(
+		`UPDATE users SET avatar = NULL, updated_at = $1 WHERE id = $2`,
+		time.Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("clear user avatar: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("user %d not found", id)
+	}
+	return nil
+}
+
 func (r *UserRepo) UpdatePassword(id int64, hashedPassword string) error {
 	result, err := r.db.Exec(
 		`UPDATE users SET password = $1, updated_at = $2 WHERE id = $3`,

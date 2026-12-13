@@ -216,8 +216,9 @@ export default function AdminAppReleasesPage() {
 
   const handleFilePicked = (file: File | null) => {
     if (!file) return
-    if (!file.name.toLowerCase().endsWith('.apk')) {
-      setPublishError('仅支持上传 .apk 格式的 Android 安装包')
+    const lower = file.name.toLowerCase()
+    if (!lower.endsWith('.apk') && !lower.endsWith('.zip')) {
+      setPublishError('仅支持上传 .zip 压缩包（内含 .apk，客户端自动解压安装）或 .apk 安装包')
       return
     }
     setPublishError('')
@@ -246,7 +247,7 @@ export default function AdminAppReleasesPage() {
 
   const handlePublish = async () => {
     if (!selectedFile) {
-      setPublishError('请先选择编译好的 .apk 安装包文件')
+      setPublishError('请先选择编译好的 .zip 压缩包或 .apk 安装包文件')
       return
     }
     const cleanVersion = versionName.trim()
@@ -699,9 +700,12 @@ export default function AdminAppReleasesPage() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".apk,application/vnd.android.package-archive"
+              accept=".zip,.apk,application/zip,application/x-zip-compressed,application/vnd.android.package-archive"
               className="hidden"
-              onChange={(e) => handleFilePicked(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                handleFilePicked(e.target.files?.[0] || null)
+                e.target.value = ''
+              }}
             />
             {selectedFile ? (
               <div className="flex items-center justify-between gap-3 text-left">
@@ -710,7 +714,12 @@ export default function AdminAppReleasesPage() {
                     <FileArchive className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-slate-900">{selectedFile.name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold text-slate-900">{selectedFile.name}</span>
+                      <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                        {selectedFile.name.toLowerCase().endsWith('.zip') ? 'ZIP 自动解压' : 'APK 直装'}
+                      </span>
+                    </div>
                     <div className="text-xs text-slate-500">
                       {formatBytes(selectedFile.size)} · 将分为 {Math.max(1, Math.ceil(selectedFile.size / CHUNK_SIZE_BYTES))} 片上传
                     </div>
@@ -733,8 +742,8 @@ export default function AdminAppReleasesPage() {
             ) : (
               <div className="space-y-1.5">
                 <Upload className="mx-auto h-7 w-7 text-slate-400" />
-                <div className="text-sm font-semibold text-slate-700">点击选择或拖拽编译好的 .apk 安装包到此处</div>
-                <div className="text-xs text-slate-400">例如 YaERP-2.2.0.apk（最大支持 300 MB，自动提取版本号）</div>
+                <div className="text-sm font-semibold text-slate-700">点击选择或拖拽 .zip 更新压缩包 / .apk 安装包到此处</div>
+                <div className="text-xs text-slate-400">推荐上传 YaERP-2.4.0.zip（App 下载后自动校验、解压并调起安装，最大 300 MB）</div>
               </div>
             )}
           </div>

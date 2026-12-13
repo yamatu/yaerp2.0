@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import api from "@/lib/api";
+import { currentSettlementMonth } from "@/lib/tradeSettlement";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import type {
   TradeBossBreakdown,
@@ -177,22 +178,40 @@ type OrderSort = "date" | "profit_desc" | "profit_asc" | "margin";
 type OrderViewMode = "orders" | "models";
 
 export function TradeBossPanel({
+  settlementStartDay = 1,
   onOpenOrder,
   onOpenStage,
 }: {
+  settlementStartDay?: number;
   onOpenOrder: (orderID: number) => void;
   onOpenStage?: (stage: TradeStage) => void;
 }) {
   const router = useRouter();
-  const today = new Date();
+  const activeCycle = useMemo(() => {
+    const key = currentSettlementMonth(settlementStartDay);
+    const [yRaw, mRaw] = key.split("-");
+    const y = Number.parseInt(yRaw, 10);
+    const m = Number.parseInt(mRaw, 10);
+    const fallback = new Date();
+    return {
+      year: Number.isFinite(y) ? y : fallback.getFullYear(),
+      month: Number.isFinite(m) && m >= 1 && m <= 12 ? m : fallback.getMonth() + 1,
+    };
+  }, [settlementStartDay]);
   const [period, setPeriod] = useState<TradeBossPeriod>("month");
-  const [year, setYear] = useState(today.getFullYear());
-  const [month, setMonth] = useState(today.getMonth() + 1);
+  const [year, setYear] = useState(activeCycle.year);
+  const [month, setMonth] = useState(activeCycle.month);
   const [report, setReport] = useState<TradeBossReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+
+  // Sync default month when settlementStartDay finishes loading from modules config
+  useEffect(() => {
+    setYear(activeCycle.year);
+    setMonth(activeCycle.month);
+  }, [activeCycle.year, activeCycle.month]);
 
   // Universal cross-filters shared across charts, rankings, alerts, and order details
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -232,17 +251,17 @@ export function TradeBossPanel({
     };
   }, [period, year, month, reloadKey]);
 
-  const years = [...new Set([today.getFullYear(), year, ...(report?.available_years || [])])].sort(
+  const years = [...new Set([activeCycle.year, year, ...(report?.available_years || [])])].sort(
     (a, b) => b - a,
   );
 
   const isFutureMonth = (candidateYear: number, candidateMonth: number) =>
-    candidateYear > today.getFullYear() ||
-    (candidateYear === today.getFullYear() && candidateMonth > today.getMonth() + 1);
+    candidateYear > activeCycle.year ||
+    (candidateYear === activeCycle.year && candidateMonth > activeCycle.month);
 
   const selectYear = (value: number) => {
     setYear(value);
-    if (isFutureMonth(value, month)) setMonth(today.getMonth() + 1);
+    if (isFutureMonth(value, month)) setMonth(activeCycle.month);
   };
 
   const shift = (step: number) => {
@@ -257,17 +276,17 @@ export function TradeBossPanel({
 
   const nextDisabled =
     period === "year"
-      ? year >= today.getFullYear()
+      ? year >= activeCycle.year
       : isFutureMonth(month === 12 ? year + 1 : year, month === 12 ? 1 : month + 1);
 
   const goThisMonth = () => {
     setPeriod("month");
-    setYear(today.getFullYear());
-    setMonth(today.getMonth() + 1);
+    setYear(activeCycle.year);
+    setMonth(activeCycle.month);
   };
 
   const goLastMonth = () => {
-    const prev = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    const prev = new Date(activeCycle.year, activeCycle.month - 2, 1);
     setPeriod("month");
     setYear(prev.getFullYear());
     setMonth(prev.getMonth() + 1);
@@ -275,16 +294,16 @@ export function TradeBossPanel({
 
   const goThisYear = () => {
     setPeriod("year");
-    setYear(today.getFullYear());
+    setYear(activeCycle.year);
   };
 
-  const isThisMonth = period === "month" && year === today.getFullYear() && month === today.getMonth() + 1;
-  const lastMonthDate = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const isThisMonth = period === "month" && year === activeCycle.year && month === activeCycle.month;
+  const lastMonthDate = new Date(activeCycle.year, activeCycle.month - 2, 1);
   const isLastMonth =
     period === "month" &&
     year === lastMonthDate.getFullYear() &&
     month === lastMonthDate.getMonth() + 1;
-  const isThisYear = period === "year" && year === today.getFullYear();
+  const isThisYear = period === "year" && year === activeCycle.year;
 
   const openMonth = (monthNumber: number) => {
     setPeriod("month");
@@ -1544,7 +1563,7 @@ function TrendSection({
     report.period === "year"
       ? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`
       : formatDate(now.toISOString());
-  const elapsedSlots = points.filter((point) => point.key <= todayKey).length || points.length;
+  const elapsedSlots = Math.max(1, points.filter((point) => point.key <= todayKey).length || points.length);
 
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -3096,7 +3115,7 @@ function OrdersSection({
                           )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
-                          {percent(order.profit_margin)}
+                          {order.finalized ? percent(order.profit_margin) : <span className="text-slate-300">—</span>}
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           <button

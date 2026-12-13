@@ -163,6 +163,7 @@ func (s *MailService) mailPartIndex() *mailPartIndex {
 // invalidateMailUserParts forgets the cached parts of a user whose active
 // account changed: message UIDs are only unique within one account.
 func (s *MailService) invalidateMailUserParts(userID int64) {
+	s.invalidateSummaryCache(userID)
 	s.mailAttachmentCache().invalidateUser(userID)
 	s.mailPartIndex().invalidateUser(userID)
 }

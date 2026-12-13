@@ -3,6 +3,8 @@ package repo
 import (
 	"database/sql"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"yaerp/internal/model"
 )
@@ -148,7 +150,22 @@ func (r *AttachmentRepo) ListByMimePrefixFiltered(prefix string, page, size int,
 	return r.ListAccessibleByMimePrefixFiltered(prefix, page, size, 0, directoryID, channelID)
 }
 
+func compactSearchToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(unicode.ToUpper(r))
+		}
+	}
+	return b.String()
+}
+
 func (r *AttachmentRepo) ListAccessibleByMimePrefixFiltered(prefix string, page, size int, userID int64, directoryID *int64, channelID *int64) ([]*model.Attachment, int64, error) {
+	return r.ListAccessibleByMimePrefixFilteredWithQuery(prefix, page, size, userID, directoryID, channelID, "", false)
+}
+
+func (r *AttachmentRepo) ListAccessibleByMimePrefixFilteredWithQuery(prefix string, page, size int, userID int64, directoryID *int64, channelID *int64, query string, ocrOnly bool) ([]*model.Attachment, int64, error) {
 	where := ` WHERE a.mime_type LIKE $1 AND EXISTS (
 		SELECT 1 FROM gallery_images gi
 		LEFT JOIN gallery_directories gd ON gd.id = gi.directory_id
@@ -181,13 +198,78 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFiltered(prefix string, page,
 			OR (gd.visibility = 'channel' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = gd.channel_id AND cm.user_id = $2))
 		))`
 
+	if ocrOnly {
+		where += ` AND COALESCE(aoi.status, '') IN ('done', 'manual')`
+	}
+
+	trimmedQuery := strings.TrimSpace(query)
+	if trimmedQuery != "" {
+		terms := strings.Fields(trimmedQuery)
+		if len(terms) > 6 {
+			terms = terms[:6]
+		}
+		for _, term := range terms {
+			likeArg := "%" + term + "%"
+			args = append(args, likeArg)
+			likeIdx := len(args)
+			compact := compactSearchToken(term)
+			if len(compact) >= 2 {
+				args = append(args, "%"+compact+"%")
+				compactIdx := len(args)
+				where += fmt.Sprintf(
+					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d OR COALESCE(aoi.sku_compact, '') LIKE $%d OR regexp_replace(UPPER(a.filename), '[^A-Z0-9]+', '', 'g') LIKE $%d)`,
+					likeIdx, likeIdx, likeIdx, likeIdx, compactIdx, compactIdx,
+				)
+			} else {
+				where += fmt.Sprintf(
+					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d)`,
+					likeIdx, likeIdx, likeIdx, likeIdx,
+				)
+			}
+		}
+	}
+
+	joinOCR := ` LEFT JOIN attachment_ocr_indexes aoi ON aoi.attachment_id = a.id`
+
 	var total int64
 	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM attachments a`+where,
+		`SELECT COUNT(*) FROM attachments a`+joinOCR+where,
 		args...,
 	).Scan(&total)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	orderBy := ` ORDER BY a.created_at DESC`
+	if trimmedQuery != "" {
+		fullUpper := strings.ToUpper(trimmedQuery)
+		fullLike := "%" + trimmedQuery + "%"
+		fullCompact := compactSearchToken(trimmedQuery)
+		args = append(args, fullUpper, "%"+fullCompact+"%", fullLike)
+		upperIdx := len(args) - 2
+		compactIdx := len(args) - 1
+		likeIdx := len(args)
+		if len(fullCompact) >= 2 {
+			orderBy = fmt.Sprintf(
+				` ORDER BY CASE
+					WHEN $%d = ANY(COALESCE(aoi.sku_tokens, '{}')) THEN 0
+					WHEN COALESCE(aoi.sku_compact, '') LIKE $%d THEN 1
+					WHEN a.filename ILIKE $%d THEN 2
+					WHEN COALESCE(aoi.brand, '') ILIKE $%d THEN 3
+					ELSE 4
+				END ASC, a.created_at DESC`,
+				upperIdx, compactIdx, likeIdx, likeIdx,
+			)
+		} else {
+			orderBy = fmt.Sprintf(
+				` ORDER BY CASE
+					WHEN a.filename ILIKE $%d THEN 1
+					WHEN COALESCE(aoi.brand, '') ILIKE $%d THEN 2
+					ELSE 3
+				END ASC, a.created_at DESC`,
+				likeIdx, likeIdx,
+			)
+		}
 	}
 
 	offset := (page - 1) * size
@@ -196,7 +278,7 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFiltered(prefix string, page,
 		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0),
 		        COALESCE(u.username, ''), a.created_at
 		 FROM attachments a
-		 LEFT JOIN users u ON u.id = a.uploader_id`+where+fmt.Sprintf(` ORDER BY a.created_at DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)),
+		 LEFT JOIN users u ON u.id = a.uploader_id`+joinOCR+where+orderBy+fmt.Sprintf(` LIMIT $%d OFFSET $%d`, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {

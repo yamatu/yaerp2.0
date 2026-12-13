@@ -191,12 +191,32 @@ export default function SettingsPage() {
       }
       setProfile(profileRes.data)
       saveCurrentUser(profileRes.data)
-      setMessage({ type: 'success', text: '头像已更新。' })
+      setMessage({ type: 'success', text: '个人头像已更新，频道消息与工作台将自动同步展示。' })
     } catch {
       setMessage({ type: 'error', text: '上传头像失败，请稍后再试。' })
     } finally {
       setUploadingAvatar(false)
       if (avatarInputRef.current) avatarInputRef.current.value = ''
+    }
+  }
+
+  const handleClearAvatar = async () => {
+    if (uploadingAvatar || !profile?.avatar) return
+    setUploadingAvatar(true)
+    setMessage(null)
+    try {
+      const profileRes = await api.delete<AuthUser>('/auth/avatar')
+      if (profileRes.code !== 0 || !profileRes.data) {
+        setMessage({ type: 'error', text: profileRes.message || '恢复默认头像失败。' })
+        return
+      }
+      setProfile(profileRes.data)
+      saveCurrentUser(profileRes.data)
+      setMessage({ type: 'success', text: '已恢复默认字母头像。' })
+    } catch {
+      setMessage({ type: 'error', text: '恢复默认头像失败，请稍后再试。' })
+    } finally {
+      setUploadingAvatar(false)
     }
   }
 
@@ -222,7 +242,7 @@ export default function SettingsPage() {
   return (
     <AuthGuard>
       <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] md:min-h-[calc(100dvh-var(--app-topbar-height))]">
-        <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
+        <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[var(--safe-top)] backdrop-blur md:hidden">
           <div className="mx-auto flex h-13 max-w-5xl items-center gap-3 px-3">
             <div className="min-w-0 flex-1">
               <h1 className="text-base font-semibold text-slate-950">我的</h1>
@@ -280,6 +300,27 @@ export default function SettingsPage() {
                         <span className={`rounded-full px-2 py-0.5 text-[11px] ${profile.status === 1 ? 'bg-emerald-400/20 text-emerald-200' : 'bg-rose-400/20 text-rose-200'}`}>
                           {profile.status === 1 ? '活跃' : '禁用'}
                         </span>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => avatarInputRef.current?.click()}
+                          disabled={uploadingAvatar}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-medium text-white transition hover:bg-white/25 disabled:opacity-50"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          {profile.avatar ? '更换头像' : '上传自定义头像'}
+                        </button>
+                        {profile.avatar && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearAvatar()}
+                            disabled={uploadingAvatar}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-black/20 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-black/35 disabled:opacity-50"
+                          >
+                            恢复默认
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

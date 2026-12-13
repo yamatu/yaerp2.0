@@ -10,6 +10,7 @@ import {
   CalendarDays,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -926,6 +927,7 @@ export default function MailPage() {
   );
   const selectedSenderAddress = selected?.from[0] || null;
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [mobileAccountSwitcherOpen, setMobileAccountSwitcherOpen] = useState(false);
   const uploadOwnAvatar = async (file: File | undefined) => {
     if (!file || uploadingAvatar) return;
     if (!file.type.startsWith("image/")) {
@@ -1093,6 +1095,16 @@ export default function MailPage() {
         value ? accountToInput(value) : { ...emptyAccountInput },
       );
       setEditingAccountID(value?.id || null);
+      if (value && typeof window !== "undefined") {
+        const bridge = (window as unknown as {
+          flutter_inappwebview?: { callHandler?: (name: string, payload: unknown) => void };
+        }).flutter_inappwebview;
+        bridge?.callHandler?.("onMailAccountChanged", {
+          id: value.id,
+          email_address: value.email_address,
+          display_name: value.display_name,
+        });
+      }
     } catch (loadError) {
       activeAccountIDRef.current = null;
       setAccount(null);
@@ -1680,11 +1692,27 @@ export default function MailPage() {
     }
   };
 
-  // Support deep links like /mail?action=compose&to=foo@bar.com&subject=Order
+  // Support deep links like /mail?account=2 or /mail?action=compose&to=foo@bar.com&subject=Order
   useEffect(() => {
     if (!account || typeof window === "undefined") return;
     const syncComposeQuery = () => {
       const params = new URLSearchParams(window.location.search);
+      const targetAccountRaw = params.get("account");
+      if (targetAccountRaw) {
+        const targetId = Number.parseInt(targetAccountRaw, 10);
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("account");
+        window.history.replaceState(window.history.state, "", cleanUrl.toString());
+        if (
+          Number.isFinite(targetId) &&
+          targetId > 0 &&
+          targetId !== account.id &&
+          accounts.some((item) => item.id === targetId && item.enabled)
+        ) {
+          void activateAccount(targetId);
+          return;
+        }
+      }
       const action = params.get("action");
       const toParam = params.get("to") || "";
       const subjectParam = params.get("subject") || "";
@@ -1705,10 +1733,13 @@ export default function MailPage() {
     };
     syncComposeQuery();
     window.addEventListener(URL_QUERY_CHANGED_EVENT, syncComposeQuery);
-    return () =>
+    window.addEventListener("popstate", syncComposeQuery);
+    return () => {
       window.removeEventListener(URL_QUERY_CHANGED_EVENT, syncComposeQuery);
+      window.removeEventListener("popstate", syncComposeQuery);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account?.id]);
+  }, [account?.id, accounts.length]);
 
   // Desktop keyboard shortcuts for rapid inbox triage (j/k navigate, c compose, r reply).
   useEffect(() => {
@@ -2388,6 +2419,7 @@ export default function MailPage() {
         textHTML: textToComposeHTML(nextText),
       };
     });
+    setComposeView("edit");
     setNotice(`已套用模板「${tpl.name}」`);
   };
 
@@ -3024,7 +3056,7 @@ export default function MailPage() {
       <AuthGuard>
         <main className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white pb-20 sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8 sm:pb-24">
           <div className="mx-auto max-w-3xl overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-slate-200/80 sm:shadow-sm">
-            <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 pb-4 pt-[calc(env(safe-area-inset-top)+1rem)] sm:px-6 sm:pt-5">
+            <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 pb-4 pt-[calc(var(--safe-top)+1rem)] sm:px-6 sm:pt-5">
               <button
                 type="button"
                 onClick={() => router.push("/")}
@@ -3097,7 +3129,7 @@ export default function MailPage() {
         </header>
 
         {(error || notice) && (
-          <div className="fixed left-1/2 top-[calc(env(safe-area-inset-top)+3.75rem)] z-[80] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[60px]">
+          <div className="fixed left-1/2 top-[calc(var(--safe-top)+3.75rem)] z-[80] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[60px]">
             <StatusMessage
               error={error}
               notice={notice}
@@ -3181,7 +3213,7 @@ export default function MailPage() {
                 </button>
               </div>
             </div>
-            <div className="sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
+            <div className="sticky top-0 z-10 shrink-0 border-b border-slate-200 bg-white/95 pt-[var(--safe-top)] backdrop-blur md:hidden">
               <div className="flex h-14 items-center gap-1 px-1.5">
                 <button
                   type="button"
@@ -3564,7 +3596,7 @@ export default function MailPage() {
                   : "md:border-r"
             }`}
           >
-            <div className="shrink-0 border-b border-slate-200 px-2 pb-2 pt-[env(safe-area-inset-top)] md:p-3">
+            <div className="shrink-0 border-b border-slate-200 px-2 pb-2 pt-[var(--safe-top)] md:p-3">
               {mobileSelecting && (
                 <div className="flex h-14 items-center gap-1 md:hidden">
                   <button
@@ -3600,23 +3632,99 @@ export default function MailPage() {
                   邮箱
                 </button>
                 <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-base font-semibold text-slate-900 md:text-sm">
-                    {correspondenceContact
-                      ? `与 ${correspondenceContact.name || correspondenceContact.email} 的往来`
-                      : globalSearch
-                        ? `搜索“${searchQuery}”`
-                        : selectedFolderMeta?.display_name || selectedFolder}
-                  </h2>
-                  <div className="mt-0.5 truncate text-xs text-slate-400">
-                    {globalSearch
-                      ? `${pageData.total}${pageData.has_more ? "+" : ""} 封匹配邮件 · 全部文件夹`
-                      : `${pageData.total} 封邮件`}
-                    {selectedFolderMeta?.unread && !crossFolderList
-                      ? ` · ${selectedFolderMeta.unread} 封未读`
-                      : ""}
-                    <span className="md:hidden"> · {account.email_address}</span>
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="truncate text-base font-semibold text-slate-900 md:text-sm">
+                      {correspondenceContact
+                        ? `与 ${correspondenceContact.name || correspondenceContact.email} 的往来`
+                        : globalSearch
+                          ? `搜索“${searchQuery}”`
+                          : selectedFolderMeta?.display_name || selectedFolder}
+                    </h2>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-400">
+                    <span className="shrink-0">
+                      {globalSearch
+                        ? `${pageData.total}${pageData.has_more ? "+" : ""} 封匹配`
+                        : `${pageData.total} 封`}
+                      {selectedFolderMeta?.unread && !crossFolderList
+                        ? ` · ${selectedFolderMeta.unread} 未读`
+                        : ""}
+                    </span>
+                    {accounts.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setMobileAccountSwitcherOpen(true)}
+                        className="inline-flex min-w-0 max-w-[180px] items-center gap-0.5 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-[#2481CC] active:bg-sky-100 md:hidden"
+                        title="点击直接切换邮箱账号"
+                      >
+                        <span className="truncate">{account.email_address}</span>
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      </button>
+                    ) : (
+                      <span className="truncate md:hidden">· {account.email_address}</span>
+                    )}
                   </div>
                 </div>
+                {mobileAccountSwitcherOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-[94] bg-slate-950/40 md:hidden"
+                      onClick={() => setMobileAccountSwitcherOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div className="fixed inset-x-0 bottom-0 z-[95] rounded-t-2xl border-t border-slate-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl md:hidden">
+                      <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-200" />
+                      <div className="mb-2 flex items-center justify-between px-1">
+                        <span className="text-sm font-bold text-slate-900">切换当前工作邮箱</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileAccountSwitcherOpen(false);
+                            addAccount();
+                          }}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-slate-100 px-2.5 text-xs font-semibold text-slate-700"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          添加邮箱
+                        </button>
+                      </div>
+                      <div className="app-scroll max-h-[55dvh] space-y-1.5 overflow-y-auto">
+                        {accounts.map((item) => {
+                          const active = item.id === account.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={!item.enabled}
+                              onClick={() => {
+                                setMobileAccountSwitcherOpen(false);
+                                void activateAccount(item.id);
+                              }}
+                              className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-50 ${
+                                active
+                                  ? "border-[#2481CC]/40 bg-sky-50/80"
+                                  : "border-slate-200/80 bg-white active:bg-slate-50"
+                              }`}
+                            >
+                              <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${active ? "bg-[#2481CC] text-white" : "bg-slate-100 text-slate-600"}`}>
+                                {(item.display_name || item.email_address).slice(0, 1).toUpperCase()}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-sm font-semibold text-slate-900">
+                                  {item.display_name || item.email_address}
+                                </div>
+                                <div className="truncate text-xs text-slate-500">
+                                  {item.email_address}
+                                </div>
+                              </div>
+                              {active && <Check className="h-4.5 w-4.5 shrink-0 text-[#2481CC]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
                 {!correspondenceContact && (
                   <button
                     type="button"
@@ -4290,7 +4398,7 @@ export default function MailPage() {
                   : "hidden md:flex"
             } min-h-0 flex-col bg-white`}
           >
-            <div className="shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] md:hidden">
+            <div className="shrink-0 border-b border-slate-200 bg-white pt-[var(--safe-top)] md:hidden">
               <div className="flex h-14 items-center gap-0.5 px-1.5">
                 <button
                   type="button"
@@ -6100,7 +6208,7 @@ export default function MailPage() {
             }}
             className="flex h-full w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[calc(100dvh-1rem)] sm:min-h-[360px] sm:min-w-[520px] sm:max-w-[calc(100vw-1rem)] sm:resize sm:rounded-xl sm:[width:min(56rem,calc(100vw-2rem))]"
           >
-            <div className="flex shrink-0 items-center justify-between bg-[#2F567E] px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.25rem)] text-white sm:h-14 sm:px-4 sm:py-0">
+            <div className="flex shrink-0 items-center justify-between bg-[#2F567E] px-2 pb-1 pt-[calc(var(--safe-top)+0.25rem)] text-white sm:h-14 sm:px-4 sm:py-0">
               <button
                 type="button"
                 onClick={closeCompose}
@@ -6849,7 +6957,7 @@ function ModalShell({
               ? { transform: `translate(${offset.x}px, ${offset.y}px)` }
               : undefined
           }
-          className={`pointer-events-auto flex max-h-[calc(100%-env(safe-area-inset-top)-0.5rem)] min-h-0 w-full ${maxWidth} flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[92dvh] sm:rounded-lg sm:pb-0 ${floating ? "ring-1 ring-slate-300" : ""}`}
+          className={`pointer-events-auto flex max-h-[calc(100%-var(--safe-top)-0.5rem)] min-h-0 w-full ${maxWidth} flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[92dvh] sm:rounded-lg sm:pb-0 ${floating ? "ring-1 ring-slate-300" : ""}`}
         >
           <div
             onPointerDown={startDrag}

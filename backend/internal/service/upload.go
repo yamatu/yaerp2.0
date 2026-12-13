@@ -28,10 +28,12 @@ import (
 )
 
 type UploadService struct {
-	minioClient    *miniopkg.Client
-	attachmentRepo *repo.AttachmentRepo
-	channelRepo    *repo.ChannelRepo
-	fileURLSecret  string
+	minioClient        *miniopkg.Client
+	attachmentRepo     *repo.AttachmentRepo
+	channelRepo        *repo.ChannelRepo
+	ocrRepo            *repo.AttachmentOCRRepo
+	onGalleryImageSave func(attachmentID int64)
+	fileURLSecret      string
 }
 
 var (
@@ -185,11 +187,27 @@ func (s *UploadService) GetFileURL(attachmentID int64) (string, error) {
 	return s.attachmentAccessURL(attachment), nil
 }
 
+func (s *UploadService) SetOCRRepo(ocrRepo *repo.AttachmentOCRRepo) {
+	s.ocrRepo = ocrRepo
+}
+
+func (s *UploadService) SetOnGalleryImageSaved(fn func(attachmentID int64)) {
+	s.onGalleryImageSave = fn
+}
+
 type AttachmentWithURL struct {
 	model.Attachment
-	URL          string `json:"url"`
-	ThumbnailURL string `json:"thumbnail_url,omitempty"`
-	CanManage    bool   `json:"can_manage"`
+	URL          string     `json:"url"`
+	ThumbnailURL string     `json:"thumbnail_url,omitempty"`
+	CanManage    bool       `json:"can_manage"`
+	OCRStatus    string     `json:"ocr_status,omitempty"`
+	OCRSKUs      []string   `json:"ocr_skus,omitempty"`
+	OCRBrand     string     `json:"ocr_brand,omitempty"`
+	OCRSummary   string     `json:"ocr_summary,omitempty"`
+	OCRText      string     `json:"ocr_text,omitempty"`
+	OCRModel     string     `json:"ocr_model,omitempty"`
+	OCRError     string     `json:"ocr_error,omitempty"`
+	OCRUpdatedAt *time.Time `json:"ocr_updated_at,omitempty"`
 }
 
 func (s *UploadService) GetAttachment(id int64) (*model.Attachment, error) {
@@ -274,6 +292,9 @@ func (s *UploadService) ReplaceImageContent(id int64, file multipart.File, heade
 		return nil, err
 	}
 	s.purgeAttachmentThumbnails(updated.ID)
+	if s.onGalleryImageSave != nil {
+		s.onGalleryImageSave(updated.ID)
+	}
 	return s.attachmentWithURLs(updated), nil
 }
 
@@ -282,21 +303,29 @@ func (s *UploadService) ListImages(userID int64, page, size int) ([]*AttachmentW
 }
 
 func (s *UploadService) ListImagesFiltered(userID int64, page, size int, directoryID *int64, channelID *int64) ([]*AttachmentWithURL, int64, error) {
-	list, total, err := s.attachmentRepo.ListAccessibleByMimePrefixFiltered("image/", page, size, userID, directoryID, channelID)
+	return s.ListImagesFilteredWithQuery(userID, page, size, directoryID, channelID, "", false)
+}
+
+func (s *UploadService) ListImagesFilteredWithQuery(userID int64, page, size int, directoryID *int64, channelID *int64, query string, ocrOnly bool) ([]*AttachmentWithURL, int64, error) {
+	list, total, err := s.attachmentRepo.ListAccessibleByMimePrefixFilteredWithQuery("image/", page, size, userID, directoryID, channelID, query, ocrOnly)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	result := make([]*AttachmentWithURL, 0, len(list))
 	allManageable := false
-	if s.channelRepo != nil && len(list) > 0 {
-		attachmentIDs := make([]int64, 0, len(list))
-		for _, attachment := range list {
-			attachmentIDs = append(attachmentIDs, attachment.ID)
-		}
+	attachmentIDs := make([]int64, 0, len(list))
+	for _, attachment := range list {
+		attachmentIDs = append(attachmentIDs, attachment.ID)
+	}
+	if s.channelRepo != nil && len(attachmentIDs) > 0 {
 		if count, countErr := s.channelRepo.CountManageableGalleryImages(attachmentIDs, userID); countErr == nil {
 			allManageable = count == int64(len(list))
 		}
+	}
+	var ocrMap map[int64]*model.GalleryOCRIndex
+	if s.ocrRepo != nil && len(attachmentIDs) > 0 {
+		ocrMap, _ = s.ocrRepo.GetByAttachmentIDs(attachmentIDs)
 	}
 	for _, a := range list {
 		item := s.attachmentWithURLs(a)
@@ -304,9 +333,31 @@ func (s *UploadService) ListImagesFiltered(userID int64, page, size int, directo
 		if s.channelRepo != nil && !allManageable {
 			item.CanManage, _ = s.channelRepo.CanManageGalleryImage(a.ID, userID)
 		}
+		if ocrMap != nil {
+			if idx, ok := ocrMap[a.ID]; ok && idx != nil {
+				applyOCRIndexToAttachment(item, idx)
+			}
+		}
 		result = append(result, item)
 	}
 	return result, total, nil
+}
+
+func applyOCRIndexToAttachment(item *AttachmentWithURL, idx *model.GalleryOCRIndex) {
+	if item == nil || idx == nil {
+		return
+	}
+	item.OCRStatus = idx.Status
+	item.OCRSKUs = idx.SKUTokens
+	item.OCRBrand = idx.Brand
+	item.OCRSummary = idx.Summary
+	item.OCRText = idx.OCRText
+	item.OCRModel = idx.ModelUsed
+	item.OCRError = idx.ErrorMessage
+	if !idx.UpdatedAt.IsZero() {
+		ts := idx.UpdatedAt
+		item.OCRUpdatedAt = &ts
+	}
 }
 
 func (s *UploadService) CreateGalleryDirectory(userID int64, name string, channelID *int64, visibility *string) (*model.GalleryDirectory, error) {
@@ -463,7 +514,11 @@ func (s *UploadService) SaveImageToGalleryDeduplicated(attachmentID int64, direc
 	if err != nil {
 		return 0, false, err
 	}
-	return s.channelRepo.SaveGalleryImage(attachmentID, directoryID, channelID, savedBy, attachment.ContentHash)
+	effectiveID, duplicate, err := s.channelRepo.SaveGalleryImage(attachmentID, directoryID, channelID, savedBy, attachment.ContentHash)
+	if err == nil && !duplicate && s.onGalleryImageSave != nil {
+		s.onGalleryImageSave(effectiveID)
+	}
+	return effectiveID, duplicate, err
 }
 
 func (s *UploadService) BackfillGalleryContentHashes() (int, int64, error) {
@@ -514,6 +569,13 @@ func (s *UploadService) CanAccessGalleryImage(userID, attachmentID int64) (bool,
 		return false, nil
 	}
 	return s.channelRepo.CanAccessGalleryImage(attachmentID, userID)
+}
+
+func (s *UploadService) CanManageGalleryImage(userID, attachmentID int64) (bool, error) {
+	if s.channelRepo == nil {
+		return false, nil
+	}
+	return s.channelRepo.CanManageGalleryImage(attachmentID, userID)
 }
 
 func (s *UploadService) GetGalleryDirectoryAccess(userID, directoryID int64) (*model.GalleryDirectoryAccess, error) {

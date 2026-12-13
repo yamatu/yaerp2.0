@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -123,11 +123,31 @@ function prefersActionSheet() {
 
 
 type SidebarSearchMode = 'channels' | 'history'
-type ChannelFilterTab = 'all' | 'unread' | 'whatsapp' | 'ai'
+type ChannelFilterTab = 'all' | 'unread' | 'group' | 'ai'
 type HistoryMatchMode = 'contains' | 'exact' | 'regex'
 type HistoryMessageType = 'all' | 'text' | 'image'
 type GalleryPickerMode = 'message' | 'channel-avatar'
-const CHANNEL_QUICK_REACTIONS = ['👍', '❤️', '😂', '👌', '🙏', '🎉']
+const CHANNEL_QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '👌', '🙏']
+
+function formatBubbleClock(iso?: string) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function formatDayPill(iso: string) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+  if (sameDay(d, now)) return `今天 ${formatBubbleClock(iso)}`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (sameDay(d, yesterday)) return `昨天 ${formatBubbleClock(iso)}`
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${formatBubbleClock(iso)}`
+}
 
 function channelStorageKey(userId: number, suffix: string) {
   return `yaerp:channels:${userId}:${suffix}`
@@ -261,39 +281,29 @@ function sameMessages(left: ChannelMessage[], right: ChannelMessage[]) {
   })
 }
 
-function MessageReadReceipts({ message }: { message: ChannelMessage }) {
-  const receipts: Array<{ key: string; label: string; title: string; read: boolean; delivered: boolean }> = []
-  if (message.sender_type === 'user') {
-    receipts.push({
-      key: 'staff',
-      label: message.staff_read_count > 0 ? `员工 ${message.staff_read_count}` : '员工',
-      title: message.staff_read_count > 0
-        ? `员工已读：${message.staff_read_names || `${message.staff_read_count} 人`}`
-        : '频道成员尚未读取',
-      read: message.staff_read_count > 0,
-      delivered: message.staff_read_count > 0,
-    })
-  }
-  if (message.whatsapp_direction === 'outbound') {
-    const ack = message.whatsapp_ack ?? 0
-    receipts.push({
-      key: 'customer', label: '客户',
-      title: ack >= 3 ? 'WhatsApp 客户已读' : ack >= 2 ? '已送达客户设备' : ack >= 1 ? '已发送到 WhatsApp' : '正在发送到 WhatsApp',
-      read: ack >= 3, delivered: ack >= 2,
-    })
-  } else if (message.sender_type === 'whatsapp' && message.whatsapp_direction === 'inbound' && (message.whatsapp_ack ?? -1) >= 3) {
-    receipts.push({ key: 'ours', label: '我们已读', title: '已向 WhatsApp 客户发送已读回执', read: true, delivered: true })
-  }
-  if (receipts.length === 0) return null
+function MessageReadReceipts({ message, isMine }: { message: ChannelMessage; isMine?: boolean }) {
+  const timeText = formatBubbleClock(message.created_at)
+  const readCount = message.sender_type === 'user' ? message.staff_read_count : 0
+  const readTitle = readCount > 0
+    ? `已读：${message.staff_read_names || `${readCount} 人`}`
+    : '已发送'
+
   return (
-    <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2 text-[10px]">
-      {receipts.map((receipt) => (
-        <span key={receipt.key} title={receipt.title} className={`inline-flex items-center gap-1 ${receipt.read ? 'text-sky-600' : 'text-slate-400'}`}>
-          {receipt.delivered ? <CheckCheck className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
-          {receipt.label}
+    <span
+      title={isMine ? readTitle : undefined}
+      className={`inline-flex select-none items-center gap-1 text-[10.5px] leading-none tabular-nums ${
+        isMine ? 'text-[#2481CC]/80' : 'text-slate-400'
+      }`}
+    >
+      {message.edited_at && <span className="opacity-80">已编辑</span>}
+      <span>{timeText}</span>
+      {isMine && message.sender_type === 'user' && (
+        <span className={`inline-flex items-center gap-0.5 ${readCount > 0 ? 'text-[#2481CC]' : 'text-slate-400'}`}>
+          {readCount > 0 ? <CheckCheck className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+          {readCount > 1 && <span className="text-[9.5px] font-semibold">{readCount}</span>}
         </span>
-      ))}
-    </div>
+      )}
+    </span>
   )
 }
 
@@ -341,6 +351,9 @@ export default function ChannelsPage() {
 
   const [channelSearch, setChannelSearch] = useState('')
   const [sidebarSearchMode, setSidebarSearchMode] = useState<SidebarSearchMode>('channels')
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false)
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('')
+  const [inChatSearchIndex, setInChatSearchIndex] = useState(0)
   const [historySearchOpen, setHistorySearchOpen] = useState(false)
   const [historyKeyword, setHistoryKeyword] = useState('')
   const [historyMatchMode, setHistoryMatchMode] = useState<HistoryMatchMode>('contains')
@@ -373,11 +386,15 @@ export default function ChannelsPage() {
 
   const [isTablePickerOpen, setIsTablePickerOpen] = useState(false)
   const [tableSearch, setTableSearch] = useState('')
+  const [tableSheetSearch, setTableSheetSearch] = useState('')
+  const [tablePickerMobileStep, setTablePickerMobileStep] = useState<'workbooks' | 'sheets'>('workbooks')
   const [tablePickerWorkbookId, setTablePickerWorkbookId] = useState('')
   const [tablePickerSheetId, setTablePickerSheetId] = useState('')
   const [tablePickerSheets, setTablePickerSheets] = useState<Sheet[]>([])
   const [loadingTableSheets, setLoadingTableSheets] = useState(false)
   const [tablePickerPage, setTablePickerPage] = useState(1)
+  const tablePickerInitDoneRef = useRef(false)
+  const tablePickerSheetCacheRef = useRef<Map<string, Sheet[]>>(new Map())
 
   const [isGalleryPickerOpen, setIsGalleryPickerOpen] = useState(false)
   const [galleryPickerMode, setGalleryPickerMode] = useState<GalleryPickerMode>('message')
@@ -568,13 +585,15 @@ export default function ChannelsPage() {
   }, [askingAI])
 
   const sortedChannels = useMemo(
-    () => [...channels].sort((left, right) => {
-      if (left.is_pinned !== right.is_pinned) return left.is_pinned ? -1 : 1
-      if (left.is_pinned && right.is_pinned && left.pin_sort_order !== right.pin_sort_order) {
-        return left.pin_sort_order - right.pin_sort_order
-      }
-      return right.updated_at.localeCompare(left.updated_at)
-    }),
+    () => [...channels]
+      .filter((ch) => !ch.whatsapp_chat_id)
+      .sort((left, right) => {
+        if (left.is_pinned !== right.is_pinned) return left.is_pinned ? -1 : 1
+        if (left.is_pinned && right.is_pinned && left.pin_sort_order !== right.pin_sort_order) {
+          return left.pin_sort_order - right.pin_sort_order
+        }
+        return right.updated_at.localeCompare(left.updated_at)
+      }),
     [channels]
   )
 
@@ -588,7 +607,7 @@ export default function ChannelsPage() {
     return sortedChannels.filter((channel) => {
       if (!keyword && !showArchivedChannels && channel.is_archived) return false
       if (channelFilterTab === 'unread' && !(channel.unread_count > 0 || channel.manual_unread)) return false
-      if (channelFilterTab === 'whatsapp' && !channel.whatsapp_chat_id) return false
+      if (channelFilterTab === 'group' && channel.channel_type === 'ai_private') return false
       if (channelFilterTab === 'ai' && channel.channel_type !== 'ai_private' && !(channel.ai_assistant_id)) return false
       return matchesWhatsAppSearch(
         [channel.custom_name, channel.name, channel.remark, channel.description, channel.owner_name, channel.search_text],
@@ -597,10 +616,32 @@ export default function ChannelsPage() {
     })
   }, [channelFilterTab, channelSearch, showArchivedChannels, sortedChannels])
 
+  const inChatMatches = useMemo(() => {
+    const q = inChatSearchQuery.trim().toLowerCase()
+    if (!q) return []
+    return messages
+      .filter((m) => !m.recalled_at && (
+        (m.content || '').toLowerCase().includes(q) ||
+        (m.attachment_filename || '').toLowerCase().includes(q) ||
+        (m.sender_name || '').toLowerCase().includes(q)
+      ))
+      .map((m) => m.id)
+  }, [inChatSearchQuery, messages])
+
+  const jumpInChatMatch = useCallback((nextIndex: number) => {
+    if (inChatMatches.length === 0) return
+    const wrapped = ((nextIndex % inChatMatches.length) + inChatMatches.length) % inChatMatches.length
+    setInChatSearchIndex(wrapped)
+    const msgId = inChatMatches[wrapped]
+    setHighlightMessageId(msgId)
+    const target = document.querySelector<HTMLElement>(`[data-message-id="${msgId}"]`)
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [inChatMatches])
+
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return []
     const kw = mentionQuery.toLowerCase()
-    const list: Array<{ key: string; label: string; kind: 'member' | 'ai'; assistantId?: number }> = []
+    const list: Array<{ key: string; label: string; kind: 'member' | 'ai'; assistantId?: number; avatar?: string | null }> = []
     for (const ai of channelAIMembers) {
       if (!kw || ai.name.toLowerCase().includes(kw)) {
         list.push({ key: `ai-${ai.assistant_id}`, label: ai.name, kind: 'ai', assistantId: ai.assistant_id })
@@ -609,7 +650,7 @@ export default function ChannelsPage() {
     for (const member of channelMembers) {
       if (member.user_id === currentUserId) continue
       if (!kw || member.username.toLowerCase().includes(kw)) {
-        list.push({ key: `u-${member.user_id}`, label: member.username, kind: 'member' })
+        list.push({ key: `u-${member.user_id}`, label: member.username, kind: 'member', avatar: member.avatar })
       }
     }
     return list.slice(0, 8)
@@ -696,11 +737,15 @@ export default function ChannelsPage() {
     currentUser && selectedPickerWorkbook && (currentUser.id === selectedPickerWorkbook.owner_id || isAdmin(currentUser))
   )
 
-  const selectTablePickerWorkbook = useCallback((workbook: Workbook | null) => {
+  const selectTablePickerWorkbook = useCallback((workbook: Workbook | null, advanceMobile = false) => {
     setTablePickerWorkbookId(workbook ? String(workbook.id) : '')
     setRememberedTableWorkbookId(workbook?.id || null)
     setTablePickerSheetId('')
+    setTableSheetSearch('')
     setMakePendingTablePublic(Boolean(workbook?.is_public))
+    if (advanceMobile && workbook) {
+      setTablePickerMobileStep('sheets')
+    }
   }, [setRememberedTableWorkbookId])
 
   const navigateTablePickerFolder = useCallback(async (folderId: number | null) => {
@@ -969,13 +1014,42 @@ export default function ChannelsPage() {
     if (context && context.state !== 'closed') void context.close()
   }, [])
 
+  // Support deep linking directly into a specific channel via /channels?channel=123
+  useEffect(() => {
+    if (typeof window === 'undefined' || channels.length === 0) return
+    const syncChannelQuery = () => {
+      const params = new URLSearchParams(window.location.search)
+      const targetRaw = params.get('channel')
+      if (!targetRaw) return
+      const targetId = Number.parseInt(targetRaw, 10)
+      if (!Number.isFinite(targetId) || targetId <= 0) return
+      const matched = channels.find((ch) => ch.id === targetId)
+      if (!matched) return
+      setActiveChannelId(matched.id)
+      if (compactLayout) setMobileChatOpen(true)
+      const cleanUrl = new URL(window.location.href)
+      cleanUrl.searchParams.delete('channel')
+      window.history.replaceState(window.history.state, '', cleanUrl.toString())
+    }
+    syncChannelQuery()
+    window.addEventListener('yaerp:url-query-changed', syncChannelQuery)
+    return () => window.removeEventListener('yaerp:url-query-changed', syncChannelQuery)
+  }, [channels, compactLayout])
+
   useEffect(() => {
     loadedMessagesChannelIdRef.current = null
-    const storedScroll = activeChannelId && currentUserId
-      ? readStoredNumber(channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`))
+    const rawStored = activeChannelId && currentUserId
+      ? localStorage.getItem(channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`))
       : null
-    pendingMessageScrollRef.current = storedScroll ?? 'bottom'
-    shouldStickToBottomRef.current = storedScroll === null
+    const isAiPrivate = activeChannel?.channel_type === 'ai_private'
+    const storedScroll = (!isAiPrivate && rawStored && rawStored !== 'bottom')
+      ? Number(rawStored)
+      : null
+    const validStored = storedScroll !== null && Number.isFinite(storedScroll) && storedScroll > 0
+      ? storedScroll
+      : null
+    pendingMessageScrollRef.current = validStored ?? 'bottom'
+    shouldStickToBottomRef.current = validStored === null
     setShowScrollToLatest(false)
     setSelectedDirectoryId('')
     setSavePendingImage(false)
@@ -1012,18 +1086,16 @@ export default function ChannelsPage() {
     conversationVisibleRef.current = conversationVisible
   }, [conversationVisible])
 
-  // Entering the conversation screen on a phone: jump to the latest message
-  // (the hidden screen could not keep its scroll position) and mark it read.
-  useEffect(() => {
+  // Entering the conversation screen on a phone: jump straight to the latest message
+  // (never restore a stale 0 from when the pane was hidden) and mark it read.
+  useLayoutEffect(() => {
     if (!compactLayout || !mobileChatOpen || !activeChannelId) return
-    const frame = window.requestAnimationFrame(() => {
-      const viewport = messagesViewportRef.current
-      if (viewport) viewport.scrollTop = viewport.scrollHeight
-      shouldStickToBottomRef.current = true
-      setShowScrollToLatest(false)
-    })
+    pendingMessageScrollRef.current = 'bottom'
+    shouldStickToBottomRef.current = true
+    setShowScrollToLatest(false)
+    const viewport = messagesViewportRef.current
+    if (viewport) viewport.scrollTop = viewport.scrollHeight
     void markChannelRead(activeChannelId).then(() => loadChannels(true))
-    return () => window.cancelAnimationFrame(frame)
   }, [activeChannelId, compactLayout, loadChannels, markChannelRead, mobileChatOpen])
 
   useEffect(() => {
@@ -1060,10 +1132,14 @@ export default function ChannelsPage() {
     const persistChannelPosition = () => {
       if (activeChannelId) {
         localStorage.setItem(channelStorageKey(currentUserId, 'active-channel'), String(activeChannelId))
-        if (messagesViewportRef.current) {
+        const viewport = messagesViewportRef.current
+        // Only persist scroll position when the conversation viewport is actually
+        // visible and loaded; when hidden on mobile (display:none), scrollTop is 0!
+        if (viewport && viewport.offsetParent !== null && loadedMessagesChannelIdRef.current === activeChannelId) {
+          const atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
           localStorage.setItem(
             channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-            String(Math.max(0, Math.round(messagesViewportRef.current.scrollTop)))
+            atBottom ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
           )
         }
       }
@@ -1083,10 +1159,9 @@ export default function ChannelsPage() {
 
   useEffect(() => {
     setWhatsAppLink(null)
-    if (!activeChannelId) return
-    void api.get<WhatsAppChannelLink | null>(`/channels/${activeChannelId}/whatsapp-link`).then((response) => {
-      if (response.code === 0) setWhatsAppLink(response.data || null)
-    }).catch(() => undefined)
+    setInChatSearchOpen(false)
+    setInChatSearchQuery('')
+    setInChatSearchIndex(0)
   }, [activeChannelId])
 
   useEffect(() => {
@@ -1189,33 +1264,32 @@ export default function ChannelsPage() {
     })
   }, [pendingFiles])
 
-  useEffect(() => {
+  // Position synchronously BEFORE browser paint so entering a channel or AI
+  // assistant chat opens immediately at the newest message (zero top-to-bottom jump).
+  useLayoutEffect(() => {
     const viewport = messagesViewportRef.current
     if (!viewport || !activeChannelId || loadedMessagesChannelIdRef.current !== activeChannelId) return
-    const frame = window.requestAnimationFrame(() => {
-      const pendingScroll = pendingMessageScrollRef.current
-      if (pendingScroll === 'bottom') {
-        viewport.scrollTop = viewport.scrollHeight
-        shouldStickToBottomRef.current = true
-        setShowScrollToLatest(false)
-        pendingMessageScrollRef.current = null
-        return
-      }
-      if (typeof pendingScroll === 'number') {
-        viewport.scrollTop = Math.min(pendingScroll, Math.max(0, viewport.scrollHeight - viewport.clientHeight))
-        shouldStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
-        setShowScrollToLatest(!shouldStickToBottomRef.current)
-        pendingMessageScrollRef.current = null
-        return
-      }
-      if (shouldStickToBottomRef.current) {
-        viewport.scrollTop = viewport.scrollHeight
-        setShowScrollToLatest(false)
-      } else {
-        setShowScrollToLatest(true)
-      }
-    })
-    return () => window.cancelAnimationFrame(frame)
+    const pendingScroll = pendingMessageScrollRef.current
+    if (pendingScroll === 'bottom') {
+      viewport.scrollTop = viewport.scrollHeight
+      shouldStickToBottomRef.current = true
+      setShowScrollToLatest(false)
+      pendingMessageScrollRef.current = null
+      return
+    }
+    if (typeof pendingScroll === 'number') {
+      viewport.scrollTop = Math.min(pendingScroll, Math.max(0, viewport.scrollHeight - viewport.clientHeight))
+      shouldStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
+      setShowScrollToLatest(!shouldStickToBottomRef.current)
+      pendingMessageScrollRef.current = null
+      return
+    }
+    if (shouldStickToBottomRef.current) {
+      viewport.scrollTop = viewport.scrollHeight
+      setShowScrollToLatest(false)
+    } else {
+      setShowScrollToLatest(true)
+    }
   }, [activeChannelId, loadingMessages, messages.length])
 
   useEffect(() => {
@@ -1231,8 +1305,17 @@ export default function ChannelsPage() {
     }
   }, [activeChannelId, highlightMessageId, messages])
 
+  // Initialize workbook picker ONCE per modal open transition (never re-triggering
+  // when the user clicks another workbook, searches, or navigates folders!).
   useEffect(() => {
-    if (!isTablePickerOpen || !tablePickerOnlyMineLoaded || !rememberedTableFolderLoaded || !rememberedTableWorkbookLoaded) return
+    if (!isTablePickerOpen) {
+      tablePickerInitDoneRef.current = false
+      return
+    }
+    if (tablePickerInitDoneRef.current) return
+    if (!tablePickerOnlyMineLoaded || !rememberedTableFolderLoaded || !rememberedTableWorkbookLoaded) return
+    tablePickerInitDoneRef.current = true
+
     const preferredWorkbookId = pendingTable?.workbook.id || rememberedTableWorkbookId
     const initialWorkbook = workbooks.find((workbook) => (
       workbook.id === preferredWorkbookId
@@ -1240,6 +1323,8 @@ export default function ChannelsPage() {
     )) || null
     setTablePickerWorkbookId(initialWorkbook ? String(initialWorkbook.id) : '')
     setTablePickerSheetId(pendingTable?.sheet ? String(pendingTable.sheet.id) : '')
+    setTablePickerMobileStep('workbooks')
+    setTableSheetSearch('')
     if (!pendingTable) {
       setMakePendingTablePublic(Boolean(initialWorkbook?.is_public))
     }
@@ -1262,10 +1347,10 @@ export default function ChannelsPage() {
   ])
 
   useEffect(() => {
-    if (!isTablePickerOpen || tableSearch.trim() || tableFileManager.loading) return
-    const selectedIsVisible = filteredTableWorkbooks.some((workbook) => String(workbook.id) === tablePickerWorkbookId)
-    if (selectedIsVisible) return
-    selectTablePickerWorkbook(filteredTableWorkbooks[0] || null)
+    if (!isTablePickerOpen || tableSearch.trim() || tableFileManager.loading || tablePickerWorkbookId) return
+    if (filteredTableWorkbooks.length > 0) {
+      selectTablePickerWorkbook(filteredTableWorkbooks[0], false)
+    }
   }, [
     filteredTableWorkbooks,
     isTablePickerOpen,
@@ -1320,20 +1405,32 @@ export default function ChannelsPage() {
 
   useEffect(() => {
     let cancelled = false
-    setTablePickerSheets([])
     if (!tablePickerWorkbookId) {
+      setTablePickerSheets([])
+      setLoadingTableSheets(false)
+      return () => {
+        cancelled = true
+      }
+    }
+    const cached = tablePickerSheetCacheRef.current.get(tablePickerWorkbookId)
+    if (cached) {
+      setTablePickerSheets(cached)
       setLoadingTableSheets(false)
       return () => {
         cancelled = true
       }
     }
 
+    setTablePickerSheets([])
     setLoadingTableSheets(true)
     ;(async () => {
       try {
-        const res = await api.get<Workbook>(`/workbooks/${tablePickerWorkbookId}`)
+        // Use ?summary=1 so we fetch sheet metadata only (avoids downloading MBs of cells)
+        const res = await api.get<Workbook>(`/workbooks/${tablePickerWorkbookId}?summary=1`)
         if (!cancelled) {
-          setTablePickerSheets(res.code === 0 && res.data?.sheets ? res.data.sheets : [])
+          const sheets = res.code === 0 && res.data?.sheets ? res.data.sheets : []
+          tablePickerSheetCacheRef.current.set(tablePickerWorkbookId, sheets)
+          setTablePickerSheets(sheets)
         }
       } catch {
         if (!cancelled) setTablePickerSheets([])
@@ -1679,11 +1776,13 @@ export default function ChannelsPage() {
       : [...current, imageId])
   }
 
-  const confirmTableSelection = () => {
+  const confirmTableSelection = (overrideSheet?: Sheet | null) => {
     if (!selectedPickerWorkbook) return
-    const selectedSheet = tablePickerSheetId
-      ? tablePickerSheets.find((sheet) => String(sheet.id) === tablePickerSheetId)
-      : undefined
+    const selectedSheet = overrideSheet !== undefined
+      ? (overrideSheet || undefined)
+      : (tablePickerSheetId
+          ? tablePickerSheets.find((sheet) => String(sheet.id) === tablePickerSheetId)
+          : undefined)
     setPendingTable({ workbook: selectedPickerWorkbook, sheet: selectedSheet })
     setIsTablePickerOpen(false)
   }
@@ -2182,7 +2281,7 @@ export default function ChannelsPage() {
     setBackupRestores([])
     setSelectedBackupId(null)
     setIsManageOpen(true)
-    void Promise.all([loadChannelMembers(activeChannel.id), loadShareableUsers(), loadAvailableAssistants(), loadChannelAIMembers(activeChannel.id), loadWhatsAppLink(activeChannel.id), loadBackups()])
+    void Promise.all([loadChannelMembers(activeChannel.id), loadShareableUsers(), loadAvailableAssistants(), loadChannelAIMembers(activeChannel.id), loadBackups()])
   }
 
   const handleSaveAIMembers = async () => {
@@ -2760,13 +2859,13 @@ export default function ChannelsPage() {
 
   const handleMessagesScroll = () => {
     const viewport = messagesViewportRef.current
-    if (!viewport) return
+    if (!viewport || viewport.offsetParent === null) return
     shouldStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
     setShowScrollToLatest(!shouldStickToBottomRef.current)
-    if (activeChannelId && currentUserId) {
+    if (activeChannelId && currentUserId && loadedMessagesChannelIdRef.current === activeChannelId) {
       localStorage.setItem(
         channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-        String(Math.max(0, Math.round(viewport.scrollTop)))
+        shouldStickToBottomRef.current ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
       )
     }
   }
@@ -2780,7 +2879,7 @@ export default function ChannelsPage() {
     if (activeChannelId && currentUserId) {
       localStorage.setItem(
         channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-        String(viewport.scrollHeight)
+        'bottom'
       )
     }
   }
@@ -2891,12 +2990,12 @@ export default function ChannelsPage() {
   return (
     <AuthGuard>
       <div
-        className={`overflow-hidden bg-[#F5F5F5] p-0 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
+        className={`overflow-hidden bg-[#E9EFF5] p-0 ${keyboardOpen ? 'fixed inset-x-0 z-[61]' : 'h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] md:h-[calc(100dvh-var(--app-topbar-height))]'}`}
         // While the on-screen keyboard is up, pin the page to the visible part
         // of the viewport so the composer sits right on top of the keyboard.
         style={keyboardOpen ? { top: keyboardViewport.offsetTop, height: keyboardViewport.height } : undefined}
       >
-        <div className="flex h-full w-full flex-col overflow-hidden bg-[#F5F5F5]">
+        <div className="flex h-full w-full flex-col overflow-hidden bg-[#E9EFF5]">
           {error && (
             <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
               <span>{error}</span>
@@ -2907,138 +3006,162 @@ export default function ChannelsPage() {
           )}
 
           {notice && (
-            <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-700">
+            <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-sm font-medium text-[#1D6FA5]">
               {notice}
             </div>
           )}
 
-          <main className="flex min-h-0 flex-1 overflow-hidden bg-[#F5F5F5]">
-            {/* WeChat Desktop Left Session Rail */}
-            <aside className={`${mobileChatOpen && activeChannel ? 'hidden lg:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-[#E5E5E5] bg-[#F7F7F7] lg:w-[320px] xl:w-[340px]`}>
-              <div className="flex shrink-0 flex-col gap-2.5 border-b border-[#E7E7E7] bg-[#F7F7F7] px-3 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] lg:pt-3">
+          <main className="flex min-h-0 flex-1 overflow-hidden bg-[#E9EFF5]">
+            {/* Telegram-Style Left Conversation Rail */}
+            <aside className={`${mobileChatOpen && activeChannel ? 'hidden lg:flex' : 'flex'} min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-slate-200/90 bg-white lg:w-[326px] xl:w-[348px]`}>
+              <div className="flex shrink-0 flex-col gap-2.5 border-b border-slate-100 bg-white px-3 pb-2.5 pt-[calc(0.625rem+var(--safe-top))] lg:pt-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[#2F9E66]/90 text-white shadow-2xs">
-                      <MessageSquare className="h-4 w-4" />
-                    </span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <a
+                      href="/settings"
+                      title="点击设置个人头像与资料"
+                      className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#2481CC] to-[#2F567E] text-xs font-bold text-white shadow-2xs ring-2 ring-[#2481CC]/15 transition hover:opacity-90"
+                    >
+                      {currentUser?.avatar ? (
+                        <img src={currentUser.avatar} alt={currentUser.username} className="h-full w-full object-cover" />
+                      ) : (
+                        initials(currentUser?.username || 'ME')
+                      )}
+                    </a>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[14px] font-bold leading-none text-slate-900">团队频道</span>
+                        <span className="truncate text-[14.5px] font-bold leading-none text-slate-900">团队频道</span>
                         {totalUnreadCount > 0 && (
-                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white">
+                          <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#2481CC] px-1.5 text-[10px] font-bold leading-none text-white">
                             {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 truncate text-[11px] leading-none text-slate-500">{channels.length} 个群聊会话</div>
+                      <div className="mt-0.5 truncate text-[11px] leading-none text-slate-400">{sortedChannels.length} 个内部协作频道</div>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <a href="/whatsapp" className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-[#00A884]" title="WhatsApp 客户会话" aria-label="WhatsApp 客户会话">
-                      <MessageCircle className="h-4 w-4" />
-                    </a>
-                    <button type="button" onClick={() => setNotificationSettingsOpen(true)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-slate-900" title="通知与提示音设置" aria-label="通知与提示音设置">
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button type="button" onClick={() => setNotificationSettingsOpen(true)} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" title="通知与提示音设置" aria-label="通知与提示音设置">
                       {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
                     </button>
-                    <button type="button" onClick={() => { setIsAssistantPickerOpen(true); void loadAvailableAssistants() }} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-violet-600" title="AI 机器人私聊" aria-label="AI 机器人私聊">
+                    <button type="button" onClick={() => { setIsAssistantPickerOpen(true); void loadAvailableAssistants() }} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-violet-600" title="AI 机器人私聊" aria-label="AI 机器人私聊">
                       <Bot className="h-4 w-4" />
                     </button>
-                    <button type="button" onClick={() => void Promise.all([loadChannels(), activeChannelId ? loadMessages(activeChannelId) : Promise.resolve()])} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-500 transition hover:bg-[#E8E8E8] hover:text-slate-900" title="刷新会话">
+                    <button type="button" onClick={() => void Promise.all([loadChannels(), activeChannelId ? loadMessages(activeChannelId) : Promise.resolve()])} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" title="刷新频道">
                       <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#2481CC] text-white shadow-2xs transition hover:bg-[#1D6FA5]" title="发起新群聊" aria-label="发起新群聊">
+                      <Plus className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
 
-                {/* WeChat-style Search + Create "+" Row */}
+                {/* Telegram-style Pill Search Row */}
                 <div className="flex items-center gap-2">
-                  <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] bg-[#E2E2E2]/80 px-2.5 text-xs text-slate-600 transition focus-within:bg-white focus-within:ring-1 focus-within:ring-[#07C160]">
+                  <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full bg-slate-100 px-3 text-xs text-slate-600 transition focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2481CC]/30">
                     <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <input
                       value={sidebarSearchMode === 'channels' ? channelSearch : historyKeyword}
                       onChange={(event) => sidebarSearchMode === 'channels' ? setChannelSearch(event.target.value) : setHistoryKeyword(event.target.value)}
                       onKeyDown={(event) => { if (sidebarSearchMode === 'history' && event.key === 'Enter') void runHistorySearch('') }}
-                      placeholder={sidebarSearchMode === 'channels' ? '搜索群聊或联系人' : '搜索聊天记录'}
+                      placeholder={sidebarSearchMode === 'channels' ? '搜索团队群聊或成员' : '全局搜索团队聊天记录'}
                       className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
                     />
+                    {(sidebarSearchMode === 'channels' ? channelSearch : historyKeyword) && (
+                      <button
+                        type="button"
+                        onClick={() => sidebarSearchMode === 'channels' ? setChannelSearch('') : setHistoryKeyword('')}
+                        className="text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </label>
-                  {sidebarSearchMode === 'history' ? (
-                    <button type="button" onClick={() => openHistorySearch()} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[#E2E2E2]/80 text-slate-600 transition hover:bg-[#D8D8D8] hover:text-slate-900" title="高级搜索筛选">
+                  {sidebarSearchMode === 'history' && (
+                    <button type="button" onClick={() => openHistorySearch()} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 transition hover:bg-slate-200 hover:text-slate-900" title="高级筛选">
                       <SlidersHorizontal className="h-3.5 w-3.5" />
-                    </button>
-                  ) : (
-                    <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] bg-[#E2E2E2]/80 text-slate-700 transition hover:bg-[#07C160] hover:text-white" title="发起群聊 / 新建频道" aria-label="发起群聊">
-                      <Plus className="h-4 w-4" />
                     </button>
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 rounded-[6px] bg-[#EAEAEA] p-0.5 text-xs font-semibold">
-                  <button type="button" onClick={() => setSidebarSearchMode('channels')} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'channels' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天列表</button>
-                  <button type="button" onClick={() => { setSidebarSearchMode('history'); setHistoryChannelId(''); setHistoryResults([]); setHistoryTotal(0); void loadShareableUsers() }} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'history' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天记录</button>
-                </div>
-
-                {sidebarSearchMode === 'channels' && (
-                  <div className="flex items-center gap-1">
-                    {([
-                      ['all', '全部'],
-                      ['unread', '未读'],
-                      ['whatsapp', 'WhatsApp'],
-                      ['ai', 'AI'],
-                    ] as const).map(([key, label]) => (
+                {/* Telegram Folder Tabs */}
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {([
+                    ['all', '全部'],
+                    ['unread', '未读'],
+                    ['group', '群聊'],
+                    ['ai', 'AI'],
+                  ] as const).map(([key, label]) => {
+                    const active = sidebarSearchMode === 'channels' && channelFilterTab === key
+                    return (
                       <button
                         key={key}
                         type="button"
-                        onClick={() => setChannelFilterTab(key)}
-                        className={`inline-flex h-6 flex-1 items-center justify-center rounded-md text-[11px] font-semibold transition ${
-                          channelFilterTab === key
-                            ? 'bg-[#07C160]/15 text-[#06AD56]'
-                            : 'bg-[#ECECEC]/75 text-slate-500 hover:bg-[#E4E4E4] hover:text-slate-800'
+                        onClick={() => {
+                          setSidebarSearchMode('channels')
+                          setChannelFilterTab(key)
+                        }}
+                        className={`inline-flex h-7 shrink-0 items-center justify-center rounded-full px-3 text-[11.5px] font-semibold transition ${
+                          active
+                            ? 'bg-[#2481CC]/12 text-[#2481CC]'
+                            : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                         }`}
                       >
                         {label}
                       </button>
-                    ))}
-                  </div>
-                )}
+                    )
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => { setSidebarSearchMode('history'); setHistoryChannelId(''); setHistoryResults([]); setHistoryTotal(0); void loadShareableUsers() }}
+                    className={`ml-auto inline-flex h-7 shrink-0 items-center justify-center rounded-full px-2.5 text-[11.5px] font-semibold transition ${
+                      sidebarSearchMode === 'history'
+                        ? 'bg-[#2481CC]/12 text-[#2481CC]'
+                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                    }`}
+                  >
+                    搜记录
+                  </button>
+                </div>
 
                 {sidebarSearchMode === 'history' && (
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{historyTotal ? `找到 ${historyTotal} 条记录` : '支持按词/正则搜索'}</span>
-                    <button type="button" onClick={() => void runHistorySearch('')} disabled={searchingHistory} className="rounded px-2 py-0.5 font-semibold text-[#07C160] hover:bg-emerald-50 disabled:text-slate-300">{searchingHistory ? '搜索中...' : '立即搜索'}</button>
+                    <span>{historyTotal ? `找到 ${historyTotal} 条记录` : '支持按关键词 / 正则全局检索'}</span>
+                    <button type="button" onClick={() => void runHistorySearch('')} disabled={searchingHistory} className="rounded-full px-2.5 py-0.5 font-semibold text-[#2481CC] hover:bg-sky-50 disabled:text-slate-300">{searchingHistory ? '搜索中...' : '立即搜索'}</button>
                   </div>
                 )}
               </div>
 
-              <div ref={channelListRef} onScroll={handleChannelListScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+              <div ref={channelListRef} onScroll={handleChannelListScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5 [scrollbar-gutter:stable]">
                 {sidebarSearchMode === 'history' ? (
                   searchingHistory ? (
-                    <div className="p-4 text-center text-xs text-slate-400">正在搜索聊天记录...</div>
+                    <div className="p-6 text-center text-xs text-slate-400">正在搜索聊天记录...</div>
                   ) : historyResults.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-slate-400">
                       <Search className="h-6 w-6 text-slate-300" />
-                      输入关键词搜索历史聊天，或点击右侧筛选按钮精确查询。
+                      输入关键词搜索团队聊天记录，或点击右侧筛选按钮精确查询。
                     </div>
                   ) : historyResults.map((result) => (
-                    <button key={`${result.channel_id}-${result.id}`} type="button" onClick={() => selectHistoryResult(result)} className={`flex w-full items-center gap-2.5 border-b border-[#EFEFEF] px-3 py-2.5 text-left transition hover:bg-[#EAEAEA] ${highlightMessageId === result.id ? 'bg-[#E3F5EA]' : ''}`}>
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-white text-slate-500 shadow-2xs">
-                        {isImageMessage(result) ? <img src={imageThumbnailUrl(result.attachment_url, 160)} alt="" className="h-full w-full object-cover" /> : <MessageSquare className="h-4 w-4 text-[#07C160]" />}
+                    <button key={`${result.channel_id}-${result.id}`} type="button" onClick={() => selectHistoryResult(result)} className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-slate-100 ${highlightMessageId === result.id ? 'bg-sky-50' : ''}`}>
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 text-slate-500">
+                        {isImageMessage(result) ? <img src={imageThumbnailUrl(result.attachment_url, 160)} alt="" className="h-full w-full object-cover" /> : <MessageSquare className="h-4 w-4 text-[#2481CC]" />}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-slate-900">{result.channel_name}</span>
-                          <span className="shrink-0 text-[10px] text-slate-400">{formatChannelTime(result.created_at)}</span>
+                          <span className="shrink-0 text-[10.5px] text-slate-400">{formatChannelTime(result.created_at)}</span>
                         </div>
                         <div className="mt-0.5 line-clamp-1 text-xs text-slate-600">{result.content || result.attachment_filename || result.linked_sheet_name || result.linked_workbook_name || '消息'}</div>
-                        <div className="mt-0.5 truncate text-[10px] text-slate-400">{result.sender_name || `用户 #${result.sender_id}`}</div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-slate-400">{result.sender_name || `用户 #${result.sender_id}`}</div>
                       </div>
                     </button>
                   ))
                 ) : loadingChannels ? (
-                  <div className="p-4 text-center text-xs text-slate-400">正在加载会话...</div>
+                  <div className="p-6 text-center text-xs text-slate-400">正在加载频道...</div>
                 ) : filteredChannels.length === 0 ? (
                   <div className="flex h-48 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-slate-400">
-                    <MessageSquare className="h-6 w-6 text-slate-300" />
-                    {channels.length === 0 ? '还没有群聊频道，点击上方「+」发起群聊。' : '没有匹配的会话。'}
+                    <MessageSquare className="h-7 w-7 text-slate-300" />
+                    {sortedChannels.length === 0 ? '还没有内部群聊，点击右上角「+」创建团队群。' : '没有匹配的频道。'}
                   </div>
                 ) : filteredChannels.map((channel) => {
                   const isActive = channel.id === activeChannelId && !compactLayout
@@ -3072,45 +3195,47 @@ export default function ChannelsPage() {
                       void handlePinnedChannelDrop(channel.id)
                     }}
                     onDragEnd={() => setDraggingPinnedChannelId(null)}
-                    className={`group/channel flex items-center transition ${draggingPinnedChannelId === channel.id ? 'opacity-45' : ''} ${draggingPinnedChannelId && channel.is_pinned && draggingPinnedChannelId !== channel.id ? 'hover:bg-emerald-50' : ''} ${dropTargetChannelId === channel.id ? 'bg-emerald-50 ring-2 ring-inset ring-[#07C160]' : isActive ? 'bg-[#DCDCDC]/85' : channel.is_pinned ? 'bg-[#EFEFEF]/85 hover:bg-[#E5E5E5]' : 'hover:bg-[#ECECEC]'}`}
+                    className={`group/channel mb-0.5 flex items-center rounded-xl transition ${draggingPinnedChannelId === channel.id ? 'opacity-45' : ''} ${dropTargetChannelId === channel.id ? 'bg-sky-50 ring-2 ring-inset ring-[#2481CC]' : isActive ? 'bg-[#2481CC] text-white shadow-2xs' : 'hover:bg-slate-100/90'}`}
                   >
                     {channel.is_pinned && !channelSearch.trim() && (
-                      <div className="flex w-4 shrink-0 cursor-grab items-center justify-center text-slate-400 active:cursor-grabbing" title="拖动调整置顶顺序">
+                      <div className={`flex w-4 shrink-0 cursor-grab items-center justify-center active:cursor-grabbing ${isActive ? 'text-white/70' : 'text-slate-300'}`} title="拖动调整置顶顺序">
                         <GripVertical className="h-3.5 w-3.5" />
                       </div>
                     )}
-                    <button type="button" onClick={() => openChannel(channel.id)} className={`flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-2 text-left ${channel.is_pinned && !channelSearch.trim() ? 'pl-1' : 'pl-3'}`}>
-                      {/* WeChat classic rounded-square avatar + unread badge */}
+                    <button type="button" onClick={() => openChannel(channel.id)} className={`flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-2 text-left ${channel.is_pinned && !channelSearch.trim() ? 'pl-1' : 'pl-2.5'}`}>
+                      {/* Telegram Circular Avatar */}
                       <div className="relative shrink-0">
-                        <div className={`flex h-11 w-11 items-center justify-center overflow-hidden rounded-lg text-xs font-semibold shadow-2xs ${channel.channel_type === 'ai_private' ? 'bg-[#5B6B92] text-white' : channel.whatsapp_chat_id ? 'bg-[#00A884] text-white' : isActive ? 'bg-[#07C160] text-white' : 'bg-[#4E7A66] text-white'}`}>
+                        <div className={`flex h-11 w-11 items-center justify-center overflow-hidden rounded-full text-xs font-bold shadow-2xs ${channel.channel_type === 'ai_private' ? 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white' : isActive ? 'bg-white/20 text-white ring-1 ring-white/30' : 'bg-gradient-to-br from-[#2F6EA5] to-[#1E3A5F] text-white'}`}>
                           <WhatsAppAvatarImage src={channel.avatar_url} alt={displayName} fallback={channel.channel_type === 'ai_private' ? <Bot className="h-5 w-5" /> : <span>{initials(displayName)}</span>} />
                         </div>
-                        {channel.unread_count > 0 && (
-                          channel.is_muted ? (
-                            <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-[#FA5151] ring-2 ring-[#F7F7F7]" title={`${channel.unread_count} 条未读（免打扰）`} />
-                          ) : (
-                            <span className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-[#F7F7F7]">
-                              {channel.unread_count > 99 ? '99+' : channel.unread_count}
-                            </span>
-                          )
-                        )}
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1.5">
                           <div className="flex min-w-0 items-center gap-1">
-                            {channel.is_pinned && <Pin className="h-3 w-3 shrink-0 text-[#07C160]" />}
-                            <span className="truncate text-[13.5px] font-semibold text-slate-900">{displayName}</span>
-                            {channel.whatsapp_chat_id && (
-                              <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-bold leading-none text-emerald-700">WA</span>
-                            )}
+                            <span className={`truncate text-[13.5px] font-semibold ${isActive ? 'text-white' : 'text-slate-900'}`}>{displayName}</span>
+                            {channel.is_muted && <BellOff className={`h-3 w-3 shrink-0 ${isActive ? 'text-white/70' : 'text-slate-400'}`} />}
                           </div>
-                          <span className="shrink-0 text-[11px] tabular-nums text-slate-400">{formatChannelTime(channel.last_message_at || channel.updated_at)}</span>
+                          <span className={`shrink-0 text-[11px] tabular-nums ${isActive ? 'text-white/80' : 'text-slate-400'}`}>{formatChannelTime(channel.last_message_at || channel.updated_at)}</span>
                         </div>
-                        <div className="mt-1 flex items-center justify-between gap-1.5 text-xs text-slate-500">
-                          <span className="min-w-0 flex-1 truncate">{subtitle}</span>
-                          <div className="flex shrink-0 items-center gap-1 text-[11px] text-slate-400">
-                            {channel.is_muted && <BellOff className="h-3 w-3 text-slate-400" />}
-                            <span>{channel.channel_type === 'ai_private' ? 'AI' : `${channel.member_count || 1}人`}</span>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-xs">
+                          <span className={`min-w-0 flex-1 truncate ${isActive ? 'text-white/85' : 'text-slate-500'}`}>{subtitle}</span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {channel.is_pinned && channel.unread_count === 0 && (
+                              <Pin className={`h-3 w-3 ${isActive ? 'text-white/75' : 'text-slate-400'}`} />
+                            )}
+                            {channel.unread_count > 0 && (
+                              <span
+                                className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[10px] font-bold leading-none ${
+                                  isActive
+                                    ? 'bg-white text-[#2481CC]'
+                                    : channel.is_muted
+                                      ? 'bg-slate-300 text-white'
+                                      : 'bg-[#2481CC] text-white'
+                                }`}
+                              >
+                                {channel.unread_count > 99 ? '99+' : channel.unread_count}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -3121,7 +3246,7 @@ export default function ChannelsPage() {
                         event.stopPropagation()
                         setQuickEditChannel(channel)
                       }}
-                      className="mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 opacity-0 transition hover:bg-white hover:text-[#07C160] group-hover/channel:opacity-100 focus-visible:opacity-100"
+                      className={`mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full opacity-0 transition group-hover/channel:opacity-100 focus-visible:opacity-100 ${isActive ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-slate-400 hover:bg-white hover:text-[#2481CC]'}`}
                       title="编辑备注或名称（右键查看更多操作）"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -3132,72 +3257,71 @@ export default function ChannelsPage() {
                   <button
                     type="button"
                     onClick={() => setShowArchivedChannels((prev) => !prev)}
-                    className="flex w-full items-center justify-center gap-1.5 border-t border-[#E8E8E8] py-2.5 text-xs font-medium text-slate-500 transition hover:bg-[#EAEAEA] hover:text-slate-800"
+                    className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
                   >
                     <Archive className="h-3.5 w-3.5" />
-                    {showArchivedChannels ? `收起已隐藏会话 (${archivedChannels.length})` : `查看已隐藏会话 (${archivedChannels.length})`}
+                    {showArchivedChannels ? `收起归档频道 (${archivedChannels.length})` : `归档频道 (${archivedChannels.length})`}
                   </button>
                 )}
               </div>
             </aside>
 
-            {/* WeChat Desktop Right Chat Canvas */}
+            {/* Telegram-Style Right Chat Canvas */}
             <section
               onDragEnter={handleExternalFileDragEnter}
               onDragOver={handleExternalFileDragOver}
               onDragLeave={handleExternalFileDragLeave}
               onDrop={handleExternalFileDrop}
-              className={`${mobileChatOpen && activeChannel ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F5F5F5]`}
+              className={`${mobileChatOpen && activeChannel ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#E9EFF5]`}
             >
               {isExternalFileDragging && activeChannel && (
-                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-xl border-2 border-dashed border-[#07C160] bg-emerald-50/95 shadow-xl">
+                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#2481CC] bg-sky-50/95 shadow-xl">
                   <div className="text-center">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#07C160] text-white shadow-md">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#2481CC] text-white shadow-md">
                       <FileUp className="h-6 w-6" />
                     </div>
-                    <div className="mt-3 text-base font-bold text-slate-900">松开鼠标发送文件到当前群聊</div>
-                    <div className="mt-1 max-w-sm px-6 text-xs text-slate-600">支持图片、文档与表格附件，确认后一键发送</div>
+                    <div className="mt-3 text-base font-bold text-slate-900">松开即可发送文件到当前频道</div>
+                    <div className="mt-1 max-w-sm px-6 text-xs text-slate-600">支持图片、文档与工作簿附件</div>
                   </div>
                 </div>
               )}
               {activeChannel ? (
                 <>
-                  {/* Clean WeChat Top Chat Header */}
-                  <div className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-3 border-b border-[#E5E5E5] bg-[#F5F5F5] px-4 pt-[env(safe-area-inset-top)] lg:h-[58px] lg:pt-0">
+                  {/* Sleek Telegram Top Chat Header (Zero safe-area top blank inside APK!) */}
+                  <div className="flex h-[calc(3.25rem+var(--safe-top))] shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-3 pt-[var(--safe-top)] backdrop-blur lg:h-[56px] lg:px-4 lg:pt-0">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <button type="button" onClick={closeMobileChat} className="-ml-2 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-[#E7E7E7] lg:hidden" title="返回聊天列表" aria-label="返回聊天列表">
+                      <button type="button" onClick={closeMobileChat} className="-ml-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 lg:hidden" title="返回频道列表" aria-label="返回频道列表">
                         <ChevronLeft className="h-5 w-5" />
                       </button>
-                      <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-semibold text-white shadow-2xs ${activeChannel.channel_type === 'ai_private' ? 'bg-[#5B6B92]' : activeChannel.whatsapp_chat_id ? 'bg-[#00A884]' : 'bg-[#07C160]'}`}>
-                        <WhatsAppAvatarImage src={activeChannel.avatar_url || whatsAppLink?.whatsapp_chat_avatar_url} alt={channelDisplayName(activeChannel)} fallback={activeChannel.channel_type === 'ai_private' ? <Bot className="h-4 w-4" /> : <span>{initials(channelDisplayName(activeChannel))}</span>} />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h1 className="truncate text-[15px] font-bold text-slate-900">{channelDisplayName(activeChannel)}</h1>
-                          <button
-                            type="button"
-                            onClick={() => setQuickEditChannel(activeChannel)}
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-[#EAEAEA] hover:text-slate-700"
-                            title="编辑名称与备注"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <span className="inline-flex h-5 shrink-0 items-center justify-center rounded bg-[#EAEAEA] px-1.5 text-[11px] font-semibold leading-none text-slate-600">
-                            {activeChannel.channel_type === 'ai_private' ? 'AI 助手' : `${activeChannel.member_count || 1} 人`}
-                          </span>
-                          {whatsAppLink && (
-                            <span className="hidden h-5 shrink-0 items-center gap-1 rounded bg-emerald-100 px-1.5 text-[11px] font-semibold leading-none text-emerald-800 sm:inline-flex">
-                              <MessageCircle className="h-3 w-3" />
-                              已连 WhatsApp
-                            </span>
-                          )}
+                      <button
+                        type="button"
+                        onClick={() => setInfoDrawerOpen((prev) => !prev)}
+                        className="flex min-w-0 items-center gap-2.5 text-left"
+                      >
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white shadow-2xs ${activeChannel.channel_type === 'ai_private' ? 'bg-gradient-to-br from-indigo-500 to-violet-600' : 'bg-gradient-to-br from-[#2F6EA5] to-[#1E3A5F]'}`}>
+                          <WhatsAppAvatarImage src={activeChannel.avatar_url} alt={channelDisplayName(activeChannel)} fallback={activeChannel.channel_type === 'ai_private' ? <Bot className="h-4 w-4" /> : <span>{initials(channelDisplayName(activeChannel))}</span>} />
                         </div>
-                        <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                          {whatsAppLink ? `关联客户：${whatsAppLink.whatsapp_chat_name} · ${whatsAppLink.whatsapp_display_name || whatsAppLink.whatsapp_username}` : activeChannel.channel_type === 'ai_private' ? '专属智能助手对话，支持读取工作簿与 ERP 数据' : (activeChannel.description || `共 ${messages.length} 条聊天记录`)}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h1 className="truncate text-[14.5px] font-bold text-slate-900">{channelDisplayName(activeChannel)}</h1>
+                            {activeChannel.is_muted && <BellOff className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                            {activeChannel.channel_type === 'ai_private' ? '专属 AI 智能助手' : `${activeChannel.member_count || 1} 位成员${activeChannel.description ? ` · ${activeChannel.description}` : ''}`}
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setInChatSearchOpen((prev) => !prev)}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition ${inChatSearchOpen ? 'bg-[#2481CC]/15 text-[#2481CC]' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`}
+                        title="在当前频道中搜索消息"
+                        aria-label="当前频道搜索"
+                      >
+                        <Search className="h-4 w-4" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -3206,42 +3330,93 @@ export default function ChannelsPage() {
                             return !cur
                           })
                         }}
-                        className={`inline-flex h-8 items-center justify-center gap-1 rounded-[6px] px-2 text-xs font-semibold transition ${selectMode ? 'bg-[#07C160] text-white' : 'text-slate-600 hover:bg-[#E7E7E7] hover:text-slate-900'}`}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition ${selectMode ? 'bg-[#2481CC] text-white' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`}
                         title="多选消息批量转发或复制"
+                        aria-label="多选消息"
                       >
                         <CheckSquare className="h-4 w-4" />
-                        <span className="hidden sm:inline leading-none">{selectMode ? '完成' : '多选'}</span>
-                      </button>
-                      <button type="button" onClick={() => openHistorySearch(activeChannel.id)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="查找聊天记录" aria-label="查找聊天记录">
-                        <Search className="h-4 w-4" />
-                        <span className="hidden sm:inline leading-none">查找记录</span>
                       </button>
                       {activeChannel.can_manage && activeChannel.channel_type !== 'ai_private' && (
-                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="高级群设置（机器人/WhatsApp/备份）" aria-label="高级群设置">
+                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" title="频道管理（成员 / 机器人 / 备份）" aria-label="频道管理">
                           <Settings className="h-4 w-4" />
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setInfoDrawerOpen((prev) => !prev)}
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-[6px] transition ${infoDrawerOpen ? 'bg-[#07C160]/15 text-[#06AD56]' : 'text-slate-600 hover:bg-[#E7E7E7] hover:text-slate-900'}`}
-                        title="聊天信息（成员 / 群图片 / 群文件）"
-                        aria-label="聊天信息"
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition ${infoDrawerOpen ? 'bg-[#2481CC]/15 text-[#2481CC]' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'}`}
+                        title="群资料、成员与共享文件"
+                        aria-label="群资料"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                     </div>
                   </div>
 
+                  {/* Telegram-Style Slide-Down In-Chat Search Bar */}
+                  {inChatSearchOpen && (
+                    <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-xs">
+                      <Search className="h-3.5 w-3.5 shrink-0 text-[#2481CC]" />
+                      <input
+                        autoFocus
+                        value={inChatSearchQuery}
+                        onChange={(e) => {
+                          setInChatSearchQuery(e.target.value)
+                          setInChatSearchIndex(0)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') jumpInChatMatch(e.shiftKey ? inChatSearchIndex - 1 : inChatSearchIndex + 1)
+                          if (e.key === 'Escape') setInChatSearchOpen(false)
+                        }}
+                        placeholder="在当前对话中搜索关键词..."
+                        className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none"
+                      />
+                      {inChatSearchQuery.trim() && (
+                        <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                          {inChatMatches.length > 0 ? `${inChatSearchIndex + 1}/${inChatMatches.length}` : '0 匹配'}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={inChatMatches.length === 0}
+                        onClick={() => jumpInChatMatch(inChatSearchIndex - 1)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                        title="上一条匹配"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inChatMatches.length === 0}
+                        onClick={() => jumpInChatMatch(inChatSearchIndex + 1)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                        title="下一条匹配"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInChatSearchOpen(false)
+                          setInChatSearchQuery('')
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        title="关闭搜索"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
                   {/* Multi-select Batch Action Bar */}
                   {selectMode && (
-                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs">
-                      <span className="font-semibold text-emerald-900">已选择 <strong>{selectedMessageIds.length}</strong> 条消息</span>
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs">
+                      <span className="font-semibold text-[#1D6FA5]">已选 <strong>{selectedMessageIds.length}</strong> 条消息</span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setSelectedMessageIds(messages.filter((m) => !m.recalled_at).map((m) => m.id))}
-                          className="rounded-md px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                          className="rounded-full px-2.5 py-1 font-semibold text-[#2481CC] hover:bg-sky-100"
                         >
                           全选
                         </button>
@@ -3249,7 +3424,7 @@ export default function ChannelsPage() {
                           type="button"
                           disabled={selectedMessageIds.length === 0}
                           onClick={() => void handleCopySelectedMessages()}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-40"
+                          className="inline-flex h-7 items-center gap-1 rounded-full border border-sky-200 bg-white px-3 text-xs font-semibold text-[#1D6FA5] hover:bg-sky-50 disabled:opacity-40"
                         >
                           <Copy className="h-3.5 w-3.5" />
                           合并复制
@@ -3258,35 +3433,42 @@ export default function ChannelsPage() {
                           type="button"
                           disabled={selectedMessageIds.length === 0}
                           onClick={() => setBatchForwardOpen(true)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md bg-[#07C160] px-2.5 text-xs font-semibold text-white hover:bg-[#06AD56] disabled:opacity-40"
+                          className="inline-flex h-7 items-center gap-1 rounded-full bg-[#2481CC] px-3 text-xs font-semibold text-white hover:bg-[#1D6FA5] disabled:opacity-40"
                         >
                           <Share2 className="h-3.5 w-3.5" />
-                          逐条转发 ({selectedMessageIds.length})
+                          转发 ({selectedMessageIds.length})
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* WeChat Message Stream */}
-                  <div ref={messagesViewportRef} onScroll={handleMessagesScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#F5F5F5] px-3 py-4 [scrollbar-gutter:stable] sm:px-5 md:px-7">
+                  {/* Telegram Message Stream */}
+                  <div
+                    ref={messagesViewportRef}
+                    onScroll={handleMessagesScroll}
+                    style={{
+                      backgroundImage: 'radial-gradient(rgba(36, 129, 204, 0.06) 1px, transparent 1px)',
+                      backgroundSize: '20px 20px',
+                    }}
+                    className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#E9EFF5] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 md:px-8"
+                  >
                     {loadingMessages ? (
                       <div className="flex h-full items-center justify-center text-xs text-slate-400">正在加载聊天记录...</div>
                     ) : messages.length === 0 ? (
                       <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-slate-400">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-[#07C160] shadow-xs">
+                        <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-[#2481CC] shadow-sm">
                           <MessageSquare className="h-6 w-6" />
                         </div>
-                        <span className="font-medium text-slate-500">发送第一条消息，开始团队协作</span>
+                        <span className="font-medium text-slate-500">发送第一条消息，开启高效团队协作</span>
                       </div>
                     ) : (
-                      <div className="w-full space-y-2.5">
+                      <div className="mx-auto w-full max-w-4xl space-y-2">
                         {messages.map((message, idx) => {
                           const isAI = message.sender_type === 'ai'
-                          const isWhatsApp = message.sender_type === 'whatsapp'
-                          const isMine = !isAI && !isWhatsApp && currentUserId === message.sender_id
-                          const senderName = isAI ? (message.assistant_name || 'AI 助手') : isWhatsApp ? (message.external_sender_name || message.sender_name || 'WhatsApp 联系人') : (message.sender_name || `用户 #${message.sender_id}`)
+                          const isMine = !isAI && message.sender_type !== 'whatsapp' && currentUserId === message.sender_id
+                          const senderName = isAI ? (message.assistant_name || 'AI 助手') : (message.external_sender_name || message.sender_name || `用户 #${message.sender_id}`)
                           const prevMessage = idx > 0 ? messages[idx - 1] : null
-                          const showTimeDivider = !prevMessage || (new Date(message.created_at).getTime() - new Date(prevMessage.created_at).getTime()) > 5 * 60 * 1000
+                          const showTimeDivider = !prevMessage || (new Date(message.created_at).getTime() - new Date(prevMessage.created_at).getTime()) > 8 * 60 * 1000
                           const sameSenderAsPrev = Boolean(
                             prevMessage
                             && !prevMessage.recalled_at
@@ -3299,8 +3481,8 @@ export default function ChannelsPage() {
                           const isSelected = selectedMessageIds.includes(message.id)
                           if (message.recalled_at) {
                             return (
-                              <div data-message-id={message.id} key={message.id} className={`flex justify-center ${highlightMessageId === message.id ? 'outline outline-2 outline-offset-4 outline-sky-300' : ''}`}>
-                                <div className="inline-flex items-center gap-1.5 rounded-md bg-[#DADADA]/70 px-3 py-1 text-[11px] font-medium text-slate-600">
+                              <div data-message-id={message.id} key={message.id} className={`flex justify-center ${highlightMessageId === message.id ? 'outline outline-2 outline-offset-4 outline-sky-400' : ''}`}>
+                                <div className="inline-flex items-center gap-1.5 rounded-full bg-slate-900/10 px-3 py-1 text-[11px] font-medium text-slate-600 backdrop-blur-xs">
                                   <Undo2 className="h-3 w-3" />
                                   {isMine ? '你' : senderName}撤回了一条消息
                                 </div>
@@ -3308,11 +3490,11 @@ export default function ChannelsPage() {
                             )
                           }
                           return (
-                            <div key={message.id} className={sameSenderAsPrev ? 'space-y-1' : 'space-y-2.5'}>
+                            <div key={message.id} className={sameSenderAsPrev ? 'space-y-0.5' : 'space-y-2'}>
                               {showTimeDivider && (
-                                <div className="flex justify-center">
-                                  <span className="inline-flex items-center justify-center rounded bg-[#DADADA]/65 px-2.5 py-0.5 text-[11px] font-medium leading-4 text-slate-600">
-                                    {formatTime(message.created_at)}
+                                <div className="my-2 flex justify-center">
+                                  <span className="inline-flex items-center justify-center rounded-full bg-slate-900/10 px-3 py-0.5 text-[11px] font-semibold leading-4 text-slate-600 backdrop-blur-xs">
+                                    {formatDayPill(message.created_at)}
                                   </span>
                                 </div>
                               )}
@@ -3320,43 +3502,42 @@ export default function ChannelsPage() {
                                 data-message-id={message.id}
                                 {...messageLongPress.bind(message)}
                                 onClick={() => { if (selectMode) toggleSelectMessage(message.id) }}
+                                onDoubleClick={() => { if (!selectMode && !compactLayout) startReply(message) }}
                                 onContextMenu={(event) => { if (!selectMode) openMessageContextMenu(event, message) }}
-                                className={`group flex items-start gap-2.5 rounded-lg transition [-webkit-touch-callout:none] pointer-coarse:select-none ${isMine ? 'flex-row-reverse' : ''} ${selectMode ? 'cursor-pointer px-2 py-1 hover:bg-black/5' : ''} ${isSelected ? 'bg-emerald-500/10' : ''} ${highlightMessageId === message.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-blue-50/70' : ''}`}
+                                className={`group flex items-end gap-2 rounded-xl transition [-webkit-touch-callout:none] pointer-coarse:select-none ${isMine ? 'flex-row-reverse' : ''} ${selectMode ? 'cursor-pointer px-2 py-1 hover:bg-black/5' : ''} ${isSelected ? 'bg-[#2481CC]/12' : ''} ${highlightMessageId === message.id ? 'ring-2 ring-[#2481CC] ring-offset-2' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-sky-100/70' : ''}`}
                               >
                                 {selectMode && (
                                   <button
                                     type="button"
                                     onClick={(e) => { e.stopPropagation(); toggleSelectMessage(message.id) }}
-                                    className={`mt-1.5 shrink-0 ${isSelected ? 'text-[#07C160]' : 'text-slate-400'}`}
+                                    className={`mb-1 shrink-0 ${isSelected ? 'text-[#2481CC]' : 'text-slate-400'}`}
                                   >
                                     {isSelected ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5" />}
                                   </button>
                                 )}
-                                {/* Classic WeChat rounded-square avatar (collapsed for consecutive messages) */}
+                                {/* Telegram Circular Avatar */}
                                 {sameSenderAsPrev ? (
-                                  <div className="h-9 w-9 shrink-0" aria-hidden="true" />
+                                  <div className="h-8 w-8 shrink-0" aria-hidden="true" />
                                 ) : (
-                                  <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-semibold shadow-2xs ${isMine ? 'bg-[#07C160] text-white' : isAI ? 'bg-[#5B6B92] text-white' : isWhatsApp ? 'bg-[#00A884] text-white' : 'bg-[#4E6D8C] text-white'}`}>
-                                    {isAI ? <Bot className="h-4 w-4" /> : isWhatsApp ? <WhatsAppAvatarImage src={message.external_sender_avatar} alt={senderName} fallback={<MessageCircle className="h-4 w-4" />} /> : message.sender_avatar ? <img src={message.sender_avatar} alt="" className="h-full w-full object-cover" /> : initials(senderName)}
+                                  <div className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-[11px] font-bold shadow-2xs ${isMine ? 'bg-gradient-to-br from-[#2481CC] to-[#1E3A5F] text-white' : isAI ? 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white' : 'bg-gradient-to-br from-[#3B7CA8] to-[#2F567E] text-white'}`}>
+                                    {isAI ? <Bot className="h-4 w-4" /> : message.sender_avatar ? <img src={message.sender_avatar} alt={senderName} className="h-full w-full object-cover" /> : initials(senderName)}
                                   </div>
                                 )}
-                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(76%,660px)] ${isMine ? 'items-end' : 'items-start'}`}>
-                                  {(!sameSenderAsPrev || message.edited_at) && (
-                                    <div className={`mb-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 ${isMine ? 'flex-row-reverse' : ''}`}>
-                                      {!sameSenderAsPrev && !isMine && <span className={`max-w-[12rem] truncate font-medium ${isAI ? 'text-violet-700' : 'text-slate-600'}`}>{senderName}</span>}
-                                      {!sameSenderAsPrev && isAI && <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-violet-700">AI</span>}
-                                      {!sameSenderAsPrev && isWhatsApp && <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-emerald-700">WhatsApp 客户</span>}
-                                      {message.edited_at && <span className="text-[10px] text-slate-400">已编辑</span>}
-                                    </div>
-                                  )}
+                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(78%,640px)] ${isMine ? 'items-end' : 'items-start'}`}>
                                   {message.forwarded_from_message_id && (
-                                    <div className="mb-1 inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                                    <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-[#2481CC] shadow-2xs">
                                       <Share2 className="h-2.5 w-2.5" />
-                                      转发消息
+                                      转发自团队频道
                                     </div>
                                   )}
                                   <div className={`flex max-w-full items-center gap-1.5 ${isMine ? 'flex-row-reverse' : ''}`}>
-                                    <div className={`relative min-w-0 space-y-2 ${(message.content || message.reply_to_message_id || message.reply_external_message_id) ? `rounded-xl px-3.5 py-2.5 text-[14px] leading-relaxed shadow-[0_1px_2px_rgba(0,0,0,0.05)] ${isMine ? 'rounded-tr-[3px] bg-[#95EC69] text-slate-900' : isAI ? 'rounded-tl-[3px] border border-slate-200 bg-white text-slate-900' : 'rounded-tl-[3px] border border-[#EBEBEB] bg-white text-slate-900'}` : ''}`}>
+                                    <div className={`relative min-w-0 ${(message.content || message.reply_to_message_id || message.reply_external_message_id) ? `rounded-2xl px-3.5 py-2 text-[14px] leading-relaxed shadow-[0_1px_2px_rgba(15,23,42,0.06)] ${isMine ? 'rounded-br-[4px] border border-[#C5E3FA] bg-[#DFF1FF] text-slate-900' : isAI ? 'rounded-bl-[4px] border border-indigo-100 bg-white text-slate-900' : 'rounded-bl-[4px] border border-white bg-white text-slate-900'}` : ''}`}>
+                                      {!sameSenderAsPrev && !isMine && (message.content || message.reply_to_message_id || message.reply_external_message_id) && (
+                                        <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px]">
+                                          <span className={`truncate font-bold ${isAI ? 'text-indigo-600' : 'text-[#2481CC]'}`}>{senderName}</span>
+                                          {isAI && <span className="inline-flex items-center rounded bg-indigo-50 px-1 py-0.5 text-[9.5px] font-bold leading-none text-indigo-600">AI</span>}
+                                        </div>
+                                      )}
                                       {(message.reply_to_message_id || message.reply_external_message_id) && (
                                         <button
                                           type="button"
@@ -3367,9 +3548,9 @@ export default function ChannelsPage() {
                                               target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
                                             }
                                           }}
-                                          className={`block w-full min-w-0 rounded-[5px] border-l-2 px-2 py-1 text-left text-xs ${isMine ? 'border-[#07C160] bg-black/5 text-slate-700' : 'border-slate-300 bg-slate-50 text-slate-600'}`}
+                                          className={`mb-1.5 block w-full min-w-0 rounded-lg border-l-[3px] px-2.5 py-1 text-left text-xs transition ${isMine ? 'border-[#2481CC] bg-[#2481CC]/8 text-slate-700 hover:bg-[#2481CC]/12' : 'border-[#2481CC] bg-sky-50/80 text-slate-600 hover:bg-sky-50'}`}
                                         >
-                                          <span className="block truncate font-semibold text-slate-800">{message.reply_sender_name || message.reply_snapshot_sender || 'WhatsApp 联系人'}</span>
+                                          <span className="block truncate font-semibold text-[#1D6FA5]">{message.reply_sender_name || message.reply_snapshot_sender || '引用消息'}</span>
                                           <span className="mt-0.5 block max-w-[min(28rem,70vw)] truncate opacity-80">{message.reply_recalled_at ? '原消息已撤回' : (message.reply_content || message.reply_attachment_filename || message.reply_snapshot_content || '引用消息')}</span>
                                         </button>
                                       )}
@@ -3377,20 +3558,29 @@ export default function ChannelsPage() {
                                         ? <div className="text-sm"><AIMessageContent content={message.content} /></div>
                                         : <div className="whitespace-pre-wrap break-words text-[14px] leading-6">{message.content}</div>)}
                                       {message.translated_content && (
-                                        <div className={`border-t pt-2 ${isMine ? 'border-black/10' : 'border-slate-200/80'}`}>
-                                          <div className="mb-1 flex items-center gap-1 text-[10px] font-bold text-blue-700"><Languages className="h-3 w-3" />AI 译文</div>
+                                        <div className={`mt-1.5 border-t pt-1.5 ${isMine ? 'border-[#2481CC]/15' : 'border-slate-100'}`}>
+                                          <div className="mb-0.5 flex items-center gap-1 text-[10px] font-bold text-[#2481CC]"><Languages className="h-3 w-3" />AI 译文</div>
                                           <div className="whitespace-pre-wrap break-words text-[13px] leading-6 text-slate-800">{message.translated_content}</div>
                                         </div>
                                       )}
                                       {translatingMessageId === message.id && (
-                                        <div className="flex items-center gap-1.5 border-t border-black/10 pt-2 text-xs text-blue-700"><RefreshCw className="h-3.5 w-3.5 animate-spin" />AI 正在翻译...</div>
+                                        <div className="mt-1 flex items-center gap-1.5 border-t border-black/5 pt-1.5 text-xs text-[#2481CC]"><RefreshCw className="h-3.5 w-3.5 animate-spin" />AI 正在翻译...</div>
+                                      )}
+                                      {(message.content || message.reply_to_message_id || message.reply_external_message_id) && (
+                                        <div className="mt-1 flex justify-end">
+                                          <MessageReadReceipts message={message} isMine={isMine} />
+                                        </div>
                                       )}
                                     </div>
-                                    <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition pointer-coarse:hidden sm:opacity-0 sm:group-hover:opacity-100">
-                                      <button type="button" onClick={() => startReply(message)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition hover:bg-white hover:text-blue-600 hover:shadow-2xs" title="引用回复">
+                                    {/* Telegram Desktop Hover Quick Bar */}
+                                    <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-white/90 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur transition pointer-coarse:hidden sm:group-hover:opacity-100">
+                                      <button type="button" onClick={() => void handleToggleReaction(message, '👍')} className="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs transition hover:bg-slate-100" title="点赞 👍">
+                                        👍
+                                      </button>
+                                      <button type="button" onClick={() => startReply(message)} className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition hover:bg-sky-50 hover:text-[#2481CC]" title="引用回复（双击消息也可回复）">
                                         <Reply className="h-3.5 w-3.5" />
                                       </button>
-                                      <button type="button" onClick={() => openForwardDialog(message)} className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition hover:bg-white hover:text-[#07C160] hover:shadow-2xs" title="转发到其他频道">
+                                      <button type="button" onClick={() => openForwardDialog(message)} className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition hover:bg-sky-50 hover:text-[#2481CC]" title="转发到其他频道">
                                         <Share2 className="h-3.5 w-3.5" />
                                       </button>
                                     </div>
@@ -3454,17 +3644,17 @@ export default function ChannelsPage() {
                                   </a>
                                 )}
                                 {message.reactions && message.reactions.length > 0 && (
-                                  <div className={`mt-1.5 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
+                                  <div className={`mt-1 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
                                     {message.reactions.map((r) => (
                                       <button
                                         key={r.emoji}
                                         type="button"
                                         onClick={(e) => { e.stopPropagation(); void handleToggleReaction(message, r.emoji) }}
                                         title={r.users?.length ? `${r.users.join('、')} 回应了 ${r.emoji}` : `点击回应 ${r.emoji}`}
-                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-2xs transition ${
                                           r.reacted_by_me
-                                            ? 'border-[#07C160]/50 bg-[#E7F8EE] text-[#06AD56]'
-                                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                            ? 'border-[#2481CC]/40 bg-[#DFF1FF] text-[#1D6FA5]'
+                                            : 'border-white bg-white/95 text-slate-600 hover:border-slate-200'
                                         }`}
                                       >
                                         <span>{r.emoji}</span>
@@ -3473,7 +3663,11 @@ export default function ChannelsPage() {
                                     ))}
                                   </div>
                                 )}
-                                <MessageReadReceipts message={message} />
+                                {!(message.content || message.reply_to_message_id || message.reply_external_message_id) && (
+                                  <div className="mt-1">
+                                    <MessageReadReceipts message={message} isMine={isMine} />
+                                  </div>
+                                )}
                               </div>
                             </div>
                             </div>
@@ -3485,14 +3679,14 @@ export default function ChannelsPage() {
                   </div>
 
                   {showScrollToLatest && (
-                    <button type="button" onClick={scrollToLatestMessage} className="absolute bottom-[188px] right-4 z-20 inline-flex h-8 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold leading-none text-[#07C160] shadow-md transition hover:bg-emerald-50 md:right-6" title="回到最新消息">
+                    <button type="button" onClick={scrollToLatestMessage} className="absolute bottom-[168px] right-4 z-20 inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 text-xs font-semibold leading-none text-[#2481CC] shadow-md transition hover:bg-sky-50 md:right-6" title="回到最新消息">
                       <ChevronDown className="h-4 w-4" />
                       <span>回到底部</span>
                     </button>
                   )}
 
-                  {/* Classic WeChat Desktop Bottom Composer (edge-to-edge full width + Emoji + Ctrl+V paste images) */}
-                  <div className="shrink-0 border-t border-[#E5E5E5] bg-white px-3 py-2 md:px-5 md:py-2.5">
+                  {/* Telegram-Style Bottom Composer */}
+                  <div className="shrink-0 border-t border-slate-200/80 bg-white px-2.5 py-2 md:px-5 md:py-2.5">
                     <div className="w-full">
                       {editingMessage && (
                         <div className="flex items-center gap-3 border-b border-amber-100 bg-amber-50 px-3 py-2">
@@ -3686,8 +3880,8 @@ export default function ChannelsPage() {
                               onClick={() => handlePickMention(cand)}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
                             >
-                              <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white ${cand.kind === 'ai' ? 'bg-[#5B6B92]' : 'bg-[#07C160]'}`}>
-                                {cand.kind === 'ai' ? <Bot className="h-3.5 w-3.5" /> : initials(cand.label)}
+                              <span className={`flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full text-[10px] font-bold text-white ${cand.kind === 'ai' ? 'bg-indigo-600' : 'bg-[#2481CC]'}`}>
+                                {cand.kind === 'ai' ? <Bot className="h-3.5 w-3.5" /> : cand.avatar ? <img src={cand.avatar} alt={cand.label} className="h-full w-full object-cover" /> : initials(cand.label)}
                               </span>
                               <span className="truncate font-medium">@{cand.label}</span>
                               {cand.kind === 'ai' && <span className="ml-auto rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">AI 助手</span>}
@@ -3705,7 +3899,7 @@ export default function ChannelsPage() {
                         <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
                           <Camera className="h-5 w-5" />
                         </button>
-                        <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 md:hidden ${selectedAskAssistantId ? 'bg-violet-600' : 'bg-[#07C160]'}`} title={editingMessage ? '保存修改' : '发送'} aria-label={editingMessage ? '保存修改' : '发送'}>
+                        <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 md:hidden ${selectedAskAssistantId ? 'bg-indigo-600' : 'bg-[#2481CC]'}`} title={editingMessage ? '保存修改' : '发送'} aria-label={editingMessage ? '保存修改' : '发送'}>
                           {askingAI || sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         </button>
                       </div>
@@ -3716,11 +3910,11 @@ export default function ChannelsPage() {
                           type="button"
                           onClick={() => void sendMessage()}
                           disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)}
-                          className={`inline-flex h-8 min-w-[92px] items-center justify-center gap-1.5 rounded-[6px] px-4 text-xs font-semibold leading-none transition disabled:cursor-not-allowed disabled:bg-[#E9E9E9] disabled:text-slate-400 ${selectedAskAssistantId ? 'bg-[#5B6B92] text-white hover:bg-[#4B5A7E]' : 'bg-[#07C160] text-white hover:bg-[#06AD56]'}`}
+                          className={`inline-flex h-8 min-w-[92px] items-center justify-center gap-1.5 rounded-full px-4 text-xs font-semibold leading-none transition disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 ${selectedAskAssistantId ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-[#2481CC] text-white hover:bg-[#1D6FA5]'}`}
                           title={editingMessage ? '保存修改' : askingAI ? 'AI 正在回答' : selectedAskAssistantId ? `发送给 ${selectedAskAssistantName}` : '发送消息 (Enter)'}
                         >
                           {askingAI || sending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                          <span>{editingMessage ? '保存修改' : askingAI ? '思考中...' : '发送(S)'}</span>
+                          <span>{editingMessage ? '保存修改' : askingAI ? '思考中...' : '发送'}</span>
                         </button>
                       </div>
                     </div>
@@ -3757,7 +3951,7 @@ export default function ChannelsPage() {
         </div>
 
         {historySearchOpen && (
-          <section className="fixed inset-0 z-[95] flex flex-col overflow-hidden bg-white pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] md:inset-auto md:right-8 md:top-20 md:z-[55] md:max-h-[calc(100vh-5rem)] md:w-[460px] md:rounded-lg md:border md:border-slate-200 md:pb-0 md:pt-0 md:shadow-2xl">
+          <section className="fixed inset-0 z-[95] flex flex-col overflow-hidden bg-white pb-[env(safe-area-inset-bottom)] pt-[var(--safe-top)] md:inset-auto md:right-8 md:top-20 md:z-[55] md:max-h-[calc(100vh-5rem)] md:w-[460px] md:rounded-xl md:border md:border-slate-200 md:pb-0 md:pt-0 md:shadow-2xl">
             <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4">
               <div>
                 <div className="text-sm font-semibold text-slate-900">搜索历史消息</div>
@@ -3978,120 +4172,389 @@ export default function ChannelsPage() {
         )}
 
         {isTablePickerOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsTablePickerOpen(false) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-lg bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                <div>
-                  <div className="text-base font-semibold text-slate-900">发送表格</div>
-                  <div className="mt-1 text-xs text-slate-400">按主页文件夹浏览工作簿，也可跨目录搜索并选择工作表</div>
+          <div
+            data-movable-dialog
+            className="fixed inset-x-0 top-[var(--vv-top)] z-[85] flex h-[var(--vv-height)] items-end justify-center bg-slate-950/40 p-0 backdrop-blur-[1px] sm:inset-0 sm:h-auto sm:items-center sm:p-4"
+            onMouseDown={(event) => { if (event.target === event.currentTarget) setIsTablePickerOpen(false) }}
+          >
+            <div className="flex h-[88%] max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:h-[min(640px,86vh)] sm:rounded-2xl sm:border sm:border-slate-200/90 sm:pb-0">
+              {/* Top Header */}
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 px-4 py-3 sm:px-5 sm:py-3.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#2481CC]/10 text-[#2481CC]">
+                    <Table2 className="h-4.5 w-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-bold text-slate-900">选择工作簿 / 工作表</div>
+                    <div className="truncate text-[11px] text-slate-400">支持跨文件夹搜索 · 双击或点右侧快捷按钮即可一步添加</div>
+                  </div>
                 </div>
-                <button type="button" onClick={() => setIsTablePickerOpen(false)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="关闭"><X className="h-4 w-4" /></button>
+                <button
+                  type="button"
+                  onClick={() => setIsTablePickerOpen(false)}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                  title="关闭"
+                  aria-label="关闭"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
               </div>
-              <div className="grid min-h-0 flex-1 grid-rows-[minmax(240px,42vh)_minmax(0,1fr)] md:grid-cols-[360px_minmax(0,1fr)] md:grid-rows-none">
-                <div className="flex min-h-0 flex-col border-b border-slate-200 md:border-b-0 md:border-r">
-                  <div className="border-b border-slate-100 p-3">
-                    <label className="flex h-9 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:ring-1 focus-within:ring-sky-300">
-                      <Search className="h-4 w-4" />
-                      <input value={tableSearch} onChange={(event) => setTableSearch(event.target.value)} placeholder="跨文件夹搜索工作簿" className="min-w-0 flex-1 bg-transparent outline-none" />
+
+              {/* Mobile 2-Step Segmented Switcher (< md) */}
+              <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-100 bg-slate-50/80 px-3 py-2 md:hidden">
+                <button
+                  type="button"
+                  onClick={() => setTablePickerMobileStep('workbooks')}
+                  className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                    tablePickerMobileStep === 'workbooks'
+                      ? 'bg-white text-[#2481CC] shadow-2xs ring-1 ring-slate-200/80'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <Folder className="h-3.5 w-3.5" />
+                  <span>1. 选工作簿</span>
+                </button>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                <button
+                  type="button"
+                  disabled={!selectedPickerWorkbook}
+                  onClick={() => setTablePickerMobileStep('sheets')}
+                  className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition disabled:opacity-45 ${
+                    tablePickerMobileStep === 'sheets'
+                      ? 'bg-white text-[#2481CC] shadow-2xs ring-1 ring-slate-200/80'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <Table2 className="h-3.5 w-3.5" />
+                  <span className="truncate">
+                    2. 选工作表{selectedPickerWorkbook ? ` (${tablePickerSheets.length})` : ''}
+                  </span>
+                </button>
+              </div>
+
+              {/* Dual-Pane Desktop / Smooth Step-Drilldown Mobile */}
+              <div className="flex min-h-0 flex-1 overflow-hidden md:grid md:grid-cols-[360px_minmax(0,1fr)]">
+                {/* Left Pane: Folder & Workbook Browser */}
+                <div className={`${tablePickerMobileStep === 'workbooks' ? 'flex' : 'hidden md:flex'} min-h-0 w-full flex-col border-slate-200/80 md:border-r`}>
+                  <div className="shrink-0 space-y-2 border-b border-slate-100 bg-white p-3">
+                    <label className="flex h-9 items-center gap-2 rounded-xl bg-slate-100 px-3 text-sm text-slate-600 transition focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2481CC]/25">
+                      <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                      <input
+                        value={tableSearch}
+                        onChange={(event) => setTableSearch(event.target.value)}
+                        placeholder="跨文件夹搜索工作簿名称 / 负责人..."
+                        className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400 sm:text-[13px]"
+                      />
+                      {tableSearch && (
+                        <button type="button" onClick={() => setTableSearch('')} className="text-slate-400 hover:text-slate-700">
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </label>
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <button type="button" onClick={toggleTablePickerOnlyMine} className={`inline-flex h-10 sm:h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition ${tablePickerOnlyMine ? 'border-sky-200 bg-sky-50 text-sky-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`} aria-pressed={tablePickerOnlyMine}>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleTablePickerOnlyMine}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                          tablePickerOnlyMine
+                            ? 'border-[#2481CC]/30 bg-sky-50 text-[#2481CC]'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                        aria-pressed={tablePickerOnlyMine}
+                      >
                         {tablePickerOnlyMine ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
                         仅看自己的表
                       </button>
-                      <span className="text-[11px] text-slate-400">{tableSearch.trim() ? `匹配 ${filteredTableWorkbooks.length} 个` : `${tablePickerFolders.length} 个文件夹 · ${filteredTableWorkbooks.length} 个工作簿`}</span>
+                      <span className="truncate text-[11px] text-slate-400">
+                        {tableSearch.trim()
+                          ? `找到 ${filteredTableWorkbooks.length} 个工作簿`
+                          : `${tablePickerFolders.length} 文件夹 · ${filteredTableWorkbooks.length} 工作簿`}
+                      </span>
                     </div>
                     {!tableSearch.trim() && (
-                      <div className="mt-2 flex min-w-0 items-center gap-1 overflow-x-auto text-xs [scrollbar-width:none]">
-                        <button type="button" onClick={() => void navigateTablePickerFolder(null)} className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 ${tableFileManager.currentFolderId === null ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-100'}`} title="根目录"><Home className="h-3.5 w-3.5" />主页</button>
+                      <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5 text-xs [scrollbar-width:none]">
+                        <button
+                          type="button"
+                          onClick={() => void navigateTablePickerFolder(null)}
+                          className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 font-medium transition ${
+                            tableFileManager.currentFolderId === null
+                              ? 'bg-[#2481CC] text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                          }`}
+                        >
+                          <Home className="h-3 w-3" />
+                          全部目录
+                        </button>
                         {tableFileManager.breadcrumb.map((folder) => (
                           <div key={folder.id} className="flex shrink-0 items-center gap-1">
-                            <ChevronRight className="h-3.5 w-3.5 text-slate-300" />
-                            <button type="button" onClick={() => void navigateTablePickerFolder(folder.id)} className={`max-w-32 truncate rounded-lg px-2 py-1 ${folder.id === tableFileManager.currentFolderId ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>{folder.name}</button>
+                            <ChevronRight className="h-3 w-3 text-slate-300" />
+                            <button
+                              type="button"
+                              onClick={() => void navigateTablePickerFolder(folder.id)}
+                              className={`max-w-32 truncate rounded-full px-2.5 py-1 font-medium transition ${
+                                folder.id === tableFileManager.currentFolderId
+                                  ? 'bg-[#2481CC] text-white'
+                                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                              }`}
+                            >
+                              {folder.name}
+                            </button>
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+
+                  <div className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 [scrollbar-gutter:stable]">
                     {!tableSearch.trim() && tablePickerFolders.map((folder) => (
-                      <button key={folder.id} type="button" onClick={() => void navigateTablePickerFolder(folder.id)} className="flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-left hover:bg-amber-50/60">
-                        <Folder className="h-4 w-4 shrink-0 text-amber-600" />
+                      <button
+                        key={folder.id}
+                        type="button"
+                        onClick={() => void navigateTablePickerFolder(folder.id)}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition hover:bg-amber-50/70 active:bg-amber-100/60"
+                      >
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                          <Folder className="h-4.5 w-4.5" />
+                        </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-slate-700">{folder.name}</div>
-                          <div className="mt-0.5 truncate text-[11px] text-slate-400">{folder.owner_name || `用户 #${folder.owner_id}`}</div>
+                          <div className="truncate text-[13.5px] font-semibold text-slate-800">{folder.name}</div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400">文件夹 · {folder.owner_name || `用户 #${folder.owner_id}`}</div>
                         </div>
                         <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
                       </button>
                     ))}
-                    {tableFileManager.loading && !tableSearch.trim() && <div className="flex items-center gap-2 p-4 text-sm text-slate-400"><RefreshCw className="h-4 w-4 animate-spin" />正在读取文件夹</div>}
-                    {paginatedTableWorkbooks.map((workbook) => (
-                      <button key={workbook.id} type="button" onClick={() => selectTablePickerWorkbook(workbook)} className={`flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-left ${String(workbook.id) === tablePickerWorkbookId ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
-                        <Table2 className={`h-4 w-4 shrink-0 ${String(workbook.id) === tablePickerWorkbookId ? 'text-sky-600' : 'text-slate-400'}`} />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-slate-700">{workbook.name}</div>
-                          <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
-                            <span className="min-w-0 flex-1 truncate">{workbook.owner_name || `用户 #${workbook.owner_id}`}</span>
-                            <span className="shrink-0">{formatChannelTime(workbook.updated_at)}</span>
+                    {tableFileManager.loading && !tableSearch.trim() && (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        正在加载目录...
+                      </div>
+                    )}
+                    {paginatedTableWorkbooks.map((workbook) => {
+                      const active = String(workbook.id) === tablePickerWorkbookId
+                      return (
+                        <button
+                          key={workbook.id}
+                          type="button"
+                          onClick={() => selectTablePickerWorkbook(workbook, true)}
+                          className={`mb-0.5 flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition ${
+                            active
+                              ? 'bg-[#2481CC]/10 ring-1 ring-[#2481CC]/25'
+                              : 'hover:bg-slate-100/80 active:bg-slate-100'
+                          }`}
+                        >
+                          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${active ? 'bg-[#2481CC] text-white' : 'bg-emerald-50 text-emerald-600'}`}>
+                            <Table2 className="h-4.5 w-4.5" />
                           </div>
-                        </div>
-                        {String(workbook.id) === tablePickerWorkbookId && <Check className="h-4 w-4 shrink-0 text-sky-600" />}
-                      </button>
-                    ))}
-                    {!tableFileManager.loading && filteredTableWorkbooks.length === 0 && (tableSearch.trim() || tablePickerFolders.length === 0) && <div className="p-4 text-sm text-slate-400">{tableSearch.trim() ? '没有匹配的工作簿' : '当前目录中没有可发送的工作簿'}</div>}
+                          <div className="min-w-0 flex-1">
+                            <div className={`truncate text-[13.5px] font-semibold ${active ? 'text-[#1D6FA5]' : 'text-slate-800'}`}>
+                              {workbook.name}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
+                              <span className="min-w-0 flex-1 truncate">{workbook.owner_name || `用户 #${workbook.owner_id}`}</span>
+                              <span className="shrink-0">{formatChannelTime(workbook.updated_at)}</span>
+                            </div>
+                          </div>
+                          {active ? (
+                            <Check className="h-4 w-4 shrink-0 text-[#2481CC]" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4 shrink-0 text-slate-300 md:hidden" />
+                          )}
+                        </button>
+                      )
+                    })}
+                    {!tableFileManager.loading && filteredTableWorkbooks.length === 0 && (tableSearch.trim() || tablePickerFolders.length === 0) && (
+                      <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-slate-400">
+                        <Table2 className="mb-2 h-7 w-7 text-slate-300" />
+                        {tableSearch.trim() ? '没有匹配的工作簿，换个关键词试试' : '当前目录暂无可发送的工作簿'}
+                      </div>
+                    )}
                   </div>
+
                   {totalTablePickerPages > 1 && (
-                    <div className="flex h-11 shrink-0 items-center justify-between border-t border-slate-200 px-3 text-xs text-slate-500">
-                      <span>{tablePickerPage} / {totalTablePickerPages} 页</span>
+                    <div className="flex h-10 shrink-0 items-center justify-between border-t border-slate-100 px-3 text-xs text-slate-500">
+                      <span>第 {tablePickerPage} / {totalTablePickerPages} 页</span>
                       <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => setTablePickerPage((page) => Math.max(1, page - 1))} disabled={tablePickerPage <= 1} className="inline-flex h-10 w-10 sm:h-7 sm:w-7 items-center justify-center rounded-lg hover:bg-slate-100 disabled:text-slate-300" title="上一页"><ChevronLeft className="h-4 w-4" /></button>
-                        <button type="button" onClick={() => setTablePickerPage((page) => Math.min(totalTablePickerPages, page + 1))} disabled={tablePickerPage >= totalTablePickerPages} className="inline-flex h-10 w-10 sm:h-7 sm:w-7 items-center justify-center rounded-lg hover:bg-slate-100 disabled:text-slate-300" title="下一页"><ChevronRight className="h-4 w-4" /></button>
+                        <button type="button" onClick={() => setTablePickerPage((page) => Math.max(1, page - 1))} disabled={tablePickerPage <= 1} className="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-slate-100 disabled:text-slate-300" title="上一页"><ChevronLeft className="h-4 w-4" /></button>
+                        <button type="button" onClick={() => setTablePickerPage((page) => Math.min(totalTablePickerPages, page + 1))} disabled={tablePickerPage >= totalTablePickerPages} className="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-slate-100 disabled:text-slate-300" title="下一页"><ChevronRight className="h-4 w-4" /></button>
                       </div>
                     </div>
                   )}
                 </div>
-                <div className="min-h-0 overflow-y-auto p-3 [scrollbar-gutter:stable]">
+
+                {/* Right Pane: Sheet Selector */}
+                <div className={`${tablePickerMobileStep === 'sheets' ? 'flex' : 'hidden md:flex'} min-h-0 w-full flex-col bg-slate-50/40`}>
                   {selectedPickerWorkbook ? (
-                    <div className="space-y-1">
-                      <button type="button" onClick={() => setTablePickerSheetId('')} className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left ${tablePickerSheetId === '' ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
-                        <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${tablePickerSheetId === '' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}><Table2 className="h-4 w-4" /></div>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-slate-800">{selectedPickerWorkbook.name}</div>
-                          <div className="mt-0.5 text-xs text-slate-400">发送整个工作簿</div>
+                    <>
+                      <div className="shrink-0 space-y-2 border-b border-slate-100 bg-white px-3.5 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setTablePickerMobileStep('workbooks')}
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 md:hidden"
+                              aria-label="返回工作簿列表"
+                            >
+                              <ChevronLeft className="h-4 w-4" />
+                            </button>
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-bold text-slate-900">{selectedPickerWorkbook.name}</div>
+                              <div className="text-[11px] text-slate-400">
+                                共 {tablePickerSheets.length} 个工作表 · 点击选中，点右侧按钮直接添加
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => confirmTableSelection(null)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[#2481CC]/30 bg-sky-50 px-2.5 text-xs font-semibold text-[#2481CC] transition hover:bg-[#2481CC] hover:text-white"
+                          >
+                            发整本
+                          </button>
                         </div>
-                        {tablePickerSheetId === '' && <Check className="h-4 w-4 text-sky-600" />}
-                      </button>
-                      <div className="flex items-center justify-between px-3 pb-1 pt-3 text-xs font-medium text-slate-400"><span>工作表</span><span>{tablePickerSheets.length} 个</span></div>
-                      {loadingTableSheets ? (
-                        <div className="px-3 py-4 text-sm text-slate-400">正在加载...</div>
-                      ) : tablePickerSheets.length === 0 ? (
-                        <div className="px-3 py-4 text-sm text-slate-400">这个工作簿还没有工作表</div>
-                      ) : tablePickerSheets.map((sheet) => (
-                        <button key={sheet.id} type="button" onClick={() => setTablePickerSheetId(String(sheet.id))} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${String(sheet.id) === tablePickerSheetId ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
-                          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-xs font-semibold text-slate-500">S</div>
-                          <span className="min-w-0 flex-1 truncate text-sm text-slate-700">{sheet.name}</span>
-                          {String(sheet.id) === tablePickerSheetId && <Check className="h-4 w-4 text-sky-600" />}
+                        {tablePickerSheets.length > 5 && (
+                          <label className="flex h-8 items-center gap-2 rounded-lg bg-slate-100 px-2.5 text-xs text-slate-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2481CC]/25">
+                            <Search className="h-3.5 w-3.5 text-slate-400" />
+                            <input
+                              value={tableSheetSearch}
+                              onChange={(event) => setTableSheetSearch(event.target.value)}
+                              placeholder="筛选当前工作簿内的工作表..."
+                              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-slate-400"
+                            />
+                            {tableSheetSearch && (
+                              <button type="button" onClick={() => setTableSheetSearch('')} className="text-slate-400 hover:text-slate-700">
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </label>
+                        )}
+                      </div>
+
+                      <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3 [scrollbar-gutter:stable]">
+                        <button
+                          type="button"
+                          onClick={() => setTablePickerSheetId('')}
+                          onDoubleClick={() => confirmTableSelection(null)}
+                          className={`mb-2.5 flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${
+                            tablePickerSheetId === ''
+                              ? 'border-[#2481CC]/40 bg-sky-50/80 shadow-2xs'
+                              : 'border-slate-200/80 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${tablePickerSheetId === '' ? 'bg-[#2481CC] text-white' : 'bg-slate-100 text-slate-500'}`}>
+                            <Table2 className="h-4.5 w-4.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13.5px] font-semibold text-slate-900">发送整个工作簿（含全部工作表）</div>
+                            <div className="mt-0.5 truncate text-[11px] text-slate-400">{selectedPickerWorkbook.name}</div>
+                          </div>
+                          {tablePickerSheetId === '' && <Check className="h-4 w-4 shrink-0 text-[#2481CC]" />}
                         </button>
-                      ))}
-                    </div>
+
+                        <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold text-slate-400">
+                          <span>指定单个工作表</span>
+                          <span>{tablePickerSheets.length} 个</span>
+                        </div>
+
+                        {loadingTableSheets ? (
+                          <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">
+                            <RefreshCw className="h-4 w-4 animate-spin text-[#2481CC]" />
+                            正在极速读取工作表列表...
+                          </div>
+                        ) : tablePickerSheets.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-slate-200 bg-white py-10 text-center text-xs text-slate-400">
+                            该工作簿暂无工作表
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {tablePickerSheets
+                              .filter((sheet) => !tableSheetSearch.trim() || sheet.name.toLowerCase().includes(tableSheetSearch.trim().toLowerCase()))
+                              .map((sheet, idx) => {
+                                const selected = String(sheet.id) === tablePickerSheetId
+                                return (
+                                  <div
+                                    key={sheet.id}
+                                    className={`group flex items-center gap-2 rounded-xl border p-2 transition ${
+                                      selected
+                                        ? 'border-[#2481CC] bg-sky-50/90 shadow-2xs'
+                                        : 'border-slate-200/80 bg-white hover:border-[#2481CC]/40 hover:bg-sky-50/30'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setTablePickerSheetId(String(sheet.id))}
+                                      onDoubleClick={() => confirmTableSelection(sheet)}
+                                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                    >
+                                      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${selected ? 'bg-[#2481CC] text-white' : 'bg-slate-100 text-slate-500'}`}>
+                                        {idx + 1}
+                                      </span>
+                                      <span className={`min-w-0 flex-1 truncate text-[13px] font-medium ${selected ? 'text-[#1D6FA5]' : 'text-slate-700'}`}>
+                                        {sheet.name}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => confirmTableSelection(sheet)}
+                                      className="inline-flex h-7 shrink-0 items-center rounded-lg bg-[#2481CC]/10 px-2 text-[11px] font-semibold text-[#2481CC] transition hover:bg-[#2481CC] hover:text-white"
+                                      title={`立即添加「${sheet.name}」到消息`}
+                                    >
+                                      选用
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                          </div>
+                        )}
+                      </div>
+                    </>
                   ) : (
-                    <div className="flex h-48 items-center justify-center text-sm text-slate-400">先选择一个工作簿</div>
+                    <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-slate-400">
+                      <Table2 className="mb-2 h-8 w-8 text-slate-300" />
+                      请先在左侧选择一个工作簿
+                    </div>
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-4">
-                <div className="min-w-0">
-                  <span className="block truncate text-xs text-slate-400">{selectedPickerWorkbook ? `已选择：${tablePickerSheetId ? tablePickerSheets.find((sheet) => String(sheet.id) === tablePickerSheetId)?.name || selectedPickerWorkbook.name : selectedPickerWorkbook.name}` : '尚未选择工作簿'}</span>
+
+              {/* Clean Responsive Footer */}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-slate-200/80 bg-white px-4 py-3 sm:px-5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <span className="truncate text-xs font-medium text-slate-600">
+                    {selectedPickerWorkbook
+                      ? `已选：${selectedPickerWorkbook.name}${tablePickerSheetId ? ` / ${tablePickerSheets.find((sheet) => String(sheet.id) === tablePickerSheetId)?.name || ''}` : '（整本）'}`
+                      : '尚未选择工作簿'}
+                  </span>
                   {selectedPickerWorkbook && canPublishSelectedPickerWorkbook && (
-                    <button type="button" onClick={() => setMakePendingTablePublic((current) => !current)} className={`mt-2 inline-flex h-10 sm:h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition ${makePendingTablePublic ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>
-                      <Globe2 className="h-3.5 w-3.5" />
-                      {makePendingTablePublic ? '发送时设为公共表' : '仅按现有权限发送'}
+                    <button
+                      type="button"
+                      onClick={() => setMakePendingTablePublic((current) => !current)}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${
+                        makePendingTablePublic
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Globe2 className="h-3 w-3" />
+                      {makePendingTablePublic ? '发送时设为公共表' : '按现有权限发送'}
                     </button>
                   )}
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  <button type="button" onClick={() => setIsTablePickerOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                  <button type="button" onClick={confirmTableSelection} disabled={!selectedPickerWorkbook} className="h-10 sm:h-9 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">添加到消息</button>
+                  <button
+                    type="button"
+                    onClick={() => setIsTablePickerOpen(false)}
+                    className="h-9 rounded-xl border border-slate-200 px-3.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => confirmTableSelection()}
+                    disabled={!selectedPickerWorkbook}
+                    className="h-9 rounded-xl bg-[#2481CC] px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#1D6FA5] disabled:opacity-45"
+                  >
+                    添加到消息
+                  </button>
                 </div>
               </div>
             </div>
@@ -4320,69 +4783,7 @@ export default function ChannelsPage() {
 
                 <section className="border-b border-slate-200 p-5">
                   <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MessageCircle className="h-4 w-4 text-emerald-600" />WhatsApp 联动</div>
-                    {whatsAppLink && <span className="rounded-lg bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">已关联 {whatsAppLink.whatsapp_chat_name}</span>}
-                  </div>
-                  <div className="mb-3 text-xs leading-5 text-slate-500">关联后可将频道消息、图库图片和表格发送到 WhatsApp；入站消息会显示在当前频道。</div>
-                  <label className="mb-3 block">
-                    <span className="mb-1.5 block text-xs font-medium text-slate-600">用于沟通的员工 WhatsApp 账号</span>
-                    <select value={selectedWhatsAppAccountId} onChange={(event) => void handleWhatsAppAccountSelection(event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-emerald-300">
-                      <option value="">选择员工账号</option>
-                      {whatsAppAccounts.map((account) => <option key={account.id} value={account.id}>{account.username} · {account.status === 'ready' ? (account.display_name || account.phone_number || '已连接') : '未连接'}</option>)}
-                    </select>
-                  </label>
-                  {selectedWhatsAppAccount && <div className="mb-3 flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-100 text-emerald-700"><WhatsAppAvatarImage src={selectedWhatsAppAccount.profile_pic_url} fallback={<MessageCircle className="h-4 w-4" />} /></div><div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold text-slate-800">{selectedWhatsAppAccount.display_name || selectedWhatsAppAccount.username}</div><div className="mt-0.5 truncate text-xs text-slate-400">员工 {selectedWhatsAppAccount.username} · {selectedWhatsAppAccount.status === 'ready' ? '可用于频道沟通' : '需要先绑定 WhatsApp'}</div></div></div>}
-                  {selectedWhatsAppAccount?.status === 'ready' && (
-                    <div className="mb-3 flex flex-wrap gap-2">
-                      <button type="button" onClick={() => void handleSyncWhatsAppContacts()} disabled={syncingWhatsAppContacts} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50" title="为尚未关联的 WhatsApp 联系人批量创建同名频道">
-                        {syncingWhatsAppContacts ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
-                        {syncingWhatsAppContacts ? '同步客户中' : '同步客户为频道'}
-                      </button>
-                      {whatsAppLink && <button type="button" onClick={() => void handleSyncWhatsAppHistory()} disabled={syncingWhatsAppHistory} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50" title="导入当前 WhatsApp 会话最近 500 条历史消息">{syncingWhatsAppHistory ? <RefreshCw className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}{syncingWhatsAppHistory ? '同步记录中' : '同步历史聊天'}</button>}
-                    </div>
-                  )}
-                  {loadingWhatsApp ? (
-                    <div className="flex items-center gap-2 py-6 text-sm text-slate-400"><RefreshCw className="h-4 w-4 animate-spin" />正在读取 WhatsApp 会话...</div>
-                  ) : !selectedWhatsAppAccount || selectedWhatsAppAccount.status !== 'ready' ? (
-                    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">所选员工尚未绑定 WhatsApp。员工可在“我的 WhatsApp”页面扫码，管理员也可以在后台代为操作。</div>
-                  ) : whatsAppChats.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">该员工账号没有可用的联系人或群组。</div>
-                  ) : (
-                    <>
-                      <div className="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500 focus-within:border-emerald-300 focus-within:bg-white">
-                        <Search className="h-4 w-4 shrink-0" />
-                        <input type="search" value={whatsAppChatSearch} onChange={(event) => setWhatsAppChatSearch(event.target.value)} placeholder="搜索姓名、号码或最近消息" autoComplete="off" className="min-w-0 flex-1 bg-transparent outline-none" />
-                        <span className="shrink-0 text-[11px] text-slate-400">{filteredWhatsAppChats.length}/{whatsAppChats.length}</span>
-                        <button type="button" onClick={() => void refreshSelectedWhatsAppChats()} disabled={refreshingWhatsAppChats} className="inline-flex h-10 w-10 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white hover:text-emerald-700 disabled:opacity-50" title="重新识别 WhatsApp 联系人姓名" aria-label="刷新 WhatsApp 联系人">
-                          <RefreshCw className={`h-3.5 w-3.5 ${refreshingWhatsAppChats ? 'animate-spin' : ''}`} />
-                        </button>
-                      </div>
-                      <div className="mt-2 max-h-52 overflow-y-auto rounded-lg border border-slate-200 p-1">
-                        {filteredWhatsAppChats.length === 0 ? (
-                          <div className="flex min-h-24 items-center justify-center px-4 text-center text-sm text-slate-400">没有匹配的 WhatsApp 联系人或群组</div>
-                        ) : filteredWhatsAppChats.map((chat) => (
-                          <button key={chat.id} type="button" onClick={() => setSelectedWhatsAppChatId(chat.id)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left ${selectedWhatsAppChatId === chat.id ? 'bg-emerald-50' : 'hover:bg-slate-50'}`}>
-                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full ${selectedWhatsAppChatId === chat.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'}`}><WhatsAppAvatarImage src={chat.profilePicUrl} fallback={chat.isGroup ? <Users className="h-3.5 w-3.5" /> : <MessageCircle className="h-3.5 w-3.5" />} /></div>
-                            <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium text-slate-800">{chat.name}</div><div className="truncate text-xs text-slate-400">{chat.lastMessage || chat.description || chat.about || (chat.isGroup ? `${chat.participantCount} 位成员` : chat.id)}</div></div>
-                            {selectedWhatsAppChatId === chat.id && <Check className="h-4 w-4 text-emerald-600" />}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                        <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><div><div className="text-sm font-medium text-slate-700">接收 WhatsApp 消息</div><div className="mt-0.5 text-xs text-slate-400">同步文本、图片和文件到频道</div></div><input type="checkbox" checked={syncWhatsAppInbound} onChange={(event) => setSyncWhatsAppInbound(event.target.checked)} className="h-4 w-4 accent-emerald-600" /></label>
-                        <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"><div><div className="text-sm font-medium text-slate-700">发送频道消息</div><div className="mt-0.5 text-xs text-slate-400">新消息自动同步到 WhatsApp</div></div><input type="checkbox" checked={syncWhatsAppOutbound} onChange={(event) => setSyncWhatsAppOutbound(event.target.checked)} className="h-4 w-4 accent-emerald-600" /></label>
-                      </div>
-                      <div className="mt-3 flex justify-end gap-2">
-                        {whatsAppLink && <button type="button" onClick={() => void handleDeleteWhatsAppLink()} disabled={savingWhatsApp} className="h-10 sm:h-9 rounded-lg border border-rose-200 px-4 text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50">取消关联</button>}
-                        <button type="button" onClick={() => void handleSaveWhatsAppLink()} disabled={!selectedWhatsAppAccountId || !selectedWhatsAppChatId || savingWhatsApp} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">{savingWhatsApp ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存关联</button>
-                      </div>
-                    </>
-                  )}
-                </section>
-
-                <section className="border-b border-slate-200 p-5">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Bot className="h-4 w-4 text-emerald-600" />频道机器人</div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Bot className="h-4 w-4 text-[#2481CC]" />频道机器人</div>
                     <span className="text-xs text-slate-400">已选择 {selectedChannelAssistantIds.length} 个</span>
                   </div>
                   <div className="mb-3 text-xs leading-5 text-slate-500">加入后，成员可以在输入区选择机器人，或右键消息通过 @机器人 继续提问。</div>

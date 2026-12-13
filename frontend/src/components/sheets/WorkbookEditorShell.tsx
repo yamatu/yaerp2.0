@@ -673,7 +673,7 @@ export default function WorkbookEditorShell({
     return (
       <AuthGuard>
         <div className="flex h-[100dvh] flex-col bg-[#F8F9FB]">
-          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
+          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,var(--safe-top))]">
             <button
               type="button"
               onClick={handleExitWorkbook}
@@ -704,7 +704,7 @@ export default function WorkbookEditorShell({
     return (
       <AuthGuard>
         <div className="flex h-[100dvh] flex-col bg-[#F8F9FB]">
-          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,env(safe-area-inset-top))]">
+          <div className="flex min-h-[52px] items-center justify-between border-b border-slate-200/80 bg-white px-3 pt-[max(0.375rem,var(--safe-top))]">
             <button
               type="button"
               onClick={handleExitWorkbook}
@@ -747,7 +747,7 @@ export default function WorkbookEditorShell({
             : "h-[calc(100dvh-var(--mobile-impersonation-offset))] md:h-[100dvh]"
         }`}
       >
-        <header className="z-30 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-2.5 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-2">
+        <header className="z-30 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-2.5 py-1.5 pt-[max(0.375rem,var(--safe-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"

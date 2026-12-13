@@ -83,13 +83,32 @@ type MailConnectionTest struct {
 	Message       string `json:"message"`
 }
 
+type MailAccountSummary struct {
+	ID            int64  `json:"id"`
+	EmailAddress  string `json:"email_address"`
+	DisplayName   string `json:"display_name,omitempty"`
+	Provider      string `json:"provider"`
+	IsDefault     bool   `json:"is_default"`
+	Enabled       bool   `json:"enabled"`
+	Unread        uint32 `json:"unread"`
+	Total         uint32 `json:"total"`
+	LatestUID     string `json:"latest_uid,omitempty"`
+	LatestFrom    string `json:"latest_from,omitempty"`
+	LatestSubject string `json:"latest_subject,omitempty"`
+	LatestAt      string `json:"latest_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
 type MailSummary struct {
-	Configured bool   `json:"configured"`
-	Enabled    bool   `json:"enabled"`
-	Address    string `json:"address,omitempty"`
-	Unread     uint32 `json:"unread"`
-	Total      uint32 `json:"total"`
-	LastError  string `json:"last_error,omitempty"`
+	Configured  bool                 `json:"configured"`
+	Enabled     bool                 `json:"enabled"`
+	AccountID   int64                `json:"account_id,omitempty"`
+	Address     string               `json:"address,omitempty"`
+	DisplayName string               `json:"display_name,omitempty"`
+	Unread      uint32               `json:"unread"`
+	Total       uint32               `json:"total"`
+	LastError   string               `json:"last_error,omitempty"`
+	Accounts    []MailAccountSummary `json:"accounts,omitempty"`
 }
 
 type MailFolder struct {

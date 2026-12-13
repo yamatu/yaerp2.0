@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yaerp/internal/model"
@@ -55,6 +56,17 @@ type SheetService struct {
 	history                 *SheetHistoryService
 	cellChangeHook          func(userID int64, changes []model.CellUpdate, source string)
 	cellApprovalInterceptor func(userID int64, changes []model.CellUpdate, source string) (*model.CellUpdateResult, error)
+	sheetWriteLocks         [64]sync.Mutex
+}
+
+func (s *SheetService) lockSheetWrite(sheetID int64) func() {
+	idx := sheetID % int64(len(s.sheetWriteLocks))
+	if idx < 0 {
+		idx = -idx
+	}
+	mu := &s.sheetWriteLocks[idx]
+	mu.Lock()
+	return mu.Unlock
 }
 
 func NewSheetService(sheetRepo *repo.SheetRepo, permService *PermissionService, history ...*SheetHistoryService) *SheetService {

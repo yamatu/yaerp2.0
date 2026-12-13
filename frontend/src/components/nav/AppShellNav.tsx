@@ -651,8 +651,16 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   onClick={() => setProfileOpen((open) => !open)}
                   className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white pl-1.5 pr-2.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
                 >
-                  <span className="flex h-5 w-5 items-center justify-center rounded bg-[#2F567E] text-[11px] font-semibold text-white">
-                    {(realDisplayName || 'U').slice(0, 1).toUpperCase()}
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#2F567E] text-[11px] font-semibold text-white">
+                    {(user?.real_user?.avatar || user?.avatar) ? (
+                      <img
+                        src={user?.real_user?.avatar || user?.avatar}
+                        alt={realDisplayName}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      (realDisplayName || 'U').slice(0, 1).toUpperCase()
+                    )}
                   </span>
                   <span className="max-w-24 truncate">{realDisplayName}</span>
                   <ChevronDown className="h-3 w-3 text-slate-400" />
@@ -740,7 +748,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
       {/* Mobile Impersonation Banner & Quick Switcher (< md) */}
       {actAs && (
-        <div className="fixed inset-x-0 top-0 z-40 flex min-h-[42px] items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-xs text-amber-950 backdrop-blur md:hidden print:hidden">
+        <div className="fixed inset-x-0 top-0 z-40 flex min-h-[42px] items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,var(--safe-top))] text-xs text-amber-950 backdrop-blur md:hidden print:hidden">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
             <span className="truncate">

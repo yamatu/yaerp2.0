@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -31,8 +35,8 @@ func main() {
 	cfg := config.Load()
 	warnSecurityConfiguration(cfg)
 
-	// Database
-	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
+	// Database (tuned for 200+ concurrent ERP & collaborative spreadsheet users)
+	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable connect_timeout=10",
 		cfg.Postgres.Host, cfg.Postgres.Port, cfg.Postgres.User, cfg.Postgres.Password, cfg.Postgres.DB)
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -45,12 +49,10 @@ func main() {
 	if err := migrations.Apply(db); err != nil {
 		log.Fatalf("Failed to apply migrations: %v", err)
 	}
-	db.SetMaxOpenConns(25)
-	// A page fires a burst of parallel requests; keep those connections warm
-	// instead of reconnecting for everything beyond a handful.
-	db.SetMaxIdleConns(25)
-	db.SetConnMaxIdleTime(5 * time.Minute)
-	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetMaxOpenConns(80)
+	db.SetMaxIdleConns(40)
+	db.SetConnMaxIdleTime(3 * time.Minute)
+	db.SetConnMaxLifetime(15 * time.Minute)
 	log.Println("Database connected and migrations applied")
 
 	// Redis
@@ -163,6 +165,16 @@ func main() {
 	aiService.SetHistoryService(historyService)
 	aiService.SetFolderService(folderService)
 
+	// Gallery OCR indexing engine (auto-indexes uploaded photos + batch Vision AI OCR)
+	attachmentOCRRepo := repo.NewAttachmentOCRRepo(db)
+	uploadService.SetOCRRepo(attachmentOCRRepo)
+	galleryOCRService := service.NewGalleryOCRService(uploadService, aiService, attachmentOCRRepo)
+	galleryOCRService.Start(2)
+	defer galleryOCRService.Stop()
+	uploadService.SetOnGalleryImageSaved(func(attachmentID int64) {
+		galleryOCRService.Enqueue(attachmentID)
+	})
+
 	// Global XTLS / Mihomo outbound proxy
 	proxyService := service.NewProxyService(cfg, proxyRepo)
 	aiService.SetAIProxyURLProvider(proxyService.AIProxyURL)
@@ -198,8 +210,36 @@ func main() {
 		if message == nil {
 			return
 		}
-		payload, _ := json.Marshal(ws.Message{Type: "channel_message", ChannelID: message.ChannelID, MessageID: message.ID})
-		hub.BroadcastAll(payload)
+		memberIDs, channelName := channelService.MemberUserIDsAndName(message.ChannelID)
+		preview := strings.TrimSpace(message.Content)
+		if preview == "" && message.AttachmentFilename != nil && strings.TrimSpace(*message.AttachmentFilename) != "" {
+			preview = "[附件] " + strings.TrimSpace(*message.AttachmentFilename)
+		} else if preview == "" && message.LinkedWorkbookName != nil && strings.TrimSpace(*message.LinkedWorkbookName) != "" {
+			preview = "[工作表] " + strings.TrimSpace(*message.LinkedWorkbookName)
+		}
+		if len([]rune(preview)) > 120 {
+			preview = string([]rune(preview)[:120]) + "…"
+		}
+		val, _ := json.Marshal(map[string]any{
+			"channelId":   message.ChannelID,
+			"channelName": channelName,
+			"messageId":   message.ID,
+			"senderId":    message.SenderID,
+			"senderName":  message.SenderName,
+			"senderType":  message.SenderType,
+			"preview":     preview,
+		})
+		payload, _ := json.Marshal(ws.Message{
+			Type:      "channel_message",
+			ChannelID: message.ChannelID,
+			MessageID: message.ID,
+			UserID:    message.SenderID,
+			Username:  message.SenderName,
+			Value:     val,
+		})
+		if len(memberIDs) > 0 {
+			hub.BroadcastToUsers(memberIDs, payload)
+		}
 	}
 	channelService.SetMessageCreatedHook(func(userID int64, message *model.ChannelMessage) {
 		broadcastChannelMessage(message)
@@ -226,21 +266,36 @@ func main() {
 			log.Printf("mark WhatsApp channel %d seen: %v", channelID, err)
 		}
 	})
-	automationService.SetNotificationHook(func(userIDs []int64) {
-		payload, err := json.Marshal(ws.Message{Type: "task_notification"})
-		if err == nil {
-			hub.BroadcastToUsers(userIDs, payload)
+	pushTaskNotifications := func(userIDs []int64) {
+		for _, uid := range userIDs {
+			if uid <= 0 {
+				continue
+			}
+			var val json.RawMessage
+			if latest, err := automationRepo.LatestUnreadNotification(uid); err == nil && latest != nil {
+				val, _ = json.Marshal(latest)
+			}
+			payload, err := json.Marshal(ws.Message{Type: "task_notification", UserID: uid, Value: val})
+			if err == nil {
+				hub.BroadcastToUsers([]int64{uid}, payload)
+			}
 		}
-	})
-	tradeService.SetNotificationHook(func(userIDs []int64) {
-		payload, err := json.Marshal(ws.Message{Type: "task_notification"})
-		if err == nil {
-			hub.BroadcastToUsers(userIDs, payload)
-		}
-	})
+	}
+	automationService.SetNotificationHook(pushTaskNotifications)
+	tradeService.SetNotificationHook(pushTaskNotifications)
 	broadcastTradeOrderUpdate := func(orderID int64) {
-		payload, err := json.Marshal(ws.Message{Type: "trade_order_updated", OrderID: orderID})
-		if err == nil {
+		detail, recipients := tradeService.BuildOrderWSEvent(orderID)
+		var val json.RawMessage
+		if detail != nil {
+			val, _ = json.Marshal(detail)
+		}
+		payload, err := json.Marshal(ws.Message{Type: "trade_order_updated", OrderID: orderID, Value: val})
+		if err != nil {
+			return
+		}
+		if len(recipients) > 0 {
+			hub.BroadcastToUsers(recipients, payload)
+		} else {
 			hub.BroadcastAll(payload)
 		}
 	}
@@ -282,6 +337,7 @@ func main() {
 	sheetHistoryHandler := handler.NewSheetHistoryHandler(historyService, hub)
 	cellHandler := handler.NewCellHandler(sheetService, permService)
 	uploadHandler := handler.NewUploadHandler(uploadService, tradeService)
+	uploadHandler.SetGalleryOCRService(galleryOCRService)
 	channelHandler := handler.NewChannelHandler(channelService, uploadService, hub)
 	whatsAppHandler := handler.NewWhatsAppHandler(whatsAppService)
 	importHandler := handler.NewImportHandler(importService)
@@ -333,12 +389,16 @@ func main() {
 	r.Use(middleware.CORSMiddleware(cfg.Server.AllowedOrigins))
 	r.Use(middleware.RequestBodyLimit(cfg.Debug.MaxRequestBytes))
 	r.Use(middleware.DecompressRequestBody(cfg.Debug.MaxRequestBytes))
-	r.Use(middleware.RateLimitMiddleware(300))
+	// High-concurrency NAT-safe global ceiling (supports 200+ office staff behind
+	// a single company IP), paired with per-user split read/write/WS rate limits
+	// after JWT auth so rapid App refreshing never triggers false-positive 429s.
+	r.Use(middleware.RateLimitMiddleware(6000))
 	diagnostics.Register(r, cfg.Debug.PprofEnabled, cfg.Debug.PprofToken, db.Stats, hub.ClientCount, hub.DroppedBroadcastCount, hub.SlowClientCount)
 
-	// Public routes (strict anti-brute-force rate limit on authentication endpoints)
+	// Public routes (supports 200-employee morning login bursts while still
+	// blocking credential stuffing floods)
 	auth := r.Group("/api/auth")
-	auth.Use(middleware.RateLimitMiddleware(20))
+	auth.Use(middleware.RateLimitMiddleware(240))
 	{
 		auth.POST("/login", authHandler.Login)
 		if cfg.Auth.AllowPublicRegistration {
@@ -361,6 +421,7 @@ func main() {
 	// Protected routes
 	api := r.Group("/api")
 	api.Use(middleware.AuthMiddleware(jwtUtil, rdb, middleware.NewImpersonationChecker(userRepo, delegationRepo)))
+	api.Use(middleware.UserSplitRateLimitMiddleware(1800, 480, 120))
 	{
 		api.GET("/auth/me", authHandler.Me)
 		api.GET("/auth/impersonation/targets", delegationHandler.ListTargets)
@@ -368,6 +429,7 @@ func main() {
 		api.POST("/auth/ws-ticket", authHandler.CreateWebSocketTicket)
 		api.POST("/auth/change-password", authHandler.ChangePassword)
 		api.PUT("/auth/avatar", userHandler.UpdateOwnAvatar)
+		api.DELETE("/auth/avatar", userHandler.ClearOwnAvatar)
 		api.GET("/users/shareable", userHandler.ListShareableUsers)
 		api.GET("/departments", departmentHandler.List)
 		api.GET("/mail/account", mailHandler.GetOwnAccount)
@@ -574,6 +636,11 @@ func main() {
 		api.PUT("/gallery/images/move", channelHandler.MoveGalleryImages)
 		api.PUT("/gallery/images/:id/name", channelHandler.RenameGalleryImage)
 		api.PUT("/gallery/images/:id/content", channelHandler.ReplaceGalleryImage)
+		api.GET("/gallery/ocr/status", uploadHandler.GetGalleryOCRStatus)
+		api.POST("/gallery/ocr/batch", uploadHandler.StartGalleryOCRBatch)
+		api.POST("/gallery/ocr/search-by-image", uploadHandler.SearchGalleryByImage)
+		api.POST("/gallery/images/:id/ocr", uploadHandler.RecognizeGalleryImageOCR)
+		api.PUT("/gallery/images/:id/ocr", uploadHandler.UpdateGalleryImageOCR)
 		api.GET("/sheets/template", importHandler.DownloadTemplate)
 		api.POST("/workbooks/:id/import/xlsx", importHandler.ImportXLSX)
 
@@ -821,7 +888,16 @@ func main() {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
-	if err := server.ListenAndServe(); err != nil {
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-quit
+		log.Println("Shutdown signal received, draining in-flight HTTP requests...")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}()
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Failed to start server: %v", err)
 	}
 }

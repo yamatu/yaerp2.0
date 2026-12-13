@@ -23,7 +23,9 @@ import (
 )
 
 const (
-	MaxAppReleaseFileSize = 300 << 20 // 300 MB max APK
+	MaxAppReleaseFileSize = 300 << 20 // 300 MB max APK/ZIP
+	MaxZipInnerAPKBytes   = 350 << 20 // 350 MB max uncompressed inner APK
+	MaxZipEntryCount      = 1000
 	DefaultUploadChunk    = 8 << 20   // 8 MB per chunk (passes any 50m/100m reverse proxy)
 	MaxUploadChunkBytes   = 16 << 20  // 16 MB hard ceiling per part request
 	MaxUploadChunks       = 64
@@ -31,10 +33,11 @@ const (
 )
 
 var (
-	ErrInvalidAPKFile       = errors.New("上传的文件不是有效的 Android APK 安装包（缺少 AndroidManifest.xml）")
+	ErrInvalidAPKFile        = errors.New("上传的文件不是有效的 Android APK 安装包（缺少 AndroidManifest.xml）")
+	ErrInvalidReleaseZip     = errors.New("上传的 ZIP 压缩包中未包含有效的 Android .apk 安装包")
 	ErrUploadSessionNotFound = errors.New("上传会话不存在或已过期，请重新选择文件上传")
-	ErrUploadIncomplete     = errors.New("安装包分片不完整，请重新上传")
-	ErrReleaseNotFound      = errors.New("未找到对应的客户端版本")
+	ErrUploadIncomplete      = errors.New("安装包分片不完整，请重新上传")
+	ErrReleaseNotFound       = errors.New("未找到对应的客户端版本")
 )
 
 type apkUploadSession struct {
@@ -62,6 +65,15 @@ type AppReleaseService struct {
 func NewAppReleaseService(r *repo.AppReleaseRepo, minioClient *miniopkg.Client) *AppReleaseService {
 	baseDir := filepath.Join(os.TempDir(), "yaerp-app-release-uploads")
 	_ = os.MkdirAll(baseDir, 0o755)
+	// Sweep orphaned temp dirs left over from previous restarts.
+	if entries, err := os.ReadDir(baseDir); err == nil {
+		cutoff := time.Now().Add(-uploadSessionTTL)
+		for _, entry := range entries {
+			if info, err := entry.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(filepath.Join(baseDir, entry.Name()))
+			}
+		}
+	}
 	return &AppReleaseService{
 		repo:        r,
 		minioClient: minioClient,
@@ -108,9 +120,27 @@ func normalizeChannel(raw string) string {
 	}
 }
 
+func releaseFileExt(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasSuffix(lower, ".zip") {
+		return ".zip"
+	}
+	if strings.HasSuffix(lower, ".apk") {
+		return ".apk"
+	}
+	return ""
+}
+
+func releaseContentType(name string) string {
+	if releaseFileExt(name) == ".zip" {
+		return "application/zip"
+	}
+	return "application/vnd.android.package-archive"
+}
+
 func sanitizeAPKFilename(name string) string {
 	clean := sanitizeUploadFilename(name)
-	if !strings.HasSuffix(strings.ToLower(clean), ".apk") {
+	if releaseFileExt(clean) == "" {
 		clean += ".apk"
 	}
 	return clean
@@ -138,8 +168,8 @@ func (s *AppReleaseService) InitChunkedUpload(userID int64, req *model.InitAppRe
 		return "", 0, errors.New("invalid upload request")
 	}
 	cleanName := sanitizeUploadFilename(req.FileName)
-	if !strings.HasSuffix(strings.ToLower(cleanName), ".apk") {
-		return "", 0, errors.New("仅支持上传 .apk 格式的 Android 安装包")
+	if releaseFileExt(cleanName) == "" {
+		return "", 0, errors.New("仅支持上传 .zip 压缩包或 .apk 格式的 Android 安装包")
 	}
 	if req.FileSize <= 0 || req.FileSize > MaxAppReleaseFileSize {
 		return "", 0, fmt.Errorf("安装包大小必须在 1B～%dMB 之间", MaxAppReleaseFileSize>>20)
@@ -217,6 +247,15 @@ func (s *AppReleaseService) WriteChunk(uploadID string, userID int64, index int,
 	s.mu.Lock()
 	if cur, exists := s.sessions[uploadID]; exists {
 		cur.Received[index] = written
+		var sum int64
+		for _, sz := range cur.Received {
+			sum += sz
+		}
+		if sum > MaxAppReleaseFileSize {
+			s.mu.Unlock()
+			_ = os.Remove(partPath)
+			return 0, fmt.Errorf("累计上传大小超出上限（最大 %dMB）", MaxAppReleaseFileSize>>20)
+		}
 		cur.UpdatedAt = time.Now()
 	}
 	s.mu.Unlock()
@@ -248,6 +287,70 @@ func ValidateAPKFile(path string) error {
 	return ErrInvalidAPKFile
 }
 
+// ValidateReleasePackage validates either a direct .apk file or a .zip bundle
+// wrapping an Android .apk file (with zip-slip, entry-count, and size guards).
+func ValidateReleasePackage(path, filename string) error {
+	if releaseFileExt(filename) != ".zip" {
+		return ValidateAPKFile(path)
+	}
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return ErrInvalidReleaseZip
+	}
+	defer zr.Close()
+	if len(zr.File) == 0 || len(zr.File) > MaxZipEntryCount {
+		return ErrInvalidReleaseZip
+	}
+
+	var bestAPK *zip.File
+	var totalUncompressed uint64
+	for _, f := range zr.File {
+		cleanEntry := filepath.ToSlash(f.Name)
+		if strings.HasPrefix(cleanEntry, "/") || strings.Contains(cleanEntry, "..") {
+			return errors.New("压缩包包含不安全的路径条目")
+		}
+		totalUncompressed += f.UncompressedSize64
+		if totalUncompressed > MaxZipInnerAPKBytes*2 {
+			return errors.New("压缩包解压体积超过安全上限")
+		}
+		if f.Name == "AndroidManifest.xml" {
+			// Directly renamed APK archive with .zip extension.
+			return nil
+		}
+		if !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(f.Name), ".apk") && !strings.HasPrefix(filepath.Base(f.Name), "._") {
+			if bestAPK == nil || f.UncompressedSize64 > bestAPK.UncompressedSize64 {
+				bestAPK = f
+			}
+		}
+	}
+	if bestAPK == nil || bestAPK.UncompressedSize64 == 0 || bestAPK.UncompressedSize64 > MaxZipInnerAPKBytes {
+		return ErrInvalidReleaseZip
+	}
+	// Stream the inner .apk into a temporary file to verify it actually contains AndroidManifest.xml.
+	rc, err := bestAPK.Open()
+	if err != nil {
+		return ErrInvalidReleaseZip
+	}
+	defer rc.Close()
+
+	tmpAPK, err := os.CreateTemp("", "yaerp-verify-inner-*.apk")
+	if err != nil {
+		return fmt.Errorf("create temp verify apk: %w", err)
+	}
+	tmpPath := tmpAPK.Name()
+	defer os.Remove(tmpPath)
+
+	n, copyErr := io.Copy(tmpAPK, io.LimitReader(rc, MaxZipInnerAPKBytes+1))
+	closeErr := tmpAPK.Close()
+	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxZipInnerAPKBytes {
+		return ErrInvalidReleaseZip
+	}
+	if err := ValidateAPKFile(tmpPath); err != nil {
+		return ErrInvalidReleaseZip
+	}
+	return nil
+}
+
 func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64, req *model.CompleteAppReleaseUploadRequest) (*model.AppRelease, error) {
 	if req == nil {
 		return nil, errors.New("invalid complete request")
@@ -276,10 +379,14 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 
 	defer os.RemoveAll(sess.TempDir)
 
-	assembledPath := filepath.Join(sess.TempDir, "assembled.apk")
+	pkgExt := releaseFileExt(sess.FileName)
+	if pkgExt == "" {
+		pkgExt = ".apk"
+	}
+	assembledPath := filepath.Join(sess.TempDir, "assembled"+pkgExt)
 	outFile, err := os.Create(assembledPath)
 	if err != nil {
-		return nil, fmt.Errorf("create assembled apk: %w", err)
+		return nil, fmt.Errorf("create assembled package: %w", err)
 	}
 
 	hasher := sha256.New()
@@ -301,30 +408,30 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		totalBytes += n
 	}
 	if err := outFile.Close(); err != nil {
-		return nil, fmt.Errorf("close assembled apk: %w", err)
+		return nil, fmt.Errorf("close assembled package: %w", err)
 	}
 	if totalBytes <= 0 || totalBytes > MaxAppReleaseFileSize {
 		return nil, fmt.Errorf("合并后的安装包大小无效：%d", totalBytes)
 	}
 
-	if err := ValidateAPKFile(assembledPath); err != nil {
+	if err := ValidateReleasePackage(assembledPath, sess.FileName); err != nil {
 		return nil, err
 	}
 
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	platform := normalizePlatform(req.Platform)
 	channel := normalizeChannel(req.Channel)
-	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d.apk", platform, channel, req.VersionCode, time.Now().Unix())
+	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d%s", platform, channel, req.VersionCode, time.Now().Unix(), pkgExt)
 
 	f, err := os.Open(assembledPath)
 	if err != nil {
-		return nil, fmt.Errorf("reopen assembled apk: %w", err)
+		return nil, fmt.Errorf("reopen assembled package: %w", err)
 	}
 	defer f.Close()
 
 	ctx := context.Background()
-	if err := s.minioClient.Upload(ctx, objectKey, f, totalBytes, "application/vnd.android.package-archive"); err != nil {
-		return nil, fmt.Errorf("upload apk to storage: %w", err)
+	if err := s.minioClient.Upload(ctx, objectKey, f, totalBytes, releaseContentType(sess.FileName)); err != nil {
+		return nil, fmt.Errorf("upload release package to storage: %w", err)
 	}
 
 	isActive := true

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -277,16 +278,30 @@ func (r *TradeRepo) ReplaceParcels(orderID int64, parcels []model.TradeParcel, s
 			return fmt.Errorf("save parcel %d: %w", parcel.ParcelNo, err)
 		}
 	}
+	freightCurrency := strings.TrimSpace(summary.ActualFreightCurrency)
+	if freightCurrency == "" {
+		freightCurrency = "CNY"
+	}
+	freightRate := summary.ActualFreightToCNYRate
+	if strings.EqualFold(freightCurrency, "CNY") && freightRate <= 0 {
+		freightRate = 1
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO trade_order_shipments(order_id,booking_no,carrier,etd,shipping_status,
 		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,updated_at)
-		 VALUES($1,$2,$3,$4,$5,'CNY',$6,1,$7,NOW())
-		 ON CONFLICT(order_id) DO UPDATE SET booking_no=EXCLUDED.booking_no,carrier=EXCLUDED.carrier,
-		 etd=EXCLUDED.etd,shipping_status=EXCLUDED.shipping_status,actual_freight_currency='CNY',
-		 actual_freight_amount=EXCLUDED.actual_freight_amount,actual_freight_to_cny_rate=1,
-		 actual_freight_notes=EXCLUDED.actual_freight_notes,updated_at=NOW()`,
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+		 ON CONFLICT(order_id) DO UPDATE SET
+		 booking_no=EXCLUDED.booking_no,
+		 carrier=EXCLUDED.carrier,
+		 etd=COALESCE(EXCLUDED.etd, trade_order_shipments.etd),
+		 shipping_status=EXCLUDED.shipping_status,
+		 actual_freight_currency=CASE WHEN EXCLUDED.actual_freight_amount > 0 THEN EXCLUDED.actual_freight_currency ELSE trade_order_shipments.actual_freight_currency END,
+		 actual_freight_amount=CASE WHEN EXCLUDED.actual_freight_amount > 0 THEN EXCLUDED.actual_freight_amount ELSE trade_order_shipments.actual_freight_amount END,
+		 actual_freight_to_cny_rate=CASE WHEN EXCLUDED.actual_freight_amount > 0 THEN EXCLUDED.actual_freight_to_cny_rate ELSE trade_order_shipments.actual_freight_to_cny_rate END,
+		 actual_freight_notes=COALESCE(NULLIF(TRIM(EXCLUDED.actual_freight_notes), ''), trade_order_shipments.actual_freight_notes),
+		 updated_at=NOW()`,
 		orderID, summary.BookingNo, summary.Carrier, summary.ETD, summary.ShippingStatus,
-		summary.ActualFreightAmount, summary.ActualFreightNotes,
+		freightCurrency, summary.ActualFreightAmount, freightRate, summary.ActualFreightNotes,
 	); err != nil {
 		return fmt.Errorf("save shipment summary: %w", err)
 	}

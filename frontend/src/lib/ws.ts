@@ -22,6 +22,8 @@ class WSClient {
   private connectionGeneration = 0
   private lastPresenceKey = ''
   private lastPresenceSentAt = 0
+  private lastConnectAttemptAt = 0
+  private rateLimitedUntil = 0
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -36,8 +38,10 @@ class WSClient {
       })
       const recoverConnection = () => {
         if (!this.shouldReconnect || document.visibilityState === 'hidden') return
+        const now = Date.now()
+        if (now < this.rateLimitedUntil || now - this.lastConnectAttemptAt < 4000) return
         if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
-          this.reconnectAttempts = 0
+          this.reconnectAttempts = Math.min(this.reconnectAttempts, 2)
           this.connect()
         }
       }
@@ -71,6 +75,15 @@ class WSClient {
       this.reconnectTimer = null
     }
     this.shouldReconnect = true
+    const now = Date.now()
+    if (now < this.rateLimitedUntil) {
+      const waitMs = Math.max(1500, this.rateLimitedUntil - now)
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null
+        void this.openConnection(this.connectionGeneration)
+      }, waitMs)
+      return
+    }
     void this.openConnection(this.connectionGeneration)
   }
 
@@ -83,9 +96,22 @@ class WSClient {
       return
     }
 
+    const now = Date.now()
+    if (now < this.rateLimitedUntil) {
+      this.attemptReconnect(Math.max(2000, this.rateLimitedUntil - now))
+      return
+    }
+
     this.connecting = true
+    this.lastConnectAttemptAt = now
     try {
       const ticketResponse = await api.post<{ ticket: string; expires_in: number }>('/auth/ws-ticket')
+      if (ticketResponse.code === 429) {
+        const cooldownMs = 15000 + Math.floor(Math.random() * 10000)
+        this.rateLimitedUntil = Date.now() + cooldownMs
+        this.attemptReconnect(cooldownMs)
+        return
+      }
       const ticket = ticketResponse.code === 0 ? ticketResponse.data?.ticket : null
       if (!ticket) {
         throw new Error(ticketResponse.message || 'Failed to obtain WebSocket ticket')
@@ -156,10 +182,12 @@ class WSClient {
     }
   }
 
-  private attemptReconnect() {
+  private attemptReconnect(minDelayMs = 0) {
     if (!this.shouldReconnect || this.reconnectTimer || this.reconnectAttempts >= this.maxReconnectAttempts) return
     this.reconnectAttempts++
-    const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000)
+    const jitter = Math.floor(Math.random() * 1500)
+    const expDelay = Math.min(1500 * Math.pow(2, this.reconnectAttempts), 45000) + jitter
+    const delay = Math.max(expDelay, minDelayMs)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.openConnection(this.connectionGeneration)
@@ -197,7 +225,9 @@ class WSClient {
     }
 
     this.enqueue(payload)
-    this.connect()
+    if (!this.connecting && !this.reconnectTimer && Date.now() >= this.rateLimitedUntil) {
+      this.connect()
+    }
   }
 
   joinSheet(sheetId: number) {

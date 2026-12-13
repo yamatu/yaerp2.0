@@ -1292,6 +1292,30 @@ func (s *ChannelService) requireGalleryImageManage(userID, attachmentID int64, d
 	return nil
 }
 
+// MemberUserIDsAndName returns all human member user IDs and the channel name
+// for targeted WebSocket fan-out (prevents leaking private channel events and
+// eliminates 200-user broadcast storms).
+func (s *ChannelService) MemberUserIDsAndName(channelID int64) ([]int64, string) {
+	if channelID <= 0 {
+		return nil, ""
+	}
+	members, err := s.channelRepo.ListChannelMembers(channelID)
+	if err != nil || len(members) == 0 {
+		return nil, ""
+	}
+	ids := make([]int64, 0, len(members))
+	for _, m := range members {
+		if m.UserID > 0 {
+			ids = append(ids, m.UserID)
+		}
+	}
+	name := ""
+	if ch, err := s.channelRepo.GetChannel(channelID, ids[0]); err == nil && ch != nil {
+		name = ch.Name
+	}
+	return ids, name
+}
+
 func (s *ChannelService) requireChannelAccess(userID, channelID int64) (*model.Channel, error) {
 	channel, err := s.channelRepo.GetChannel(channelID, userID)
 	if err != nil {

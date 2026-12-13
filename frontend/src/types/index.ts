@@ -24,6 +24,7 @@ export interface UserSummary {
   id: number;
   username: string;
   email: string;
+  avatar?: string;
   is_admin: boolean;
 }
 
@@ -473,6 +474,36 @@ export interface GalleryImage {
   url: string;
   thumbnail_url?: string;
   can_manage: boolean;
+  ocr_status?: 'pending' | 'processing' | 'done' | 'manual' | 'failed' | 'filename_only' | string;
+  ocr_skus?: string[];
+  ocr_brand?: string;
+  ocr_summary?: string;
+  ocr_text?: string;
+  ocr_model?: string;
+  ocr_error?: string;
+  ocr_updated_at?: string;
+}
+
+export interface GalleryOCRStatusSummary {
+  total: number;
+  indexed: number;
+  pending: number;
+  processing: number;
+  failed: number;
+  filename_only: number;
+  vision_available: boolean;
+  vision_model: string;
+  queue_depth: number;
+}
+
+export interface GalleryImageOCRSearchResult {
+  recognized_skus: string[];
+  brand: string;
+  summary: string;
+  ocr_text: string;
+  model_used: string;
+  query_used: string;
+  matches: GalleryImage[];
 }
 
 export interface Channel {

@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	hubBroadcastBuffer = 256
-	clientSendBuffer   = 64
+	hubBroadcastBuffer = 512
+	clientSendBuffer   = 256
 	maxBroadcastBytes  = 1 << 20
 )
 
@@ -69,6 +69,7 @@ func NewClient(hub *Hub, userID int64, username, clientID string) *Client {
 type Hub struct {
 	clients    map[*Client]bool
 	byClientID map[string]*Client
+	byUserID   map[int64]map[*Client]bool
 	sheets     map[int64]map[*Client]bool // sheetID -> clients
 	broadcast  chan *BroadcastMsg
 	register   chan *Client // retained for compatibility with older callers
@@ -95,6 +96,7 @@ func NewHub() *Hub {
 	return &Hub{
 		clients:    make(map[*Client]bool),
 		byClientID: make(map[string]*Client),
+		byUserID:   make(map[int64]map[*Client]bool),
 		sheets:     make(map[int64]map[*Client]bool),
 		broadcast:  make(chan *BroadcastMsg, hubBroadcastBuffer),
 		register:   make(chan *Client),
@@ -138,6 +140,14 @@ func (h *Hub) Register(client *Client) bool {
 		if prev, exists := h.byClientID[client.ClientID]; exists && prev != nil && prev != client {
 			evictedSheetID = prev.SheetID
 			delete(h.clients, prev)
+			if prev.UserID > 0 {
+				if userClients, ok := h.byUserID[prev.UserID]; ok {
+					delete(userClients, prev)
+					if len(userClients) == 0 {
+						delete(h.byUserID, prev.UserID)
+					}
+				}
+			}
 			prev.closed = true
 			if evictedSheetID > 0 {
 				if room, ok := h.sheets[evictedSheetID]; ok {
@@ -153,6 +163,15 @@ func (h *Hub) Register(client *Client) bool {
 		h.byClientID[client.ClientID] = client
 	}
 	h.clients[client] = true
+	if client.UserID > 0 {
+		if h.byUserID == nil {
+			h.byUserID = make(map[int64]map[*Client]bool)
+		}
+		if h.byUserID[client.UserID] == nil {
+			h.byUserID[client.UserID] = make(map[*Client]bool)
+		}
+		h.byUserID[client.UserID][client] = true
+	}
 	h.mu.Unlock()
 
 	if evictedSheetID > 0 {
@@ -198,6 +217,14 @@ func (h *Hub) removeClient(client *Client) {
 	delete(h.clients, client)
 	if client.ClientID != "" && h.byClientID[client.ClientID] == client {
 		delete(h.byClientID, client.ClientID)
+	}
+	if client.UserID > 0 {
+		if userClients, ok := h.byUserID[client.UserID]; ok {
+			delete(userClients, client)
+			if len(userClients) == 0 {
+				delete(h.byUserID, client.UserID)
+			}
+		}
 	}
 	client.closed = true
 	if oldSheetID > 0 {
@@ -454,18 +481,22 @@ func (h *Hub) BroadcastToUsers(userIDs []int64, data []byte) {
 	if h == nil || len(userIDs) == 0 || len(data) == 0 || len(data) > maxBroadcastBytes {
 		return
 	}
-	allowed := make(map[int64]struct{}, len(userIDs))
-	for _, userID := range userIDs {
-		if userID > 0 {
-			allowed[userID] = struct{}{}
-		}
-	}
+	seen := make(map[int64]struct{}, len(userIDs))
 	payload := append([]byte(nil), data...)
 	h.mu.RLock()
 	slow := make([]*Client, 0)
-	for client := range h.clients {
-		if _, ok := allowed[client.UserID]; ok && !trySendLocked(client, payload) {
-			slow = append(slow, client)
+	for _, userID := range userIDs {
+		if userID <= 0 {
+			continue
+		}
+		if _, dup := seen[userID]; dup {
+			continue
+		}
+		seen[userID] = struct{}{}
+		for client := range h.byUserID[userID] {
+			if !trySendLocked(client, payload) {
+				slow = append(slow, client)
+			}
 		}
 	}
 	h.mu.RUnlock()
@@ -544,6 +575,7 @@ func (h *Hub) closeAll() {
 	}
 	h.clients = make(map[*Client]bool)
 	h.byClientID = make(map[string]*Client)
+	h.byUserID = make(map[int64]map[*Client]bool)
 	h.sheets = make(map[int64]map[*Client]bool)
 	h.mu.Unlock()
 	h.presenceMu.Lock()

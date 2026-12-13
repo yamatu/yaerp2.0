@@ -734,7 +734,11 @@ func (s *MailService) aliMailSummary(account *model.MailAccount) (*model.MailSum
 			break
 		}
 	}
-	_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	// Avoid pounding Postgres with an UPDATE on every read-only Summary poll;
+	// only clear last_error if the account previously recorded an error.
+	if strings.TrimSpace(account.LastError) != "" {
+		_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	}
 	return result, nil
 }
 
@@ -877,7 +881,11 @@ func (s *MailService) aliMailListMessages(account *model.MailAccount, folder str
 	if strings.EqualFold(options.SortBy, "size") {
 		sortMailSummaries(result.Messages, "size", options.SortOrder)
 	}
-	_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	// Avoid pounding Postgres with an UPDATE on every read-only Summary poll;
+	// only clear last_error if the account previously recorded an error.
+	if strings.TrimSpace(account.LastError) != "" {
+		_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
+	}
 	return result, nil
 }
 

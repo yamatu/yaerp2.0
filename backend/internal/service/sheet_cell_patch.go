@@ -194,6 +194,14 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 	if existing == nil || req == nil {
 		return nil, nil, nil, fmt.Errorf("invalid cell patch save request")
 	}
+	// Serialize concurrent cell-patch saves on the same sheet and re-read the
+	// freshest config under lock so two employees editing simultaneously never
+	// overwrite each other's cells.
+	unlock := s.lockSheetWrite(existing.ID)
+	defer unlock()
+	if fresh, err := s.sheetRepo.GetSheet(existing.ID); err == nil && fresh != nil {
+		existing = fresh
+	}
 	if err := applySheetLifecycleState(existing); err != nil {
 		return nil, nil, nil, err
 	}

@@ -215,7 +215,7 @@ export default function RecycleBinPage() {
     <AuthGuard>
       <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] pb-4 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5">
         <div className="mx-auto max-w-[1200px] space-y-2 md:space-y-3">
-          <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
+          <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,var(--safe-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
             <div className="flex min-w-0 items-center gap-3">
               <Link href="/" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden" title="返回工作台" aria-label="返回工作台"><ArrowLeft className="h-4 w-4" /></Link>
               <div className="min-w-0">

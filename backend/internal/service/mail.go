@@ -81,6 +81,9 @@ type MailService struct {
 	imapFolders   map[int64]imapFolderCacheEntry
 	detailCacheMu sync.Mutex
 	detailCache   map[mailDetailCacheKey]mailDetailCacheEntry
+	summaryMu     sync.Mutex
+	summaryCache  map[int64]mailSummaryCacheEntry
+	summaryCalls  map[int64]*mailSummaryCall
 	statusWriteMu sync.Mutex
 	statusWriteAt map[int64]time.Time
 	harvestMu     sync.Mutex
@@ -636,51 +639,257 @@ func (s *MailService) ActivateOwnAccount(userID, accountID int64) (*model.MailAc
 	return s.repo.GetAccount(userID)
 }
 
-func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
-	account, err := s.repo.GetAccount(userID)
-	if repo.IsMailAccountMissing(err) {
-		settings, settingsErr := s.repo.GetSettings()
-		if settingsErr != nil {
-			return nil, settingsErr
-		}
-		return &model.MailSummary{Configured: false, Enabled: settings.Enabled}, nil
+func formatMailSenderBrief(addrs []model.MailAddress) string {
+	if len(addrs) == 0 {
+		return ""
 	}
-	if err != nil {
-		return nil, err
+	name := strings.TrimSpace(addrs[0].Name)
+	addr := strings.TrimSpace(addrs[0].Address)
+	if name != "" {
+		return name
+	}
+	return addr
+}
+
+func (s *MailService) summarizeSingleAccount(settings *model.MailServerSettings, account *model.MailAccount) model.MailAccountSummary {
+	item := model.MailAccountSummary{
+		ID:           account.ID,
+		EmailAddress: account.EmailAddress,
+		DisplayName:  account.DisplayName,
+		Provider:     account.Provider,
+		IsDefault:    account.IsDefault,
+		Enabled:      account.Enabled,
+		LastError:    account.LastError,
+	}
+	if !account.Enabled {
+		return item
 	}
 	if account.Provider == "alimail" {
-		return s.aliMailSummary(account)
+		sub, err := s.aliMailSummary(account)
+		if err != nil {
+			item.LastError = cleanMailError(err)
+			return item
+		}
+		item.Unread = sub.Unread
+		item.Total = sub.Total
+		item.LastError = sub.LastError
+		if item.Unread > 0 && item.LastError == "" {
+			if page, listErr := s.aliMailListMessages(account, "INBOX", 1, 1, MailMessageListOptions{UnreadOnly: true}); listErr == nil && page != nil && len(page.Messages) > 0 {
+				latest := page.Messages[0]
+				item.LatestUID = fmt.Sprintf("%d", latest.UID)
+				item.LatestFrom = formatMailSenderBrief(latest.From)
+				item.LatestSubject = strings.TrimSpace(latest.Subject)
+				if !latest.Date.IsZero() {
+					item.LatestAt = latest.Date.Format(time.RFC3339)
+				}
+			}
+		}
+		return item
 	}
-	settings, err := s.repo.GetSettings()
-	if err != nil {
-		return nil, err
-	}
-	result := &model.MailSummary{Configured: true, Enabled: settings.Enabled && account.Enabled, Address: account.EmailAddress, LastError: account.LastError}
-	if !settings.Enabled || !account.Enabled || !settings.Configured {
-		return result, nil
+
+	if settings == nil || !settings.Enabled || !settings.Configured {
+		item.Enabled = false
+		return item
 	}
 	password, err := s.decryptSecret(account.PasswordEncrypted)
 	if err != nil {
-		return nil, err
+		item.LastError = cleanMailError(err)
+		return item
 	}
 	conn, releaseIMAP, err := s.acquireIMAP(&mailSession{settings: settings, account: account, password: password})
 	if err != nil {
 		_ = s.repo.UpdateAccountStatus(account.ID, false, false, cleanMailError(err))
-		result.LastError = cleanMailError(err)
-		return result, nil
+		item.LastError = cleanMailError(err)
+		return item
 	}
-	defer func() { releaseIMAP(err) }()
-	status, err := conn.Status(imap.InboxName, []imap.StatusItem{imap.StatusMessages, imap.StatusUnseen})
-	if err != nil {
-		_ = s.repo.UpdateAccountStatus(account.ID, false, false, cleanMailError(err))
-		result.LastError = cleanMailError(err)
-		return result, nil
+	var opErr error
+	defer func() { releaseIMAP(opErr) }()
+	status, statusErr := conn.Status(imap.InboxName, []imap.StatusItem{imap.StatusMessages, imap.StatusUnseen})
+	if statusErr != nil {
+		opErr = statusErr
+		_ = s.repo.UpdateAccountStatus(account.ID, false, false, cleanMailError(statusErr))
+		item.LastError = cleanMailError(statusErr)
+		return item
 	}
-	result.Total = status.Messages
-	result.Unread = status.Unseen
-	result.LastError = ""
+	item.Total = status.Messages
+	item.Unread = status.Unseen
+	item.LastError = ""
 	s.markAccountHealthy(account.ID, account.LastError != "")
-	return result, nil
+
+	if status.Unseen > 0 && status.Messages > 0 {
+		if mbox, selErr := conn.Select(imap.InboxName, true); selErr == nil && mbox.Messages > 0 {
+			seqSet := new(imap.SeqSet)
+			start := uint32(1)
+			if mbox.Messages > 5 {
+				start = mbox.Messages - 4
+			}
+			seqSet.AddRange(start, mbox.Messages)
+			msgs := make(chan *imap.Message, 8)
+			done := make(chan error, 1)
+			go func() {
+				done <- conn.Fetch(seqSet, []imap.FetchItem{imap.FetchUid, imap.FetchFlags, imap.FetchEnvelope}, msgs)
+			}()
+			var newestUnseen *imap.Message
+			var newestAny *imap.Message
+			for m := range msgs {
+				if m == nil || m.Envelope == nil {
+					continue
+				}
+				newestAny = m
+				seen := false
+				for _, f := range m.Flags {
+					if f == imap.SeenFlag {
+						seen = true
+						break
+					}
+				}
+				if !seen {
+					newestUnseen = m
+				}
+			}
+			<-done
+			picked := newestUnseen
+			if picked == nil {
+				picked = newestAny
+			}
+			if picked != nil && picked.Envelope != nil {
+				item.LatestUID = fmt.Sprintf("%d", picked.Uid)
+				item.LatestFrom = formatMailSenderBrief(convertIMAPAddresses(picked.Envelope.From))
+				item.LatestSubject = decodeMailHeaderValue(picked.Envelope.Subject)
+				if !picked.Envelope.Date.IsZero() {
+					item.LatestAt = picked.Envelope.Date.Format(time.RFC3339)
+				}
+			}
+		}
+	}
+	return item
+}
+
+type mailSummaryCacheEntry struct {
+	summary   *model.MailSummary
+	expiresAt time.Time
+}
+
+type mailSummaryCall struct {
+	done    chan struct{}
+	summary *model.MailSummary
+	err     error
+}
+
+const mailSummaryCacheTTL = 45 * time.Second
+
+func (s *MailService) invalidateSummaryCache(userID int64) {
+	s.summaryMu.Lock()
+	if s.summaryCache != nil {
+		delete(s.summaryCache, userID)
+	}
+	s.summaryMu.Unlock()
+}
+
+func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
+	now := time.Now()
+	s.summaryMu.Lock()
+	if s.summaryCache != nil {
+		if entry, ok := s.summaryCache[userID]; ok && now.Before(entry.expiresAt) && entry.summary != nil {
+			s.summaryMu.Unlock()
+			return entry.summary, nil
+		}
+	}
+	if s.summaryCalls != nil {
+		if inflight, ok := s.summaryCalls[userID]; ok {
+			s.summaryMu.Unlock()
+			<-inflight.done
+			return inflight.summary, inflight.err
+		}
+	}
+	call := &mailSummaryCall{done: make(chan struct{})}
+	if s.summaryCalls == nil {
+		s.summaryCalls = make(map[int64]*mailSummaryCall)
+	}
+	s.summaryCalls[userID] = call
+	s.summaryMu.Unlock()
+
+	result, err := s.computeSummary(userID)
+
+	s.summaryMu.Lock()
+	call.summary = result
+	call.err = err
+	close(call.done)
+	delete(s.summaryCalls, userID)
+	if err == nil && result != nil {
+		if s.summaryCache == nil {
+			s.summaryCache = make(map[int64]mailSummaryCacheEntry)
+		}
+		if len(s.summaryCache) > 512 {
+			for k, v := range s.summaryCache {
+				if time.Now().After(v.expiresAt) {
+					delete(s.summaryCache, k)
+				}
+			}
+		}
+		s.summaryCache[userID] = mailSummaryCacheEntry{
+			summary:   result,
+			expiresAt: time.Now().Add(mailSummaryCacheTTL),
+		}
+	}
+	s.summaryMu.Unlock()
+	return result, err
+}
+
+func (s *MailService) computeSummary(userID int64) (*model.MailSummary, error) {
+	settings, err := s.repo.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := s.repo.ListOwnAccounts(userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(accounts) == 0 {
+		return &model.MailSummary{Configured: false, Enabled: settings.Enabled}, nil
+	}
+
+	summaries := make([]model.MailAccountSummary, len(accounts))
+	var wg sync.WaitGroup
+	for i := range accounts {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			acc := accounts[idx]
+			summaries[idx] = s.summarizeSingleAccount(settings, &acc)
+		}(i)
+	}
+	wg.Wait()
+
+	primaryIdx := 0
+	for i, acc := range accounts {
+		if acc.IsDefault {
+			primaryIdx = i
+			break
+		}
+	}
+	primary := summaries[primaryIdx]
+	var totalUnread, totalMessages uint32
+	anyEnabled := false
+	for _, item := range summaries {
+		if item.Enabled {
+			anyEnabled = true
+			totalUnread += item.Unread
+			totalMessages += item.Total
+		}
+	}
+
+	return &model.MailSummary{
+		Configured:  true,
+		Enabled:     anyEnabled,
+		AccountID:   primary.ID,
+		Address:     primary.EmailAddress,
+		DisplayName: primary.DisplayName,
+		Unread:      totalUnread,
+		Total:       totalMessages,
+		LastError:   primary.LastError,
+		Accounts:    summaries,
+	}, nil
 }
 
 func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {

@@ -2880,7 +2880,7 @@ export default function HomePage() {
 
   // Mobile-only compact header (Desktop uses the unified AppShellNav topbar without duplicate chrome)
   const header = (
-    <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
+    <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[var(--safe-top)] backdrop-blur md:hidden">
       <div className="mx-auto flex h-13 items-center justify-between gap-2 px-3">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2F567E] text-white shadow-2xs">
@@ -3735,7 +3735,7 @@ export default function HomePage() {
   const selectionBar = selectionActive ? (
     <>
       {/* Phone: contextual bar covers the sticky header */}
-      <div className="fixed inset-x-0 top-0 z-[45] border-b border-sky-200 bg-sky-50 pt-[env(safe-area-inset-top)] md:hidden">
+      <div className="fixed inset-x-0 top-0 z-[45] border-b border-sky-200 bg-sky-50 pt-[var(--safe-top)] md:hidden">
         <div className="flex h-[104px] items-center gap-1 px-2">
           <button
             type="button"

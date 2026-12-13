@@ -77,7 +77,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {/* Shown at the top so toasts never cover dialog footers, the sticky save bar or the mobile tab bar. */}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[95] flex flex-col items-center gap-2 md:inset-x-auto md:right-5 md:top-[76px] md:items-end"
+        className="pointer-events-none fixed inset-x-3 top-[calc(var(--safe-top)+0.75rem)] z-[95] flex flex-col items-center gap-2 md:inset-x-auto md:right-5 md:top-[76px] md:items-end"
       >
         {items.map((item) => {
           const style = toastStyles[item.tone]

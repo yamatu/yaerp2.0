@@ -767,7 +767,7 @@ function TaskCenterContent() {
       <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] pb-24 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5 md:pb-8">
         <div className="mx-auto max-w-6xl space-y-3">
           {/* Header */}
-          <header className="sticky top-[var(--mobile-impersonation-offset)] z-30 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
+          <header className="sticky top-[var(--mobile-impersonation-offset)] z-30 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,var(--safe-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
             <div className="flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex min-w-0 items-center gap-2.5 md:gap-3">
                 <Link
@@ -1967,7 +1967,7 @@ function RunDetailDialog({
         ) : (
           detail && (
             <>
-              <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-200 bg-white px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:items-start sm:justify-between sm:px-5 sm:py-4">
+              <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-slate-200 bg-white px-3 pb-3 pt-[max(0.75rem,var(--safe-top))] sm:items-start sm:justify-between sm:px-5 sm:py-4">
                 <button
                   type="button"
                   onClick={onClose}

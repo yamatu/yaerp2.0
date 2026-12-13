@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import Link from 'next/link'
 import { BarChart3, Bot, BriefcaseBusiness, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Crosshair, Download, ExternalLink, Eye, FileSpreadsheet, FolderOpen, Loader2, Lock, Maximize2, Minimize2, Plus, RefreshCw, RotateCcw, Search, Send, ShieldCheck, Sparkles, Square, Table2, Trash2, Wand2, Workflow, X } from 'lucide-react'
 import AIMessageContent from '@/components/ai/AIMessageContent'
@@ -851,8 +851,27 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
     prompt: idea.buildPrompt(suggestionTarget),
   })), [suggestionSeed, suggestionTarget])
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    messagesEndRef.current?.scrollIntoView({ behavior })
+  const isNearBottomRef = useRef(true)
+  const needsInstantBottomRef = useRef(true)
+  const prevConversationIdRef = useRef<number | null>(null)
+  const prevMessageCountRef = useRef(0)
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const scroller = messagesScrollRef.current
+    if (!scroller) return
+    if (behavior === 'smooth') {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+    } else {
+      scroller.scrollTop = scroller.scrollHeight
+    }
+    isNearBottomRef.current = true
+  }, [])
+
+  const handleMessagesScroll = useCallback(() => {
+    const scroller = messagesScrollRef.current
+    if (!scroller) return
+    const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+    isNearBottomRef.current = distanceFromBottom < 120
   }, [])
 
   const resizeComposer = useCallback(() => {
@@ -870,9 +889,34 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
     resizeComposer()
   }, [inputValue, open, resizeComposer])
 
-  useEffect(() => {
-    scrollToBottom('smooth')
-  }, [messages, scrollToBottom])
+  // Anchor synchronously at the latest message BEFORE paint whenever the panel
+  // opens, switches conversations, or finishes initial load — never smoothly
+  // scrolling from message #1 all the way down.
+  useLayoutEffect(() => {
+    if (!open) {
+      needsInstantBottomRef.current = true
+      return
+    }
+    const scroller = messagesScrollRef.current
+    if (!scroller) return
+    const conversationChanged = prevConversationIdRef.current !== cloud.conversationId
+    const initialLoadPopulated = prevMessageCountRef.current === 0 && messages.length > 0
+    if (conversationChanged) {
+      prevConversationIdRef.current = cloud.conversationId
+      needsInstantBottomRef.current = true
+      isNearBottomRef.current = true
+    }
+    if (needsInstantBottomRef.current || initialLoadPopulated) {
+      scroller.scrollTop = scroller.scrollHeight
+      if (messages.length > 0) {
+        needsInstantBottomRef.current = false
+        isNearBottomRef.current = true
+      }
+    } else if (isNearBottomRef.current) {
+      scroller.scrollTop = scroller.scrollHeight
+    }
+    prevMessageCountRef.current = messages.length
+  }, [open, cloud.conversationId, messages])
 
   useEffect(() => {
     publishAIPanelOpen(open)
@@ -887,9 +931,8 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
     }
     if (open) {
       setSuggestionSeed(Date.now())
-      setTimeout(() => scrollToBottom('auto'), 80)
     }
-  }, [open, scrollToBottom])
+  }, [open])
 
   useEffect(() => {
     if (contextAutoRef.current) return
@@ -1400,7 +1443,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
       )}
       <div
         {...(isDesktopViewport ? panelDrag.handleProps : {})}
-        className={`flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-[#2C3E50] px-3 pb-2.5 pt-[calc(0.6rem+env(safe-area-inset-top))] text-white md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
+        className={`flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-[#2C3E50] px-3 pb-2.5 pt-[calc(0.6rem+var(--safe-top))] text-white md:cursor-move md:px-4 md:py-3 ${panelDrag.dragging ? 'cursor-grabbing' : ''}`}
       >
         <div className="flex min-w-0 items-center gap-2.5 md:pl-5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/12 text-sky-200">
@@ -1479,7 +1522,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
         <button type="button" disabled={!cloud.ready} onClick={() => { setSendError(''); setInputValue(''); void cloud.create(assistantId).catch((error) => setSendError(error.message)) }} className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold leading-none text-slate-700 shadow-2xs transition hover:bg-slate-100 disabled:opacity-50"><Plus className="h-3.5 w-3.5 text-[#2F567E]" /><span>新对话</span></button>
       </div>
       {(sendError || cloud.error) && <div role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{sendError || cloud.error}</div>}
-      <div ref={messagesScrollRef} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/40 px-3 py-4 md:px-4">
+      <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="app-scroll relative min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/40 px-3 py-4 md:px-4">
         {messages.length === 0 && (
           <div className="mx-auto mt-3 max-w-lg px-1">
             <div className="rounded-xl border border-slate-200/80 bg-white p-4 text-center shadow-2xs">

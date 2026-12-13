@@ -374,6 +374,7 @@ body.ai-panel-open .sheet-floating-stack {
 
 /* Mobile app shell: reserve room for the bottom tab bar (components/nav/MobileTabBar). */
 :root {
+  --safe-top: env(safe-area-inset-top, 0px);
   --mobile-tabbar-offset: 0px;
   --mobile-impersonation-offset: 0px;
   --app-topbar-height: 0px;
@@ -479,6 +480,11 @@ body.has-sheet-tabbar {
   }
 }
 
+html.yaerp-flutter-apk {
+  --safe-top: 0px !important;
+  --mobile-tabbar-offset: 0px !important;
+}
+
 /* Momentum scrolling lists that must not trigger the browser's own pull-to-refresh. */
 .app-scroll {
   overscroll-behavior-y: contain;
@@ -496,7 +502,7 @@ body.has-sheet-tabbar {
 }
 
 .pt-safe {
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-top);
 }
 
 /* Movable dialogs (see components/ui/DialogMover.tsx). */

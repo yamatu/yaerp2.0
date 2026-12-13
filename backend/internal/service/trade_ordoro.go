@@ -777,21 +777,36 @@ func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow)
 		ParcelNo: 1, Carrier: row.Carrier, TrackingNo: row.TrackingNumber, ShippingStatus: tradeParcelShipped,
 		ActualFreightCurrency: "CNY", ActualFreightToCNYRate: 1, Boxes: []model.TradeParcelBox{},
 	}
-	// Preserve any forwarder freight cost already entered on the order shipment
-	// so attaching the Ordoro tracking parcel never wipes out freight costs.
-	if existingShip, err := s.repo.GetShipment(orderID); err == nil && existingShip != nil && existingShip.ActualFreightAmount > 0 {
-		parcel.ActualFreightCurrency = firstNonEmptyTrade(existingShip.ActualFreightCurrency, "CNY")
-		parcel.ActualFreightAmount = existingShip.ActualFreightAmount
-		parcel.ActualFreightToCNYRate = existingShip.ActualFreightToCNYRate
-		if strings.EqualFold(parcel.ActualFreightCurrency, "CNY") && parcel.ActualFreightToCNYRate <= 0 {
-			parcel.ActualFreightToCNYRate = 1
+	// Preserve any forwarder freight cost and notes already entered on the order
+	// shipment so attaching the Ordoro tracking parcel never wipes out freight costs.
+	var existingNotes string
+	if existingShip, err := s.repo.GetShipment(orderID); err == nil && existingShip != nil {
+		existingNotes = existingShip.ActualFreightNotes
+		if existingShip.ActualFreightAmount > 0 {
+			parcel.ActualFreightCurrency = firstNonEmptyTrade(existingShip.ActualFreightCurrency, "CNY")
+			parcel.ActualFreightAmount = existingShip.ActualFreightAmount
+			parcel.ActualFreightToCNYRate = existingShip.ActualFreightToCNYRate
+			if strings.EqualFold(parcel.ActualFreightCurrency, "CNY") && parcel.ActualFreightToCNYRate <= 0 {
+				parcel.ActualFreightToCNYRate = 1
+			}
+			parcel.Notes = existingNotes
 		}
 	}
 	if shipDate, err := parseTradeDate(row.ShipDate); err == nil {
 		parcel.ShipDate = shipDate
 	}
 	parcels := []model.TradeParcel{parcel}
-	if err := s.repo.ReplaceParcels(orderID, parcels, tradeParcelSummary(parcels)); err != nil {
+	summary := tradeParcelSummary(parcels)
+	if existingNotes != "" && strings.TrimSpace(summary.ActualFreightNotes) == "" {
+		summary.ActualFreightNotes = existingNotes
+	}
+	// Guard against converting a non-CNY freight cost with rate==0 into 0 CNY.
+	if summary.ActualFreightAmount <= 0 && parcel.ActualFreightAmount > 0 {
+		summary.ActualFreightCurrency = parcel.ActualFreightCurrency
+		summary.ActualFreightAmount = parcel.ActualFreightAmount
+		summary.ActualFreightToCNYRate = parcel.ActualFreightToCNYRate
+	}
+	if err := s.repo.ReplaceParcels(orderID, parcels, summary); err != nil {
 		return fmt.Errorf("订单已保存，但物流信息保存失败：%v", err)
 	}
 	s.notifyOrderUpdated(orderID)
@@ -835,31 +850,37 @@ func (s *TradeService) upgradeOrdoroOrder(
 	totalQuantity := 0.0
 	lineQtys := make([]float64, len(items))
 	for i, item := range items {
-		totalQuantity += item.Quantity
-		lineQtys[i] = item.Quantity
+		effQty := math.Max(0, item.Quantity-item.CancelledQuantity)
+		if tradeItemUnavailable(&item) || tradeItemDeclined(&item) {
+			effQty = 0
+		}
+		totalQuantity += effQty
+		lineQtys[i] = effQty
 	}
 	if totalQuantity <= 0 {
 		return nil, fmt.Errorf("记录 %s 没有产品数量", order.OrderNo)
 	}
 	explicitFreight := amounts.FreightAmount > 0
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
+	confirmedStatus := "客户确认"
 	for index := range items {
 		item := &items[index]
-		item.Status = "客户确认"
-		// Never assign a fake average unit price in Ordoro bundled mode; clear
-		// any legacy QuotedPrice and store optional freight split only if given.
+		// Update ONLY quote/freight/status so purchase_price, supplier_name,
+		// warehouse quantities, images, and workflow_data can NEVER be overwritten.
+		nextQuoted := item.QuotedPrice
 		if order.PricingMode != model.TradePricingModeOrdoroBundled {
-			item.QuotedPrice = 0
+			nextQuoted = 0
 		}
 		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
-			item.QuotedPrice = row.Lines[index].UnitPrice
+			nextQuoted = row.Lines[index].UnitPrice
 		}
+		nextFreight := item.FreightAmount
 		if explicitFreight {
-			item.FreightAmount = lineFreights[index]
+			nextFreight = lineFreights[index]
 		} else if order.PricingMode != model.TradePricingModeOrdoroBundled {
-			item.FreightAmount = 0
+			nextFreight = 0
 		}
-		if err := s.repo.SaveOrderItem(item); err != nil {
+		if err := s.repo.UpdateOrderItemPricing(order.ID, item.ID, nextQuoted, nextFreight, &confirmedStatus); err != nil {
 			return nil, err
 		}
 	}
@@ -868,7 +889,12 @@ func (s *TradeService) upgradeOrdoroOrder(
 		pm := "PayPal"
 		pmPtr = &pm
 	}
-	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, pmPtr); err != nil {
+	effectiveCurrency := firstNonEmptyTrade(strings.TrimSpace(order.Currency), "USD")
+	effectiveRate := order.QuoteExchangeRateCNY
+	if rate > 0 {
+		effectiveRate = normalizeTradeOrderRate(effectiveCurrency, rate)
+	}
+	if err := s.repo.UpdateOrderPricingHeader(order.ID, effectiveCurrency, effectiveRate, amounts.PaymentFee, pmPtr); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount); err != nil {
@@ -885,8 +911,12 @@ func (s *TradeService) upgradeOrdoroOrder(
 		return nil, err
 	}
 	order.SettlementMonth = month
-	if err := s.saveOrdoroParcel(order.ID, row); err != nil {
-		return order, err
+	if row.TrackingNumber != "" {
+		if existingParcels, pErr := s.repo.ListParcels(order.ID); pErr == nil && len(existingParcels) == 0 {
+			if err := s.saveOrdoroParcel(order.ID, row); err != nil {
+				return order, err
+			}
+		}
 	}
 	s.notifyOrderUpdated(order.ID)
 	return order, nil
@@ -928,6 +958,9 @@ func (s *TradeService) reimportOrdoroOrder(
 	if order.Stage == model.TradeStageCancelled {
 		return nil, fmt.Errorf("订单 %s 已取消，不能重新导入金额", order.OrderNo)
 	}
+	if row.Status == "cancelled" {
+		return nil, fmt.Errorf("Ordoro 订单 %s 已取消，无法覆盖有效ERP订单", row.OrderNumber)
+	}
 
 	effectiveInput := input
 	if effectiveInput.GrossAmount <= 0 && effectiveInput.GoodsAmount <= 0 && row.GrossAmount > 0 {
@@ -943,42 +976,59 @@ func (s *TradeService) reimportOrdoroOrder(
 		return nil, err
 	}
 	totalQuantity := 0.0
+	originalQty := 0.0
 	lineQtys := make([]float64, len(items))
 	for i, item := range items {
-		totalQuantity += item.Quantity
-		lineQtys[i] = item.Quantity
+		if (!tradeItemUnavailable(&item) && !tradeItemDeclined(&item)) || item.CancelledQuantity > 0 {
+			originalQty += nonNegativeTradeValue(item.Quantity)
+		}
+		effQty := math.Max(0, item.Quantity-item.CancelledQuantity)
+		if tradeItemUnavailable(&item) || tradeItemDeclined(&item) {
+			effQty = 0
+		}
+		totalQuantity += effQty
+		lineQtys[i] = effQty
 	}
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
 	for index := range items {
 		item := &items[index]
-		// Wipe out legacy wrong unit prices so profit uses OrdoroGrossAmount.
-		// Keep purchase_price, supplier_name, purchase_currency, images, and workflow_data intact!
+		// Update ONLY quoted_price & freight_amount in-place via targeted SQL so
+		// purchase_price, supplier_name, purchase_currency, received/accepted/packed
+		// quantities, photos, packing lists, labels, and workflow_data are 100% preserved!
+		nextQuoted := item.QuotedPrice
 		if order.PricingMode != model.TradePricingModeOrdoroBundled {
-			item.QuotedPrice = 0
+			nextQuoted = 0
 		}
 		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
-			item.QuotedPrice = row.Lines[index].UnitPrice
+			nextQuoted = row.Lines[index].UnitPrice
 		}
+		nextFreight := item.FreightAmount
 		if amounts.FreightAmount > 0 {
-			item.FreightAmount = lineFreights[index]
+			nextFreight = lineFreights[index]
 		} else if order.PricingMode != model.TradePricingModeOrdoroBundled {
-			item.FreightAmount = 0
+			nextFreight = 0
 		}
-		if err := s.repo.SaveOrderItem(item); err != nil {
+		item.QuotedPrice = nextQuoted
+		item.FreightAmount = nextFreight
+		if item.CancelFreightRefund > nextFreight {
+			item.CancelFreightRefund = nextFreight
+		}
+		if err := s.repo.UpdateOrderItemPricing(order.ID, item.ID, nextQuoted, nextFreight, nil); err != nil {
 			return nil, err
 		}
 	}
 
+	effectiveCurrency := firstNonEmptyTrade(strings.TrimSpace(order.Currency), "USD")
 	effectiveRate := order.QuoteExchangeRateCNY
 	if rate > 0 {
-		effectiveRate = normalizeTradeOrderRate("USD", rate)
+		effectiveRate = normalizeTradeOrderRate(effectiveCurrency, rate)
 	}
 	var pmPtr *string
 	if amounts.PaymentFee > 0 {
 		pm := "PayPal"
 		pmPtr = &pm
 	}
-	if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", effectiveRate, amounts.PaymentFee, pmPtr); err != nil {
+	if err := s.repo.UpdateOrderPricingHeader(order.ID, effectiveCurrency, effectiveRate, amounts.PaymentFee, pmPtr); err != nil {
 		return nil, err
 	}
 	if err := s.repo.UpdateOrderPricingMode(order.ID, model.TradePricingModeOrdoroBundled, amounts.GrossAmount); err != nil {
@@ -987,6 +1037,22 @@ func (s *TradeService) reimportOrdoroOrder(
 	if err := s.repo.AttachOrdoroImportIdentity(order.ID, row.ImportKey, row.OrderNumber, userID); err != nil {
 		return nil, err
 	}
+
+	// Re-sync customer shortage credit ledger if any line had shortage converted to credit.
+	order.PricingMode = model.TradePricingModeOrdoroBundled
+	order.OrdoroGrossAmount = amounts.GrossAmount
+	order.PaymentFeeAmount = amounts.PaymentFee
+	order.Currency = effectiveCurrency
+	for index := range items {
+		item := &items[index]
+		if item.CancelledQuantity > 0 && item.CancelSettlement == model.TradeShortageSettlementCredit && order.CustomerID > 0 {
+			creditAmount := tradeShortageValue(order, item, item.CancelledQuantity, item.CancelFreightRefund, originalQty)
+			skuLabel := firstNonEmptyTrade(item.SKU, item.ProductName, fmt.Sprintf("第%d行", item.LineNo))
+			note := fmt.Sprintf("订单 %s 产品 %s 缺货 %g 件转客户挂账余额（Ordoro重导同步）", order.OrderNo, skuLabel, item.CancelledQuantity)
+			_ = s.repo.SyncOrderItemShortageCredit(order.CustomerID, order.ID, item.ID, order.Currency, creditAmount, note, userID)
+		}
+	}
+
 	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
 		return nil, err
 	}

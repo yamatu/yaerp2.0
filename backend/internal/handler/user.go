@@ -67,6 +67,24 @@ func (h *UserHandler) UpdateOwnAvatar(c *gin.Context) {
 	response.OK(c, profile)
 }
 
+func (h *UserHandler) ClearOwnAvatar(c *gin.Context) {
+	if c.GetBool("impersonating") {
+		response.Forbidden(c, "附着业务员模式下不能修改对方头像")
+		return
+	}
+	userID := c.GetInt64("user_id")
+	if err := h.userRepo.ClearAvatar(userID); err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	profile, err := h.authService.GetProfile(userID)
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, profile)
+}
+
 func (h *UserHandler) ListUsers(c *gin.Context) {
 	page, _ := strconv.Atoi(c.Query("page"))
 	size, _ := strconv.Atoi(c.Query("size"))

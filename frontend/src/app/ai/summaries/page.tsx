@@ -337,7 +337,7 @@ export default function AISummariesPage() {
     <AuthGuard>
       <div className="h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] overflow-hidden bg-[#F8F9FB] md:h-[calc(100dvh-var(--app-topbar-height))] md:p-4">
         <div className="mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200/80 md:shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <header className={`${detailOpen && selectedPage ? 'hidden md:flex' : 'flex'} min-h-14 items-center justify-between gap-2 border-b border-slate-200/80 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:min-h-15 md:flex-wrap md:gap-3 md:px-5 md:py-3`}>
+          <header className={`${detailOpen && selectedPage ? 'hidden md:flex' : 'flex'} min-h-14 items-center justify-between gap-2 border-b border-slate-200/80 px-3 pb-2 pt-[max(0.5rem,var(--safe-top))] md:min-h-15 md:flex-wrap md:gap-3 md:px-5 md:py-3`}>
             <div className="flex min-w-0 items-center gap-2 md:gap-3">
               <button type="button" onClick={() => router.push('/')} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 md:hidden" title="返回工作台" aria-label="返回工作台">
                 <ArrowLeft className="h-4 w-4" />
@@ -402,7 +402,7 @@ export default function AISummariesPage() {
                 </div>
               ) : (
                 <div>
-                  <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur md:px-6 md:py-3">
+                  <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-slate-200 bg-white/95 px-2 pb-2 pt-[max(0.5rem,var(--safe-top))] backdrop-blur md:px-6 md:py-3">
                     <div className="flex min-w-0 flex-1 items-center gap-1 md:flex-none">
                       <button type="button" onClick={closeDetail} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-600 active:bg-slate-100 md:hidden" title="返回总结记录" aria-label="返回总结记录"><ChevronLeft className="h-5 w-5" /></button>
                       <div className="min-w-0">

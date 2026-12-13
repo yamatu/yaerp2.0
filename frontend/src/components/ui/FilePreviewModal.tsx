@@ -395,7 +395,7 @@ export function FilePreviewModal({
       onPointerDown={reclaimFocus}
     >
       <div
-        className="flex shrink-0 items-center gap-2 border-b border-white/10 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-white sm:flex-wrap sm:px-4 sm:py-2.5"
+        className="flex shrink-0 items-center gap-2 border-b border-white/10 px-2 pb-2 pt-[max(0.5rem,var(--safe-top))] text-white sm:flex-wrap sm:px-4 sm:py-2.5"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="min-w-0 flex-1 pl-1 sm:basis-40 sm:pl-0">

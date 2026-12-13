@@ -138,30 +138,24 @@ export function ChannelInfoDrawer({
             <button
               type="button"
               onClick={() => onEditQuick(channel)}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-50 hover:text-[#07C160]"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-500 transition hover:bg-sky-50 hover:text-[#2481CC]"
               title="编辑名称与备注"
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
           </div>
-          {whatsAppLink && (
-            <div className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-800">
-              <MessageCircle className="h-3.5 w-3.5 shrink-0 text-[#00A884]" />
-              <span className="truncate">已双向同步 WhatsApp：{whatsAppLink.whatsapp_chat_name}</span>
-            </div>
-          )}
         </div>
 
-        {/* WeChat 5-Column Member Grid */}
+        {/* Telegram Circular Member Grid (displays uploaded user avatars) */}
         {!isPrivateAI && (
-          <div className="rounded-xl border border-[#EBEBEB] bg-white p-3.5 shadow-2xs">
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-2xs">
             <div className="mb-2.5 flex items-center justify-between text-xs font-semibold text-slate-700">
               <span>群成员 ({members.length || channel.member_count || 0})</span>
               {channel.can_manage && (
                 <button
                   type="button"
                   onClick={onOpenManage}
-                  className="text-[11px] font-medium text-[#07C160] hover:underline"
+                  className="text-[11px] font-semibold text-[#2481CC] hover:underline"
                 >
                   管理成员
                 </button>
@@ -170,10 +164,14 @@ export function ChannelInfoDrawer({
             <div className="grid grid-cols-5 gap-2.5">
               {members.slice(0, 14).map((member) => (
                 <div key={member.user_id} className="flex flex-col items-center gap-1" title={`${member.username}${member.role === 'owner' ? '（群主）' : ''}`}>
-                  <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-xs font-semibold text-slate-700">
-                    {initials(member.username)}
+                  <div className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#2F6EA5] to-[#1E3A5F] text-xs font-semibold text-white">
+                    {member.avatar ? (
+                      <img src={member.avatar} alt={member.username} className="h-full w-full object-cover" />
+                    ) : (
+                      initials(member.username)
+                    )}
                     {member.role === 'owner' && (
-                      <span className="absolute -bottom-1 rounded bg-amber-500 px-1 text-[8px] font-bold leading-tight text-white">群主</span>
+                      <span className="absolute -bottom-0.5 rounded-full bg-amber-500 px-1 text-[8px] font-bold leading-tight text-white">主</span>
                     )}
                   </div>
                   <span className="w-full truncate text-center text-[10px] text-slate-600">{member.username}</span>
@@ -183,10 +181,10 @@ export function ChannelInfoDrawer({
                 <button
                   type="button"
                   onClick={onOpenManage}
-                  className="flex flex-col items-center gap-1 text-slate-400 transition hover:text-[#07C160]"
+                  className="flex flex-col items-center gap-1 text-slate-400 transition hover:text-[#2481CC]"
                   title="邀请成员加入群聊"
                 >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-slate-300 bg-slate-50">
                     <Plus className="h-4 w-4" />
                   </div>
                   <span className="text-[10px]">邀请</span>

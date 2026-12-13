@@ -1449,9 +1449,12 @@ export default function TradeWorkspacePage() {
     if (typeof saved?.scrollY === "number" && saved.scrollY > 0) {
       listScrollYRef.current = Math.round(saved.scrollY);
     }
-    const queryOrderID = Number(
-      new URLSearchParams(window.location.search).get("order"),
-    );
+    const initParams = new URLSearchParams(window.location.search);
+    const querySearch = initParams.get("search")?.trim();
+    if (querySearch) {
+      setSearch(querySearch);
+    }
+    const queryOrderID = Number(initParams.get("order"));
     const restoredOrderID =
       Number.isInteger(queryOrderID) && queryOrderID > 0
         ? queryOrderID
@@ -1459,6 +1462,26 @@ export default function TradeWorkspacePage() {
     if (restoredOrderID) detailOrderIDRef.current = restoredOrderID;
     restoredRef.current = true;
     setWorkspaceRestored(true);
+  }, []);
+
+  // Respond to live deep-link query changes (e.g. App scanner ?search= or order push ?order=)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleLiveQuery = () => {
+      const params = new URLSearchParams(window.location.search);
+      const qSearch = params.get("search")?.trim();
+      if (qSearch) {
+        setSearch(qSearch);
+        setActiveView("orders");
+      }
+      const qOrderID = Number(params.get("order"));
+      if (Number.isInteger(qOrderID) && qOrderID > 0) {
+        void openOrderByID(qOrderID);
+      }
+    };
+    window.addEventListener(URL_QUERY_CHANGED_EVENT, handleLiveQuery);
+    return () => window.removeEventListener(URL_QUERY_CHANGED_EVENT, handleLiveQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -4307,9 +4330,15 @@ export default function TradeWorkspacePage() {
       value: dashboard?.completed_this_month || 0,
       icon: PackageCheck,
       color: "text-emerald-600",
-      active: activeView === "orders" && stageFilter === "completed",
+      active: activeView === "orders" && stageFilter === "completed" && !monthChoice,
       onClick: () => {
         switchTradeView("orders");
+        setMonthChoice(null);
+        setOrderQuickFilter("all");
+        setSearch("");
+        setOwnerFilter("all");
+        setCustomerFilter("all");
+        setShowOnlyMine(false);
         setStageFilter("completed");
       },
     },
@@ -6121,6 +6150,7 @@ export default function TradeWorkspacePage() {
 
             {activeView === "boss" && (
               <TradeBossPanel
+                settlementStartDay={settlementStartDay}
                 onOpenOrder={(orderID) => void openOrderByID(orderID)}
                 onOpenStage={(stage) => {
                   switchTradeView("orders");

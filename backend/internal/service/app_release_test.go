@@ -90,4 +90,74 @@ func TestChunkedUploadSessionLifecycle(t *testing.T) {
 	if _, err := svc.WriteChunk(uploadID, 42, 1, bytes.NewReader([]byte("chunk1"))); err != ErrUploadSessionNotFound {
 		t.Fatalf("expected aborted session to be gone, got %v", err)
 	}
+
+	// Valid .zip init should succeed
+	zipUploadID, _, err := svc.InitChunkedUpload(42, &model.InitAppReleaseUploadRequest{
+		FileName:    "YaERP-2.4.0.zip",
+		FileSize:    4096,
+		TotalChunks: 1,
+	})
+	if err != nil || zipUploadID == "" {
+		t.Fatalf("expected .zip init to succeed, got id=%q err=%v", zipUploadID, err)
+	}
+	svc.AbortUpload(zipUploadID, 42)
+}
+
+func TestValidateReleasePackageZipWrappingAPK(t *testing.T) {
+	dir := t.TempDir()
+
+	// Build an inner valid APK in memory
+	var innerBuf bytes.Buffer
+	innerZW := zip.NewWriter(&innerBuf)
+	mw, err := innerZW.Create("AndroidManifest.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = mw.Write([]byte("manifest"))
+	if err := innerZW.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap the inner APK inside an outer .zip archive
+	outerZipPath := filepath.Join(dir, "YaERP-2.4.0.zip")
+	var outerBuf bytes.Buffer
+	outerZW := zip.NewWriter(&outerBuf)
+	aw, err := outerZW.Create("release/YaERP-2.4.0.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = aw.Write(innerBuf.Bytes())
+	if err := outerZW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outerZipPath, outerBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateReleasePackage(outerZipPath, "YaERP-2.4.0.zip"); err != nil {
+		t.Fatalf("expected valid zip wrapping apk to pass, got %v", err)
+	}
+
+	// ZIP containing no APK must fail
+	emptyZipPath := filepath.Join(dir, "no-apk.zip")
+	var emptyBuf bytes.Buffer
+	emptyZW := zip.NewWriter(&emptyBuf)
+	tw, _ := emptyZW.Create("notes.txt")
+	_, _ = tw.Write([]byte("hello"))
+	_ = emptyZW.Close()
+	_ = os.WriteFile(emptyZipPath, emptyBuf.Bytes(), 0o644)
+	if err := ValidateReleasePackage(emptyZipPath, "no-apk.zip"); err == nil {
+		t.Fatalf("expected zip without apk to fail")
+	}
+
+	// ZIP with path traversal entry must fail
+	slipZipPath := filepath.Join(dir, "slip.zip")
+	var slipBuf bytes.Buffer
+	slipZW := zip.NewWriter(&slipBuf)
+	sw, _ := slipZW.Create("../evil.apk")
+	_, _ = sw.Write(innerBuf.Bytes())
+	_ = slipZW.Close()
+	_ = os.WriteFile(slipZipPath, slipBuf.Bytes(), 0o644)
+	if err := ValidateReleasePackage(slipZipPath, "slip.zip"); err == nil {
+		t.Fatalf("expected zip-slip path to be rejected")
+	}
 }

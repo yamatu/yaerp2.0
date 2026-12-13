@@ -48,7 +48,29 @@ async function gzipText(text: string): Promise<ArrayBuffer | null> {
   }
 }
 
+// Short client-side micro-cache for idempotent read-only bootstrap endpoints
+// so rapid page refreshes, tab switches, or WebView reloads never burst the API.
+const MICRO_CACHE_TTL_MS = 2500
+const MICRO_CACHE_PREFIXES = [
+  '/auth/me',
+  '/tasks/summary',
+  '/mail/summary',
+  '/trade/dashboard',
+  '/users?page=1&size=1000',
+  '/users/shareable',
+  '/workbooks',
+]
+
+function isMicroCacheableGet(endpoint: string): boolean {
+  return MICRO_CACHE_PREFIXES.some((prefix) => endpoint === prefix || endpoint.startsWith(prefix + '?') || endpoint.startsWith(prefix + '&'))
+}
+
 class ApiClient {
+  private refreshInFlight: Promise<boolean> | null = null
+  private redirectingToLogin = false
+  private rateLimitUntil = 0
+  private microCache = new Map<string, { expiresAt: number; payload: unknown }>()
+
   private getToken(): string | null {
     if (typeof window === 'undefined') return null
     return localStorage.getItem('access_token')
@@ -72,7 +94,40 @@ class ApiClient {
     return headers
   }
 
+  private clearReadCache() {
+    this.microCache.clear()
+  }
+
+  private noteRateLimit(res: Response) {
+    const retryHeader = res.headers.get('Retry-After')
+    const parsed = retryHeader ? Number.parseInt(retryHeader, 10) : NaN
+    const retrySec = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 30) : 5
+    this.rateLimitUntil = Math.max(this.rateLimitUntil, Date.now() + retrySec * 1000)
+  }
+
   private async requestRaw(endpoint: string, options: RequestInit = {}): Promise<Response> {
+    const method = (options.method || 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'HEAD') {
+      this.clearReadCache()
+    }
+
+    // If the server explicitly told us to back off (HTTP 429), avoid piling on
+    // additional requests during the Retry-After window.
+    if (this.rateLimitUntil > Date.now() && !endpoint.startsWith('/auth/login')) {
+      const waitSec = Math.max(1, Math.ceil((this.rateLimitUntil - Date.now()) / 1000))
+      return new Response(
+        JSON.stringify({
+          code: 429,
+          message: `请求过于频繁，请 ${waitSec} 秒后重试`,
+          retry_after: waitSec,
+        }),
+        {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': String(waitSec) },
+        }
+      )
+    }
+
     const token = this.getToken()
     const headers = this.buildHeaders(options)
     if (token) {
@@ -84,6 +139,11 @@ class ApiClient {
       headers,
     })
 
+    if (res.status === 429) {
+      this.noteRateLimit(res)
+      return res
+    }
+
     if (res.status === 401) {
       const refreshed = await this.refreshToken()
       if (refreshed) {
@@ -92,22 +152,45 @@ class ApiClient {
         if (nextToken) {
           retryHeaders['Authorization'] = `Bearer ${nextToken}`
         }
-        return fetch(`${API_BASE}${endpoint}`, {
+        const retried = await fetch(`${API_BASE}${endpoint}`, {
           ...options,
           headers: retryHeaders,
         })
+        if (retried.status === 429) {
+          this.noteRateLimit(retried)
+        }
+        return retried
       }
 
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('current_user')
-        localStorage.removeItem(ACT_AS_USER_KEY)
-        window.location.href = '/login'
+      if (typeof window !== 'undefined' && !this.redirectingToLogin) {
+        const currentPath = window.location.pathname || ''
+        if (!currentPath.startsWith('/login')) {
+          this.redirectingToLogin = true
+          localStorage.removeItem('access_token')
+          localStorage.removeItem('refresh_token')
+          localStorage.removeItem('current_user')
+          localStorage.removeItem(ACT_AS_USER_KEY)
+          window.location.href = '/login'
+        }
       }
     }
 
     return res
+  }
+
+  private async parseResponse<T>(res: Response): Promise<ApiResponse<T>> {
+    if (res.status === 429) {
+      try {
+        const raw = (await res.json()) as { code?: number; message?: string; error?: string }
+        return {
+          code: raw.code || 429,
+          message: raw.message || raw.error || '请求过于频繁，请稍后再试',
+        } as ApiResponse<T>
+      } catch {
+        return { code: 429, message: '请求过于频繁，请稍后再试' } as ApiResponse<T>
+      }
+    }
+    return res.json()
   }
 
   private async request<T>(
@@ -115,7 +198,7 @@ class ApiClient {
     options: RequestInit = {}
   ): Promise<ApiResponse<T>> {
     const res = await this.requestRaw(endpoint, options)
-    return res.json()
+    return this.parseResponse<T>(res)
   }
 
   /** Sends a JSON body, compressed when it is large and the browser can. */
@@ -132,18 +215,31 @@ class ApiClient {
         // A server without gzip support cannot parse the body ("invalid
         // request body"): send it as is, and keep doing so if that works.
         // Other refusals (validation messages) are answers, not retried.
-        if (res.status !== 400 && res.status !== 415) return res.json()
+        if (res.status !== 400 && res.status !== 415) return this.parseResponse<T>(res)
         const answer = (await res.clone().json().catch(() => null)) as { message?: string } | null
         if (res.status === 400 && answer && !/invalid|gzip/i.test(answer.message || '')) return answer as ApiResponse<T>
         const plain = await this.requestRaw(endpoint, { method, body: text })
         if (plain.status !== 400 && plain.status !== 415) gzipRequestsSupported = false
-        return plain.json()
+        return this.parseResponse<T>(plain)
       }
     }
     return this.request<T>(endpoint, { method, body: text })
   }
 
-  private async refreshToken(): Promise<boolean> {
+  // Single-flight refreshToken: when a page loads with an expired access token,
+  // 6+ concurrent 401s share ONE /auth/refresh request instead of racing token
+  // rotation and wiping localStorage into an infinite /login reload loop.
+  private refreshToken(): Promise<boolean> {
+    if (this.refreshInFlight) {
+      return this.refreshInFlight
+    }
+    this.refreshInFlight = this.doRefreshToken().finally(() => {
+      this.refreshInFlight = null
+    })
+    return this.refreshInFlight
+  }
+
+  private async doRefreshToken(): Promise<boolean> {
     const refreshToken = typeof window !== 'undefined'
       ? localStorage.getItem('refresh_token')
       : null
@@ -155,11 +251,17 @@ class ApiClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
       })
+      if (res.status === 429) {
+        this.noteRateLimit(res)
+        // Transient rate limit is NOT an expired session; do not kick user out.
+        return false
+      }
       if (!res.ok) return false
       const data: ApiResponse<TokenResponse> = await res.json()
       if (data.code === 0 && data.data) {
         localStorage.setItem('access_token', data.data.access_token)
         localStorage.setItem('refresh_token', data.data.refresh_token)
+        this.redirectingToLogin = false
         return true
       }
       return false
@@ -176,18 +278,36 @@ class ApiClient {
     if (typeof window !== 'undefined') {
       window.addEventListener(ACT_AS_CHANGED_EVENT, () => {
         this.inflightGets.clear()
+        this.clearReadCache()
       })
     }
   }
 
   async get<T>(endpoint: string): Promise<ApiResponse<T>> {
     const cacheKey = `${readActAsUserId() || 'self'}:${endpoint}`
+    if (isMicroCacheableGet(endpoint)) {
+      const cached = this.microCache.get(cacheKey)
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.payload as ApiResponse<T>
+      }
+    }
     let pending = this.inflightGets.get(cacheKey)
     if (!pending) {
       pending = this.requestRaw(endpoint).finally(() => this.inflightGets.delete(cacheKey))
       this.inflightGets.set(cacheKey, pending)
     }
-    return (await pending).clone().json()
+    const res = (await pending).clone()
+    const payload = await this.parseResponse<T>(res)
+    if (res.ok && payload.code === 0 && isMicroCacheableGet(endpoint)) {
+      if (this.microCache.size > 64) {
+        this.microCache.clear()
+      }
+      this.microCache.set(cacheKey, {
+        expiresAt: Date.now() + MICRO_CACHE_TTL_MS,
+        payload,
+      })
+    }
+    return payload
   }
 
   post<T>(endpoint: string, body?: unknown) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"yaerp/internal/model"
 	"yaerp/internal/service"
 	"yaerp/pkg/response"
 
@@ -39,6 +40,7 @@ func isSafeInlineAttachment(mimeType, filename string) bool {
 
 type UploadHandler struct {
 	uploadService               *service.UploadService
+	galleryOCRService           *service.GalleryOCRService
 	paymentAttachmentAuthorizer PaymentAttachmentAuthorizer
 }
 
@@ -52,6 +54,10 @@ func NewUploadHandler(uploadService *service.UploadService, authorizers ...Payme
 		handler.paymentAttachmentAuthorizer = authorizers[0]
 	}
 	return handler
+}
+
+func (h *UploadHandler) SetGalleryOCRService(ocrService *service.GalleryOCRService) {
+	h.galleryOCRService = ocrService
 }
 
 func (h *UploadHandler) Upload(c *gin.Context) {
@@ -180,14 +186,154 @@ func (h *UploadHandler) ListImages(c *gin.Context) {
 	if size < 1 || size > 100 {
 		size = 20
 	}
+	query := strings.TrimSpace(c.Query("q"))
+	ocrOnly := c.Query("ocr_only") == "1" || strings.EqualFold(c.Query("ocr_only"), "true")
 
-	list, total, err := h.uploadService.ListImagesFiltered(c.GetInt64("user_id"), page, size, parseOptionalQueryInt64(c, "directory_id"), parseOptionalQueryInt64(c, "channel_id"))
+	list, total, err := h.uploadService.ListImagesFilteredWithQuery(
+		c.GetInt64("user_id"),
+		page,
+		size,
+		parseOptionalQueryInt64(c, "directory_id"),
+		parseOptionalQueryInt64(c, "channel_id"),
+		query,
+		ocrOnly,
+	)
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
 	}
 
 	response.OKPage(c, list, total, page, size)
+}
+
+func (h *UploadHandler) GetGalleryOCRStatus(c *gin.Context) {
+	if h.galleryOCRService == nil {
+		response.ServerError(c, "图库 OCR 服务未启用")
+		return
+	}
+	summary, err := h.galleryOCRService.GetStatus(c.GetInt64("user_id"), parseOptionalQueryInt64(c, "directory_id"))
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, summary)
+}
+
+func (h *UploadHandler) RecognizeGalleryImageOCR(c *gin.Context) {
+	if h.galleryOCRService == nil {
+		response.ServerError(c, "图库 OCR 服务未启用")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid image id")
+		return
+	}
+	idx, err := h.galleryOCRService.RecognizeAttachment(c.GetInt64("user_id"), id)
+	if err != nil {
+		if errors.Is(err, service.ErrGalleryOCRAccessDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		if idx != nil {
+			// Return partial index plus message when Vision AI failed transiently
+			response.Error(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	response.OK(c, idx)
+}
+
+func (h *UploadHandler) UpdateGalleryImageOCR(c *gin.Context) {
+	if h.galleryOCRService == nil {
+		response.ServerError(c, "图库 OCR 服务未启用")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "invalid image id")
+		return
+	}
+	var req model.GalleryOCRUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	idx, err := h.galleryOCRService.UpdateManualOCR(c.GetInt64("user_id"), id, &req)
+	if err != nil {
+		if errors.Is(err, service.ErrGalleryOCREditDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	response.OK(c, idx)
+}
+
+func (h *UploadHandler) StartGalleryOCRBatch(c *gin.Context) {
+	if h.galleryOCRService == nil {
+		response.ServerError(c, "图库 OCR 服务未启用")
+		return
+	}
+	var req model.GalleryOCRBatchRequest
+	if c.Request.ContentLength > 0 {
+		_ = c.ShouldBindJSON(&req)
+	}
+	result, err := h.galleryOCRService.StartBatchOCR(c.GetInt64("user_id"), &req)
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
+func (h *UploadHandler) SearchGalleryByImage(c *gin.Context) {
+	if h.galleryOCRService == nil {
+		response.ServerError(c, "图库 OCR 服务未启用")
+		return
+	}
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "请上传一张需要识别型号的图片")
+		return
+	}
+	defer file.Close()
+
+	const maxSearchImageBytes = 15 << 20
+	data, readErr := io.ReadAll(io.LimitReader(file, maxSearchImageBytes+1))
+	if readErr != nil {
+		response.BadRequest(c, "读取上传图片失败")
+		return
+	}
+	if int64(len(data)) > maxSearchImageBytes {
+		response.BadRequest(c, "图片不能超过 15MB")
+		return
+	}
+	mimeType := strings.TrimSpace(header.Header.Get("Content-Type"))
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		mimeType = http.DetectContentType(data)
+	}
+	if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		response.BadRequest(c, "仅支持上传图片进行拍照搜型号")
+		return
+	}
+
+	var dirID *int64
+	if rawDir := strings.TrimSpace(c.PostForm("directory_id")); rawDir != "" {
+		if parsed, parseErr := strconv.ParseInt(rawDir, 10, 64); parseErr == nil && parsed > 0 {
+			dirID = &parsed
+		}
+	}
+	limit, _ := strconv.Atoi(c.DefaultPostForm("limit", "30"))
+	result, err := h.galleryOCRService.SearchByImage(c.GetInt64("user_id"), data, mimeType, header.Filename, dirID, limit)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	response.OK(c, result)
 }
 
 func (h *UploadHandler) DeleteFile(c *gin.Context) {

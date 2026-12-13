@@ -509,7 +509,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
           onKeyDown={handleKeyDown}
         >
           <div className="absolute inset-0" onClick={close} aria-hidden="true" />
-          <div className="absolute inset-x-0 top-[var(--vv-top)] flex h-[var(--vv-height)] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)] md:left-1/2 md:right-auto md:top-[10vh] md:block md:h-auto md:w-[min(640px,calc(100vw-1.5rem))] md:-translate-x-1/2 md:rounded-2xl md:border md:border-slate-200 md:pt-0 md:shadow-2xl">
+          <div className="absolute inset-x-0 top-[var(--vv-top)] flex h-[var(--vv-height)] flex-col overflow-hidden bg-white pt-[var(--safe-top)] md:left-1/2 md:right-auto md:top-[10vh] md:block md:h-auto md:w-[min(640px,calc(100vw-1.5rem))] md:-translate-x-1/2 md:rounded-2xl md:border md:border-slate-200 md:pt-0 md:shadow-2xl">
             <div className="flex shrink-0 items-center gap-2 border-b border-slate-200 px-4 py-3">
               <button
                 type="button"

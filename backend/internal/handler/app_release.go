@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -47,7 +48,11 @@ func (h *AppReleaseHandler) CheckLatest(c *gin.Context) {
 func streamAPKResponse(c *gin.Context, rel *model.AppRelease, obj io.ReadCloser) {
 	defer obj.Close()
 	encodedName := url.PathEscape(rel.FileName)
-	c.Header("Content-Type", "application/vnd.android.package-archive")
+	contentType := "application/vnd.android.package-archive"
+	if strings.HasSuffix(strings.ToLower(rel.FileName), ".zip") {
+		contentType = "application/zip"
+	}
+	c.Header("Content-Type", contentType)
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, rel.FileName, encodedName))
 	c.Header("Content-Length", strconv.FormatInt(rel.FileSize, 10))
 	c.Header("X-APK-SHA256", rel.SHA256)

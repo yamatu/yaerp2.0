@@ -66,6 +66,14 @@ func (r *ChannelRepo) CreateChannel(channel *model.Channel) error {
 }
 
 func (r *ChannelRepo) ListChannels(userID int64) ([]model.Channel, error) {
+	return r.ListChannelsWithOptions(userID, false)
+}
+
+func (r *ChannelRepo) ListChannelsWithOptions(userID int64, includeWhatsApp bool) ([]model.Channel, error) {
+	waFilter := ""
+	if !includeWhatsApp {
+		waFilter = " AND NOT EXISTS (SELECT 1 FROM whatsapp_channel_links wl WHERE wl.channel_id = c.id)"
+	}
 	rows, err := r.db.Query(
 		`SELECT c.id, c.name, c.description, c.owner_id, COALESCE(u.username, ''), c.avatar_attachment_id,
 		        c.channel_type, c.ai_assistant_id, COALESCE(primary_ai.name, ''),
@@ -143,8 +151,8 @@ func (r *ChannelRepo) ListChannels(userID int64) ([]model.Channel, error) {
 		        ORDER BY m.created_at DESC, m.id DESC
 		        LIMIT 1
 		   ) latest ON TRUE
-		  WHERE (c.channel_type = 'ai_private' AND c.owner_id = $1)
-		     OR (c.channel_type <> 'ai_private' AND (c.owner_id = $1 OR cm_self.user_id IS NOT NULL))
+		  WHERE ((c.channel_type = 'ai_private' AND c.owner_id = $1)
+		     OR (c.channel_type <> 'ai_private' AND (c.owner_id = $1 OR cm_self.user_id IS NOT NULL)))` + waFilter + `
 		  ORDER BY COALESCE(cm_self.is_pinned, FALSE) DESC,
 		           CASE WHEN COALESCE(cm_self.is_pinned, FALSE) THEN COALESCE(cm_self.pin_sort_order, 0) ELSE 0 END,
 		           c.updated_at DESC, c.id DESC`,
@@ -780,7 +788,10 @@ func (r *ChannelRepo) ListMessages(channelID int64, page, size int) ([]model.Cha
 }
 
 func (r *ChannelRepo) SearchMessages(userID int64, filter model.ChannelMessageSearchFilter) ([]model.ChannelMessageSearchResult, int64, error) {
-	where := []string{`m.recalled_at IS NULL`, `(
+	where := []string{
+		`m.recalled_at IS NULL`,
+		`NOT EXISTS (SELECT 1 FROM whatsapp_channel_links wl WHERE wl.channel_id = c.id)`,
+		`(
 		(c.channel_type = 'ai_private' AND c.owner_id = $1)
 		OR (c.channel_type <> 'ai_private' AND (c.owner_id = $1 OR EXISTS (
 			SELECT 1 FROM channel_members cm

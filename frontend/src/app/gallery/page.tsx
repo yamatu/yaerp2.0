@@ -6,7 +6,9 @@ import {
   Camera,
   Check,
   CheckSquare,
+  Copy,
   Download,
+  ExternalLink,
   FolderCog,
   FlipHorizontal2,
   FlipVertical2,
@@ -21,8 +23,12 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  ScanSearch,
+  ScanText,
   Search,
   ShieldCheck,
+  Sparkles,
+  Tag,
   Trash2,
   UsersRound,
   X,
@@ -35,7 +41,44 @@ import { getStoredUser, isAdmin } from '@/lib/auth'
 import { imageThumbnailUrl, imageTransformLabel, transformRemoteImage, type ImageTransform } from '@/lib/imageTransform'
 import { FilePreviewModal, type FilePreviewItem } from '@/components/ui/FilePreviewModal'
 import { MOBILE_QUERY, useBodyClass, useHistoryLayer, useLongPress, useMediaQuery } from '@/hooks/useMobileGestures'
-import type { AuthUser, GalleryDirectory, GalleryDirectoryAccess, GalleryImage, User } from '@/types'
+import type {
+  AuthUser,
+  GalleryDirectory,
+  GalleryDirectoryAccess,
+  GalleryImage,
+  GalleryImageOCRSearchResult,
+  GalleryOCRStatusSummary,
+  User,
+} from '@/types'
+
+function compactSkuToken(value: string) {
+  return value.toUpperCase().replace(/[^A-Z0-9]+/g, '')
+}
+
+function skuMatchesSearch(sku: string, query: string) {
+  const q = query.trim()
+  if (!q) return false
+  if (sku.toLowerCase().includes(q.toLowerCase())) return true
+  const compactQ = compactSkuToken(q)
+  return compactQ.length >= 2 && compactSkuToken(sku).includes(compactQ)
+}
+
+function ocrStatusBadge(status?: string) {
+  switch (status) {
+    case 'done':
+      return { label: 'AI 已识别', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+    case 'manual':
+      return { label: '人工已校对', cls: 'bg-sky-50 text-sky-700 border-sky-200' }
+    case 'processing':
+      return { label: '识别中…', cls: 'bg-amber-50 text-amber-700 border-amber-200' }
+    case 'filename_only':
+      return { label: '文件名提取', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
+    case 'failed':
+      return { label: '识别失败', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
+    default:
+      return { label: '待识别', cls: 'bg-slate-50 text-slate-500 border-slate-200' }
+  }
+}
 
 interface GalleryImagesMoveResult {
   directory_id: number
@@ -78,7 +121,30 @@ export default function GalleryPage() {
   const [moveNotice, setMoveNotice] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const cameraInputRef = useRef<HTMLInputElement>(null)
+  const imageSearchInputRef = useRef<HTMLInputElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [whatsAppResource, setWhatsAppResource] = useState<WhatsAppSendResource | null>(null)
+
+  // Advanced OCR & SKU Search State
+  const [searchInput, setSearchInput] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [ocrOnly, setOcrOnly] = useState(false)
+  const [ocrStatus, setOcrStatus] = useState<GalleryOCRStatusSummary | null>(null)
+  const [batchIndexing, setBatchIndexing] = useState(false)
+  const [ocrNotice, setOcrNotice] = useState('')
+  const [ocrError, setOcrError] = useState('')
+  const [imageSearchLoading, setImageSearchLoading] = useState(false)
+  const [imageSearchResult, setImageSearchResult] = useState<GalleryImageOCRSearchResult | null>(null)
+  const [ocrInspect, setOcrInspect] = useState<GalleryImage | null>(null)
+  const [recognizingId, setRecognizingId] = useState<number | null>(null)
+  const [editingOCR, setEditingOCR] = useState(false)
+  const [editSKUsText, setEditSKUsText] = useState('')
+  const [editBrand, setEditBrand] = useState('')
+  const [editSummary, setEditSummary] = useState('')
+  const [editOCRText, setEditOCRText] = useState('')
+  const [savingOCR, setSavingOCR] = useState(false)
+  const [copiedToken, setCopiedToken] = useState('')
+  const wasPollingOcrRef = useRef(false)
 
   // Phones: a plain photo grid. Long press (or "选择") enters selection mode,
   // where taps toggle photos and a bar above the tab bar holds the actions.
@@ -118,6 +184,44 @@ export default function GalleryPage() {
     return !keyword || user.username.toLowerCase().includes(keyword) || user.email.toLowerCase().includes(keyword)
   })
 
+  // Sync deep-link query params (?q=SKU or ?focus=search) from Flutter Scanner / Workbench
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const initialQ = (params.get('q') || '').trim()
+    if (initialQ) {
+      setSearchInput(initialQ)
+      setDebouncedSearch(initialQ)
+      setPage(1)
+    }
+    if (params.get('focus') === 'search') {
+      setTimeout(() => searchInputRef.current?.focus(), 180)
+    }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        const next = searchInput.trim()
+        if (prev !== next) setPage(1)
+        return next
+      })
+    }, 240)
+    return () => window.clearTimeout(timer)
+  }, [searchInput])
+
+  const fetchOCRStatus = useCallback(async () => {
+    try {
+      const dirParam = selectedDirectoryId ? `?directory_id=${selectedDirectoryId}` : ''
+      const res = await api.get<GalleryOCRStatusSummary>(`/gallery/ocr/status${dirParam}`)
+      if (res.code === 0 && res.data) {
+        setOcrStatus(res.data)
+      }
+    } catch {
+      // ignore transient OCR status errors
+    }
+  }, [selectedDirectoryId])
+
   const fetchDirectories = useCallback(async () => {
     try {
       const res = await api.get<GalleryDirectory[]>('/gallery/directories')
@@ -128,9 +232,15 @@ export default function GalleryPage() {
   }, [])
 
   const galleryImagesPath = useCallback((targetPage: number, size: number) => {
-    const directoryParam = selectedDirectoryId ? `&directory_id=${selectedDirectoryId}` : ''
-    return `/attachments/images?page=${targetPage}&size=${size}${directoryParam}`
-  }, [selectedDirectoryId])
+    const params = new URLSearchParams({
+      page: String(targetPage),
+      size: String(size),
+    })
+    if (selectedDirectoryId) params.set('directory_id', selectedDirectoryId)
+    if (debouncedSearch) params.set('q', debouncedSearch)
+    if (ocrOnly) params.set('ocr_only', '1')
+    return `/attachments/images?${params.toString()}`
+  }, [selectedDirectoryId, debouncedSearch, ocrOnly])
 
   const fetchImages = useCallback(async (p: number) => {
     setLoading(true)
@@ -158,6 +268,191 @@ export default function GalleryPage() {
   }, [fetchDirectories])
 
   useEffect(() => {
+    void fetchOCRStatus()
+  }, [fetchOCRStatus])
+
+  // Poll OCR status gently while background indexing queue is active
+  useEffect(() => {
+    const active = Boolean(ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0))
+    if (active) {
+      wasPollingOcrRef.current = true
+      const timer = window.setInterval(() => {
+        void fetchOCRStatus()
+      }, 3500)
+      return () => window.clearInterval(timer)
+    }
+    if (wasPollingOcrRef.current) {
+      wasPollingOcrRef.current = false
+      void fetchImages(page)
+    }
+  }, [ocrStatus, fetchOCRStatus, fetchImages, page])
+
+  const mergeImageOCRUpdate = useCallback((attachmentId: number, patch: Partial<GalleryImage>) => {
+    setImages((current) => current.map((item) => item.id === attachmentId ? { ...item, ...patch } : item))
+    setPreview((current) => current?.id === attachmentId ? { ...current, ...patch } : current)
+    setOcrInspect((current) => current?.id === attachmentId ? { ...current, ...patch } : current)
+  }, [])
+
+  const openOCRInspector = useCallback((image: GalleryImage) => {
+    setOcrInspect(image)
+    setEditingOCR(false)
+    setEditSKUsText((image.ocr_skus || []).join(', '))
+    setEditBrand(image.ocr_brand || '')
+    setEditSummary(image.ocr_summary || '')
+    setEditOCRText(image.ocr_text || '')
+    setOcrError('')
+  }, [])
+
+  const handleRecognizeSingleOCR = async (image: GalleryImage) => {
+    if (recognizingId !== null) return
+    setRecognizingId(image.id)
+    setOcrError('')
+    setOcrNotice('')
+    try {
+      const res = await api.post<{
+        ocr_status: string
+        ocr_skus: string[]
+        ocr_brand: string
+        ocr_summary: string
+        ocr_text: string
+        ocr_model: string
+        ocr_error?: string
+        ocr_updated_at?: string
+      }>(`/gallery/images/${image.id}/ocr`)
+      if (res.code !== 0 || !res.data) {
+        setOcrError(res.message || 'AI OCR 识别失败，请检查 AI 助手是否开启视觉能力')
+        return
+      }
+      mergeImageOCRUpdate(image.id, res.data)
+      setEditSKUsText((res.data.ocr_skus || []).join(', '))
+      setEditBrand(res.data.ocr_brand || '')
+      setEditSummary(res.data.ocr_summary || '')
+      setEditOCRText(res.data.ocr_text || '')
+      setOcrNotice(
+        res.data.ocr_skus?.length
+          ? `识别完成：提取到 ${res.data.ocr_skus.length} 个型号（${res.data.ocr_skus.slice(0, 3).join(' / ')}）`
+          : '识别完成：已更新图片 OCR 文字索引'
+      )
+      void fetchOCRStatus()
+    } catch {
+      setOcrError('调用 OCR 识别接口失败')
+    } finally {
+      setRecognizingId(null)
+    }
+  }
+
+  const handleSaveManualOCR = async () => {
+    if (!ocrInspect || savingOCR) return
+    setSavingOCR(true)
+    setOcrError('')
+    try {
+      const skus = editSKUsText
+        .split(/[\n,，;；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const res = await api.put<{
+        ocr_status: string
+        ocr_skus: string[]
+        ocr_brand: string
+        ocr_summary: string
+        ocr_text: string
+        ocr_model: string
+        ocr_updated_at?: string
+      }>(`/gallery/images/${ocrInspect.id}/ocr`, {
+        ocr_skus: skus,
+        ocr_brand: editBrand.trim(),
+        ocr_summary: editSummary.trim(),
+        ocr_text: editOCRText.trim(),
+      })
+      if (res.code !== 0 || !res.data) {
+        setOcrError(res.message || '保存 OCR 型号标签失败')
+        return
+      }
+      mergeImageOCRUpdate(ocrInspect.id, res.data)
+      setEditingOCR(false)
+      setOcrNotice('已保存人工校对的型号与 OCR 信息，立即可被检索。')
+      void fetchOCRStatus()
+    } catch {
+      setOcrError('保存 OCR 型号标签失败')
+    } finally {
+      setSavingOCR(false)
+    }
+  }
+
+  const handleBatchOCR = async (force = false) => {
+    if (batchIndexing) return
+    setBatchIndexing(true)
+    setOcrError('')
+    setOcrNotice('')
+    try {
+      const payload: { directory_id?: number; force: boolean; limit: number } = { force, limit: 200 }
+      if (selectedDirectoryId) payload.directory_id = Number(selectedDirectoryId)
+      const res = await api.post<{
+        queued: number
+        skipped: number
+        vision_available: boolean
+        vision_model: string
+      }>('/gallery/ocr/batch', payload)
+      if (res.code !== 0 || !res.data) {
+        setOcrError(res.message || '启动批量 OCR 识别失败')
+        return
+      }
+      if (res.data.queued === 0) {
+        setOcrNotice('当前范围内所有图片均已完成 OCR 索引，无需重复识别。')
+      } else if (!res.data.vision_available) {
+        setOcrNotice(`已提交 ${res.data.queued} 张图片提取文件名型号；如需识别图内铭牌文字，请在后台「AI 助手」中开启视觉(Vision)能力。`)
+      } else {
+        setOcrNotice(`已将 ${res.data.queued} 张图片加入后台 AI 视觉 OCR 队列（${res.data.vision_model}），完成后自动刷新结果。`)
+      }
+      void fetchOCRStatus()
+    } catch {
+      setOcrError('启动批量 OCR 识别失败')
+    } finally {
+      setBatchIndexing(false)
+    }
+  }
+
+  const handleSearchByImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target
+    const file = input.files?.[0]
+    if (!file) return
+    setImageSearchLoading(true)
+    setOcrError('')
+    setOcrNotice('')
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      if (selectedDirectoryId) formData.append('directory_id', selectedDirectoryId)
+      const res = await api.form<GalleryImageOCRSearchResult>('/gallery/ocr/search-by-image', formData, 'POST')
+      if (res.code !== 0 || !res.data) {
+        setOcrError(res.message || '拍图搜型号失败，请确认后台已配置视觉 AI 助手')
+        return
+      }
+      setImageSearchResult(res.data)
+      if (res.data.query_used) {
+        setSearchInput(res.data.query_used)
+        setDebouncedSearch(res.data.query_used)
+        setPage(1)
+      }
+    } catch {
+      setOcrError('拍图搜型号请求失败')
+    } finally {
+      setImageSearchLoading(false)
+      input.value = ''
+    }
+  }
+
+  const copyTextToken = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedToken(text)
+      window.setTimeout(() => setCopiedToken((prev) => (prev === text ? '' : prev)), 1500)
+    } catch {
+      // ignore clipboard errors on restricted WebViews
+    }
+  }
+
+  useEffect(() => {
     setSelectedImageIds([])
     setMoveDirectoryId('')
     setMoveError('')
@@ -179,7 +474,8 @@ export default function GalleryPage() {
         }
         await api.download('/gallery/upload', { method: 'POST', body: formData })
       }
-      await fetchImages(page)
+      await Promise.all([fetchImages(page), fetchOCRStatus()])
+      setOcrNotice(`已上传 ${files.length} 张图片，后台正在自动执行 AI OCR 型号识别索引…`)
     } catch (err) {
       console.error('Upload failed:', err)
     } finally {
@@ -480,7 +776,7 @@ export default function GalleryPage() {
       <main className="min-h-screen bg-[#F8F9FB]">
         {/* Header */}
         <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-6 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
-          <div className="sticky top-[var(--mobile-impersonation-offset)] z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-5 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+          <div className="sticky top-[var(--mobile-impersonation-offset)] z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,var(--safe-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-5 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
             <div className="flex min-w-0 items-center gap-2 md:gap-3">
               <a
                 href="/"
@@ -550,6 +846,195 @@ export default function GalleryPage() {
               onChange={handleUpload}
               className="hidden"
             />
+            <input
+              ref={imageSearchInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleSearchByImage}
+              className="hidden"
+            />
+          </div>
+
+          {/* Advanced Industrial SKU / Model OCR Search Panel */}
+          <div className="mb-3 rounded-xl border border-slate-200/90 bg-white p-2.5 shadow-2xs sm:p-3.5 md:mb-4">
+            <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+              <div className="relative flex min-w-0 flex-1 items-center">
+                <Search className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value)
+                    if (!e.target.value.trim()) setImageSearchResult(null)
+                  }}
+                  placeholder="输入型号 / SKU / 品牌 / 铭牌文字搜图（自动忽略横杠，如 6SL31201TE22、A660、DSQC679）"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-9 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:bg-white"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('')
+                      setDebouncedSearch('')
+                      setImageSearchResult(null)
+                      setPage(1)
+                    }}
+                    className="absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    title="清空搜索"
+                    aria-label="清空搜索"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => imageSearchInputRef.current?.click()}
+                  disabled={imageSearchLoading}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 sm:text-sm"
+                  title="拍一张铭牌或选择产品图，自动识别型号并搜索图库匹配照片"
+                >
+                  {imageSearchLoading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
+                  {imageSearchLoading ? '识图搜型号中…' : '拍图搜型号'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => { setOcrOnly((v) => !v); setPage(1) }}
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition sm:text-sm ${ocrOnly ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+                >
+                  <ScanText className="h-4 w-4" />
+                  仅看已识别
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleBatchOCR(false)}
+                  disabled={batchIndexing || Boolean(ocrStatus && ocrStatus.total === 0)}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-45 sm:text-sm"
+                  title="对当前目录未识别的图片执行后台 AI 视觉 OCR 型号提取"
+                >
+                  {batchIndexing || (ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0))
+                    ? <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    : <Sparkles className="h-3.5 w-3.5" />}
+                  {ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0)
+                    ? `识别队列 ${ocrStatus.processing + ocrStatus.queue_depth}`
+                    : '一键批量 OCR'}
+                </button>
+              </div>
+            </div>
+
+            {/* OCR Index Progress & Active Filter Strip */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs text-slate-500">
+              <div className="flex flex-wrap items-center gap-2">
+                {ocrStatus ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                      <Sparkles className="h-3 w-3 text-indigo-500" />
+                      OCR 已索引 {ocrStatus.indexed} / {ocrStatus.total} 张
+                    </span>
+                    {ocrStatus.pending + ocrStatus.filename_only + ocrStatus.failed > 0 && (
+                      <span className="text-slate-400">
+                        待识别 {ocrStatus.pending + ocrStatus.filename_only + ocrStatus.failed} 张
+                      </span>
+                    )}
+                    {ocrStatus.vision_available ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                        视觉引擎：{ocrStatus.vision_model}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 font-medium text-amber-700">
+                        当前仅解析文件名（前往系统管理→AI助手开启视觉能力即可识图铭牌）
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span>支持按工业型号、SKU、品牌、箱贴文字精准检索图片</span>
+                )}
+              </div>
+
+              {debouncedSearch && (
+                <div className="flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-0.5 font-semibold text-sky-700">
+                  <span>正在搜「{debouncedSearch}」· 找到 {total} 张</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('')
+                      setDebouncedSearch('')
+                      setImageSearchResult(null)
+                      setPage(1)
+                    }}
+                    className="rounded-full p-0.5 hover:bg-sky-100"
+                    aria-label="取消筛选"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {ocrNotice && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-700">
+                <span>{ocrNotice}</span>
+                <button type="button" onClick={() => setOcrNotice('')} className="shrink-0 text-emerald-600 hover:text-emerald-800"><X className="h-3.5 w-3.5" /></button>
+              </div>
+            )}
+            {ocrError && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+                <span>{ocrError}</span>
+                <button type="button" onClick={() => setOcrError('')} className="shrink-0 text-rose-500 hover:text-rose-700"><X className="h-3.5 w-3.5" /></button>
+              </div>
+            )}
+
+            {imageSearchResult && (
+              <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-indigo-900">
+                      拍图识别结果{imageSearchResult.brand ? ` · 品牌：${imageSearchResult.brand}` : ''}
+                      {imageSearchResult.summary ? `（${imageSearchResult.summary}）` : ''}
+                    </div>
+                    {imageSearchResult.recognized_skus.length > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-indigo-700">识别到型号（点选切换搜索）：</span>
+                        {imageSearchResult.recognized_skus.map((sku) => (
+                          <button
+                            key={sku}
+                            type="button"
+                            onClick={() => {
+                              setSearchInput(sku)
+                              setDebouncedSearch(sku)
+                              setPage(1)
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition ${
+                              debouncedSearch === sku
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-100'
+                            }`}
+                          >
+                            <Tag className="h-3 w-3" />
+                            {sku}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-indigo-700">未检测到明确型号编码，已尝试按文字搜索。</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setImageSearchResult(null)}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-indigo-500 hover:bg-indigo-100"
+                    aria-label="关闭拍图结果"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Phones: directory picker plus a sheet for the management actions. */}
@@ -736,15 +1221,54 @@ export default function GalleryPage() {
             </div>
           ) : images.length === 0 ? (
             <div className="flex min-h-[50dvh] items-center justify-center md:min-h-[400px]">
-              <div className="text-center">
-                <Images className="mx-auto mb-4 h-16 w-16 text-slate-300" />
-                <h2 className="text-xl font-semibold text-slate-900">
-                  还没有图片
-                </h2>
-                <p className="mt-2 text-sm text-slate-500">
-                  <span className="md:hidden">点右上角拍照，或从相册选择图片上传。</span>
-                  <span className="hidden md:inline">点击右上角「上传图片」开始使用。</span>
-                </p>
+              <div className="max-w-md px-4 text-center">
+                {debouncedSearch || ocrOnly ? (
+                  <>
+                    <ScanSearch className="mx-auto mb-3 h-14 w-14 text-slate-300" />
+                    <h2 className="text-lg font-semibold text-slate-900">
+                      {debouncedSearch ? `未找到匹配「${debouncedSearch}」的图片` : '暂无已完成 OCR 识别的图片'}
+                    </h2>
+                    <p className="mt-1.5 text-xs leading-5 text-slate-500">
+                      如果历史照片还没有做过 OCR 识别，可点击下方按钮一键扫描图库铭牌与箱贴型号，几秒后即可搜到。
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchInput('')
+                          setDebouncedSearch('')
+                          setOcrOnly(false)
+                          setImageSearchResult(null)
+                          setPage(1)
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        清空搜索条件
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleBatchOCR(false)}
+                        disabled={batchIndexing}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        一键批量 OCR 识别
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Images className="mx-auto mb-4 h-16 w-16 text-slate-300" />
+                    <h2 className="text-xl font-semibold text-slate-900">
+                      还没有图片
+                    </h2>
+                    <p className="mt-2 text-sm text-slate-500">
+                      <span className="md:hidden">点右上角拍照，或从相册选择图片上传。</span>
+                      <span className="hidden md:inline">点击右上角「上传图片」开始使用。</span>
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -779,7 +1303,7 @@ export default function GalleryPage() {
                         setPreview(img)
                         setTransformError('')
                       }}
-                      className="block aspect-square w-full select-none overflow-hidden bg-slate-100 text-left"
+                      className="relative block aspect-square w-full select-none overflow-hidden bg-slate-100 text-left"
                       title="查看图片"
                     >
                       <img
@@ -789,13 +1313,61 @@ export default function GalleryPage() {
                         className={`h-full w-full object-cover transition [-webkit-touch-callout:none] md:group-hover:scale-105 ${phoneSelecting && selectedImageIdSet.has(img.id) ? 'scale-90 rounded-lg opacity-80' : ''}`}
                         loading="lazy"
                       />
+                      {/* Mobile & quick visual SKU chip overlay */}
+                      {img.ocr_skus && img.ocr_skus.length > 0 && (
+                        <span className="pointer-events-none absolute inset-x-1 bottom-1 truncate rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-xs md:hidden">
+                          {img.ocr_skus[0]}{img.ocr_skus.length > 1 ? ` +${img.ocr_skus.length - 1}` : ''}
+                        </span>
+                      )}
                     </button>
                     <div className="hidden p-2 sm:p-3 md:block">
                       <p className="truncate text-xs font-semibold text-slate-800">{img.filename}</p>
+                      {img.ocr_skus && img.ocr_skus.length > 0 ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {img.ocr_skus.slice(0, 2).map((sku) => (
+                            <button
+                              key={sku}
+                              type="button"
+                              onClick={() => {
+                                setSearchInput(sku)
+                                setDebouncedSearch(sku)
+                                setPage(1)
+                              }}
+                              className={`max-w-full truncate rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                                skuMatchesSearch(sku, debouncedSearch)
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : 'border-indigo-200/80 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100'
+                              }`}
+                              title={`点击搜索同型号：${sku}`}
+                            >
+                              {sku}
+                            </button>
+                          ))}
+                          {img.ocr_skus.length > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => openOCRInspector(img)}
+                              className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
+                            >
+                              +{img.ocr_skus.length - 2}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${ocrStatusBadge(img.ocr_status).cls}`}>
+                            {ocrStatusBadge(img.ocr_status).label}
+                          </span>
+                          {img.ocr_brand && (
+                            <span className="truncate text-[10px] font-medium text-slate-500">{img.ocr_brand}</span>
+                          )}
+                        </div>
+                      )}
                       <p className="mt-1 truncate text-[11px] text-slate-500">上传者：{img.uploader_name || `用户 #${img.uploader_id}`}</p>
-                      <span className="mt-1.5 block text-[10px] text-slate-400">{formatSize(img.size)}</span>
-                      <div className={`mt-2 grid gap-1.5 ${admin ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                      <span className="mt-1 block text-[10px] text-slate-400">{formatSize(img.size)}</span>
+                      <div className={`mt-2 grid gap-1 ${admin ? 'grid-cols-5' : 'grid-cols-4'}`}>
                         <button type="button" onClick={() => { setPreview(img); setTransformError('') }} className="flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-sky-200 hover:bg-sky-50 hover:text-sky-600" title="查看大图" aria-label={`查看 ${img.filename}`}><ZoomIn className="h-3.5 w-3.5" /></button>
+                        <button type="button" onClick={() => openOCRInspector(img)} className={`flex h-8 w-full items-center justify-center rounded-lg border transition ${img.ocr_skus?.length ? 'border-indigo-200 bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100' : 'border-slate-200 text-slate-500 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600'}`} title="OCR 识别型号与详情" aria-label={`OCR 详情 ${img.filename}`}><ScanText className="h-3.5 w-3.5" /></button>
                         <a href={downloadURL(img)} download={img.filename} className="flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-600" title="下载原图" aria-label={`下载原图 ${img.filename}`}><Download className="h-3.5 w-3.5" /></a>
                         <button type="button" onClick={() => setWhatsAppResource({ attachmentId: img.id, title: img.filename, defaultContent: img.filename })} className="flex h-8 w-full items-center justify-center rounded-lg border border-emerald-200 text-emerald-600 transition hover:bg-emerald-50" title="发送到 WhatsApp" aria-label={`发送 ${img.filename} 到 WhatsApp`}><MessageCircle className="h-3.5 w-3.5" /></button>
                         {admin && <button type="button" onClick={() => handleDelete(img.id)} disabled={deleting === img.id} className="flex h-8 w-full items-center justify-center rounded-lg border border-rose-200 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50" title="删除图片" aria-label={`删除 ${img.filename}`}><Trash2 className="h-3.5 w-3.5" /></button>}
@@ -940,10 +1512,231 @@ export default function GalleryPage() {
                   <button type="button" onClick={() => { const image = preview; closePreview(); setWhatsAppResource({ attachmentId: image.id, title: image.filename, defaultContent: image.filename }) }} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-300 disabled:opacity-40" title="发送到 WhatsApp" aria-label="发送到 WhatsApp"><MessageCircle className="h-4 w-4" /></button>
                   {admin && <button type="button" onClick={() => { const image = preview; closePreview(); void handleDelete(image.id) }} disabled={Boolean(transformingImage) || deleting === preview.id} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-rose-300 disabled:opacity-40" title="删除图片" aria-label="删除图片"><Trash2 className="h-4 w-4" /></button>}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => openOCRInspector(preview)}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-500 px-3 text-sm font-semibold text-white transition hover:bg-indigo-600 md:h-9"
+                  title="查看或识别图片中的工业型号与 OCR 文字"
+                >
+                  <ScanText className="h-4 w-4" />
+                  <span>{preview.ocr_skus?.length ? `型号 (${preview.ocr_skus.length})` : 'OCR 识型号'}</span>
+                </button>
                 <a href={downloadURL(preview)} download={preview.filename} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-white px-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-100 md:h-9"><Download className="h-4 w-4" /><span className="max-[380px]:hidden">下载图片</span></a>
               </>
             }
           />
+        )}
+
+        {/* Advanced OCR Inspector & Manual SKU Editor Modal */}
+        {ocrInspect && (
+          <div
+            data-movable-dialog
+            className="fixed inset-0 z-[130] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4"
+            onMouseDown={(event) => { if (event.target === event.currentTarget) setOcrInspect(null) }}
+          >
+            <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:max-h-[88vh] sm:rounded-xl sm:pb-0">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <ScanText className="h-4 w-4 shrink-0 text-indigo-600" />
+                    <span className="truncate text-base font-semibold text-slate-900">OCR 型号识别详情</span>
+                    <span className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${ocrStatusBadge(ocrInspect.ocr_status).cls}`}>
+                      {ocrStatusBadge(ocrInspect.ocr_status).label}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-xs text-slate-400">{ocrInspect.filename}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOcrInspect(null)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  aria-label="关闭"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+                <div className="flex items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5">
+                  <img
+                    src={ocrInspect.thumbnail_url || imageThumbnailUrl(ocrInspect.url, 320)}
+                    alt={ocrInspect.filename}
+                    className="h-16 w-16 shrink-0 rounded-lg border border-slate-200 object-cover"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {ocrInspect.ocr_brand && (
+                      <div className="text-xs font-semibold text-slate-700">品牌：{ocrInspect.ocr_brand}</div>
+                    )}
+                    <div className="text-xs text-slate-600">
+                      {ocrInspect.ocr_summary || '点击下方按钮执行 AI 视觉高精度识别，提取铭牌型号、品牌与箱贴文字。'}
+                    </div>
+                    {ocrInspect.ocr_model && (
+                      <div className="text-[11px] text-slate-400">识别引擎：{ocrInspect.ocr_model}</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleRecognizeSingleOCR(ocrInspect)}
+                    disabled={recognizingId === ocrInspect.id}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {recognizingId === ocrInspect.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                    {recognizingId === ocrInspect.id ? 'AI 识别中…' : 'AI 高精度重新识别'}
+                  </button>
+                  {ocrInspect.can_manage && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingOCR((v) => !v)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {editingOCR ? '取消编辑' : '手动补充 / 校对型号'}
+                    </button>
+                  )}
+                </div>
+
+                {ocrError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{ocrError}</div>
+                )}
+
+                {!editingOCR ? (
+                  <>
+                    <div>
+                      <div className="mb-2 text-xs font-semibold text-slate-700">
+                        提取到的工业型号 / SKU（{ocrInspect.ocr_skus?.length || 0} 个）
+                      </div>
+                      {ocrInspect.ocr_skus && ocrInspect.ocr_skus.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {ocrInspect.ocr_skus.map((sku) => (
+                            <div
+                              key={sku}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1"
+                            >
+                              <span className="font-mono text-xs font-bold text-indigo-800">{sku}</span>
+                              <button
+                                type="button"
+                                onClick={() => void copyTextToken(sku)}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800"
+                                title="复制型号"
+                              >
+                                {copiedToken === sku ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOcrInspect(null)
+                                  setPreview(null)
+                                  setSearchInput(sku)
+                                  setDebouncedSearch(sku)
+                                  setPage(1)
+                                }}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800"
+                                title="在图库搜此型号"
+                              >
+                                <Search className="h-3 w-3" />
+                              </button>
+                              <a
+                                href={`/trade?view=orders&search=${encodeURIComponent(sku)}`}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded text-emerald-600 hover:bg-emerald-100"
+                                title="去外贸订单搜此型号"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">
+                          暂未提取到明确型号，可点击上方「AI 高精度重新识别」或手动补充型号。
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-700">OCR 识别全文</span>
+                        {ocrInspect.ocr_text && (
+                          <button
+                            type="button"
+                            onClick={() => void copyTextToken(ocrInspect.ocr_text || '')}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                          >
+                            {copiedToken === ocrInspect.ocr_text ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                            {copiedToken === ocrInspect.ocr_text ? '已复制' : '复制全文'}
+                          </button>
+                        )}
+                      </div>
+                      <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-700">
+                        {ocrInspect.ocr_text || '暂无识别文本'}
+                      </pre>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-3">
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-semibold text-slate-700">产品型号 / SKU（多个请用逗号或换行分隔）</span>
+                      <textarea
+                        rows={2}
+                        value={editSKUsText}
+                        onChange={(e) => setEditSKUsText(e.target.value)}
+                        placeholder="例如：6SL3120-1TE22-4AC0, A660-2005-T506#L14R03, DSQC679"
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-400"
+                      />
+                    </label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">品牌</span>
+                        <input
+                          value={editBrand}
+                          onChange={(e) => setEditBrand(e.target.value)}
+                          placeholder="如：SIEMENS / FANUC / ABB"
+                          className="h-9 w-full rounded-lg border border-slate-200 px-3 text-xs outline-none focus:border-indigo-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block text-xs font-semibold text-slate-700">简短描述</span>
+                        <input
+                          value={editSummary}
+                          onChange={(e) => setEditSummary(e.target.value)}
+                          placeholder="如：伺服驱动模块铭牌实拍"
+                          className="h-9 w-full rounded-lg border border-slate-200 px-3 text-xs outline-none focus:border-indigo-400"
+                        />
+                      </label>
+                    </div>
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-semibold text-slate-700">OCR 原文备注</span>
+                      <textarea
+                        rows={4}
+                        value={editOCRText}
+                        onChange={(e) => setEditOCRText(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-400"
+                      />
+                    </label>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingOCR(false)}
+                        className="h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveManualOCR()}
+                        disabled={savingOCR}
+                        className="h-9 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        {savingOCR ? '保存中…' : '保存并立即生效'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         )}
 
         {renaming && (

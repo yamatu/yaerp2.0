@@ -6,10 +6,49 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yaerp/internal/model"
 )
+
+type tradeBossCacheEntry struct {
+	report    *model.TradeBossReport
+	expiresAt time.Time
+}
+
+type tradeBossReportCache struct {
+	mu      sync.RWMutex
+	entries map[string]tradeBossCacheEntry
+}
+
+func (c *tradeBossReportCache) get(key string) (*model.TradeBossReport, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry, ok := c.entries[key]
+	if !ok || time.Now().After(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.report, true
+}
+
+func (c *tradeBossReportCache) set(key string, report *model.TradeBossReport, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]tradeBossCacheEntry, 16)
+	}
+	if len(c.entries) >= 32 {
+		c.entries = make(map[string]tradeBossCacheEntry, 16)
+	}
+	c.entries[key] = tradeBossCacheEntry{report: report, expiresAt: time.Now().Add(ttl)}
+}
+
+func (c *tradeBossReportCache) invalidate() {
+	c.mu.Lock()
+	c.entries = nil
+	c.mu.Unlock()
+}
 
 var ErrTradeBossDenied = errors.New("仅管理员或业务负责人可以查看老板面板")
 
@@ -30,12 +69,16 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 	if !access.profile.CanViewAllOrders {
 		return nil, ErrTradeBossDenied
 	}
+	now := time.Now()
+	modules := s.Modules()
+	cacheKey := fmt.Sprintf("%s|%d|%d|%d", period, year, month, modules.SettlementStartDay)
+	if cached, ok := s.bossCache.get(cacheKey); ok {
+		return cached, nil
+	}
 	orders, err := s.repo.ListOrdersForProfit()
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	modules := s.Modules()
 	_, current, previous, rangeErr := tradeBossRanges(period, year, month, now, modules)
 	var items []model.TradeOrderItem
 	if rangeErr == nil {
@@ -79,13 +122,19 @@ func (s *TradeService) BossReport(userID int64, period string, year, month int) 
 			orders[index].Parcels = []model.TradeParcel{{ParcelNo: 1}}
 		}
 	}
-	return buildTradeBossReport(orders, items, period, year, month, now, modules)
+	report, err := buildTradeBossReport(orders, items, period, year, month, now, modules)
+	if err == nil && report != nil {
+		s.bossCache.set(cacheKey, report, 15*time.Second)
+	}
+	return report, err
 }
 
 // tradeBossRange is the period being reported: deal dates in [start, end)
 // and settlement months starting with monthPrefix ("2026-11" or "2026-").
 type tradeBossRange struct {
 	start, end  time.Time
+	year        int
+	month       int
 	label       string
 	monthPrefix string
 }
@@ -99,8 +148,17 @@ func tradeBossRanges(period string, year, month int, now time.Time, modules mode
 	if period == "" {
 		period = tradeBossPeriodMonth
 	}
+	defaultYear, defaultMonth := now.Year(), int(now.Month())
+	if sm := modules.SettlementMonthFor(now); len(sm) == 7 {
+		if y, err := strconv.Atoi(sm[:4]); err == nil && y >= 2000 {
+			defaultYear = y
+		}
+		if m, err := strconv.Atoi(sm[5:7]); err == nil && m >= 1 && m <= 12 {
+			defaultMonth = m
+		}
+	}
 	if year == 0 {
-		year = now.Year()
+		year = defaultYear
 	}
 	if year < 2000 || year > 2200 {
 		return "", tradeBossRange{}, tradeBossRange{}, fmt.Errorf("年份无效")
@@ -108,22 +166,35 @@ func tradeBossRanges(period string, year, month int, now time.Time, modules mode
 	switch period {
 	case tradeBossPeriodMonth:
 		if month == 0 {
-			month = int(now.Month())
+			month = defaultMonth
 		}
 		if month < 1 || month > 12 {
 			return "", tradeBossRange{}, tradeBossRange{}, fmt.Errorf("月份无效")
 		}
 		monthRange := func(first time.Time) tradeBossRange {
 			start, end := modules.SettlementRange(first.Year(), first.Month(), location)
-			return tradeBossRange{start: start, end: end, label: first.Format("2006年1月"), monthPrefix: first.Format("2006-01")}
+			return tradeBossRange{
+				start:       start,
+				end:         end,
+				year:        first.Year(),
+				month:       int(first.Month()),
+				label:       first.Format("2006年1月"),
+				monthPrefix: first.Format("2006-01"),
+			}
 		}
 		first := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, location)
 		return period, monthRange(first), monthRange(first.AddDate(0, -1, 0)), nil
 	case tradeBossPeriodYear:
-		yearRange := func(year int) tradeBossRange {
-			start, _ := modules.SettlementRange(year, time.January, location)
-			end, _ := modules.SettlementRange(year+1, time.January, location)
-			return tradeBossRange{start: start, end: end, label: fmt.Sprintf("%d年", year), monthPrefix: fmt.Sprintf("%04d-", year)}
+		yearRange := func(y int) tradeBossRange {
+			start, _ := modules.SettlementRange(y, time.January, location)
+			end, _ := modules.SettlementRange(y+1, time.January, location)
+			return tradeBossRange{
+				start:       start,
+				end:         end,
+				year:        y,
+				label:       fmt.Sprintf("%d年", y),
+				monthPrefix: fmt.Sprintf("%04d-", y),
+			}
 		}
 		return period, yearRange(year), yearRange(year - 1), nil
 	default:
@@ -172,7 +243,7 @@ func buildTradeBossReport(
 		itemsByOrder[item.OrderID] = append(itemsByOrder[item.OrderID], item)
 	}
 	report := &model.TradeBossReport{
-		Period: period, Year: current.start.Year(), Label: current.label, PreviousLabel: previous.label,
+		Period: period, Year: current.year, Label: current.label, PreviousLabel: previous.label,
 		StartDate:      current.start.Format("2006-01-02"),
 		EndDate:        current.end.AddDate(0, 0, -1).Format("2006-01-02"),
 		Trend:          tradeBossTrendBuckets(period, current),
@@ -188,9 +259,9 @@ func buildTradeBossReport(
 		AvailableYears: []int{},
 	}
 	if period == tradeBossPeriodMonth {
-		report.Month = int(current.start.Month())
+		report.Month = current.month
 	}
-	years := map[int]bool{now.Year(): true}
+	years := map[int]bool{now.Year(): true, current.year: true}
 	customers := map[string]*model.TradeBossBreakdown{}
 	owners := map[string]*model.TradeBossBreakdown{}
 	salespersons := map[string]*model.TradeBossSalespersonSummary{}
@@ -312,11 +383,9 @@ func buildTradeBossReport(
 				}
 			}
 		}
-		if len(report.Orders) < tradeBossOrderLimit {
-			summary := tradeBossOrderSummary(order, orderItems, profit, currency, periodDate, settlementMonth)
-			summary.TrendKey = bucket.Key
-			report.Orders = append(report.Orders, summary)
-		}
+		summaryRow := tradeBossOrderSummary(order, orderItems, profit, currency, periodDate, settlementMonth)
+		summaryRow.TrendKey = bucket.Key
+		report.Orders = append(report.Orders, summaryRow)
 		if !profit.Finalized {
 			sp.IncompleteOrders++
 			continue
@@ -351,11 +420,23 @@ func buildTradeBossReport(
 				itemSupplierByLine[raw.LineNo] = sup
 			}
 		}
+		isBundledNoUnit := profit.PricingMode == model.TradePricingModeOrdoroBundled && profit.RevenueCNY > 0 && profit.GoodsRevenue <= 0
+		activeQtyTotal := 0.0
+		if isBundledNoUnit {
+			for _, l := range profit.Lines {
+				if l.Quantity > 0 {
+					activeQtyTotal += l.Quantity
+				}
+			}
+		}
 		counted := map[string]bool{}
 		countedSuppliers := map[string]bool{}
 		for _, line := range profit.Lines {
 			sku := strings.TrimSpace(firstNonEmptyTrade(line.SKU, line.ProductName))
 			lineRevCNY := line.Revenue * profit.ExchangeRateCNY
+			if isBundledNoUnit && activeQtyTotal > 0 && line.Quantity > 0 {
+				lineRevCNY = profit.RevenueCNY * (line.Quantity / activeQtyTotal)
+			}
 			lineCostCNY := line.PurchaseCost * profit.ExchangeRateCNY
 			if sku != "" {
 				var orderCount int64
@@ -424,6 +505,9 @@ func buildTradeBossReport(
 	}
 	sort.Slice(report.Currencies, func(a, b int) bool { return report.Currencies[a].Currency < report.Currencies[b].Currency })
 	sort.Slice(report.Orders, func(a, b int) bool { return report.Orders[a].CompletedAt.After(report.Orders[b].CompletedAt) })
+	if len(report.Orders) > tradeBossOrderLimit {
+		report.Orders = report.Orders[:tradeBossOrderLimit]
+	}
 	for candidate := range years {
 		report.AvailableYears = append(report.AvailableYears, candidate)
 	}
@@ -435,8 +519,10 @@ func tradeBossTrendBuckets(period string, current tradeBossRange) []model.TradeB
 	if period == tradeBossPeriodYear {
 		points := make([]model.TradeBossTrendPoint, 12)
 		for index := range points {
-			month := current.start.AddDate(0, index, 0)
-			points[index] = model.TradeBossTrendPoint{Key: month.Format("2006-01"), Label: fmt.Sprintf("%d月", index+1)}
+			points[index] = model.TradeBossTrendPoint{
+				Key:   fmt.Sprintf("%04d-%02d", current.year, index+1),
+				Label: fmt.Sprintf("%d月", index+1),
+			}
 		}
 		return points
 	}

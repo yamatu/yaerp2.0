@@ -1157,16 +1157,6 @@ export default function WhatsAppWorkspacePage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void syncContactsToChannels()}
-                      disabled={syncingContacts}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#54656F] transition hover:bg-black/5 hover:text-[#008069]"
-                      title="同步联系人到团队频道"
-                      aria-label="同步联系人到团队频道"
-                    >
-                      <Link2 className={`h-4 w-4 ${syncingContacts ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => void loadChats()}
                       disabled={loadingChats}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#54656F] transition hover:bg-black/5 hover:text-[#111B21]"

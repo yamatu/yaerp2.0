@@ -709,10 +709,10 @@ const tradeOrderSelect = `
 	       o.inquiry_date, o.quote_deadline, o.expected_ship_date, o.currency, o.incoterm,
 	       o.destination_country, o.destination_port, o.payment_terms, o.payment_method, o.total_amount,
 	       o.quoted_goods_amount, o.quote_exchange_rate_cny, o.freight_mode, o.quoted_freight_amount,
-	       COALESCE((SELECT sh.actual_freight_currency FROM trade_order_shipments sh WHERE sh.order_id=o.id),'CNY'),
-	       COALESCE((SELECT sh.actual_freight_amount FROM trade_order_shipments sh WHERE sh.order_id=o.id),0),
-	       COALESCE((SELECT sh.actual_freight_to_cny_rate FROM trade_order_shipments sh WHERE sh.order_id=o.id),1),
-	       COALESCE((SELECT sh.actual_freight_notes FROM trade_order_shipments sh WHERE sh.order_id=o.id),''),
+	       COALESCE(sh.actual_freight_currency, 'CNY'),
+	       COALESCE(sh.actual_freight_amount, 0),
+	       COALESCE(sh.actual_freight_to_cny_rate, 1),
+	       COALESCE(sh.actual_freight_notes, ''),
 	       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
 	       o.pricing_mode, o.ordoro_gross_amount,
 	       o.channel_id, o.notes, o.label_width_mm, o.label_height_mm,
@@ -732,7 +732,8 @@ const tradeOrderSelect = `
 	       o.ordoro_order_number, o.ordoro_account_user_id
 	FROM (SELECT * FROM trade_orders WHERE deleted_at IS NULL) o
 	JOIN trade_customers c ON c.id = o.customer_id
-	LEFT JOIN users u ON u.id = o.owner_id`
+	LEFT JOIN users u ON u.id = o.owner_id
+	LEFT JOIN trade_order_shipments sh ON sh.order_id = o.id`
 
 func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	var order model.TradeOrder
@@ -1114,6 +1115,23 @@ func (r *TradeRepo) SaveOrderItem(item *model.TradeOrderItem) error {
 		item.PurchasePrice, item.ReceivedQuantity, item.AcceptedQuantity, item.PackedQuantity,
 		item.CartonCount, item.HSCode, item.GrossWeight, item.NetWeight, item.Status, workflowRaw, item.FreightAmount,
 		item.CancelledQuantity, item.CancelSettlement, item.CancelFreightRefund, item.CancelReason,
+	)
+	return err
+}
+
+// UpdateOrderItemPricing updates only the selling quote/freight (and optional
+// status) of an existing line item so Ordoro re-imports can never overwrite
+// purchase costs, suppliers, warehouse quantities, images, or workflow_data.
+func (r *TradeRepo) UpdateOrderItemPricing(orderID, itemID int64, quotedPrice, freightAmount float64, status *string) error {
+	_, err := r.db.Exec(
+		`UPDATE trade_order_items
+		 SET quoted_price=$3,
+		     freight_amount=$4,
+		     cancel_freight_refund=LEAST(cancel_freight_refund, $4),
+		     status=COALESCE($5, status),
+		     updated_at=NOW()
+		 WHERE id=$1 AND order_id=$2`,
+		itemID, orderID, quotedPrice, freightAmount, status,
 	)
 	return err
 }
@@ -2319,13 +2337,20 @@ func (r *TradeRepo) UpdateOrderPricingMode(orderID int64, pricingMode string, or
 }
 
 // UpdateOrderPricingHeader sets the selling currency, its CNY rate, the
-// payment fee charged to the customer and, when given, the payment method.
+// payment fee charged to the customer and, when given, the payment method
+// (without overwriting any custom payment_terms already configured on the order).
 func (r *TradeRepo) UpdateOrderPricingHeader(orderID int64, currency string, rateCNY, paymentFee float64, paymentMethod *string) error {
+	cur := strings.TrimSpace(currency)
 	result, err := r.db.Exec(
-		`UPDATE trade_orders SET currency=$2,quote_exchange_rate_cny=$3,payment_fee_amount=$4,
-		 payment_method=COALESCE($5,payment_method),payment_terms=COALESCE($5,payment_terms),updated_at=NOW()
+		`UPDATE trade_orders SET
+		 currency=CASE WHEN $2 <> '' THEN $2 ELSE currency END,
+		 quote_exchange_rate_cny=$3,
+		 payment_fee_amount=$4,
+		 payment_method=COALESCE($5, payment_method),
+		 payment_terms=CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($5, payment_terms) ELSE payment_terms END,
+		 updated_at=NOW()
 		 WHERE id=$1 AND deleted_at IS NULL`,
-		orderID, currency, rateCNY, paymentFee, paymentMethod,
+		orderID, cur, rateCNY, paymentFee, paymentMethod,
 	)
 	if err != nil {
 		return err
@@ -2657,47 +2682,77 @@ func (r *TradeRepo) Dashboard(userID int64, isAdmin bool) (*model.TradeDashboard
 }
 
 func (r *TradeRepo) DashboardScoped(userID int64, canViewAll bool, stages []string, includeCustomers bool) (*model.TradeDashboard, error) {
+	now := time.Now()
+	monthStr := now.Format("2006-01")
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	end := start.AddDate(0, 1, 0)
+	return r.DashboardScopedForCycle(userID, canViewAll, stages, includeCustomers, monthStr, start, end)
+}
+
+// DashboardScopedForCycle aggregates Trade KPIs in a single table scan of
+// trade_orders and matches "本月完成" against the exact active settlement month
+// (never updated_at, so touching/re-importing historical orders never inflates it).
+func (r *TradeRepo) DashboardScopedForCycle(
+	userID int64,
+	canViewAll bool,
+	stages []string,
+	includeCustomers bool,
+	currentSettlementMonth string,
+	cycleStart, cycleEnd time.Time,
+) (*model.TradeDashboard, error) {
 	dashboard := &model.TradeDashboard{StageCounts: map[string]int64{}}
 	if err := r.db.QueryRow(
 		`SELECT COUNT(*) FROM trade_customers WHERE deleted_at IS NULL AND $1 AND ($2 OR owner_id = $3)`, includeCustomers, canViewAll, userID,
 	).Scan(&dashboard.CustomerCount); err != nil {
 		return nil, fmt.Errorf("count trade customers: %w", err)
 	}
-	if err := r.db.QueryRow(
-		`SELECT
-			COUNT(*) FILTER (WHERE stage NOT IN ('completed','cancelled')),
-			COUNT(*) FILTER (WHERE stage IN ('inquiry','supplier_quote','quotation')),
-			COUNT(*) FILTER (WHERE stage = 'purchase'),
-			COUNT(*) FILTER (WHERE stage IN ('receiving','inspection','packing')),
-			COUNT(*) FILTER (WHERE stage = 'shipment'),
-			COUNT(*) FILTER (WHERE stage IN ('inquiry','supplier_quote','quotation') AND quote_deadline < CURRENT_DATE),
-			COUNT(*) FILTER (WHERE stage = 'completed' AND updated_at >= date_trunc('month', CURRENT_DATE))
-		 FROM trade_orders
-		 WHERE deleted_at IS NULL AND ($1 OR owner_id = $2 OR stage = ANY($3))`,
-		canViewAll, userID, pq.Array(stages),
-	).Scan(
-		&dashboard.ActiveOrderCount, &dashboard.PendingQuoteCount, &dashboard.PurchaseCount,
-		&dashboard.WarehouseCount, &dashboard.ShippingCount, &dashboard.OverdueQuoteCount,
-		&dashboard.CompletedThisMonth,
-	); err != nil {
-		return nil, fmt.Errorf("load trade dashboard: %w", err)
-	}
+	todayStr := time.Now().Format("2006-01-02")
 	rows, err := r.db.Query(
-		`SELECT stage, COUNT(*) FROM trade_orders
-		 WHERE deleted_at IS NULL AND ($1 OR owner_id = $2 OR stage = ANY($3)) GROUP BY stage`,
-		canViewAll, userID, pq.Array(stages),
+		`SELECT
+			stage,
+			COUNT(*),
+			COUNT(*) FILTER (WHERE stage IN ('inquiry','supplier_quote','quotation') AND quote_deadline IS NOT NULL AND quote_deadline < $7::date),
+			COUNT(*) FILTER (
+				WHERE stage = 'completed'
+				  AND (
+				    (NULLIF(TRIM(settlement_month), '') IS NOT NULL AND TRIM(settlement_month) = $4)
+				    OR (NULLIF(TRIM(settlement_month), '') IS NULL AND COALESCE(deal_date::timestamptz, stage_updated_at, created_at) >= $5 AND COALESCE(deal_date::timestamptz, stage_updated_at, created_at) < $6)
+				  )
+			)
+		 FROM trade_orders
+		 WHERE deleted_at IS NULL AND ($1 OR owner_id = $2 OR stage = ANY($3))
+		 GROUP BY stage`,
+		canViewAll, userID, pq.Array(stages), strings.TrimSpace(currentSettlementMonth), cycleStart, cycleEnd, todayStr,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("load trade stage counts: %w", err)
+		return nil, fmt.Errorf("load trade dashboard: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var stage string
-		var count int64
-		if err := rows.Scan(&stage, &count); err != nil {
+		var count, overdue, completedInCycle int64
+		if err := rows.Scan(&stage, &count, &overdue, &completedInCycle); err != nil {
 			return nil, err
 		}
 		dashboard.StageCounts[stage] = count
+		dashboard.OverdueQuoteCount += overdue
+		dashboard.CompletedThisMonth += completedInCycle
+		switch stage {
+		case model.TradeStageCompleted, model.TradeStageCancelled:
+			// not active
+		default:
+			dashboard.ActiveOrderCount += count
+		}
+		switch stage {
+		case model.TradeStageInquiry, model.TradeStageSupplierQuote, model.TradeStageQuotation:
+			dashboard.PendingQuoteCount += count
+		case model.TradeStagePurchase:
+			dashboard.PurchaseCount += count
+		case model.TradeStageReceiving, model.TradeStageInspection, model.TradeStagePacking:
+			dashboard.WarehouseCount += count
+		case model.TradeStageShipment:
+			dashboard.ShippingCount += count
+		}
 	}
 	return dashboard, rows.Err()
 }

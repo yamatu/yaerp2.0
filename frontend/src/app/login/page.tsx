@@ -163,7 +163,7 @@ export default function LoginPage() {
       </aside>
 
       {/* Mobile Header */}
-      <div className="relative overflow-hidden px-6 pb-8 pt-[calc(env(safe-area-inset-top)+2.5rem)] text-white lg:hidden">
+      <div className="relative overflow-hidden px-6 pb-8 pt-[calc(var(--safe-top)+2.5rem)] text-white lg:hidden">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_90%_10%,rgba(59,130,246,0.28),transparent_55%)]" />
         <div className="relative flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white text-sm font-bold text-slate-950 shadow-sm">

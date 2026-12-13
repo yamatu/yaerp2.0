@@ -1108,18 +1108,49 @@ func (r *AutomationRepo) MarkAllNotificationsRead(userID int64, category string)
 func (r *AutomationRepo) TaskCenterSummary(userID int64) (*model.TaskCenterSummary, error) {
 	result := &model.TaskCenterSummary{}
 	err := r.db.QueryRow(
-		`SELECT
-		 (SELECT COUNT(*) FROM approval_requests req
-		  JOIN approval_assignees aa ON aa.request_id=req.id
-		  JOIN automation_runs run ON run.id=req.run_id
-		  WHERE aa.user_id=$1 AND aa.status='pending' AND req.status='pending' AND run.status='waiting_approval'),
-		 (SELECT COUNT(*) FROM user_notifications
-		  WHERE user_id=$1 AND read_at IS NULL AND (notification_type='trade_workflow' OR entity_type='trade_order')),
-		 (SELECT COUNT(*) FROM user_notifications
-		  WHERE user_id=$1 AND read_at IS NULL AND NOT (notification_type='trade_workflow' OR entity_type='trade_order')),
-		 (SELECT COUNT(*) FROM user_notifications WHERE user_id=$1 AND read_at IS NULL)`, userID,
+		`WITH notif AS (
+			SELECT
+				COUNT(*) FILTER (WHERE notification_type='trade_workflow' OR entity_type='trade_order') AS erp_tasks,
+				COUNT(*) FILTER (WHERE NOT (notification_type='trade_workflow' OR entity_type='trade_order')) AS sys_notifs,
+				COUNT(*) AS total_unread
+			FROM user_notifications
+			WHERE user_id=$1 AND read_at IS NULL
+		)
+		SELECT
+			(SELECT COUNT(*) FROM approval_requests req
+			 JOIN approval_assignees aa ON aa.request_id=req.id
+			 JOIN automation_runs run ON run.id=req.run_id
+			 WHERE aa.user_id=$1 AND aa.status='pending' AND req.status='pending' AND run.status='waiting_approval'),
+			notif.erp_tasks, notif.sys_notifs, notif.total_unread
+		FROM notif`, userID,
 	).Scan(&result.PendingApprovals, &result.UnreadERPTasks, &result.UnreadSystemNotifications, &result.UnreadNotifications)
 	return result, err
+}
+
+// LatestUnreadNotification returns the most recent unread notification for a user
+// so real-time WebSocket pushes can carry rich title/content/deep-link directly.
+func (r *AutomationRepo) LatestUnreadNotification(userID int64) (*model.UserNotification, error) {
+	var n model.UserNotification
+	var entityID sql.NullInt64
+	var metaRaw []byte
+	err := r.db.QueryRow(
+		`SELECT id, user_id, notification_type, title, content, link_url, entity_type, entity_id, COALESCE(metadata, '{}'::jsonb), created_at
+		 FROM user_notifications
+		 WHERE user_id=$1 AND read_at IS NULL
+		 ORDER BY id DESC LIMIT 1`,
+		userID,
+	).Scan(&n.ID, &n.UserID, &n.NotificationType, &n.Title, &n.Content, &n.LinkURL, &n.EntityType, &entityID, &metaRaw, &n.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if entityID.Valid {
+		v := entityID.Int64
+		n.EntityID = &v
+	}
+	if len(metaRaw) > 0 {
+		_ = json.Unmarshal(metaRaw, &n.Metadata)
+	}
+	return &n, nil
 }
 
 func (r *AutomationRepo) IsRunAssignee(runID, userID int64) (bool, error) {
