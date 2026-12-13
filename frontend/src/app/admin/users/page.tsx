@@ -75,6 +75,7 @@ export default function UsersManagementPage() {
   const [createError, setCreateError] = useState('')
 
   const [editingUser, setEditingUser] = useState<AuthUser | null>(null)
+  const [editUsername, setEditUsername] = useState('')
   const [editEmail, setEditEmail] = useState('')
   const [editActive, setEditActive] = useState(true)
   const [editRoles, setEditRoles] = useState<number[]>([])
@@ -147,7 +148,8 @@ export default function UsersManagementPage() {
   }
 
   const validateCreate = () => {
-    if (createForm.username.trim().length < 3) return '用户名至少 3 个字符'
+    const uname = createForm.username.trim()
+    if (uname.length < 2 || uname.length > 64) return '账号名称需为 2～64 个字符'
     if (!/^\S+@\S+\.\S+$/.test(createForm.email.trim())) return '请填写有效的邮箱地址'
     if (createForm.password.length < 6) return '初始密码至少 6 位'
     return ''
@@ -183,6 +185,7 @@ export default function UsersManagementPage() {
 
   const openEdit = (user: AuthUser) => {
     setEditingUser(user)
+    setEditUsername(user.username || '')
     setEditEmail(user.email || '')
     setEditActive(user.status === 1)
     setEditRoles(user.roles.map((role) => role.id))
@@ -197,6 +200,11 @@ export default function UsersManagementPage() {
 
   const handleSave = async () => {
     if (!editingUser) return
+    const username = editUsername.trim()
+    if (!isDefaultAdmin(editingUser) && (username.length < 2 || username.length > 64)) {
+      setEditError('账号名称长度需为 2～64 个字符')
+      return
+    }
     const email = editEmail.trim()
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       setEditError('请填写有效的邮箱地址')
@@ -215,16 +223,40 @@ export default function UsersManagementPage() {
     setSaving(true)
     setEditError('')
     try {
+      const usernameChanged = !isDefaultAdmin(editingUser) && username !== editingUser.username
       const statusChanged = wasActive !== editActive
-      if (email !== (editingUser.email || '') || statusChanged) {
-        ensureOk(await api.put(`/users/${editingUser.id}`, { email, status: editActive ? 1 : 0 }), '保存员工信息失败')
+      if (usernameChanged || email !== (editingUser.email || '') || statusChanged) {
+        const payload: { username?: string; email: string; status: number } = {
+          email,
+          status: editActive ? 1 : 0,
+        }
+        if (usernameChanged) {
+          payload.username = username
+        }
+        ensureOk(await api.put(`/users/${editingUser.id}`, payload), '保存员工信息失败')
       }
       const before = [...editingUser.roles.map((role) => role.id)].sort().join(',')
       const after = [...editRoles].sort().join(',')
       if (before !== after) {
         ensureOk(await api.post(`/users/${editingUser.id}/roles`, { roles: editRoles }), '保存角色失败')
       }
-      toast.success(`员工「${editingUser.username}」已保存`)
+      if (isSelf(editingUser) && (usernameChanged || email !== (editingUser.email || ''))) {
+        const stored = getStoredUser()
+        if (stored && typeof window !== 'undefined') {
+          const nextStored = {
+            ...stored,
+            username: usernameChanged ? username : stored.username,
+            email,
+          }
+          window.localStorage.setItem('current_user', JSON.stringify(nextStored))
+        }
+      }
+      const finalName = usernameChanged ? username : editingUser.username
+      toast.success(
+        usernameChanged
+          ? `员工已更名为「${finalName}」并保存，下次登录请使用新账号名`
+          : `员工「${finalName}」已保存`,
+      )
       setEditingUser(null)
       await loadData()
     } catch (error) {
@@ -496,8 +528,8 @@ export default function UsersManagementPage() {
         >
           {createError && <Notice tone="danger">{createError}</Notice>}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="用户名" required hint="用于登录，至少 3 个字符，创建后不能修改。">
-              <TextInput value={createForm.username} onChange={(event) => setCreateForm((current) => ({ ...current, username: event.target.value }))} placeholder="例如 zhangsan" autoComplete="off" maxLength={64} />
+            <Field label="账号名称（用户名）" required hint="用于登录和系统显示，2～64 个字符，后续可在编辑中修改。">
+              <TextInput value={createForm.username} onChange={(event) => setCreateForm((current) => ({ ...current, username: event.target.value }))} placeholder="例如 zhangsan 或 张三" autoComplete="off" maxLength={64} />
             </Field>
             <Field label="邮箱" required hint="必须唯一，用于显示和通知。">
               <TextInput type="email" value={createForm.email} onChange={(event) => setCreateForm((current) => ({ ...current, email: event.target.value }))} placeholder="name@company.com" autoComplete="off" />
@@ -564,6 +596,24 @@ export default function UsersManagementPage() {
                 {isSelf(editingUser) ? '这是你当前登录的账号：' : '默认管理员账号受保护：'}不能停用、删除，也不能移除管理员角色。
               </Notice>
             )}
+            <Field
+              label="账号名称（用户名）"
+              required
+              hint={
+                isDefaultAdmin(editingUser)
+                  ? '默认系统管理员 admin 受保护，不可修改账号名。'
+                  : '用于登录和订单/群聊展示；修改后所有业务数据自动关联新账号名。'
+              }
+            >
+              <TextInput
+                value={editUsername}
+                disabled={isDefaultAdmin(editingUser)}
+                onChange={(event) => setEditUsername(event.target.value)}
+                placeholder="输入 2～64 位新账号名称"
+                autoComplete="off"
+                maxLength={64}
+              />
+            </Field>
             <Field label="邮箱" required>
               <TextInput type="email" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} />
             </Field>

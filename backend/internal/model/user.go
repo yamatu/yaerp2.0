@@ -29,7 +29,7 @@ type RegisterRequest struct {
 }
 
 type CreateUserRequest struct {
-	Username string  `json:"username" binding:"required,min=3,max=64"`
+	Username string  `json:"username" binding:"required,min=2,max=64"`
 	Email    string  `json:"email" binding:"required,email"`
 	Password string  `json:"password" binding:"required,min=6"`
 	RoleIDs  []int64 `json:"role_ids"`
@@ -42,9 +42,10 @@ type TokenResponse struct {
 }
 
 type UpdateUserRequest struct {
-	Email  *string `json:"email"`
-	Avatar *string `json:"avatar"`
-	Status *int    `json:"status"`
+	Username *string `json:"username"`
+	Email    *string `json:"email"`
+	Avatar   *string `json:"avatar"`
+	Status   *int    `json:"status"`
 }
 
 type ChangePasswordRequest struct {

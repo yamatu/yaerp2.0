@@ -1,0 +1,479 @@
+package service
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/minio/minio-go/v7"
+
+	"yaerp/internal/model"
+	"yaerp/internal/repo"
+	miniopkg "yaerp/pkg/minio"
+)
+
+const (
+	MaxAppReleaseFileSize = 300 << 20 // 300 MB max APK
+	DefaultUploadChunk    = 8 << 20   // 8 MB per chunk (passes any 50m/100m reverse proxy)
+	MaxUploadChunkBytes   = 16 << 20  // 16 MB hard ceiling per part request
+	MaxUploadChunks       = 64
+	uploadSessionTTL      = 2 * time.Hour
+)
+
+var (
+	ErrInvalidAPKFile       = errors.New("上传的文件不是有效的 Android APK 安装包（缺少 AndroidManifest.xml）")
+	ErrUploadSessionNotFound = errors.New("上传会话不存在或已过期，请重新选择文件上传")
+	ErrUploadIncomplete     = errors.New("安装包分片不完整，请重新上传")
+	ErrReleaseNotFound      = errors.New("未找到对应的客户端版本")
+)
+
+type apkUploadSession struct {
+	ID          string
+	UserID      int64
+	FileName    string
+	FileSize    int64
+	TotalChunks int
+	TempDir     string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Received    map[int]int64
+}
+
+type AppReleaseService struct {
+	repo        *repo.AppReleaseRepo
+	minioClient *miniopkg.Client
+	baseTempDir string
+
+	mu          sync.Mutex
+	sessions    map[string]*apkUploadSession
+	onPublished func(*model.AppRelease)
+}
+
+func NewAppReleaseService(r *repo.AppReleaseRepo, minioClient *miniopkg.Client) *AppReleaseService {
+	baseDir := filepath.Join(os.TempDir(), "yaerp-app-release-uploads")
+	_ = os.MkdirAll(baseDir, 0o755)
+	return &AppReleaseService{
+		repo:        r,
+		minioClient: minioClient,
+		baseTempDir: baseDir,
+		sessions:    make(map[string]*apkUploadSession),
+	}
+}
+
+func (s *AppReleaseService) SetPublishedHook(fn func(*model.AppRelease)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPublished = fn
+}
+
+func (s *AppReleaseService) notifyPublished(rel *model.AppRelease) {
+	if rel == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onPublished
+	s.mu.Unlock()
+	if fn != nil {
+		fn(rel)
+	}
+}
+
+func normalizePlatform(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "android":
+		return "android"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeChannel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "stable":
+		return "stable"
+	case "beta", "canary":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "stable"
+	}
+}
+
+func sanitizeAPKFilename(name string) string {
+	clean := sanitizeUploadFilename(name)
+	if !strings.HasSuffix(strings.ToLower(clean), ".apk") {
+		clean += ".apk"
+	}
+	return clean
+}
+
+func generateUploadID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (s *AppReleaseService) cleanupExpiredSessionsLocked(now time.Time) {
+	for id, sess := range s.sessions {
+		if now.Sub(sess.UpdatedAt) > uploadSessionTTL {
+			_ = os.RemoveAll(sess.TempDir)
+			delete(s.sessions, id)
+		}
+	}
+}
+
+func (s *AppReleaseService) InitChunkedUpload(userID int64, req *model.InitAppReleaseUploadRequest) (string, int, error) {
+	if req == nil {
+		return "", 0, errors.New("invalid upload request")
+	}
+	cleanName := sanitizeUploadFilename(req.FileName)
+	if !strings.HasSuffix(strings.ToLower(cleanName), ".apk") {
+		return "", 0, errors.New("仅支持上传 .apk 格式的 Android 安装包")
+	}
+	if req.FileSize <= 0 || req.FileSize > MaxAppReleaseFileSize {
+		return "", 0, fmt.Errorf("安装包大小必须在 1B～%dMB 之间", MaxAppReleaseFileSize>>20)
+	}
+	if req.TotalChunks <= 0 || req.TotalChunks > MaxUploadChunks {
+		return "", 0, fmt.Errorf("分片数量无效（允许 1～%d 片）", MaxUploadChunks)
+	}
+
+	uploadID, err := generateUploadID()
+	if err != nil {
+		return "", 0, fmt.Errorf("create upload id: %w", err)
+	}
+	tempDir := filepath.Join(s.baseTempDir, uploadID)
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return "", 0, fmt.Errorf("create upload temp dir: %w", err)
+	}
+
+	now := time.Now()
+	s.mu.Lock()
+	s.cleanupExpiredSessionsLocked(now)
+	s.sessions[uploadID] = &apkUploadSession{
+		ID:          uploadID,
+		UserID:      userID,
+		FileName:    cleanName,
+		FileSize:    req.FileSize,
+		TotalChunks: req.TotalChunks,
+		TempDir:     tempDir,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Received:    make(map[int]int64, req.TotalChunks),
+	}
+	s.mu.Unlock()
+
+	return uploadID, DefaultUploadChunk, nil
+}
+
+func (s *AppReleaseService) WriteChunk(uploadID string, userID int64, index int, body io.Reader) (int64, error) {
+	s.mu.Lock()
+	sess, ok := s.sessions[uploadID]
+	if !ok || sess.UserID != userID {
+		s.mu.Unlock()
+		return 0, ErrUploadSessionNotFound
+	}
+	if index < 0 || index >= sess.TotalChunks {
+		s.mu.Unlock()
+		return 0, fmt.Errorf("分片索引越界：%d", index)
+	}
+	partPath := filepath.Join(sess.TempDir, fmt.Sprintf("part-%04d", index))
+	s.mu.Unlock()
+
+	tmpPath := partPath + ".tmp"
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return 0, fmt.Errorf("create part file: %w", err)
+	}
+	written, copyErr := io.Copy(f, io.LimitReader(body, MaxUploadChunkBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("write chunk %d: %w", index, copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("close chunk %d: %w", index, closeErr)
+	}
+	if written <= 0 || written > MaxUploadChunkBytes {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("分片 %d 大小超限（单片最大 %dMB）", index, MaxUploadChunkBytes>>20)
+	}
+	if err := os.Rename(tmpPath, partPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("commit chunk %d: %w", index, err)
+	}
+
+	s.mu.Lock()
+	if cur, exists := s.sessions[uploadID]; exists {
+		cur.Received[index] = written
+		cur.UpdatedAt = time.Now()
+	}
+	s.mu.Unlock()
+	return written, nil
+}
+
+func (s *AppReleaseService) AbortUpload(uploadID string, userID int64) {
+	s.mu.Lock()
+	sess, ok := s.sessions[uploadID]
+	if ok && sess.UserID == userID {
+		delete(s.sessions, uploadID)
+		_ = os.RemoveAll(sess.TempDir)
+	}
+	s.mu.Unlock()
+}
+
+// ValidateAPKFile checks that the file is a valid ZIP archive containing AndroidManifest.xml.
+func ValidateAPKFile(path string) error {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return ErrInvalidAPKFile
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name == "AndroidManifest.xml" {
+			return nil
+		}
+	}
+	return ErrInvalidAPKFile
+}
+
+func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64, req *model.CompleteAppReleaseUploadRequest) (*model.AppRelease, error) {
+	if req == nil {
+		return nil, errors.New("invalid complete request")
+	}
+	versionName := strings.TrimSpace(req.VersionName)
+	if versionName == "" || len(versionName) > 64 {
+		return nil, errors.New("版本号不能为空且不超过 64 个字符")
+	}
+	if req.VersionCode <= 0 {
+		return nil, errors.New("内部版本码（version_code）必须为正整数")
+	}
+
+	s.mu.Lock()
+	sess, ok := s.sessions[uploadID]
+	if !ok || sess.UserID != userID {
+		s.mu.Unlock()
+		return nil, ErrUploadSessionNotFound
+	}
+	if len(sess.Received) < sess.TotalChunks {
+		s.mu.Unlock()
+		return nil, ErrUploadIncomplete
+	}
+	// Detach session so concurrent Complete calls cannot double-publish.
+	delete(s.sessions, uploadID)
+	s.mu.Unlock()
+
+	defer os.RemoveAll(sess.TempDir)
+
+	assembledPath := filepath.Join(sess.TempDir, "assembled.apk")
+	outFile, err := os.Create(assembledPath)
+	if err != nil {
+		return nil, fmt.Errorf("create assembled apk: %w", err)
+	}
+
+	hasher := sha256.New()
+	writer := io.MultiWriter(outFile, hasher)
+	var totalBytes int64
+	for i := 0; i < sess.TotalChunks; i++ {
+		partPath := filepath.Join(sess.TempDir, fmt.Sprintf("part-%04d", i))
+		pf, err := os.Open(partPath)
+		if err != nil {
+			_ = outFile.Close()
+			return nil, ErrUploadIncomplete
+		}
+		n, copyErr := io.Copy(writer, pf)
+		_ = pf.Close()
+		if copyErr != nil {
+			_ = outFile.Close()
+			return nil, fmt.Errorf("assemble chunk %d: %w", i, copyErr)
+		}
+		totalBytes += n
+	}
+	if err := outFile.Close(); err != nil {
+		return nil, fmt.Errorf("close assembled apk: %w", err)
+	}
+	if totalBytes <= 0 || totalBytes > MaxAppReleaseFileSize {
+		return nil, fmt.Errorf("合并后的安装包大小无效：%d", totalBytes)
+	}
+
+	if err := ValidateAPKFile(assembledPath); err != nil {
+		return nil, err
+	}
+
+	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	platform := normalizePlatform(req.Platform)
+	channel := normalizeChannel(req.Channel)
+	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d.apk", platform, channel, req.VersionCode, time.Now().Unix())
+
+	f, err := os.Open(assembledPath)
+	if err != nil {
+		return nil, fmt.Errorf("reopen assembled apk: %w", err)
+	}
+	defer f.Close()
+
+	ctx := context.Background()
+	if err := s.minioClient.Upload(ctx, objectKey, f, totalBytes, "application/vnd.android.package-archive"); err != nil {
+		return nil, fmt.Errorf("upload apk to storage: %w", err)
+	}
+
+	isActive := true
+	if req.IsActive != nil {
+		isActive = *req.IsActive
+	}
+	pushNotify := true
+	if req.PushNotify != nil {
+		pushNotify = *req.PushNotify
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = fmt.Sprintf("YaERP %s 新版本发布", versionName)
+	}
+	pubBy := userID
+	rel := &model.AppRelease{
+		Platform:       platform,
+		Channel:        channel,
+		VersionName:    versionName,
+		VersionCode:    req.VersionCode,
+		MinVersionCode: req.MinVersionCode,
+		ForceUpdate:    req.ForceUpdate,
+		Title:          title,
+		ReleaseNotes:   strings.TrimSpace(req.ReleaseNotes),
+		FileName:       sanitizeAPKFilename(sess.FileName),
+		FileSize:       totalBytes,
+		SHA256:         shaHex,
+		ObjectKey:      objectKey,
+		IsActive:       isActive,
+		PublishedBy:    &pubBy,
+		PublishedAt:    time.Now(),
+	}
+
+	if err := s.repo.Create(rel); err != nil {
+		_ = s.minioClient.Delete(ctx, objectKey)
+		return nil, err
+	}
+
+	if full, err := s.repo.GetByID(rel.ID); err == nil && full != nil {
+		rel = full
+	}
+
+	if rel.IsActive && pushNotify {
+		s.notifyPublished(rel)
+	}
+
+	return rel, nil
+}
+
+func (s *AppReleaseService) CheckUpdate(platform, channel string, currentCode int) (*model.AppUpdateCheckResponse, error) {
+	latest, err := s.repo.GetLatestActive(normalizePlatform(platform), normalizeChannel(channel))
+	if err != nil {
+		return nil, err
+	}
+	res := &model.AppUpdateCheckResponse{
+		CurrentVersionCode: currentCode,
+		Latest:             latest,
+	}
+	if latest != nil && latest.VersionCode > currentCode {
+		res.HasUpdate = true
+		res.ForceUpdate = latest.ForceUpdate || (latest.MinVersionCode > 0 && currentCode > 0 && currentCode < latest.MinVersionCode)
+	}
+	return res, nil
+}
+
+func (s *AppReleaseService) List(platform string, limit int) ([]model.AppRelease, error) {
+	return s.repo.List(platform, limit)
+}
+
+func (s *AppReleaseService) GetByID(id int64) (*model.AppRelease, error) {
+	rel, err := s.repo.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if rel == nil {
+		return nil, ErrReleaseNotFound
+	}
+	return rel, nil
+}
+
+func (s *AppReleaseService) Update(id int64, req *model.UpdateAppReleaseRequest) (*model.AppRelease, error) {
+	if _, err := s.GetByID(id); err != nil {
+		return nil, err
+	}
+	if err := s.repo.Update(id, req); err != nil {
+		return nil, err
+	}
+	return s.GetByID(id)
+}
+
+func (s *AppReleaseService) PushNotification(id int64) (*model.AppRelease, error) {
+	rel, err := s.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if !rel.IsActive {
+		return nil, errors.New("该版本处于停用状态，请先启用后再推送更新")
+	}
+	s.notifyPublished(rel)
+	return rel, nil
+}
+
+func (s *AppReleaseService) Delete(id int64) error {
+	rel, err := s.GetByID(id)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.Delete(id); err != nil {
+		return err
+	}
+	if rel.ObjectKey != "" {
+		_ = s.minioClient.Delete(context.Background(), rel.ObjectKey)
+	}
+	return nil
+}
+
+func (s *AppReleaseService) OpenReleaseFile(id int64, allowInactive bool) (*model.AppRelease, *minio.Object, error) {
+	rel, err := s.GetByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !allowInactive && !rel.IsActive {
+		return nil, nil, ErrReleaseNotFound
+	}
+	obj, err := s.minioClient.GetObject(context.Background(), rel.ObjectKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open apk object: %w", err)
+	}
+	go func(releaseID int64) {
+		_ = s.repo.IncrementDownloadCount(releaseID)
+	}(rel.ID)
+	return rel, obj, nil
+}
+
+func (s *AppReleaseService) OpenLatestReleaseFile(platform, channel string) (*model.AppRelease, *minio.Object, error) {
+	rel, err := s.repo.GetLatestActive(normalizePlatform(platform), normalizeChannel(channel))
+	if err != nil {
+		return nil, nil, err
+	}
+	if rel == nil {
+		return nil, nil, ErrReleaseNotFound
+	}
+	obj, err := s.minioClient.GetObject(context.Background(), rel.ObjectKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open latest apk object: %w", err)
+	}
+	go func(releaseID int64) {
+		_ = s.repo.IncrementDownloadCount(releaseID)
+	}(rel.ID)
+	return rel, obj, nil
+}

@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { BriefcaseBusiness, FolderKanban, Mail, MessageSquare, UserRound, type LucideIcon } from 'lucide-react'
 
 interface MobileTab {
@@ -34,7 +34,16 @@ export function isMobileTabBarHidden(pathname: string) {
  */
 export default function MobileTabBar() {
   const pathname = usePathname() || '/'
-  const hidden = isMobileTabBarHidden(pathname)
+  const [inNativeShell, setInNativeShell] = useState(false)
+
+  useEffect(() => {
+    const isNative =
+      document.documentElement.classList.contains('yaerp-flutter-apk') ||
+      /YaERPApp\//i.test(window.navigator.userAgent || '')
+    setInNativeShell(isNative)
+  }, [])
+
+  const hidden = inNativeShell || isMobileTabBarHidden(pathname)
 
   useEffect(() => {
     document.body.classList.toggle('has-mobile-tabbar', !hidden)

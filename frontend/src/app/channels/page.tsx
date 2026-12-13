@@ -39,6 +39,7 @@ import {
   LogOut,
   MessageSquare,
   MessageCircle,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Pin,
@@ -66,6 +67,8 @@ import {
 } from 'lucide-react'
 import { AuthGuard } from '@/components/auth/AuthGuard'
 import { EmojiPickerPopover } from '@/components/chat/EmojiPickerPopover'
+import { ChannelBatchForwardModal } from '@/components/channels/ChannelBatchForwardModal'
+import { ChannelInfoDrawer } from '@/components/channels/ChannelInfoDrawer'
 import { ChannelQuickEditModal } from '@/components/channels/ChannelQuickEditModal'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import AIMessageContent from '@/components/ai/AIMessageContent'
@@ -120,9 +123,11 @@ function prefersActionSheet() {
 
 
 type SidebarSearchMode = 'channels' | 'history'
+type ChannelFilterTab = 'all' | 'unread' | 'whatsapp' | 'ai'
 type HistoryMatchMode = 'contains' | 'exact' | 'regex'
 type HistoryMessageType = 'all' | 'text' | 'image'
 type GalleryPickerMode = 'message' | 'channel-avatar'
+const CHANNEL_QUICK_REACTIONS = ['👍', '❤️', '😂', '👌', '🙏', '🎉']
 
 function channelStorageKey(userId: number, suffix: string) {
   return `yaerp:channels:${userId}:${suffix}`
@@ -252,6 +257,7 @@ function sameMessages(left: ChannelMessage[], right: ChannelMessage[]) {
 	  && message.staff_read_names === next.staff_read_names
 	  && message.whatsapp_ack === next.whatsapp_ack
 	  && message.whatsapp_direction === next.whatsapp_direction
+	  && JSON.stringify(message.reactions || []) === JSON.stringify(next.reactions || [])
   })
 }
 
@@ -515,6 +521,13 @@ export default function ChannelsPage() {
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false)
   const [quickEditChannel, setQuickEditChannel] = useState<Channel | null>(null)
   const [showArchivedChannels, setShowArchivedChannels] = useState(false)
+  const [channelFilterTab, setChannelFilterTab] = useState<ChannelFilterTab>('all')
+  const [infoDrawerOpen, setInfoDrawerOpen] = useState(false)
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedMessageIds, setSelectedMessageIds] = useState<number[]>([])
+  const [batchForwardOpen, setBatchForwardOpen] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [deletingMessageId, setDeletingMessageId] = useState<number | null>(null)
   const keyboardViewport = useKeyboardViewport(compactLayout)
   const keyboardOpen = compactLayout && keyboardViewport.keyboardInset > 0
   const openChannel = useCallback((channelId: number) => {
@@ -574,12 +587,33 @@ export default function ChannelsPage() {
     const keyword = channelSearch.trim()
     return sortedChannels.filter((channel) => {
       if (!keyword && !showArchivedChannels && channel.is_archived) return false
+      if (channelFilterTab === 'unread' && !(channel.unread_count > 0 || channel.manual_unread)) return false
+      if (channelFilterTab === 'whatsapp' && !channel.whatsapp_chat_id) return false
+      if (channelFilterTab === 'ai' && channel.channel_type !== 'ai_private' && !(channel.ai_assistant_id)) return false
       return matchesWhatsAppSearch(
         [channel.custom_name, channel.name, channel.remark, channel.description, channel.owner_name, channel.search_text],
         channelSearch,
       )
     })
-  }, [channelSearch, showArchivedChannels, sortedChannels])
+  }, [channelFilterTab, channelSearch, showArchivedChannels, sortedChannels])
+
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null) return []
+    const kw = mentionQuery.toLowerCase()
+    const list: Array<{ key: string; label: string; kind: 'member' | 'ai'; assistantId?: number }> = []
+    for (const ai of channelAIMembers) {
+      if (!kw || ai.name.toLowerCase().includes(kw)) {
+        list.push({ key: `ai-${ai.assistant_id}`, label: ai.name, kind: 'ai', assistantId: ai.assistant_id })
+      }
+    }
+    for (const member of channelMembers) {
+      if (member.user_id === currentUserId) continue
+      if (!kw || member.username.toLowerCase().includes(kw)) {
+        list.push({ key: `u-${member.user_id}`, label: member.username, kind: 'member' })
+      }
+    }
+    return list.slice(0, 8)
+  }, [channelAIMembers, channelMembers, currentUserId, mentionQuery])
 
   const filteredForwardChannels = useMemo(() => {
     return sortedChannels.filter((channel) => channel.id !== activeChannelId
@@ -954,6 +988,9 @@ export default function ChannelsPage() {
     setEditingMessage(null)
     setSelectedAskAssistantId(null)
     setContextMenu(null)
+    setSelectMode(false)
+    setSelectedMessageIds([])
+    setMentionQuery(null)
     externalDragDepthRef.current = 0
     setIsExternalFileDragging(false)
     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -961,14 +998,15 @@ export default function ChannelsPage() {
     if (!activeChannelId) {
       void loadMessages(null)
       setChannelAIMembers([])
+      setChannelMembers([])
       return
     }
     void (async () => {
-      await Promise.all([loadMessages(activeChannelId), loadChannelAIMembers(activeChannelId)])
+      await Promise.all([loadMessages(activeChannelId), loadChannelAIMembers(activeChannelId), loadChannelMembers(activeChannelId)])
       if (document.visibilityState === 'visible') await markChannelRead(activeChannelId)
       await loadChannels(true)
     })()
-  }, [activeChannelId, currentUserId, loadChannelAIMembers, loadChannels, loadMessages, markChannelRead])
+  }, [activeChannelId, currentUserId, loadChannelAIMembers, loadChannelMembers, loadChannels, loadMessages, markChannelRead])
 
   useEffect(() => {
     conversationVisibleRef.current = conversationVisible
@@ -2755,6 +2793,101 @@ export default function ChannelsPage() {
     )
   }
 
+  const handleToggleReaction = async (message: ChannelMessage, emoji: string) => {
+    if (!activeChannelId || message.recalled_at) return
+    setContextMenu(null)
+    try {
+      const res = await api.post<Array<{ emoji: string; count: number; reacted_by_me: boolean; users?: string[] }>>(
+        `/channels/${message.channel_id}/messages/${message.id}/reactions`,
+        { emoji },
+      )
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, reactions: res.data } : m)))
+      }
+    } catch {
+      setError('添加表情回应失败')
+    }
+  }
+
+  const handleDeleteMessageByManager = async (message: ChannelMessage) => {
+    setContextMenu(null)
+    if (deletingMessageId) return
+    if (!window.confirm('确认永久删除该条消息吗？删除后群内所有成员都将不再看到。')) return
+    setDeletingMessageId(message.id)
+    try {
+      const res = await api.delete(`/channels/${message.channel_id}/messages/${message.id}`)
+      if (res.code !== 0) {
+        setError(res.message || '删除消息失败')
+        return
+      }
+      setMessages((prev) => prev.filter((item) => item.id !== message.id))
+      setNotice('消息已删除')
+    } catch {
+      setError('删除消息失败')
+    } finally {
+      setDeletingMessageId(null)
+    }
+  }
+
+  const toggleSelectMessage = (messageId: number) => {
+    setSelectedMessageIds((prev) => (prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId]))
+  }
+
+  const handleBatchForward = async (targetChannelIds: number[]) => {
+    if (!activeChannelId || selectedMessageIds.length === 0 || targetChannelIds.length === 0) return
+    const res = await api.post<{ forwarded: number }>(`/channels/${activeChannelId}/messages/batch-forward`, {
+      message_ids: selectedMessageIds,
+      target_channel_ids: targetChannelIds,
+    })
+    if (res.code !== 0) {
+      setError(res.message || '批量转发失败')
+      return
+    }
+    setSelectMode(false)
+    setSelectedMessageIds([])
+    setNotice(`已批量转发至 ${targetChannelIds.length} 个频道`)
+    void loadChannels(true)
+  }
+
+  const handleCopySelectedMessages = async () => {
+    const selected = messages.filter((m) => selectedMessageIds.includes(m.id) && !m.recalled_at)
+    if (selected.length === 0) return
+    const text = selected
+      .map((m) => `${m.sender_name || m.assistant_name || m.external_sender_name || '成员'} (${formatTime(m.created_at)}): ${messagePreview(m)}`)
+      .join('\n')
+    await copyText(text, `已合并复制 ${selected.length} 条消息`)
+  }
+
+  const handleComposerTextChange = (nextValue: string) => {
+    setMessageText(nextValue)
+    const caret = messageInputRef.current?.selectionStart ?? nextValue.length
+    const beforeCaret = nextValue.slice(0, caret)
+    const atMatch = beforeCaret.match(/(?:^|\s)@([^\s@]{0,20})$/)
+    if (atMatch) {
+      setMentionQuery(atMatch[1])
+    } else {
+      setMentionQuery(null)
+    }
+  }
+
+  const handlePickMention = (candidate: { label: string; kind: 'member' | 'ai'; assistantId?: number }) => {
+    if (candidate.kind === 'ai' && candidate.assistantId) {
+      setSelectedAskAssistantId(candidate.assistantId)
+    }
+    const input = messageInputRef.current
+    const caret = input?.selectionStart ?? messageText.length
+    const beforeCaret = messageText.slice(0, caret)
+    const afterCaret = messageText.slice(caret)
+    const replacedBefore = beforeCaret.replace(/(^|\s)@([^\s@]{0,20})$/, `$1@${candidate.label} `)
+    setMessageText(replacedBefore + afterCaret)
+    setMentionQuery(null)
+    window.requestAnimationFrame(() => {
+      if (!input) return
+      input.focus()
+      input.setSelectionRange(replacedBefore.length, replacedBefore.length)
+    })
+  }
+
   return (
     <AuthGuard>
       <div
@@ -2843,6 +2976,30 @@ export default function ChannelsPage() {
                   <button type="button" onClick={() => setSidebarSearchMode('channels')} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'channels' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天列表</button>
                   <button type="button" onClick={() => { setSidebarSearchMode('history'); setHistoryChannelId(''); setHistoryResults([]); setHistoryTotal(0); void loadShareableUsers() }} className={`inline-flex h-7 items-center justify-center rounded-[5px] leading-none transition ${sidebarSearchMode === 'history' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}>聊天记录</button>
                 </div>
+
+                {sidebarSearchMode === 'channels' && (
+                  <div className="flex items-center gap-1">
+                    {([
+                      ['all', '全部'],
+                      ['unread', '未读'],
+                      ['whatsapp', 'WhatsApp'],
+                      ['ai', 'AI'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setChannelFilterTab(key)}
+                        className={`inline-flex h-6 flex-1 items-center justify-center rounded-md text-[11px] font-semibold transition ${
+                          channelFilterTab === key
+                            ? 'bg-[#07C160]/15 text-[#06AD56]'
+                            : 'bg-[#ECECEC]/75 text-slate-500 hover:bg-[#E4E4E4] hover:text-slate-800'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {sidebarSearchMode === 'history' && (
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -3041,18 +3198,74 @@ export default function ChannelsPage() {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectMode((cur) => {
+                            if (cur) setSelectedMessageIds([])
+                            return !cur
+                          })
+                        }}
+                        className={`inline-flex h-8 items-center justify-center gap-1 rounded-[6px] px-2 text-xs font-semibold transition ${selectMode ? 'bg-[#07C160] text-white' : 'text-slate-600 hover:bg-[#E7E7E7] hover:text-slate-900'}`}
+                        title="多选消息批量转发或复制"
+                      >
+                        <CheckSquare className="h-4 w-4" />
+                        <span className="hidden sm:inline leading-none">{selectMode ? '完成' : '多选'}</span>
+                      </button>
                       <button type="button" onClick={() => openHistorySearch(activeChannel.id)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="查找聊天记录" aria-label="查找聊天记录">
                         <Search className="h-4 w-4" />
                         <span className="hidden sm:inline leading-none">查找记录</span>
                       </button>
                       {activeChannel.can_manage && activeChannel.channel_type !== 'ai_private' && (
-                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="群聊设置与成员管理" aria-label="群聊设置">
+                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-semibold text-slate-600 transition hover:bg-[#E7E7E7] hover:text-slate-900" title="高级群设置（机器人/WhatsApp/备份）" aria-label="高级群设置">
                           <Settings className="h-4 w-4" />
-                          <span className="hidden sm:inline leading-none">群设置</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setInfoDrawerOpen((prev) => !prev)}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-[6px] transition ${infoDrawerOpen ? 'bg-[#07C160]/15 text-[#06AD56]' : 'text-slate-600 hover:bg-[#E7E7E7] hover:text-slate-900'}`}
+                        title="聊天信息（成员 / 群图片 / 群文件）"
+                        aria-label="聊天信息"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
                     </div>
                   </div>
+
+                  {/* Multi-select Batch Action Bar */}
+                  {selectMode && (
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs">
+                      <span className="font-semibold text-emerald-900">已选择 <strong>{selectedMessageIds.length}</strong> 条消息</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMessageIds(messages.filter((m) => !m.recalled_at).map((m) => m.id))}
+                          className="rounded-md px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                        >
+                          全选
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedMessageIds.length === 0}
+                          onClick={() => void handleCopySelectedMessages()}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-40"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          合并复制
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedMessageIds.length === 0}
+                          onClick={() => setBatchForwardOpen(true)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md bg-[#07C160] px-2.5 text-xs font-semibold text-white hover:bg-[#06AD56] disabled:opacity-40"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          逐条转发 ({selectedMessageIds.length})
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* WeChat Message Stream */}
                   <div ref={messagesViewportRef} onScroll={handleMessagesScroll} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#F5F5F5] px-3 py-4 [scrollbar-gutter:stable] sm:px-5 md:px-7">
@@ -3066,7 +3279,7 @@ export default function ChannelsPage() {
                         <span className="font-medium text-slate-500">发送第一条消息，开始团队协作</span>
                       </div>
                     ) : (
-                      <div className="w-full space-y-3.5">
+                      <div className="w-full space-y-2.5">
                         {messages.map((message, idx) => {
                           const isAI = message.sender_type === 'ai'
                           const isWhatsApp = message.sender_type === 'whatsapp'
@@ -3074,6 +3287,16 @@ export default function ChannelsPage() {
                           const senderName = isAI ? (message.assistant_name || 'AI 助手') : isWhatsApp ? (message.external_sender_name || message.sender_name || 'WhatsApp 联系人') : (message.sender_name || `用户 #${message.sender_id}`)
                           const prevMessage = idx > 0 ? messages[idx - 1] : null
                           const showTimeDivider = !prevMessage || (new Date(message.created_at).getTime() - new Date(prevMessage.created_at).getTime()) > 5 * 60 * 1000
+                          const sameSenderAsPrev = Boolean(
+                            prevMessage
+                            && !prevMessage.recalled_at
+                            && !showTimeDivider
+                            && prevMessage.sender_type === message.sender_type
+                            && prevMessage.sender_id === message.sender_id
+                            && prevMessage.assistant_id === message.assistant_id
+                            && prevMessage.external_sender_name === message.external_sender_name
+                          )
+                          const isSelected = selectedMessageIds.includes(message.id)
                           if (message.recalled_at) {
                             return (
                               <div data-message-id={message.id} key={message.id} className={`flex justify-center ${highlightMessageId === message.id ? 'outline outline-2 outline-offset-4 outline-sky-300' : ''}`}>
@@ -3085,7 +3308,7 @@ export default function ChannelsPage() {
                             )
                           }
                           return (
-                            <div key={message.id} className="space-y-3">
+                            <div key={message.id} className={sameSenderAsPrev ? 'space-y-1' : 'space-y-2.5'}>
                               {showTimeDivider && (
                                 <div className="flex justify-center">
                                   <span className="inline-flex items-center justify-center rounded bg-[#DADADA]/65 px-2.5 py-0.5 text-[11px] font-medium leading-4 text-slate-600">
@@ -3093,18 +3316,39 @@ export default function ChannelsPage() {
                                   </span>
                                 </div>
                               )}
-                              <div data-message-id={message.id} {...messageLongPress.bind(message)} onContextMenu={(event) => openMessageContextMenu(event, message)} className={`group flex items-start gap-2.5 rounded-lg transition [-webkit-touch-callout:none] pointer-coarse:select-none ${isMine ? 'flex-row-reverse' : ''} ${highlightMessageId === message.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-blue-50/70' : ''}`}>
-                                {/* Classic WeChat rounded-square avatar */}
-                                <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-semibold shadow-2xs ${isMine ? 'bg-[#07C160] text-white' : isAI ? 'bg-[#5B6B92] text-white' : isWhatsApp ? 'bg-[#00A884] text-white' : 'bg-[#4E6D8C] text-white'}`}>
-                                  {isAI ? <Bot className="h-4 w-4" /> : isWhatsApp ? <WhatsAppAvatarImage src={message.external_sender_avatar} alt={senderName} fallback={<MessageCircle className="h-4 w-4" />} /> : message.sender_avatar ? <img src={message.sender_avatar} alt="" className="h-full w-full object-cover" /> : initials(senderName)}
-                                </div>
-                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(76%,660px)] ${isMine ? 'items-end' : 'items-start'}`}>
-                                  <div className={`mb-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 ${isMine ? 'flex-row-reverse' : ''}`}>
-                                    {!isMine && <span className={`max-w-[12rem] truncate font-medium ${isAI ? 'text-violet-700' : 'text-slate-600'}`}>{senderName}</span>}
-                                    {isAI && <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-violet-700">AI</span>}
-                                    {isWhatsApp && <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-emerald-700">WhatsApp 客户</span>}
-                                    {message.edited_at && <span className="text-[10px] text-slate-400">已编辑</span>}
+                              <div
+                                data-message-id={message.id}
+                                {...messageLongPress.bind(message)}
+                                onClick={() => { if (selectMode) toggleSelectMessage(message.id) }}
+                                onContextMenu={(event) => { if (!selectMode) openMessageContextMenu(event, message) }}
+                                className={`group flex items-start gap-2.5 rounded-lg transition [-webkit-touch-callout:none] pointer-coarse:select-none ${isMine ? 'flex-row-reverse' : ''} ${selectMode ? 'cursor-pointer px-2 py-1 hover:bg-black/5' : ''} ${isSelected ? 'bg-emerald-500/10' : ''} ${highlightMessageId === message.id ? 'ring-2 ring-blue-400 ring-offset-2' : ''} ${contextMenu?.sheet && contextMenu.message?.id === message.id ? 'bg-blue-50/70' : ''}`}
+                              >
+                                {selectMode && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); toggleSelectMessage(message.id) }}
+                                    className={`mt-1.5 shrink-0 ${isSelected ? 'text-[#07C160]' : 'text-slate-400'}`}
+                                  >
+                                    {isSelected ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5" />}
+                                  </button>
+                                )}
+                                {/* Classic WeChat rounded-square avatar (collapsed for consecutive messages) */}
+                                {sameSenderAsPrev ? (
+                                  <div className="h-9 w-9 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-semibold shadow-2xs ${isMine ? 'bg-[#07C160] text-white' : isAI ? 'bg-[#5B6B92] text-white' : isWhatsApp ? 'bg-[#00A884] text-white' : 'bg-[#4E6D8C] text-white'}`}>
+                                    {isAI ? <Bot className="h-4 w-4" /> : isWhatsApp ? <WhatsAppAvatarImage src={message.external_sender_avatar} alt={senderName} fallback={<MessageCircle className="h-4 w-4" />} /> : message.sender_avatar ? <img src={message.sender_avatar} alt="" className="h-full w-full object-cover" /> : initials(senderName)}
                                   </div>
+                                )}
+                                <div className={`flex min-w-0 max-w-[calc(100%-3rem)] flex-col sm:max-w-[min(76%,660px)] ${isMine ? 'items-end' : 'items-start'}`}>
+                                  {(!sameSenderAsPrev || message.edited_at) && (
+                                    <div className={`mb-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 ${isMine ? 'flex-row-reverse' : ''}`}>
+                                      {!sameSenderAsPrev && !isMine && <span className={`max-w-[12rem] truncate font-medium ${isAI ? 'text-violet-700' : 'text-slate-600'}`}>{senderName}</span>}
+                                      {!sameSenderAsPrev && isAI && <span className="inline-flex items-center rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-violet-700">AI</span>}
+                                      {!sameSenderAsPrev && isWhatsApp && <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-emerald-700">WhatsApp 客户</span>}
+                                      {message.edited_at && <span className="text-[10px] text-slate-400">已编辑</span>}
+                                    </div>
+                                  )}
                                   {message.forwarded_from_message_id && (
                                     <div className="mb-1 inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
                                       <Share2 className="h-2.5 w-2.5" />
@@ -3208,6 +3452,26 @@ export default function ChannelsPage() {
                                     <div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold text-slate-900">{message.linked_summary_title || 'AI 数据总结'}</div><div className="mt-1 truncate text-xs text-slate-500">频道共享的 AI 总结页面</div></div>
                                     <ArrowRight className="h-4 w-4 shrink-0 text-violet-500" />
                                   </a>
+                                )}
+                                {message.reactions && message.reactions.length > 0 && (
+                                  <div className={`mt-1.5 flex flex-wrap gap-1 ${isMine ? 'justify-end' : 'justify-start'}`}>
+                                    {message.reactions.map((r) => (
+                                      <button
+                                        key={r.emoji}
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); void handleToggleReaction(message, r.emoji) }}
+                                        title={r.users?.length ? `${r.users.join('、')} 回应了 ${r.emoji}` : `点击回应 ${r.emoji}`}
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                                          r.reacted_by_me
+                                            ? 'border-[#07C160]/50 bg-[#E7F8EE] text-[#06AD56]'
+                                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                        }`}
+                                      >
+                                        <span>{r.emoji}</span>
+                                        <span className="tabular-nums">{r.count}</span>
+                                      </button>
+                                    ))}
+                                  </div>
                                 )}
                                 <MessageReadReceipts message={message} />
                               </div>
@@ -3411,12 +3675,33 @@ export default function ChannelsPage() {
                         <span className="text-[11px] text-slate-400">Enter 发送 · Shift+Enter 换行 · Ctrl+V 粘贴图片</span>
                       </div>
 
+                      {/* @Member / @AI Mention Autocomplete Popup */}
+                      {mentionQuery !== null && mentionCandidates.length > 0 && (
+                        <div className="mb-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                          <div className="px-2.5 py-1 text-[10px] font-semibold text-slate-400">选择要 @ 提及的成员或 AI 助手</div>
+                          {mentionCandidates.map((cand) => (
+                            <button
+                              key={cand.key}
+                              type="button"
+                              onClick={() => handlePickMention(cand)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
+                            >
+                              <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white ${cand.kind === 'ai' ? 'bg-[#5B6B92]' : 'bg-[#07C160]'}`}>
+                                {cand.kind === 'ai' ? <Bot className="h-3.5 w-3.5" /> : initials(cand.label)}
+                              </span>
+                              <span className="truncate font-medium">@{cand.label}</span>
+                              {cand.kind === 'ai' && <span className="ml-auto rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">AI 助手</span>}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       {/* Phones: one row like a native chat app, [+] text [camera] [send]. */}
                       <div className="flex items-end gap-1 rounded-xl bg-slate-50 p-1 md:block md:rounded-none md:bg-transparent md:p-0">
                         <button type="button" onClick={() => setComposerSheetOpen(true)} disabled={sending || Boolean(editingMessage)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="添加图片、文件或表格" aria-label="添加图片、文件或表格">
                           <Plus className="h-6 w-6" />
                         </button>
-                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...（支持 Ctrl+V 粘贴截图发送）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-36 md:min-h-[80px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
+                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-36 md:min-h-[80px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
                         <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
                           <Camera className="h-5 w-5" />
                         </button>
@@ -3448,6 +3733,26 @@ export default function ChannelsPage() {
                 </div>
               )}
             </section>
+
+            {/* WeChat Desktop Right-side Channel Info & Media Drawer */}
+            <ChannelInfoDrawer
+              open={infoDrawerOpen && Boolean(activeChannel)}
+              channel={activeChannel}
+              currentUserId={currentUserId}
+              members={channelMembers}
+              whatsAppLink={whatsAppLink}
+              onClose={() => setInfoDrawerOpen(false)}
+              onEditQuick={(ch) => setQuickEditChannel(ch)}
+              onOpenManage={() => {
+                setInfoDrawerOpen(false)
+                openManageChannel()
+              }}
+              onTogglePin={handleTogglePin}
+              onUpdatePrefs={handleUpdateChannelPrefs}
+              onLeaveChannel={handleLeaveChannel}
+              onDeleteChannel={handleDeleteChannelFromMenu}
+              onPreviewImage={(msg) => setPreviewImageMessage(msg)}
+            />
           </main>
         </div>
 
@@ -4392,6 +4697,24 @@ export default function ChannelsPage() {
             ) : contextMenu.kind === 'message' && contextMenu.message ? (
               <>
                 {!contextMenu.message.recalled_at && (
+                  <div className="flex items-center justify-between border-b border-slate-100 px-2.5 pb-1.5 pt-1">
+                    {CHANNEL_QUICK_REACTIONS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          const m = contextMenu.message
+                          if (m) void handleToggleReaction(m, emoji)
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-base transition hover:scale-115 hover:bg-slate-100"
+                        title={`回应 ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!contextMenu.message.recalled_at && (
                   <button type="button" onClick={() => { const message = contextMenu.message; if (message) startReply(message) }} className="flex h-9 w-full items-center gap-2.5 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"><Reply className="h-4 w-4 text-slate-400" />回复消息</button>
                 )}
                 {canEditMessage(contextMenu.message, currentUserId) && (
@@ -4432,10 +4755,38 @@ export default function ChannelsPage() {
                   <button type="button" onClick={() => { const message = contextMenu.message; if (message) void handleSendMessageToWhatsApp(message) }} className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-emerald-50 hover:text-emerald-800"><MessageCircle className="h-4 w-4 text-emerald-600" />发送到 WhatsApp</button>
                 )}
                 {!contextMenu.message.recalled_at && (
-                  <button type="button" onClick={() => { const message = contextMenu.message; setContextMenu(null); if (message) openForwardDialog(message) }} className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"><Share2 className="h-4 w-4 text-slate-400" />转发消息</button>
+                  <>
+                    <button type="button" onClick={() => { const message = contextMenu.message; setContextMenu(null); if (message) openForwardDialog(message) }} className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"><Share2 className="h-4 w-4 text-slate-400" />转发消息</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const message = contextMenu.message
+                        setContextMenu(null)
+                        if (message) {
+                          setSelectMode(true)
+                          setSelectedMessageIds([message.id])
+                        }
+                      }}
+                      className="flex h-9 w-full items-center gap-2.5 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"
+                    >
+                      <CheckSquare className="h-4 w-4 text-slate-400" />
+                      多选消息
+                    </button>
+                  </>
                 )}
                 {canRecallMessage(contextMenu.message, currentUserId) && (
                   <button type="button" onClick={() => { const message = contextMenu.message; if (message) void handleRecallMessage(message) }} disabled={recallingMessageId === contextMenu.message.id} className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50"><Undo2 className="h-4 w-4" />撤回消息</button>
+                )}
+                {!contextMenu.message.recalled_at && (activeChannel?.can_manage || contextMenu.message.sender_id === currentUserId) && (
+                  <button
+                    type="button"
+                    onClick={() => { const message = contextMenu.message; if (message) void handleDeleteMessageByManager(message) }}
+                    disabled={deletingMessageId === contextMenu.message.id}
+                    className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    永久删除消息
+                  </button>
                 )}
                 {contextMenu.message.recalled_at && <div className="px-3 py-2 text-xs text-slate-400">该消息已撤回</div>}
                 {contextMenu.sheet && (
@@ -4459,6 +4810,15 @@ export default function ChannelsPage() {
             setChannels((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
             setNotice('会话名称与备注已更新')
           }}
+        />
+
+        <ChannelBatchForwardModal
+          open={batchForwardOpen}
+          selectedCount={selectedMessageIds.length}
+          channels={sortedChannels}
+          currentChannelId={activeChannelId}
+          onClose={() => setBatchForwardOpen(false)}
+          onForward={handleBatchForward}
         />
       </div>
     </AuthGuard>

@@ -104,10 +104,28 @@ type ChannelMessage struct {
 	TranslatedAt           *time.Time `json:"translated_at,omitempty" db:"translated_at"`
 	StaffReadCount         int        `json:"staff_read_count" db:"staff_read_count"`
 	StaffReadNames         string     `json:"staff_read_names,omitempty" db:"staff_read_names"`
-	WhatsAppAck            *int       `json:"whatsapp_ack,omitempty" db:"whatsapp_ack"`
-	WhatsAppDirection      string     `json:"whatsapp_direction,omitempty" db:"whatsapp_direction"`
-	WhatsAppReceiptAt      *time.Time `json:"whatsapp_receipt_at,omitempty" db:"whatsapp_receipt_at"`
-	CreatedAt              time.Time  `json:"created_at" db:"created_at"`
+	WhatsAppAck            *int                            `json:"whatsapp_ack,omitempty" db:"whatsapp_ack"`
+	WhatsAppDirection      string                          `json:"whatsapp_direction,omitempty" db:"whatsapp_direction"`
+	WhatsAppReceiptAt      *time.Time                      `json:"whatsapp_receipt_at,omitempty" db:"whatsapp_receipt_at"`
+	Reactions              []ChannelMessageReactionSummary `json:"reactions,omitempty" db:"-"`
+	CreatedAt              time.Time                       `json:"created_at" db:"created_at"`
+}
+
+type ChannelMessageReactionSummary struct {
+	Emoji       string   `json:"emoji"`
+	Count       int      `json:"count"`
+	ReactedByMe bool     `json:"reacted_by_me"`
+	Users       []string `json:"users,omitempty"`
+}
+
+type ChannelReactionRequest struct {
+	Emoji string `json:"emoji" binding:"required"`
+}
+
+type ChannelBatchForwardRequest struct {
+	MessageIDs       []int64 `json:"message_ids" binding:"required"`
+	TargetChannelIDs []int64 `json:"target_channel_ids" binding:"required"`
+	Note             string  `json:"note"`
 }
 
 type ChannelBackup struct {
@@ -381,6 +399,38 @@ type WhatsAppResolvedChat struct {
 	Number        string `json:"number"`
 	Name          string `json:"name"`
 	ProfilePicURL string `json:"profilePicUrl"`
+}
+
+type WhatsAppChatParticipant struct {
+	ID            string `json:"id"`
+	Number        string `json:"number"`
+	Name          string `json:"name"`
+	IsAdmin       bool   `json:"isAdmin"`
+	IsSuperAdmin  bool   `json:"isSuperAdmin"`
+	ProfilePicURL string `json:"profilePicUrl,omitempty"`
+}
+
+type WhatsAppChatInfo struct {
+	WhatsAppChat
+	Phone        string                    `json:"phone,omitempty"`
+	Participants []WhatsAppChatParticipant `json:"participants,omitempty"`
+}
+
+type WhatsAppChatActionRequest struct {
+	Action string `json:"action" binding:"required"`
+	Until  int64  `json:"until,omitempty"`
+}
+
+type WhatsAppReactionRequest struct {
+	Reaction string `json:"reaction"`
+}
+
+type WhatsAppEditMessageRequest struct {
+	Content string `json:"content" binding:"required"`
+}
+
+type WhatsAppForwardToChatRequest struct {
+	TargetChatID string `json:"target_chat_id" binding:"required"`
 }
 
 type WhatsAppDirectSendRequest struct {

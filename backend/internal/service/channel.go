@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -583,10 +584,158 @@ func (s *ChannelService) ListMessages(userID, channelID int64, page, size int) (
 	if err != nil {
 		return nil, 0, err
 	}
+	ids := make([]int64, 0, len(messages))
 	for i := range messages {
 		s.attachMessageURL(&messages[i])
+		ids = append(ids, messages[i].ID)
+	}
+	if reactionsMap, rErr := s.channelRepo.ListMessageReactions(ids, userID); rErr == nil && len(reactionsMap) > 0 {
+		for i := range messages {
+			if list, ok := reactionsMap[messages[i].ID]; ok {
+				messages[i].Reactions = list
+			}
+		}
 	}
 	return messages, total, nil
+}
+
+func (s *ChannelService) ListChannelMedia(userID, channelID int64, mediaKind string, limit int) ([]model.ChannelMessage, error) {
+	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+		return nil, err
+	}
+	items, err := s.channelRepo.ListChannelMediaMessages(channelID, mediaKind, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		s.attachMessageURL(&items[i])
+	}
+	return items, nil
+}
+
+func (s *ChannelService) ToggleReaction(userID, channelID, messageID int64, emoji string) ([]model.ChannelMessageReactionSummary, error) {
+	if _, err := s.requireChannelAccess(userID, channelID); err != nil {
+		return nil, err
+	}
+	emoji = strings.TrimSpace(emoji)
+	if emoji == "" || len([]rune(emoji)) > 8 {
+		return nil, fmt.Errorf("无效的表情符号")
+	}
+	msg, err := s.channelRepo.GetMessage(messageID)
+	if err != nil || msg.ChannelID != channelID {
+		return nil, fmt.Errorf("消息不存在")
+	}
+	if msg.RecalledAt != nil {
+		return nil, fmt.Errorf("已撤回的消息不能添加表情回应")
+	}
+	if _, err := s.channelRepo.ToggleMessageReaction(messageID, userID, emoji); err != nil {
+		return nil, err
+	}
+	reactionsMap, err := s.channelRepo.ListMessageReactions([]int64{messageID}, userID)
+	if err != nil {
+		return nil, err
+	}
+	s.notifyMessageChanged(&model.ChannelMessage{ID: messageID, ChannelID: channelID})
+	return reactionsMap[messageID], nil
+}
+
+func (s *ChannelService) BatchForwardMessages(userID, sourceChannelID int64, req *model.ChannelBatchForwardRequest) (int, error) {
+	if req == nil || len(req.MessageIDs) == 0 || len(req.TargetChannelIDs) == 0 {
+		return 0, fmt.Errorf("请选择需要转发的消息和目标频道")
+	}
+	if len(req.MessageIDs) > 30 || len(req.TargetChannelIDs) > 10 {
+		return 0, fmt.Errorf("单次最多转发 30 条消息到 10 个频道")
+	}
+	if _, err := s.requireChannelAccess(userID, sourceChannelID); err != nil {
+		return 0, err
+	}
+	for _, targetID := range req.TargetChannelIDs {
+		if _, err := s.requireChannelAccess(userID, targetID); err != nil {
+			return 0, err
+		}
+	}
+	sources := make([]*model.ChannelMessage, 0, len(req.MessageIDs))
+	seen := make(map[int64]struct{}, len(req.MessageIDs))
+	for _, msgID := range req.MessageIDs {
+		if _, dup := seen[msgID]; dup {
+			continue
+		}
+		seen[msgID] = struct{}{}
+		src, err := s.channelRepo.GetMessage(msgID)
+		if err != nil || src.ChannelID != sourceChannelID || src.RecalledAt != nil {
+			continue
+		}
+		sources = append(sources, src)
+	}
+	if len(sources) == 0 {
+		return 0, fmt.Errorf("没有可转发的有效消息")
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
+	note := strings.TrimSpace(req.Note)
+	count := 0
+	for _, targetID := range req.TargetChannelIDs {
+		if note != "" {
+			if _, err := s.CreateMessage(userID, targetID, ChannelMessageInput{Content: note}); err == nil {
+				count++
+			}
+		}
+		for _, src := range sources {
+			forwardedFrom := src.ID
+			msg := &model.ChannelMessage{
+				ChannelID:              targetID,
+				SenderID:               userID,
+				Content:                src.Content,
+				AttachmentID:           src.AttachmentID,
+				LinkedWorkbookID:       src.LinkedWorkbookID,
+				LinkedSheetID:          src.LinkedSheetID,
+				LinkedSummaryID:        src.LinkedSummaryID,
+				ForwardedFromMessageID: &forwardedFrom,
+			}
+			if err := s.channelRepo.CreateMessage(msg); err != nil {
+				continue
+			}
+			_ = s.channelRepo.TouchChannel(targetID)
+			if created, getErr := s.channelRepo.GetMessage(msg.ID); getErr == nil {
+				s.attachMessageURL(created)
+				s.notifyMessageCreated(userID, created)
+			}
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (s *ChannelService) DeleteMessageByManager(userID, channelID, messageID int64) (*model.ChannelMessage, error) {
+	channel, err := s.requireChannelAccess(userID, channelID)
+	if err != nil {
+		return nil, err
+	}
+	message, err := s.channelRepo.GetMessage(messageID)
+	if err != nil {
+		return nil, err
+	}
+	if message.ChannelID != channelID {
+		return nil, fmt.Errorf("消息不属于当前频道")
+	}
+	if message.RecalledAt != nil {
+		return message, nil
+	}
+	isAdmin, _ := s.permSvc.IsAdmin(userID)
+	isOwn := message.SenderID == userID && message.SenderType == "user"
+	if !isAdmin && channel.OwnerID != userID && !isOwn {
+		return nil, ErrMessageRecallDenied
+	}
+	if err := s.channelRepo.RecallMessage(messageID, userID); err != nil {
+		return nil, err
+	}
+	_ = s.channelRepo.TouchChannel(channelID)
+	recalled, err := s.channelRepo.GetMessage(messageID)
+	if err != nil {
+		return nil, err
+	}
+	s.attachMessageURL(recalled)
+	s.notifyMessageChanged(recalled)
+	return recalled, nil
 }
 
 func (s *ChannelService) MarkChannelRead(userID, channelID int64) error {

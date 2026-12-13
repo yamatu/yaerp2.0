@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"yaerp/internal/model"
 	"yaerp/internal/repo"
@@ -142,6 +145,20 @@ func (h *UserHandler) CreateUser(c *gin.Context) {
 	response.OK(c, user)
 }
 
+func validateUsernameInput(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	runeCount := utf8.RuneCountInString(trimmed)
+	if runeCount < 2 || runeCount > 64 {
+		return "", "账号名称长度需为 2～64 个字符"
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", "账号名称不能包含控制字符或换行符"
+		}
+	}
+	return trimmed, ""
+}
+
 func (h *UserHandler) UpdateUser(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
@@ -155,15 +172,55 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	isDefaultAdmin, err := h.userRepo.IsDefaultAdminUser(id)
+	existingUser, err := h.userRepo.GetByID(id)
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
 	}
+	if existingUser == nil {
+		response.NotFound(c, "员工账号不存在")
+		return
+	}
+
+	isDefaultAdmin := existingUser.Username == "admin"
 	if isDefaultAdmin && req.Status != nil && *req.Status == 0 {
 		response.Error(c, http.StatusForbidden, "default admin user cannot be disabled")
 		return
 	}
+	if req.Username != nil {
+		cleanName, msg := validateUsernameInput(*req.Username)
+		if msg != "" {
+			response.BadRequest(c, msg)
+			return
+		}
+		if cleanName == existingUser.Username {
+			req.Username = nil
+		} else {
+			if isDefaultAdmin {
+				response.Error(c, http.StatusForbidden, "默认管理员账号 admin 不可修改账号名称")
+				return
+			}
+			dup, err := h.userRepo.GetByUsername(cleanName)
+			if err != nil {
+				response.ServerError(c, err.Error())
+				return
+			}
+			if dup != nil && dup.ID != id {
+				response.Error(c, http.StatusConflict, "该账号名称已被其他员工使用")
+				return
+			}
+			req.Username = &cleanName
+		}
+	}
+	if req.Email != nil {
+		cleanEmail := strings.TrimSpace(*req.Email)
+		if cleanEmail == "" || !strings.Contains(cleanEmail, "@") {
+			response.BadRequest(c, "请填写有效的邮箱地址")
+			return
+		}
+		req.Email = &cleanEmail
+	}
+
 	actorID := c.GetInt64("real_user_id")
 	if actorID == 0 {
 		actorID = c.GetInt64("user_id")
@@ -180,7 +237,14 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 	}
 
 	if err := h.userRepo.Update(id, &req); err != nil {
-		response.ServerError(c, err.Error())
+		switch {
+		case errors.Is(err, repo.ErrUsernameTaken):
+			response.Error(c, http.StatusConflict, "该账号名称已被其他员工使用")
+		case errors.Is(err, repo.ErrEmailTaken):
+			response.Error(c, http.StatusConflict, "该邮箱已被其他员工使用")
+		default:
+			response.ServerError(c, err.Error())
+		}
 		return
 	}
 

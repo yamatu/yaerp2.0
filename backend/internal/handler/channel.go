@@ -597,6 +597,83 @@ func (h *ChannelHandler) ForwardMessage(c *gin.Context) {
 	response.OK(c, message)
 }
 
+func (h *ChannelHandler) BatchForwardMessages(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	var req model.ChannelBatchForwardRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	count, err := h.channelService.BatchForwardMessages(c.GetInt64("user_id"), channelID, &req)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"forwarded": count})
+}
+
+func (h *ChannelHandler) ToggleMessageReaction(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	messageID, err := parseIDParam(c, "messageId")
+	if err != nil {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	var req model.ChannelReactionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	reactions, err := h.channelService.ToggleReaction(c.GetInt64("user_id"), channelID, messageID, req.Emoji)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, reactions)
+}
+
+func (h *ChannelHandler) DeleteMessage(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	messageID, err := parseIDParam(c, "messageId")
+	if err != nil {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	msg, err := h.channelService.DeleteMessageByManager(c.GetInt64("user_id"), channelID, messageID)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, msg)
+}
+
+func (h *ChannelHandler) ListChannelMedia(c *gin.Context) {
+	channelID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "invalid channel id")
+		return
+	}
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "60"))
+	items, err := h.channelService.ListChannelMedia(c.GetInt64("user_id"), channelID, c.DefaultQuery("type", "all"), limit)
+	if err != nil {
+		respondChannelError(c, err)
+		return
+	}
+	response.OK(c, items)
+}
+
 func (h *ChannelHandler) SaveMessageImage(c *gin.Context) {
 	channelID, err := parseIDParam(c, "id")
 	if err != nil {

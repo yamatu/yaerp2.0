@@ -34,9 +34,9 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   },
   {
     id: 'security',
-    label: '数据安全',
-    description: '备份还原与操作留痕',
-    moduleIds: ['admin-backup', 'admin-audit'],
+    label: '发布与数据安全',
+    description: '移动端 APK 更新发布、备份还原与操作留痕',
+    moduleIds: ['admin-app-releases', 'admin-backup', 'admin-audit'],
   },
 ]
 

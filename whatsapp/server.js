@@ -653,6 +653,25 @@ function bindClientEvents(session, client) {
     if (!active()) return
     clearStartupTimer(session)
     resetChatCache(session)
+    // Defensively guard window.WWebJS.sendSeen against WhatsApp Web markedUnread crashes
+    if (client.pupPage) {
+      await client.pupPage.evaluate(() => {
+        if (window.WWebJS && typeof window.WWebJS.sendSeen === 'function' && !window.WWebJS.__yaerpSendSeenPatched) {
+          const originalSendSeen = window.WWebJS.sendSeen
+          window.WWebJS.sendSeen = async function patchedSendSeen(chatId) {
+            try {
+              return await originalSendSeen.call(this, chatId)
+            } catch (err) {
+              if (/markedUnread|Cannot read properties of undefined/i.test(String(err?.message || err))) {
+                return true
+              }
+              throw err
+            }
+          }
+          window.WWebJS.__yaerpSendSeenPatched = true
+        }
+      }).catch(() => undefined)
+    }
     updateState(session, {
       status: 'ready', qr: '', qrDataUrl: '', loadingPercent: 100, loadingMessage: '', lastError: '',
       account,
@@ -677,7 +696,11 @@ function bindClientEvents(session, client) {
       void postWebhook(session, 'message_create', await serializeMessage(session, message, false))
     }
   })
-  client.on('message_ack', (message, ack) => active() && void postWebhook(session, 'message_ack', { id: serializeId(message.id), ack }))
+  client.on('message_ack', (message, ack) => active() && void postWebhook(session, 'message_ack', {
+    id: serializeId(message.id),
+    chatId: message.fromMe ? message.to : message.from,
+    ack,
+  }))
   client.on('message_edit', (message, newBody, previousBody) => {
     if (!active()) return
     void serializeMessage(session, message, false).then((payload) => postWebhook(session, 'message_edit', {
@@ -1292,14 +1315,75 @@ app.post('/sessions/:sessionId/chats/:chatId/action', requireSession, requireRea
       case 'typing': await chat.sendStateTyping(); break
       case 'recording': await chat.sendStateRecording(); break
       case 'clear_state': await chat.clearState(); break
-      case 'archive': await chat.archive(); break
-      case 'unarchive': await chat.unarchive(); break
-      case 'pin': await chat.pin(); break
-      case 'unpin': await chat.unpin(); break
-      case 'mute': await chat.mute(Number(req.body.until || -1)); break
-      case 'unmute': await chat.unmute(); break
+      case 'archive': await chat.archive(); invalidateChatList(req.whatsappSession); break
+      case 'unarchive': await chat.unarchive(); invalidateChatList(req.whatsappSession); break
+      case 'pin': await chat.pin(); invalidateChatList(req.whatsappSession); break
+      case 'unpin': await chat.unpin(); invalidateChatList(req.whatsappSession); break
+      case 'mute': await chat.mute(Number(req.body.until || -1)); invalidateChatList(req.whatsappSession); break
+      case 'unmute': await chat.unmute(); invalidateChatList(req.whatsappSession); break
       default: return res.status(400).json({ error: 'unsupported chat action' })
     }
+    res.json({ ok: true })
+  } catch (error) { next(error) }
+})
+app.get('/sessions/:sessionId/chats/:chatId/info', requireSession, requireReady, async (req, res, next) => {
+  try {
+    const chat = await resolveChat(req.whatsappSession, req.params.chatId)
+    if (!chat) return res.status(404).json({ error: 'chat not found' })
+    const info = await enrichChat(req.whatsappSession, chat)
+    const phone = info.isGroup ? '' : (info.id || '').replace(/@(c|g)\.us$|@lid$/i, '')
+    let participants = []
+    if (chat.isGroup && Array.isArray(chat.participants)) {
+      participants = await mapWithConcurrency(chat.participants.slice(0, 80), 6, async (p) => {
+        const pid = serializeId(p.id)
+        let name = pid.replace(/@c\.us$|@lid$/i, '')
+        let number = ''
+        try {
+          const contact = await withTimeout(req.whatsappSession.client.getContactById(pid), 3000, 'participant')
+          if (contact) {
+            name = contact.name || contact.pushname || contact.shortName || contact.number || name
+            number = contact.number || ''
+          }
+        } catch {
+          // keep fallback name
+        }
+        return {
+          id: pid,
+          number,
+          name,
+          isAdmin: Boolean(p.isAdmin),
+          isSuperAdmin: Boolean(p.isSuperAdmin),
+        }
+      })
+    }
+    res.json({ ...info, phone, participants })
+  } catch (error) { next(error) }
+})
+app.post('/sessions/:sessionId/messages/:messageId/forward', requireSession, requireReady, async (req, res, next) => {
+  try {
+    const targetChatId = String(req.body.targetChatId || '').trim()
+    if (!targetChatId) return res.status(400).json({ error: 'targetChatId is required' })
+    const message = await withTimeout(req.whatsappSession.client.getMessageById(req.params.messageId), 15000, 'get message')
+    if (!message) return res.status(404).json({ error: 'message not found' })
+    const { targets, chat } = await resolveTargetForSend(req.whatsappSession, targetChatId)
+    const resolvedTarget = chat || targets[0] || targetChatId
+    try {
+      await withTimeout(message.forward(resolvedTarget), 25000, 'forward message')
+    } catch (forwardErr) {
+      // Fallback: re-send text or downloaded media with sendSeen: false
+      const targetId = targets[0] || targetChatId
+      if (message.hasMedia) {
+        const media = await withTimeout(message.downloadMedia(), 25000, 'download media for forward')
+        if (!media?.data) throw forwardErr
+        const mm = new MessageMedia(media.mimetype || 'application/octet-stream', media.data, media.filename || 'attachment')
+        await withTimeout(req.whatsappSession.client.sendMessage(targetId, mm, { caption: message.body || '', sendSeen: false }), 25000, 'resend media')
+      } else if (message.body) {
+        await withTimeout(req.whatsappSession.client.sendMessage(targetId, message.body, { sendSeen: false }), 25000, 'resend text')
+      } else {
+        throw forwardErr
+      }
+    }
+    invalidateChatList(req.whatsappSession)
     res.json({ ok: true })
   } catch (error) { next(error) }
 })

@@ -468,8 +468,14 @@ body.has-sheet-tabbar {
   }
 
   body.mobile-tabbar-suppressed .mobile-tabbar,
-  body.keyboard-open .mobile-tabbar {
-    display: none;
+  body.keyboard-open .mobile-tabbar,
+  html.yaerp-flutter-apk .mobile-tabbar {
+    display: none !important;
+  }
+
+  html.yaerp-flutter-apk body.has-mobile-tabbar {
+    --mobile-tabbar-offset: 0px !important;
+    padding-bottom: 0 !important;
   }
 }
 

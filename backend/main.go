@@ -101,6 +101,7 @@ func main() {
 	mailRepo := repo.NewMailRepo(db)
 	proxyRepo := repo.NewProxyRepo(db)
 	delegationRepo := repo.NewDelegationRepo(db)
+	appReleaseRepo := repo.NewAppReleaseRepo(db)
 
 	// Services
 	authService := service.NewAuthService(userRepo, jwtUtil, rdb)
@@ -148,6 +149,7 @@ func main() {
 	folderService := service.NewFolderService(folderRepo, userRepo, sheetRepo, permService)
 	recycleBinService := service.NewRecycleBinService(recycleBinRepo, permService, uploadService)
 	backupService := service.NewBackupService(cfg, db, minioClient)
+	appReleaseService := service.NewAppReleaseService(appReleaseRepo, minioClient)
 	go recycleBinService.StartCleanup(context.Background(), 6*time.Hour)
 	go backupService.StartAutomaticBackups(context.Background())
 	scheduleService := service.NewAIScheduleService(scheduleRepo)
@@ -244,6 +246,19 @@ func main() {
 	}
 	tradeService.SetOrderUpdatedHook(broadcastTradeOrderUpdate)
 	recycleBinService.SetTradeOrderChangedHook(broadcastTradeOrderUpdate)
+	appReleaseService.SetPublishedHook(func(rel *model.AppRelease) {
+		if rel == nil {
+			return
+		}
+		rawVal, err := json.Marshal(rel)
+		if err != nil {
+			return
+		}
+		payload, err := json.Marshal(ws.Message{Type: "app_update_available", Value: rawVal})
+		if err == nil {
+			hub.BroadcastAll(payload)
+		}
+	})
 	automationService.SetCellBroadcastHook(func(actorID int64, changes []model.CellUpdate) {
 		broadcastAutomationCellChanges(hub, sheetService, actorID, changes)
 	})
@@ -298,6 +313,7 @@ func main() {
 	mailHandler := handler.NewMailHandler(mailService)
 	proxyHandler := handler.NewProxyHandler(proxyService)
 	delegationHandler := handler.NewDelegationHandler(delegationRepo, userRepo)
+	appReleaseHandler := handler.NewAppReleaseHandler(appReleaseService)
 
 	// Router
 	gin.SetMode(cfg.Server.Mode)
@@ -336,6 +352,10 @@ func main() {
 	r.GET("/api/whatsapp/media/:userId/:messageId", whatsAppHandler.ServeMedia)
 	// Signed, expiring mail part links; the token carries the access check.
 	r.GET("/api/mail/file", mailHandler.ServeMailPart)
+	// Mobile App OTA check & APK download over the ERP domain (read-only, active releases only).
+	r.GET("/api/app/releases/latest", appReleaseHandler.CheckLatest)
+	r.GET("/api/app/releases/latest/download", appReleaseHandler.DownloadLatest)
+	r.GET("/api/app/releases/:id/download", appReleaseHandler.Download)
 	r.POST("/api/internal/whatsapp/events", whatsAppHandler.Webhook)
 
 	// Protected routes
@@ -581,9 +601,13 @@ func main() {
 		api.POST("/channels/:id/read", channelHandler.MarkChannelRead)
 		api.POST("/channels/:id/unread", channelHandler.MarkChannelUnread)
 		api.GET("/channels/:id/messages", channelHandler.ListMessages)
+		api.GET("/channels/:id/media", channelHandler.ListChannelMedia)
 		api.POST("/channels/:id/messages", channelHandler.CreateMessage)
+		api.POST("/channels/:id/messages/batch-forward", channelHandler.BatchForwardMessages)
 		api.POST("/channels/:id/messages/:messageId/forward", channelHandler.ForwardMessage)
+		api.POST("/channels/:id/messages/:messageId/reactions", channelHandler.ToggleMessageReaction)
 		api.POST("/channels/:id/messages/:messageId/recall", channelHandler.RecallMessage)
+		api.DELETE("/channels/:id/messages/:messageId", channelHandler.DeleteMessage)
 		api.PUT("/channels/:id/messages/:messageId", channelHandler.EditMessage)
 		api.POST("/channels/:id/messages/:messageId/translate", channelHandler.TranslateMessage)
 		api.POST("/channels/:id/messages/:messageId/import-workbook", channelHandler.ImportMessageWorkbook)
@@ -605,8 +629,13 @@ func main() {
 		api.GET("/whatsapp/chats", whatsAppHandler.ListOwnChats)
 		api.GET("/whatsapp/contacts", whatsAppHandler.ListOwnContacts)
 		api.POST("/whatsapp/chats/resolve", whatsAppHandler.ResolveOwnChatByPhone)
+		api.GET("/whatsapp/chats/:chatId/info", whatsAppHandler.GetOwnChatInfo)
+		api.POST("/whatsapp/chats/:chatId/action", whatsAppHandler.PerformOwnChatAction)
 		api.GET("/whatsapp/chats/:chatId/messages", whatsAppHandler.ListOwnChatMessages)
 		api.POST("/whatsapp/chats/:chatId/messages", whatsAppHandler.SendOwnChatMessage)
+		api.PUT("/whatsapp/chats/:chatId/messages/:messageId", whatsAppHandler.EditOwnChatMessage)
+		api.POST("/whatsapp/chats/:chatId/messages/:messageId/reaction", whatsAppHandler.ReactOwnChatMessage)
+		api.POST("/whatsapp/chats/:chatId/messages/:messageId/forward", whatsAppHandler.ForwardOwnChatMessage)
 		api.POST("/whatsapp/chats/:chatId/messages/:messageId/delete", whatsAppHandler.DeleteOwnChatMessage)
 		api.POST("/whatsapp/chats/:chatId/forward-to-channel", whatsAppHandler.ForwardChatMessagesToChannel)
 		api.POST("/whatsapp/chats/:chatId/read", whatsAppHandler.MarkOwnChatRead)
@@ -766,6 +795,16 @@ func main() {
 			admin.POST("/admin/proxy/disconnect", proxyHandler.Disconnect)
 			admin.PUT("/admin/proxy/toggles", proxyHandler.UpdateToggles)
 			admin.PUT("/admin/proxy/port", proxyHandler.UpdatePort)
+
+			// Mobile App OTA Releases (admin)
+			admin.GET("/admin/app-releases", appReleaseHandler.AdminList)
+			admin.POST("/admin/app-releases/uploads/init", appReleaseHandler.InitUpload)
+			admin.PUT("/admin/app-releases/uploads/:uploadId/part", appReleaseHandler.UploadPart)
+			admin.POST("/admin/app-releases/uploads/:uploadId/complete", appReleaseHandler.CompleteUpload)
+			admin.DELETE("/admin/app-releases/uploads/:uploadId", appReleaseHandler.AbortUpload)
+			admin.PUT("/admin/app-releases/:id", appReleaseHandler.AdminUpdate)
+			admin.POST("/admin/app-releases/:id/push", appReleaseHandler.AdminPush)
+			admin.DELETE("/admin/app-releases/:id", appReleaseHandler.AdminDelete)
 		}
 	}
 

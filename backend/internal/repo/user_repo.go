@@ -2,6 +2,7 @@ package repo
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,11 @@ import (
 	"github.com/lib/pq"
 
 	"yaerp/internal/model"
+)
+
+var (
+	ErrUsernameTaken = errors.New("username already exists")
+	ErrEmailTaken    = errors.New("email already exists")
 )
 
 type UserRepo struct {
@@ -70,6 +76,11 @@ func (r *UserRepo) Update(id int64, req *model.UpdateUserRequest) error {
 	args := make([]interface{}, 0)
 	idx := 1
 
+	if req.Username != nil {
+		setClauses = append(setClauses, fmt.Sprintf("username = $%d", idx))
+		args = append(args, *req.Username)
+		idx++
+	}
 	if req.Email != nil {
 		setClauses = append(setClauses, fmt.Sprintf("email = $%d", idx))
 		args = append(args, *req.Email)
@@ -99,6 +110,15 @@ func (r *UserRepo) Update(id int64, req *model.UpdateUserRequest) error {
 
 	result, err := r.db.Exec(query, args...)
 	if err != nil {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+			if strings.Contains(pqErr.Constraint, "username") {
+				return ErrUsernameTaken
+			}
+			if strings.Contains(pqErr.Constraint, "email") {
+				return ErrEmailTaken
+			}
+		}
 		return fmt.Errorf("update user: %w", err)
 	}
 	rows, _ := result.RowsAffected()

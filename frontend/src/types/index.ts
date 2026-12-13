@@ -579,7 +579,15 @@ export interface ChannelMessage {
   whatsapp_ack?: number | null;
   whatsapp_direction?: "inbound" | "outbound" | "";
   whatsapp_receipt_at?: string | null;
+  reactions?: ChannelMessageReactionSummary[];
   created_at: string;
+}
+
+export interface ChannelMessageReactionSummary {
+  emoji: string;
+  count: number;
+  reacted_by_me: boolean;
+  users?: string[];
 }
 
 export interface ChannelBackup {
@@ -731,6 +739,30 @@ export interface WhatsAppResolvedChat {
   number: string;
   name: string;
   profilePicUrl: string;
+}
+
+export interface WhatsAppChatParticipant {
+  id: string;
+  name: string;
+  number?: string;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  profilePicUrl?: string;
+}
+
+export interface WhatsAppChatInfo {
+  id: string;
+  name: string;
+  phone: string;
+  isGroup: boolean;
+  about: string;
+  description: string;
+  profilePicUrl: string;
+  pinned: boolean;
+  archived: boolean;
+  isMuted: boolean;
+  participantCount: number;
+  participants: WhatsAppChatParticipant[];
 }
 
 export interface WhatsAppChannelLink {

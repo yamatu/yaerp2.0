@@ -866,6 +866,107 @@ func (r *ChannelRepo) TouchChannel(channelID int64) error {
 	return err
 }
 
+func (r *ChannelRepo) ToggleMessageReaction(messageID, userID int64, emoji string) (bool, error) {
+	result, err := r.db.Exec(
+		`DELETE FROM channel_message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3`,
+		messageID, userID, emoji,
+	)
+	if err != nil {
+		return false, err
+	}
+	if affected, _ := result.RowsAffected(); affected > 0 {
+		return false, nil
+	}
+	if _, err := r.db.Exec(
+		`INSERT INTO channel_message_reactions (message_id, user_id, emoji, created_at)
+		 VALUES ($1, $2, $3, NOW())
+		 ON CONFLICT (message_id, user_id, emoji) DO NOTHING`,
+		messageID, userID, emoji,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *ChannelRepo) ListMessageReactions(messageIDs []int64, viewerUserID int64) (map[int64][]model.ChannelMessageReactionSummary, error) {
+	result := make(map[int64][]model.ChannelMessageReactionSummary)
+	if len(messageIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT r.message_id, r.emoji, r.user_id, COALESCE(u.username, '')
+		   FROM channel_message_reactions r
+		   LEFT JOIN users u ON u.id = r.user_id
+		  WHERE r.message_id = ANY($1)
+		  ORDER BY r.created_at ASC`,
+		pq.Array(messageIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type groupKey struct {
+		msgID int64
+		emoji string
+	}
+	indexMap := make(map[groupKey]int)
+	for rows.Next() {
+		var msgID, uid int64
+		var emoji, username string
+		if scanErr := rows.Scan(&msgID, &emoji, &uid, &username); scanErr != nil {
+			return nil, scanErr
+		}
+		key := groupKey{msgID: msgID, emoji: emoji}
+		list := result[msgID]
+		idx, exists := indexMap[key]
+		if !exists {
+			idx = len(list)
+			indexMap[key] = idx
+			list = append(list, model.ChannelMessageReactionSummary{Emoji: emoji})
+		}
+		list[idx].Count++
+		if uid == viewerUserID {
+			list[idx].ReactedByMe = true
+		}
+		if username != "" && len(list[idx].Users) < 12 {
+			list[idx].Users = append(list[idx].Users, username)
+		}
+		result[msgID] = list
+	}
+	return result, rows.Err()
+}
+
+func (r *ChannelRepo) ListChannelMediaMessages(channelID int64, mediaKind string, limit int) ([]model.ChannelMessage, error) {
+	if limit <= 0 || limit > 120 {
+		limit = 60
+	}
+	where := `WHERE m.channel_id = $1 AND m.recalled_at IS NULL AND m.attachment_id IS NOT NULL`
+	switch strings.ToLower(strings.TrimSpace(mediaKind)) {
+	case "image":
+		where += ` AND LOWER(COALESCE(a.mime_type, '')) LIKE 'image/%'`
+	case "file":
+		where += ` AND LOWER(COALESCE(a.mime_type, '')) NOT LIKE 'image/%'`
+	}
+	rows, err := r.db.Query(
+		channelMessageSelectSQL()+` `+where+` ORDER BY m.created_at DESC, m.id DESC LIMIT $2`,
+		channelID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]model.ChannelMessage, 0)
+	for rows.Next() {
+		msg, scanErr := scanChannelMessage(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, *msg)
+	}
+	return items, rows.Err()
+}
+
 func (r *ChannelRepo) CreateGalleryDirectory(directory *model.GalleryDirectory) error {
 	return r.db.QueryRow(
 		`INSERT INTO gallery_directories (name, owner_id, channel_id, visibility, created_at, updated_at)

@@ -27,6 +27,7 @@ import {
   type Tone,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import type { WhatsAppAccount, WhatsAppChat, WhatsAppSettings } from '@/types'
 
 const defaultSettings: WhatsAppSettings = {
@@ -265,7 +266,7 @@ export default function WhatsAppAdminPage() {
     <div className="space-y-4">
       <div className="flex items-center gap-3">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-50 text-emerald-700">
-          {selectedAccount.profile_pic_url ? <img src={selectedAccount.profile_pic_url} alt="" className="h-full w-full object-cover" /> : <Smartphone className="h-6 w-6" />}
+          <WhatsAppAvatarImage src={selectedAccount.profile_pic_url} alt={selectedAccount.display_name || selectedAccount.username} fallback={<Smartphone className="h-6 w-6" />} />
         </div>
         <div className="min-w-0">
           <div className="truncate text-base font-semibold text-slate-900">{selectedAccount.display_name || selectedAccount.username}</div>
@@ -345,7 +346,11 @@ export default function WhatsAppAdminPage() {
               {filteredChats.map((chat) => (
                 <li key={chat.id} className="flex items-center gap-3 px-3 py-2.5">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 text-slate-500">
-                    {chat.profilePicUrl ? <img src={chat.profilePicUrl} alt="" className="h-full w-full object-cover" /> : chat.isGroup ? <Users className="h-4 w-4" /> : <MessageCircle className="h-4 w-4" />}
+                    <WhatsAppAvatarImage
+                      src={chat.profilePicUrl}
+                      alt={chat.name}
+                      fallback={chat.isGroup ? <Users className="h-4 w-4" /> : <MessageCircle className="h-4 w-4" />}
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-slate-900">{chat.name}</div>
@@ -416,7 +421,7 @@ export default function WhatsAppAdminPage() {
                         className={`flex min-h-14 w-full items-center gap-3 px-3 py-2.5 text-left transition ${selectedUserId === account.user_id && desktop ? 'bg-sky-50' : 'hover:bg-slate-50'}`}
                       >
                         <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 text-slate-500">
-                          {account.profile_pic_url ? <img src={account.profile_pic_url} alt="" className="h-full w-full object-cover" /> : <Smartphone className="h-4 w-4" />}
+                          <WhatsAppAvatarImage src={account.profile_pic_url} alt={account.display_name || account.username} fallback={<Smartphone className="h-4 w-4" />} />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-semibold text-slate-900">{account.username}</div>

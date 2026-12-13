@@ -186,6 +186,92 @@ func (h *WhatsAppHandler) DeleteOwnChatMessage(c *gin.Context) {
 	response.OKMsg(c, "消息已撤回")
 }
 
+func (h *WhatsAppHandler) GetOwnChatInfo(c *gin.Context) {
+	chatID := strings.TrimSpace(c.Param("chatId"))
+	if chatID == "" {
+		response.BadRequest(c, "invalid WhatsApp chat id")
+		return
+	}
+	info, err := h.service.GetChatInfo(c.GetInt64("user_id"), chatID)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, info)
+}
+
+func (h *WhatsAppHandler) PerformOwnChatAction(c *gin.Context) {
+	chatID := strings.TrimSpace(c.Param("chatId"))
+	if chatID == "" {
+		response.BadRequest(c, "invalid WhatsApp chat id")
+		return
+	}
+	var req model.WhatsAppChatActionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if err := h.service.PerformChatAction(c.GetInt64("user_id"), chatID, req.Action, req.Until); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OKMsg(c, "会话操作已更新")
+}
+
+func (h *WhatsAppHandler) ReactOwnChatMessage(c *gin.Context) {
+	messageID := strings.TrimSpace(c.Param("messageId"))
+	if messageID == "" {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	var req model.WhatsAppReactionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if err := h.service.SendMessageReaction(c.GetInt64("user_id"), messageID, req.Reaction); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OKMsg(c, "表情回应已发送")
+}
+
+func (h *WhatsAppHandler) EditOwnChatMessage(c *gin.Context) {
+	messageID := strings.TrimSpace(c.Param("messageId"))
+	if messageID == "" {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	var req model.WhatsAppEditMessageRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if err := h.service.EditDirectChatMessage(c.GetInt64("user_id"), messageID, req.Content); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OKMsg(c, "消息已修改")
+}
+
+func (h *WhatsAppHandler) ForwardOwnChatMessage(c *gin.Context) {
+	messageID := strings.TrimSpace(c.Param("messageId"))
+	if messageID == "" {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	var req model.WhatsAppForwardToChatRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if err := h.service.ForwardDirectMessage(c.GetInt64("user_id"), messageID, req.TargetChatID); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OKMsg(c, "消息已转发")
+}
+
 func (h *WhatsAppHandler) MarkOwnChatRead(c *gin.Context) {
 	chatID := strings.TrimSpace(c.Param("chatId"))
 	if chatID == "" {

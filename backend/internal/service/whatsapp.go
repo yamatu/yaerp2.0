@@ -66,6 +66,13 @@ type WhatsAppService struct {
 	avatarCalls   map[string]*whatsAppAvatarCall
 	mediaCacheMu  sync.Mutex
 	mediaCache    map[string]whatsAppMediaCacheEntry
+	chatsCacheMu  sync.Mutex
+	chatsCache    map[int64]whatsAppChatsCacheEntry
+}
+
+type whatsAppChatsCacheEntry struct {
+	chats     []model.WhatsAppChat
+	expiresAt time.Time
 }
 
 type whatsAppAvatarCacheEntry struct {
@@ -160,7 +167,14 @@ func NewWhatsAppService(
 		avatarCache:   make(map[string]whatsAppAvatarCacheEntry),
 		avatarCalls:   make(map[string]*whatsAppAvatarCall),
 		mediaCache:    make(map[string]whatsAppMediaCacheEntry),
+		chatsCache:    make(map[int64]whatsAppChatsCacheEntry),
 	}
+}
+
+func (s *WhatsAppService) invalidateChatsCache(userID int64) {
+	s.chatsCacheMu.Lock()
+	delete(s.chatsCache, userID)
+	s.chatsCacheMu.Unlock()
 }
 
 func (s *WhatsAppService) SetInboundHook(hook func(*model.ChannelMessage)) { s.inboundHook = hook }
@@ -441,7 +455,122 @@ func (s *WhatsAppService) DeleteDirectChatMessage(userID int64, messageID string
 		return err
 	}
 	path := s.sessionPath(account.UserID) + "/messages/" + url.PathEscape(messageID) + "/delete"
-	return s.callSidecarWithTimeout(http.MethodPost, path, map[string]bool{"everyone": everyone}, nil, 20*time.Second)
+	if err := s.callSidecarWithTimeout(http.MethodPost, path, map[string]bool{"everyone": everyone}, nil, 20*time.Second); err != nil {
+		return err
+	}
+	s.invalidateChatsCache(account.UserID)
+	return nil
+}
+
+func (s *WhatsAppService) PerformChatAction(userID int64, chatID, action string, until int64) error {
+	chatID = strings.TrimSpace(chatID)
+	action = strings.ToLower(strings.TrimSpace(action))
+	if chatID == "" || action == "" {
+		return fmt.Errorf("无效的会话操作参数")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return err
+	}
+	path := s.sessionPath(account.UserID) + "/chats/" + url.PathEscape(chatID) + "/action"
+	body := map[string]any{"action": action}
+	if until != 0 {
+		body["until"] = until
+	}
+	if err := s.callSidecarWithTimeout(http.MethodPost, path, body, nil, 20*time.Second); err != nil {
+		return err
+	}
+	s.invalidateChatsCache(account.UserID)
+	return nil
+}
+
+func (s *WhatsAppService) SendMessageReaction(userID int64, messageID, reaction string) error {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return fmt.Errorf("无效的消息标识")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return err
+	}
+	path := s.sessionPath(account.UserID) + "/messages/" + url.PathEscape(messageID) + "/reaction"
+	return s.callSidecarWithTimeout(http.MethodPost, path, map[string]string{"reaction": strings.TrimSpace(reaction)}, nil, 20*time.Second)
+}
+
+func (s *WhatsAppService) EditDirectChatMessage(userID int64, messageID, content string) error {
+	messageID = strings.TrimSpace(messageID)
+	content = strings.TrimSpace(content)
+	if messageID == "" || content == "" {
+		return fmt.Errorf("消息内容不能为空")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return err
+	}
+	path := s.sessionPath(account.UserID) + "/messages/" + url.PathEscape(messageID)
+	if err := s.callSidecarWithTimeout(http.MethodPut, path, map[string]string{"content": content}, nil, 20*time.Second); err != nil {
+		return err
+	}
+	s.invalidateChatsCache(account.UserID)
+	return nil
+}
+
+func (s *WhatsAppService) ForwardDirectMessage(userID int64, messageID, targetChatID string) error {
+	messageID = strings.TrimSpace(messageID)
+	targetChatID = strings.TrimSpace(targetChatID)
+	if messageID == "" || targetChatID == "" {
+		return fmt.Errorf("请选择转发目标会话")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return err
+	}
+	path := s.sessionPath(account.UserID) + "/messages/" + url.PathEscape(messageID) + "/forward"
+	if err := s.callSidecarWithTimeout(http.MethodPost, path, map[string]string{"targetChatId": targetChatID}, nil, 30*time.Second); err != nil {
+		return err
+	}
+	s.invalidateChatsCache(account.UserID)
+	return nil
+}
+
+func (s *WhatsAppService) GetChatInfo(userID int64, chatID string) (*model.WhatsAppChatInfo, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, fmt.Errorf("无效的会话标识")
+	}
+	account, err := s.accountForAccess(userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureAccountReady(account); err != nil {
+		return nil, err
+	}
+	var info model.WhatsAppChatInfo
+	path := s.sessionPath(account.UserID) + "/chats/" + url.PathEscape(chatID) + "/info"
+	if err := s.callSidecarWithTimeout(http.MethodGet, path, nil, &info, 25*time.Second); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(info.ID) != "" {
+		info.ProfilePicURL = s.avatarProxyURL(account.UserID, info.ID)
+	}
+	for i := range info.Participants {
+		if strings.TrimSpace(info.Participants[i].ID) != "" {
+			info.Participants[i].ProfilePicURL = s.avatarProxyURL(account.UserID, info.Participants[i].ID)
+		}
+	}
+	return &info, nil
 }
 
 func whatsAppChatNameLooksGenerated(name, chatID string) bool {
@@ -1024,6 +1153,7 @@ func (s *WhatsAppService) SendDirectChatMessage(userID int64, chatID string, req
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateChatsCache(account.UserID)
 	ts := sent.Timestamp
 	if ts <= 0 {
 		ts = time.Now().Unix()
@@ -1177,11 +1307,13 @@ func (s *WhatsAppService) HandleWebhook(body []byte) error {
 		if err := json.Unmarshal(event.Payload, &incoming); err != nil {
 			return err
 		}
+		s.invalidateChatsCache(account.UserID)
 		if s.directEventHook != nil {
 			s.directEventHook(account.UserID, "message", strings.TrimSpace(incoming.ChatID))
 		}
 		return s.handleIncomingMessage(account, &incoming)
 	case "message_create":
+		s.invalidateChatsCache(account.UserID)
 		var created whatsAppIncomingMessage
 		if err := json.Unmarshal(event.Payload, &created); err == nil && s.directEventHook != nil {
 			s.directEventHook(account.UserID, "message_create", strings.TrimSpace(created.ChatID))
@@ -1610,10 +1742,27 @@ func (s *WhatsAppService) listChatsForAccount(account *model.WhatsAppAccount) ([
 	if err := s.ensureAccountReady(account); err != nil {
 		return nil, err
 	}
+	s.chatsCacheMu.Lock()
+	if cached, ok := s.chatsCache[account.UserID]; ok && time.Now().Before(cached.expiresAt) {
+		cloned := append([]model.WhatsAppChat(nil), cached.chats...)
+		s.chatsCacheMu.Unlock()
+		return cloned, nil
+	}
+	s.chatsCacheMu.Unlock()
 	chats := make([]model.WhatsAppChat, 0)
-	if err := s.callSidecarWithTimeout(http.MethodGet, s.sessionPath(account.UserID)+"/chats?metadata=1&refresh_names=1", nil, &chats, 45*time.Second); err != nil {
+	// Fast non-blocking chat load (metadata & avatars hydrate lazily via signed avatar URLs).
+	if err := s.callSidecarWithTimeout(http.MethodGet, s.sessionPath(account.UserID)+"/chats?metadata=0", nil, &chats, 30*time.Second); err != nil {
 		return nil, err
 	}
+	s.chatsCacheMu.Lock()
+	if s.chatsCache == nil {
+		s.chatsCache = make(map[int64]whatsAppChatsCacheEntry)
+	}
+	s.chatsCache[account.UserID] = whatsAppChatsCacheEntry{
+		chats:     append([]model.WhatsAppChat(nil), chats...),
+		expiresAt: time.Now().Add(12 * time.Second),
+	}
+	s.chatsCacheMu.Unlock()
 	return chats, nil
 }
 
