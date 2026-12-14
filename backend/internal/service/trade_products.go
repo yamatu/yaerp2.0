@@ -80,8 +80,10 @@ func (s *TradeService) itemImagesWithURLs(itemIDs []int64, preferInspection bool
 	}
 	result := make(map[int64][]model.TradeItemImage, len(itemIDs))
 	for _, image := range images {
-		image.URL, _ = s.uploadSvc.GetFileURL(image.AttachmentID)
-		image.ThumbnailURL = s.uploadSvc.GetThumbnailURL(image.AttachmentID, 480)
+		if s.uploadSvc != nil {
+			image.URL, _ = s.uploadSvc.GetFileURL(image.AttachmentID)
+			image.ThumbnailURL = s.uploadSvc.GetThumbnailURL(image.AttachmentID, 480)
+		}
 		result[image.OrderItemID] = append(result[image.OrderItemID], image)
 	}
 	return result, nil

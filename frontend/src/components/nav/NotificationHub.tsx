@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { wsClient } from '@/lib/ws'
 import { URL_QUERY_CHANGED_EVENT } from './appModules'
+import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
 import {
   NOTIFICATION_DISPATCH_EVENT,
   claimNotificationAcrossTabs,
@@ -183,6 +184,10 @@ export function GlobalNotificationProvider({
   userIdRef.current = userId
   const pathnameRef = useRef(pathname)
   pathnameRef.current = pathname
+  const onBadgeIncrementRef = useRef(onBadgeIncrement)
+  onBadgeIncrementRef.current = onBadgeIncrement
+  const onRefreshBadgesRef = useRef(onRefreshBadges)
+  onRefreshBadgesRef.current = onRefreshBadges
   const tickerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tickerHoverRef = useRef(false)
 
@@ -341,10 +346,10 @@ export function GlobalNotificationProvider({
         (raw.preview || raw.message?.content || '').trim() ||
         (raw.message?.attachment_filename ? `[附件] ${raw.message.attachment_filename}` : '发来一条新消息')
 
-      onBadgeIncrement?.('channels')
-
-      // If actively focused on this exact channel right now, don't pop topbar/OS noise
+      // If actively focused on this exact channel right now, don't inflate badge or pop topbar/OS noise
       if (isViewingConversation('channel', channelId)) return
+
+      onBadgeIncrementRef.current?.('channels')
 
       pushIncoming({
         id: `ch-${messageId}`,
@@ -404,8 +409,8 @@ export function GlobalNotificationProvider({
         link?: string
         notification_type?: string
       }
-      onBadgeIncrement?.('tasks')
-      onRefreshBadges?.()
+      onBadgeIncrementRef.current?.('tasks')
+      onRefreshBadgesRef.current?.()
 
       const title = (raw.title || '新业务/审批提醒').trim()
       const body = (raw.body || raw.message || '您有一条新的待处理任务或审批通知').trim()
@@ -426,7 +431,7 @@ export function GlobalNotificationProvider({
     })
 
     const unsubChannelRead = wsClient.on('channel_read', () => {
-      onRefreshBadges?.()
+      onRefreshBadgesRef.current?.()
     })
 
     return () => {
@@ -435,13 +440,16 @@ export function GlobalNotificationProvider({
       unsubTask()
       unsubChannelRead()
     }
-  }, [onBadgeIncrement, onRefreshBadges, pushIncoming, userId])
+  }, [pushIncoming, userId])
 
   // Sync browser tab title (with WhatsApp-style flashing on hidden tab) & PWA App Badge
   useEffect(() => {
     const baseTitle = 'YaERP 2.0'
-    const unreadFeed = feed.filter((it) => !it.read).length
-    const total = Math.max(totalBadgeUnread, unreadFeed)
+    // Only add feed items not already counted in totalBadgeUnread (channel/task/mail)
+    const extraUnreadFeed = feed.filter(
+      (it) => !it.read && it.kind !== 'channel' && it.kind !== 'task' && it.kind !== 'mail',
+    ).length
+    const total = totalBadgeUnread + extraUnreadFeed
     syncAppBadge(total)
 
     const normalTitle = total > 0 ? `(${total}) ${baseTitle}` : baseTitle
@@ -531,6 +539,17 @@ export function GlobalNotificationProvider({
       setActiveTicker(null)
       setTickerBurstCount(0)
       setFeed((prev) => prev.map((it) => (it.id === item.id ? { ...it, read: true } : it)))
+      if (
+        item.kind === 'channel' &&
+        typeof window !== 'undefined' &&
+        window.innerWidth >= 768 &&
+        !pathnameRef.current.startsWith('/channels')
+      ) {
+        const match = /[?&]channel=(\d+)/.exec(item.href || '')
+        const channelId = match ? Number(match[1]) : null
+        openFloatingChannelWindow({ channelId })
+        return
+      }
       navigateToHref(item.href)
     },
     [navigateToHref],
@@ -821,7 +840,10 @@ export function TopbarNotificationBell({
 
   if (!ctx) return null
 
-  const totalUnread = badges.tasks + badges.channels + ctx.unreadFeedCount
+  const extraFeedUnread = ctx.feed.filter(
+    (it) => !it.read && it.kind !== 'channel' && it.kind !== 'task' && it.kind !== 'mail',
+  ).length
+  const totalUnread = badges.tasks + badges.channels + extraFeedUnread
   const showQuickEnablePill = ctx.permission === 'default' && !ctx.prefs.promptDismissed && !ctx.activeTicker
 
   const handleRequestPermission = async () => {
@@ -886,7 +908,7 @@ export function TopbarNotificationBell({
 
       {/* Rich Notification Center & OS Permission Popover */}
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1.5 w-[356px] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/12">
+        <div className="absolute right-0 top-full z-[80] mt-1.5 w-[356px] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/12">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
             <div className="flex items-center gap-2">

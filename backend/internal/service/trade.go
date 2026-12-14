@@ -508,12 +508,41 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 		if itemsErr != nil {
 			return nil, itemsErr
 		}
+		allItemIDs := make([]int64, 0, len(orders)*2)
+		for _, items := range itemsByOrder {
+			for _, item := range items {
+				allItemIDs = append(allItemIDs, item.ID)
+			}
+		}
+		var itemImagesByItem map[int64][]model.TradeItemImage
+		if len(allItemIDs) > 0 {
+			if imagesMap, imgErr := s.itemImagesWithURLs(allItemIDs, false); imgErr == nil {
+				itemImagesByItem = imagesMap
+			}
+		}
+		photosByOrder, _ := s.repo.ListInspectionPhotosByOrderIDs(orderIDs)
 		for index := range orders {
 			if items := itemsByOrder[orders[index].ID]; len(items) > 0 {
+				if len(itemImagesByItem) > 0 {
+					for itemIdx := range items {
+						if imgs := itemImagesByItem[items[itemIdx].ID]; len(imgs) > 0 {
+							items[itemIdx].Images = imgs
+						}
+					}
+				}
 				orders[index].Items = items
 				if orders[index].PricingMode == model.TradePricingModeOrdoroBundled || orders[index].PaymentFeeAmount > 0 {
 					orders[index].TotalAmount = buildTradeProfitSummary(&orders[index], items).GrossPayment
 				}
+			}
+			if photos := photosByOrder[orders[index].ID]; len(photos) > 0 {
+				if s.uploadSvc != nil {
+					for pIdx := range photos {
+						photos[pIdx].AttachmentURL, _ = s.uploadSvc.GetFileURL(photos[pIdx].AttachmentID)
+						photos[pIdx].ThumbnailURL = s.uploadSvc.GetThumbnailURL(photos[pIdx].AttachmentID, 480)
+					}
+				}
+				orders[index].InspectionPhotos = photos
 			}
 		}
 	}
@@ -3130,11 +3159,29 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		if !paymentProofFound && modules.Quotation && !tradeDirectImport(order) {
 			blockers = append(blockers, "完成订单前必须上传客户付款凭证")
 		}
-		if shipment := order.Shipment; order.FreightMode == "quoted" && len(order.Parcels) == 0 && shipment != nil {
-			if shipment.ActualFreightAmount <= 0 {
-				blockers = append(blockers, "我方已向客户报价运费，请填写最终实际运费")
-			} else if !strings.EqualFold(shipment.ActualFreightCurrency, "CNY") && shipment.ActualFreightToCNYRate <= 0 {
-				blockers = append(blockers, "请填写实际运费兑人民币汇率")
+		if order.FreightMode == "quoted" {
+			if len(order.Parcels) > 0 {
+				totalParcelFreight := 0.0
+				missingParcelRate := false
+				for _, parcel := range order.Parcels {
+					if parcel.ActualFreightAmount > 0 {
+						totalParcelFreight += parcel.ActualFreightAmount
+						if !strings.EqualFold(parcel.ActualFreightCurrency, "CNY") && parcel.ActualFreightToCNYRate <= 0 {
+							missingParcelRate = true
+						}
+					}
+				}
+				if totalParcelFreight <= 0 {
+					blockers = append(blockers, "我方已向客户报价运费，请在包裹中填写最终实际运费")
+				} else if missingParcelRate {
+					blockers = append(blockers, "请填写包裹实际运费兑人民币汇率")
+				}
+			} else if shipment := order.Shipment; shipment != nil {
+				if shipment.ActualFreightAmount <= 0 {
+					blockers = append(blockers, "我方已向客户报价运费，请填写最终实际运费")
+				} else if !strings.EqualFold(shipment.ActualFreightCurrency, "CNY") && shipment.ActualFreightToCNYRate <= 0 {
+					blockers = append(blockers, "请填写实际运费兑人民币汇率")
+				}
 			}
 		}
 	}

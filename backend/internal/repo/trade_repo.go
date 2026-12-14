@@ -2665,6 +2665,48 @@ func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspection
 	return result, rows.Err()
 }
 
+// ListInspectionPhotosByOrderIDs batch-loads inspection photos for multiple orders
+// in a single query so order list endpoints can display inline order photos without N+1 queries.
+func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64][]model.TradeInspectionPhoto, error) {
+	result := make(map[int64][]model.TradeInspectionPhoto, len(orderIDs))
+	if len(orderIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,a.filename,
+		 p.note,p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
+		 FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
+		 LEFT JOIN trade_order_items item ON item.id=p.order_item_id
+		 LEFT JOIN users u ON u.id=p.uploaded_by
+		 WHERE p.order_id = ANY($1)
+		 ORDER BY p.order_id ASC, p.created_at DESC, p.id DESC`, pq.Array(orderIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var photo model.TradeInspectionPhoto
+		var itemID, directoryID, lineNo sql.NullInt64
+		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID,
+			&photo.Filename, &photo.Note, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
+			return nil, err
+		}
+		if itemID.Valid {
+			photo.OrderItemID = &itemID.Int64
+		}
+		if lineNo.Valid {
+			value := int(lineNo.Int64)
+			photo.OrderItemLineNo = &value
+		}
+		if directoryID.Valid {
+			photo.GalleryDirectoryID = &directoryID.Int64
+		}
+		result[photo.OrderID] = append(result[photo.OrderID], photo)
+	}
+	return result, rows.Err()
+}
+
 func (r *TradeRepo) CreatePaymentProof(proof *model.TradePaymentProof) error {
 	return r.db.QueryRow(
 		`INSERT INTO trade_customer_payment_proofs(order_id,quote_id,attachment_id,gallery_directory_id,note,uploaded_by,created_at)

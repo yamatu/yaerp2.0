@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Loader2, MapPin, Truck, X } from "lucide-react";
 import api from "@/lib/api";
 import {
@@ -42,6 +42,19 @@ export function TradeBatchForwarderModal({
   const [advanceToShipment, setAdvanceToShipment] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    document.body.classList.add("fab-hidden");
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitting) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.classList.remove("fab-hidden");
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, submitting, onClose]);
 
   if (!open) return null;
 
@@ -85,7 +98,7 @@ export function TradeBatchForwarderModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-label="批量登记发往货代"

@@ -167,6 +167,14 @@ export function TradeForwarderPanel({
   }, [dirty, saving, advancing, onDirtyChange]);
 
   useEffect(() => {
+    setDraft(draftFromOrder(order));
+    setDirty(false);
+    setSaved(false);
+    setError("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.id]);
+
+  useEffect(() => {
     if (!dirty) {
       setDraft(draftFromOrder(order));
     }

@@ -5,7 +5,6 @@ import {
   ChevronsUpDown,
   Download,
   FileSpreadsheet,
-  Filter,
   Kanban,
   List as ListIcon,
   Loader2,
@@ -61,9 +60,6 @@ interface TradeOrderQuickFiltersProps {
 }
 
 export default function TradeOrderQuickFilters({
-  value,
-  onChange,
-  counts,
   hasActiveFilters,
   onResetAllFilters,
   density,
@@ -77,116 +73,13 @@ export default function TradeOrderQuickFilters({
   onAskAI,
   allModelsExpanded,
   onToggleAllModels,
-  showForwarderFilters,
 }: TradeOrderQuickFiltersProps) {
-  const pills: Array<{
-    id: OrderQuickFilter;
-    label: string;
-    count?: number;
-    activeClass: string;
-    badgeClass: string;
-  }> = [
-    {
-      id: "all",
-      label: "全部状态",
-      activeClass: "border-[#2F567E] bg-[#2F567E]/10 text-[#224264] ring-1 ring-inset ring-[#2F567E]/25",
-      badgeClass: "bg-slate-100 text-slate-600",
-    },
-    {
-      id: "actionable",
-      label: "待我处理",
-      count: counts.actionable,
-      activeClass: "border-emerald-300 bg-emerald-50/90 text-emerald-800 ring-1 ring-inset ring-emerald-200",
-      badgeClass: "bg-emerald-50/80 text-emerald-700",
-    },
-    ...(showForwarderFilters
-      ? [
-          {
-            id: "forwarder_pending" as const,
-            label: "待发货代",
-            count: counts.forwarderPending || 0,
-            activeClass: "border-amber-300 bg-amber-50/90 text-amber-800 ring-1 ring-inset ring-amber-200",
-            badgeClass: "bg-amber-50/90 text-amber-700",
-          },
-          {
-            id: "forwarder_shanghai" as const,
-            label: "上海货代",
-            count: counts.forwarderShanghai || 0,
-            activeClass: "border-sky-300 bg-sky-50/90 text-sky-800 ring-1 ring-inset ring-sky-200",
-            badgeClass: "bg-sky-50/90 text-sky-700",
-          },
-          {
-            id: "forwarder_ningbo" as const,
-            label: "宁波货代",
-            count: counts.forwarderNingbo || 0,
-            activeClass: "border-indigo-300 bg-indigo-50/90 text-indigo-800 ring-1 ring-inset ring-indigo-200",
-            badgeClass: "bg-indigo-50/90 text-indigo-700",
-          },
-        ]
-      : []),
-    {
-      id: "urgent",
-      label: "加急 / 高优",
-      count: counts.urgent,
-      activeClass: "border-rose-300 bg-rose-50/90 text-rose-800 ring-1 ring-inset ring-rose-200",
-      badgeClass: "bg-rose-50/80 text-rose-700",
-    },
-    {
-      id: "ordoro_linked",
-      label: "已联 Ordoro",
-      count: counts.ordoroLinked,
-      activeClass: "border-indigo-300 bg-indigo-50/90 text-indigo-800 ring-1 ring-inset ring-indigo-200",
-      badgeClass: "bg-indigo-50/80 text-indigo-700",
-    },
-    {
-      id: "ordoro_unlinked",
-      label: "未联 Ordoro",
-      count: counts.ordoroUnlinked,
-      activeClass: "border-slate-300 bg-slate-100 text-slate-800 ring-1 ring-inset ring-slate-200",
-      badgeClass: "bg-slate-100 text-slate-600",
-    },
-    {
-      id: "missing_rate",
-      label: "缺结汇汇率",
-      count: counts.missingRate,
-      activeClass: "border-amber-300 bg-amber-50/90 text-amber-800 ring-1 ring-inset ring-amber-200",
-      badgeClass: "bg-amber-50/80 text-amber-700",
-    },
-  ];
-
   return (
     <div className="hidden flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 md:flex">
-      <div className="flex min-w-0 w-full flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
-        <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-slate-500">
-          <Filter className="h-3 w-3 text-indigo-500" />
-          快捷视图
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="text-xs font-medium tabular-nums text-slate-500">
+          共 <strong className="text-slate-900">{filteredCount}</strong> 单
         </span>
-        {pills.map((pill) => {
-          const active = value === pill.id;
-          return (
-            <button
-              key={pill.id}
-              type="button"
-              onClick={() => onChange(pill.id)}
-              className={`inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium leading-none transition ${
-                active
-                  ? pill.activeClass
-                  : "border-slate-200/85 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
-              }`}
-            >
-              <span>{pill.label}</span>
-              {typeof pill.count === "number" && (
-                <span
-                  className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums leading-none ${
-                    active ? "bg-white/80 text-current" : pill.badgeClass
-                  }`}
-                >
-                  {pill.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
         {hasActiveFilters && (
           <button
             type="button"
@@ -200,9 +93,6 @@ export default function TradeOrderQuickFilters({
       </div>
 
       <div className="flex w-full flex-wrap items-center justify-between gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end sm:gap-2">
-        <span className="text-xs font-medium tabular-nums text-slate-500">
-          共 <strong className="text-slate-900">{filteredCount}</strong> 单
-        </span>
 
         {/* Table vs Kanban Pipeline Switcher */}
         <div

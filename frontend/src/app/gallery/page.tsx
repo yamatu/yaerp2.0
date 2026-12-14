@@ -536,6 +536,21 @@ export default function GalleryPage() {
     setMoveNotice('')
   }, [selectedDirectoryId])
 
+  useEffect(() => {
+    if (!ocrInspect && !renaming) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (ocrInspect) {
+        setOcrInspect(null)
+      } else if (renaming) {
+        setRenaming(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [ocrInspect, renaming])
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target
     // Copy first: clearing the input below empties the live FileList.
@@ -1606,6 +1621,7 @@ export default function GalleryPage() {
             errorMessage={transformError || undefined}
             showDownload={false}
             zIndexClass="z-[100]"
+            active={!ocrInspect && !renaming}
             footer={
               <>
                 <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">

@@ -398,3 +398,64 @@ func TestOrdoroPackingListHTMLIncludesProfileAndCJKFont(t *testing.T) {
 		t.Fatalf("A4 combined packing slip HTML missing Chinese label or embedded CJK font")
 	}
 }
+
+func TestMatchOrdoroLinePricesReordered(t *testing.T) {
+	items := []model.TradeOrderItem{
+		{ID: 1, SKU: "EXTRA-LOCAL", Quantity: 1},
+		{ID: 2, SKU: "B-200", Quantity: 2},
+		{ID: 3, SKU: "A-100", Quantity: 1},
+	}
+	lines := []model.TradeOrdoroLine{
+		{SKU: "A-100", Quantity: 1, UnitPrice: 150},
+		{SKU: "B-200", Quantity: 2, UnitPrice: 40},
+	}
+	matched := matchOrdoroLinePrices(items, lines, 230)
+	if _, ok := matched[0]; ok {
+		t.Fatalf("expected unmatched local item index 0 to be absent, got %v", matched[0])
+	}
+	if matched[1] != 40 {
+		t.Fatalf("expected reordered SKU B-200 to get unit price 40, got %v", matched[1])
+	}
+	if matched[2] != 150 {
+		t.Fatalf("expected reordered SKU A-100 to get unit price 150, got %v", matched[2])
+	}
+}
+
+func TestQuotedFreightParcelsBlocker(t *testing.T) {
+	order := &model.TradeOrder{
+		Stage:       model.TradeStageShipment,
+		FreightMode: "quoted",
+		Items:       []model.TradeOrderItem{{ID: 1, SKU: "SKU-1", Quantity: 1}},
+		Parcels: []model.TradeParcel{
+			{
+				ID:                    1,
+				Carrier:               "DHL",
+				TrackingNo:            "1234567890",
+				ShippingStatus:        "已发货",
+				ActualFreightCurrency: "CNY",
+				ActualFreightAmount:   0,
+			},
+		},
+	}
+	modules := model.TradeModules{Shipment: true}
+	blockers := tradeOrderAdvanceBlockersWith(order, modules)
+	found := false
+	for _, b := range blockers {
+		if strings.Contains(b, "实际运费") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected quoted freight blocker when parcel freight is 0, got blockers=%v", blockers)
+	}
+
+	// Filling valid CNY freight clears the freight blocker
+	order.Parcels[0].ActualFreightAmount = 320
+	blockers = tradeOrderAdvanceBlockersWith(order, modules)
+	for _, b := range blockers {
+		if strings.Contains(b, "实际运费") {
+			t.Fatalf("unexpected freight blocker once parcel freight is set: %v", blockers)
+		}
+	}
+}

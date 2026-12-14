@@ -7,10 +7,11 @@ import { FilePreviewModal, type FilePreviewItem } from "@/components/ui/FilePrev
 import { imageTransformLabel, transformRemoteImage, type ImageTransform } from "@/lib/imageTransform";
 import type { TradeOrder } from "@/types";
 
-/** Which pictures the viewer shows: one product's, or all inspection photos. */
+/** Which pictures the viewer shows: one product's, all inspection photos, or all order photos. */
 export type TradeImageTarget =
   | { kind: "item"; itemID: number; key?: string }
-  | { kind: "inspection"; key?: string };
+  | { kind: "inspection"; key?: string }
+  | { kind: "order_all"; key?: string };
 
 interface ViewerImage extends FilePreviewItem {
   attachmentID: number;
@@ -20,6 +21,46 @@ interface ViewerImage extends FilePreviewItem {
 
 function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: number): ViewerImage[] {
   const access = order.access;
+  if (target.kind === "order_all") {
+    const result: ViewerImage[] = [];
+    const seenAttachmentIDs = new Set<number>();
+    for (const item of order.items || []) {
+      for (const image of item.images || []) {
+        if (!image.url || seenAttachmentIDs.has(image.attachment_id)) continue;
+        seenAttachmentIDs.add(image.attachment_id);
+        const inspection = image.source === "inspection";
+        result.push({
+          key: `att-${image.attachment_id}`,
+          name: image.filename,
+          url: image.url,
+          mimeType: "image/jpeg",
+          meta: [item.sku || item.product_name || "订单商品", inspection ? "到货 / 质检实拍" : "产品图片"]
+            .filter(Boolean)
+            .join(" · "),
+          attachmentID: image.attachment_id,
+          deletePath: inspection
+            ? `/trade/orders/${order.id}/inspection-photos/${image.id}`
+            : `/trade/orders/${order.id}/items/${item.id}/images/${image.id}`,
+          editable: Boolean(inspection ? access?.can_manage_inspection_photos : access?.can_manage_item_images),
+        });
+      }
+    }
+    for (const photo of order.inspection_photos || []) {
+      if (!photo.attachment_url || seenAttachmentIDs.has(photo.attachment_id)) continue;
+      seenAttachmentIDs.add(photo.attachment_id);
+      result.push({
+        key: `att-${photo.attachment_id}`,
+        name: photo.filename,
+        url: photo.attachment_url,
+        mimeType: "image/jpeg",
+        meta: [photo.sku || "整单实拍", photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+        attachmentID: photo.attachment_id,
+        deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
+        editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),
+      });
+    }
+    return result;
+  }
   if (target.kind === "inspection") {
     return (order.inspection_photos || []).map((photo) => ({
       key: `inspection-${photo.id}`,

@@ -1,5 +1,6 @@
 'use client'
 
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   Archive,
@@ -42,6 +43,7 @@ import {
   MoreHorizontal,
   Paperclip,
   Pencil,
+  PictureInPicture2,
   Pin,
   PinOff,
   Plus,
@@ -318,6 +320,7 @@ function MessageReadReceipts({ message, isMine }: { message: ChannelMessage; isM
 }
 
 export default function ChannelsPage() {
+  const router = useRouter()
   const { workbooks } = useWorkbooks()
   const tableFileManager = useFileManager()
   const [currentUser] = useState(() => getStoredUser())
@@ -1189,14 +1192,15 @@ export default function ChannelsPage() {
   }, [activeChannel?.ai_assistant_id, activeChannel?.channel_type])
 
   useEffect(() => {
+    const visibleChannelId = conversationVisible ? activeChannelId : null
     setActiveConversationContext({
-      kind: activeChannelId ? 'channel' : null,
-      id: activeChannelId || null,
+      kind: visibleChannelId ? 'channel' : null,
+      id: visibleChannelId || null,
     })
     return () => {
       setActiveConversationContext({ kind: null, id: null })
     }
-  }, [activeChannelId])
+  }, [activeChannelId, conversationVisible])
 
   useEffect(() => {
     const syncPerm = () => setDesktopPerm(getDesktopPermissionState())
@@ -3574,6 +3578,26 @@ export default function ChannelsPage() {
                       </button>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetChannelId = activeChannel.id
+                          const dest = consumeReturnTarget() || '/trade'
+                          router.push(dest)
+                          window.setTimeout(() => {
+                            window.dispatchEvent(
+                              new CustomEvent('yaerp:open-floating-channel', {
+                                detail: { channelId: targetChannelId },
+                              }),
+                            )
+                          }, 120)
+                        }}
+                        className="hidden h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-[#2481CC] md:inline-flex"
+                        title="弹出为可拖拽悬浮聊天窗（可在其他页面上层继续聊天）"
+                        aria-label="悬浮小窗打开"
+                      >
+                        <PictureInPicture2 className="h-4 w-4" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => setInChatSearchOpen((prev) => !prev)}

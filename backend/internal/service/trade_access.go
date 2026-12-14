@@ -608,7 +608,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		}
 		redactTradeWorkflowData(item, orderAccess)
 		if !orderAccess.CanViewInspection && len(item.Images) > 0 {
-			inquiryImages := item.Images[:0]
+			inquiryImages := make([]model.TradeItemImage, 0, len(item.Images))
 			for _, image := range item.Images {
 				if image.Source == "inquiry" {
 					inquiryImages = append(inquiryImages, image)

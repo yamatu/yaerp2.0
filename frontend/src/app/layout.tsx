@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
 import AIChatWrapper from '@/components/ai/AIChatWrapper'
+import FloatingChannelWrapper from '@/components/channels/FloatingChannelWrapper'
 import AppShellNav from '@/components/nav/AppShellNav'
 import GlobalQuickNav from '@/components/nav/GlobalQuickNav'
 import MobileTabBar from '@/components/nav/MobileTabBar'
@@ -44,6 +45,7 @@ export default function RootLayout({
         <DialogMover />
         <GlobalQuickNav />
         <MobileTabBar />
+        <FloatingChannelWrapper />
         <AIChatWrapper />
       </body>
     </html>

@@ -99,6 +99,14 @@ export function TradeParcelsPanel({
 
   useEffect(()=>{ onDirtyChange?.(dirty || saving); return ()=>onDirtyChange?.(false); },[dirty,saving,onDirtyChange]);
 
+  useEffect(() => {
+    setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
+    setDirty(false);
+    setError("");
+    setSaved(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.id]);
+
   // Follow updates from elsewhere (another user, a reload) while not editing.
   useEffect(() => {
     if (!dirty) setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));

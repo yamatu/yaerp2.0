@@ -136,9 +136,11 @@ export function useFloatingDrag({
   const clampPosition = useCallback(
     (x: number, y: number): FloatingDragPosition => {
       const element = elementRef.current
+      if (!element) return { x, y }
       const origin = readOrigin()
-      const width = element?.offsetWidth ?? 0
-      const height = element?.offsetHeight ?? 0
+      const width = element.offsetWidth
+      const height = element.offsetHeight
+      if (width === 0 && height === 0) return { x, y }
       return {
         x: clamp(x, 0, Math.max(0, origin.width - width)),
         y: clamp(y, 0, Math.max(0, origin.height - height)),
@@ -227,12 +229,17 @@ export function useFloatingDrag({
     return () => window.removeEventListener('resize', handleResize)
   }, [clampPosition, position])
 
-  // Clamp a restored position so a widget saved on a larger screen stays visible.
+  // Clamp a restored position once the widget is enabled & mounted so a widget
+  // saved on a larger screen (or hidden during a viewport resize) stays visible.
   useEffect(() => {
-    setPosition((current) =>
-      current ? clampPosition(current.x, current.y) : current,
-    )
-  }, [clampPosition])
+    if (!enabled) return
+    const frame = window.requestAnimationFrame(() => {
+      setPosition((current) =>
+        current ? clampPosition(current.x, current.y) : current,
+      )
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [clampPosition, enabled])
 
   const handleClickCapture = useCallback((event: ReactMouseEvent) => {
     if (!suppressClickRef.current) return

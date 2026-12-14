@@ -12,6 +12,7 @@ import {
   Home,
   LogOut,
   Mail,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react'
 import api from '@/lib/api'
 import { dispatchWebNotification } from '@/lib/webNotifications'
+import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
 import {
   GlobalNotificationProvider,
   NotificationTickerAware,
@@ -264,14 +266,17 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       void loadBadges()
     }
     const onFocus = () => void loadBadges()
+    const onRefreshBadges = () => void loadBadges()
     window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
     window.addEventListener('focus', onFocus)
+    window.addEventListener('yaerp:refresh-shell-badges', onRefreshBadges)
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadBadges()
     }, 30000)
     return () => {
       window.removeEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('yaerp:refresh-shell-badges', onRefreshBadges)
       window.clearInterval(timer)
     }
   }, [loadBadges, refreshShellState])
@@ -376,7 +381,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       pathname={pathname}
       totalBadgeUnread={totalBadgeUnread}
       onBadgeIncrement={incrementBadge}
-      onRefreshBadges={() => void loadBadges()}
+      onRefreshBadges={loadBadges}
     >
       {/* Desktop Collapsible Enterprise Left Navigation Sidebar */}
       <aside
@@ -567,6 +572,24 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
               <TopbarNotificationBell badges={badges} />
 
+              {!pathname.startsWith('/channels') && (
+                <button
+                  type="button"
+                  onClick={() => openFloatingChannelWindow({ toggle: true })}
+                  className="relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2 text-xs font-medium text-slate-600 transition hover:border-[#2F567E]/40 hover:bg-slate-50 hover:text-[#2F567E]"
+                  title="打开/收起可拖拽团队频道悬浮聊天窗"
+                  aria-label="团队频道悬浮聊天窗"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span className={hasActiveTicker ? 'hidden 2xl:inline' : 'hidden xl:inline'}>频道小窗</span>
+                  {badges.channels > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
+                      {badges.channels > 99 ? '99+' : badges.channels}
+                    </span>
+                  )}
+                </button>
+              )}
+
               <Link
                 href="/mail"
                 className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
@@ -601,7 +624,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   </button>
 
                   {impersonateOpen && (
-                    <div className="absolute right-0 top-full z-50 mt-1.5 w-80 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
+                    <div className="absolute right-0 top-full z-[80] mt-1.5 w-80 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
                       <div className="border-b border-slate-100 px-3 py-2.5">
                         <div className="text-xs font-semibold text-slate-900">附着业务员视角</div>
                         <div className="mt-0.5 text-[11px] text-slate-400">
@@ -724,7 +747,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                  <div className="absolute right-0 top-full z-[80] mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
                     <div className="border-b border-slate-100 px-2.5 py-2">
                       <div className="truncate text-xs font-semibold text-slate-900">{realDisplayName}</div>
                       <div className="truncate text-[11px] text-slate-400">

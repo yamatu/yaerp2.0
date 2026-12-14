@@ -884,6 +884,7 @@ func (s *TradeService) upgradeOrdoroOrder(
 	}
 	explicitFreight := amounts.FreightAmount > 0
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
+	matchedLinePrices := matchOrdoroLinePrices(items, row.Lines, amounts.GoodsAmount)
 	confirmedStatus := "客户确认"
 	for index := range items {
 		item := &items[index]
@@ -893,8 +894,8 @@ func (s *TradeService) upgradeOrdoroOrder(
 		if order.PricingMode != model.TradePricingModeOrdoroBundled {
 			nextQuoted = 0
 		}
-		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
-			nextQuoted = row.Lines[index].UnitPrice
+		if price, ok := matchedLinePrices[index]; ok {
+			nextQuoted = price
 		}
 		nextFreight := item.FreightAmount
 		if explicitFreight {
@@ -1013,6 +1014,7 @@ func (s *TradeService) reimportOrdoroOrder(
 		lineQtys[i] = effQty
 	}
 	lineFreights := distributeOrdoroFreight(amounts.FreightAmount, lineQtys, totalQuantity)
+	matchedLinePrices := matchOrdoroLinePrices(items, row.Lines, amounts.GoodsAmount)
 	for index := range items {
 		item := &items[index]
 		// Update ONLY quoted_price & freight_amount in-place via targeted SQL so
@@ -1022,8 +1024,8 @@ func (s *TradeService) reimportOrdoroOrder(
 		if order.PricingMode != model.TradePricingModeOrdoroBundled {
 			nextQuoted = 0
 		}
-		if index < len(row.Lines) && importedPartNumber(item.SKU) == row.Lines[index].SKU && item.Quantity == row.Lines[index].Quantity && ordoroLinesPriced(row.Lines, amounts.GoodsAmount) {
-			nextQuoted = row.Lines[index].UnitPrice
+		if price, ok := matchedLinePrices[index]; ok {
+			nextQuoted = price
 		}
 		nextFreight := item.FreightAmount
 		if amounts.FreightAmount > 0 {
@@ -1332,4 +1334,53 @@ func nonEmptyOrdoroParts(values ...string) []string {
 		}
 	}
 	return parts
+}
+
+// matchOrdoroLinePrices maps ERP order item slice indexes to unit prices from
+// Ordoro lines by normalized SKU (exact SKU+quantity match first, then SKU queue)
+// so reordered, inserted, or deleted ERP items still receive accurate unit prices.
+func matchOrdoroLinePrices(items []model.TradeOrderItem, lines []model.TradeOrdoroLine, goodsAmount float64) map[int]float64 {
+	matched := make(map[int]float64)
+	if len(items) == 0 || len(lines) == 0 || !ordoroLinesPriced(lines, goodsAmount) {
+		return matched
+	}
+	usedLine := make([]bool, len(lines))
+	// Pass 1: exact normalized SKU + quantity match
+	for itemIdx, item := range items {
+		sku := importedPartNumber(item.SKU)
+		if sku == "" {
+			continue
+		}
+		for lineIdx, line := range lines {
+			if usedLine[lineIdx] {
+				continue
+			}
+			if importedPartNumber(line.SKU) == sku && item.Quantity == line.Quantity {
+				matched[itemIdx] = line.UnitPrice
+				usedLine[lineIdx] = true
+				break
+			}
+		}
+	}
+	// Pass 2: fallback normalized SKU match for items whose quantity was split/edited
+	for itemIdx, item := range items {
+		if _, ok := matched[itemIdx]; ok {
+			continue
+		}
+		sku := importedPartNumber(item.SKU)
+		if sku == "" {
+			continue
+		}
+		for lineIdx, line := range lines {
+			if usedLine[lineIdx] {
+				continue
+			}
+			if importedPartNumber(line.SKU) == sku {
+				matched[itemIdx] = line.UnitPrice
+				usedLine[lineIdx] = true
+				break
+			}
+		}
+	}
+	return matched
 }

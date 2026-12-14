@@ -727,7 +727,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   // keystroke, so keep the values they need for a follow-up agent turn in refs.
   const loadingRef = useRef(false)
   const panelSizeStorageKey = userId ? `yaerp_ai_panel_size_${userId}` : 'yaerp_ai_panel_size_guest'
-  const panelDrag = useFloatingDrag({ elementRef: panelRef, enabled: isDesktopViewport })
+  const panelDrag = useFloatingDrag({ elementRef: panelRef, enabled: isDesktopViewport && open })
 
   useEffect(() => {
     const media = window.matchMedia('(min-width: 768px)')

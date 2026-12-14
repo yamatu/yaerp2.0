@@ -57,6 +57,8 @@ export interface FilePreviewModalProps {
   emptyHint?: string;
   /** Overlay stacking class; raise it when the viewer opens above a dialog. */
   zIndexClass?: string;
+  /** Disable keyboard/back interception when a child dialog is stacked above this viewer. */
+  active?: boolean;
 }
 
 const MIN_ZOOM = 1;
@@ -95,6 +97,7 @@ export function FilePreviewModal({
   closeOnBackdropClick = true,
   emptyHint = "该文件类型暂不支持在线预览，请下载后查看。",
   zIndexClass = "z-[110]",
+  active = true,
 }: FilePreviewModalProps) {
   const [zoom, setZoom] = useState(MIN_ZOOM);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -155,6 +158,7 @@ export function FilePreviewModal({
   }, [item?.url, kind]);
 
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -188,10 +192,10 @@ export function FilePreviewModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [go, onClose, resetView]);
+  }, [active, go, onClose, resetView]);
 
   // The phone back button closes the viewer instead of leaving the page.
-  useHistoryLayer(true, onClose);
+  useHistoryLayer(active, onClose);
 
   // Keep the page behind the viewer from scrolling while it is open.
   useEffect(() => {
