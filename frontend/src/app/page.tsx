@@ -1456,11 +1456,16 @@ export default function HomePage() {
       source?.filename || workbook.name || "workbook",
     );
     const fallbackFilename = ensureExcelDownloadFilename(fallbackBase);
-    const response = await api.download(
-      hasSource
-        ? `/workbooks/${workbook.id}/source/xlsx`
-        : `/workbooks/${workbook.id}/export?filename=${encodeURIComponent(fallbackFilename)}`,
+    const exportURL = `/workbooks/${workbook.id}/export?filename=${encodeURIComponent(fallbackFilename)}`;
+    let response = await api.download(
+      hasSource ? `/workbooks/${workbook.id}/source/xlsx` : exportURL,
     );
+    // When a workbook has hidden columns/rows/cells/formulas or hidden tabs,
+    // /source/xlsx returns 403 to prevent bypassing field masks; seamlessly
+    // fall back to the server-masked /export endpoint.
+    if (hasSource && response.status === 403) {
+      response = await api.download(exportURL);
+    }
     if (!response.ok) {
       let message = "下载 Excel 失败，请稍后再试。";
       try {

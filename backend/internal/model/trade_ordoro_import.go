@@ -164,6 +164,7 @@ type TradeOrdoroImportRowResult struct {
 // TradeImportedOrder is an order already holding an import key or matched signal.
 type TradeImportedOrder struct {
 	ID                int64
+	OwnerID           int64
 	OrderNo           string
 	Stage             string
 	Dealt             bool

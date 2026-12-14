@@ -47,6 +47,7 @@ type Client struct {
 	UserID   int64
 	Username string
 	ClientID string
+	ReadOnly bool
 	SheetID  int64
 	State    string
 	Row      *int

@@ -178,7 +178,7 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 		return nil, err
 	}
 	profile := access.profile
-	if !profile.IsAdmin && !profile.CanViewOrderProgress && !profile.CanCreateOrders {
+	if !profile.IsAdmin && !profile.IsManager && !profile.CanViewOrderProgress && !profile.CanViewCustomers && !profile.CanViewSuppliers {
 		return nil, fmt.Errorf("当前账号没有外贸业务权限")
 	}
 	canViewProfit := profile.CanViewAllOrders
@@ -186,8 +186,25 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 	// Iron rule: never expose both selling price and purchase cost unless full
 	// admin/manager access.
 	canViewCost := canViewProfit || (!canViewSellPrice && profile.CanViewSupplierPricing)
-	if !profile.CanViewCustomers {
-		filter.CustomerID = 0
+	if filter.CustomerID > 0 {
+		if !profile.CanViewCustomers {
+			return &model.TradeQuoteHistory{
+				CanViewCost:      canViewCost,
+				CanViewSellPrice: canViewSellPrice,
+				CanViewProfit:    canViewProfit,
+				Records:          []model.TradeQuoteHistoryRecord{},
+			}, nil
+		}
+		if !profile.CanViewAllOrders {
+			if _, custErr := s.repo.GetCustomer(filter.CustomerID, userID, false); custErr != nil {
+				return &model.TradeQuoteHistory{
+					CanViewCost:      canViewCost,
+					CanViewSellPrice: canViewSellPrice,
+					CanViewProfit:    canViewProfit,
+					Records:          []model.TradeQuoteHistoryRecord{},
+				}, nil
+			}
+		}
 	}
 	records, err := s.repo.ListQuoteHistory(filter)
 	if err != nil {
@@ -227,6 +244,11 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 		} else if canViewCost {
 			applyTradeHistoryBuyerCostOnly(&record, item)
 		} else {
+			// Competing salespersons must NEVER see colleagues' quote records,
+			// selling prices, order titles, or customer deals.
+			if canViewSellPrice && record.OwnerID != userID {
+				continue
+			}
 			redactTradeHistoryCostAndProfit(&record, userID, canViewSellPrice)
 		}
 		if search != "" && !tradeHistoryMatches(search, record) {
@@ -279,6 +301,8 @@ func applyTradeHistoryBuyerCostOnly(record *model.TradeQuoteHistoryRecord, item 
 	}
 	record.CustomerID = 0
 	record.CustomerName = ""
+	record.OrderTitle = ""
+	record.OwnerName = ""
 	record.Currency = ""
 	record.UnitPrice = 0
 	record.Amount = 0
@@ -320,9 +344,17 @@ func redactTradeHistoryCostAndProfit(record *model.TradeQuoteHistoryRecord, user
 		record.FreightAmount = 0
 		record.CustomerID = 0
 		record.CustomerName = ""
+		record.OrderTitle = ""
+		record.OwnerName = ""
 	} else if record.OwnerID != userID {
 		record.CustomerID = 0
 		record.CustomerName = ""
+		record.OrderTitle = ""
+		record.OwnerName = ""
+		record.Currency = ""
+		record.UnitPrice = 0
+		record.Amount = 0
+		record.FreightAmount = 0
 	}
 }
 

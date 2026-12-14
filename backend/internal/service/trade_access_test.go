@@ -415,3 +415,120 @@ func TestQuoteHistoryBuyerAndWarehouseRedaction(t *testing.T) {
 		t.Fatalf("warehouse quote history must hide both selling price and purchase cost: %#v", warehouseRec)
 	}
 }
+
+func TestSalespersonIsolationAndTitleRedaction(t *testing.T) {
+	svc := &TradeService{}
+	modules := model.AllTradeModules()
+	makeLookup := func(uid int64) *tradeStageLookup {
+		return &tradeStageLookup{
+			svc: svc,
+			admins: map[int64]tradeLookupBool{
+				uid: {value: false},
+			},
+			positions: map[string]tradeLookupPosition{
+				model.TradeStageInquiry:    {position: &model.TradePosition{ID: 1, Code: "sales", Stage: model.TradeStageInquiry, Enabled: true}},
+				model.TradeStagePurchase:   {position: &model.TradePosition{ID: 4, Code: "purchasing", Stage: model.TradeStagePurchase, Enabled: true}},
+				model.TradeStageInspection: {position: &model.TradePosition{ID: 6, Code: "quality", Stage: model.TradeStageInspection, Enabled: true}},
+				model.TradeStagePacking:    {position: &model.TradePosition{ID: 7, Code: "packing", Stage: model.TradeStagePacking, Enabled: true}},
+				model.TradeStageShipment:   {position: &model.TradePosition{ID: 8, Code: "logistics", Stage: model.TradeStageShipment, Enabled: true}},
+				model.TradeStageCompleted:  {position: &model.TradePosition{ID: 9, Code: "manager", Stage: model.TradeStageCompleted, Enabled: true}},
+			},
+			memberships: map[[2]int64]tradeLookupBool{
+				{uid, 1}: {value: uid == 10},
+				{uid, 4}: {value: uid == 30},
+				{uid, 6}: {value: false},
+				{uid, 7}: {value: false},
+				{uid, 8}: {value: false},
+				{uid, 9}: {value: false},
+			},
+			members: map[int64]tradeLookupUserIDs{
+				1: {userIDs: []int64{10, 20}},
+				4: {userIDs: []int64{30}},
+				6: {userIDs: []int64{31}},
+				7: {userIDs: []int64{32}},
+				8: {userIDs: []int64{33}},
+				9: {userIDs: []int64{1}},
+			},
+			modules: &modules,
+		}
+	}
+
+	// Pure salesperson (user 10) must NOT view colleague's (user 20) inquiry or downstream order.
+	salesAccess := &tradeUserAccess{
+		profile: model.TradeAccessProfile{
+			UserID:                 10,
+			PositionCodes:          []string{"sales"},
+			AllowedStages:          []string{model.TradeStageInquiry},
+			CanViewOrderProgress:   false,
+			CanViewCustomers:       true,
+			CanViewCustomerPricing: true,
+		},
+		positionCodes: map[string]bool{"sales": true},
+		stageAccess:   map[string]bool{model.TradeStageInquiry: true},
+		stageLookup:   makeLookup(10),
+	}
+	colleagueInquiry := &model.TradeOrder{ID: 1, OrderNo: "FT-2026-0001", OwnerID: 20, Stage: model.TradeStageInquiry}
+	if svc.canViewTradeOrder(10, colleagueInquiry, salesAccess) {
+		t.Fatal("salesperson must NOT see another salesperson's inquiry order")
+	}
+	if stages := tradeOrderScopeStages(salesAccess); len(stages) != 0 {
+		t.Fatalf("sales-only scope stages must exclude shared inquiry pool, got %#v", stages)
+	}
+	ownOrder := &model.TradeOrder{ID: 2, OrderNo: "FT-2026-0002", OwnerID: 10, Stage: model.TradeStagePurchase}
+	if !svc.canViewTradeOrder(10, ownOrder, salesAccess) {
+		t.Fatal("salesperson must keep access to their own order")
+	}
+
+	// Non-owner sales seat must NOT get CanViewShipment on a colleague's order.
+	orderAccess, err := svc.orderAccessForUser(10, &model.TradeOrder{ID: 3, OrderNo: "FT-2026-0003", OwnerID: 20, Stage: model.TradeStageShipment}, salesAccess)
+	if err != nil {
+		t.Fatalf("orderAccessForUser failed: %v", err)
+	}
+	if orderAccess.CanViewShipment {
+		t.Fatal("non-owner salesperson must NOT receive CanViewShipment on another salesperson's order")
+	}
+
+	// Explicit admin PaymentRecordAccessNone must override owner's default payment access.
+	revokedAccess := &tradeUserAccess{
+		profile: model.TradeAccessProfile{
+			UserID:              10,
+			PaymentRecordAccess: model.TradePaymentRecordAccessNone,
+		},
+		positionCodes:          map[string]bool{"sales": true},
+		stageAccess:            map[string]bool{model.TradeStageInquiry: true},
+		hasExplicitPaymentPerm: true,
+		stageLookup:            makeLookup(10),
+	}
+	revokedOrderAccess, err := svc.orderAccessForUser(10, ownOrder, revokedAccess)
+	if err != nil {
+		t.Fatalf("orderAccessForUser failed: %v", err)
+	}
+	if revokedOrderAccess.CanViewPaymentRecords || revokedOrderAccess.CanUploadPaymentProofs {
+		t.Fatalf("explicit PaymentRecordAccessNone must override owner default: %#v", revokedOrderAccess)
+	}
+
+	// Buyer redaction must strip customer name embedded in Title and OrdoroOrderNumber.
+	buyerAccess := &tradeUserAccess{
+		profile: model.TradeAccessProfile{
+			UserID:                 30,
+			CanViewOrderProgress:   true,
+			CanViewSuppliers:       true,
+			CanViewSupplierPricing: true,
+			IsProcurementOnly:      true,
+		},
+		positionCodes: map[string]bool{"purchasing": true},
+		stageAccess:   map[string]bool{model.TradeStagePurchase: true},
+		stageLookup:   makeLookup(30),
+	}
+	order := &model.TradeOrder{
+		ID: 4, OrderNo: "FT-2026-0004", OwnerID: 20, Stage: model.TradeStagePurchase,
+		Title: "美国Dustie Ball · 1-1-32001", CustomerName: "美国Dustie Ball",
+		OrdoroOrderNumber: "1-1-32001",
+	}
+	if err := svc.redactTradeOrder(30, order, buyerAccess); err != nil {
+		t.Fatalf("redactTradeOrder failed: %v", err)
+	}
+	if order.Title != "FT-2026-0004" || order.OrdoroOrderNumber != "" || order.CustomerName != "受限客户" {
+		t.Fatalf("buyer redaction leaked title or ordoro number: title=%q ordoro=%q cust=%q", order.Title, order.OrdoroOrderNumber, order.CustomerName)
+	}
+}

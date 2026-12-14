@@ -949,9 +949,130 @@ func (s *SheetService) recomputeHiddenFormulasForSave(userID int64, existing, ne
 	return recomputeHiddenFormulaResults(next.Config, next.Name, columnKeys, protections, userID, int64Set(departmentIDs), loadForeign)
 }
 
+// loadForeignSheetCellLoaderForUser loads sibling sheet cells strictly scoped
+// to sheets visible to userID, with per-user cell/column/formula masking
+// applied so cross-sheet formulas evaluated on behalf of a non-admin can never
+// read hidden tabs or protected/unreadable cells.
+func (s *SheetService) loadForeignSheetCellLoaderForUser(userID, workbookID, excludeSheetID int64) foreignSheetLoader {
+	var workbookSheets map[string]map[string]map[string]json.RawMessage
+	return func(name string) map[string]map[string]json.RawMessage {
+		if workbookSheets == nil {
+			workbookSheets = map[string]map[string]map[string]json.RawMessage{}
+			siblings, err := s.sheetRepo.GetSheetsByWorkbook(workbookID)
+			if err != nil {
+				return nil
+			}
+			for i := range siblings {
+				sibling := &siblings[i]
+				if sibling.ID == excludeSheetID {
+					continue
+				}
+				if err := applySheetLifecycleState(sibling); err != nil || sibling.IsHidden {
+					continue
+				}
+				if s.permService != nil {
+					matrix, mErr := s.permService.GetPermissionMatrix(sibling.ID, userID)
+					if mErr != nil || matrix == nil || !matrix.Sheet.CanView {
+						continue
+					}
+				}
+				maskedSibling, maskErr := s.maskSheetForUser(sibling, userID)
+				if maskErr != nil || maskedSibling == nil {
+					continue
+				}
+				if cells, err := decodeRawCellData(maskedSibling.Config); err == nil && cells != nil {
+					workbookSheets[sibling.Name] = cells
+				}
+			}
+		}
+		return workbookSheets[name]
+	}
+}
+
+// patchComputedValuesOntoConfig writes ONLY recomputed cached values (`v`/`t`)
+// back onto the real stored snapshot config so hidden cells and hidden formulas
+// on the sheet are never clobbered by masked placeholders.
+func patchComputedValuesOntoConfig(config json.RawMessage, columnKeys []string, values []model.CellUpdate) (json.RawMessage, bool, error) {
+	if len(values) == 0 || len(config) == 0 {
+		return config, false, nil
+	}
+	colIndex := make(map[string]int, len(columnKeys))
+	for i, key := range columnKeys {
+		colIndex[key] = i
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(config, &payload); err != nil {
+		return nil, false, err
+	}
+	var sheetData map[string]json.RawMessage
+	if err := json.Unmarshal(payload["univerSheetData"], &sheetData); err != nil {
+		return nil, false, err
+	}
+	var cells map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(sheetData["cellData"], &cells); err != nil || cells == nil {
+		return config, false, nil
+	}
+	changed := false
+	for _, upd := range values {
+		colIdx, ok := colIndex[upd.Col]
+		if !ok || upd.Row < 0 {
+			continue
+		}
+		rowKey := strconv.Itoa(upd.Row + 1)
+		colKey := strconv.Itoa(colIdx)
+		rowCells := cells[rowKey]
+		if rowCells == nil {
+			continue
+		}
+		var current map[string]json.RawMessage
+		if err := json.Unmarshal(rowCells[colKey], &current); err != nil || current == nil {
+			continue
+		}
+		if bytes.Equal(bytes.TrimSpace(current["v"]), bytes.TrimSpace(upd.Value)) {
+			continue
+		}
+		current["v"] = upd.Value
+		var parsed any
+		if json.Unmarshal(upd.Value, &parsed) == nil {
+			switch parsed.(type) {
+			case float64:
+				current["t"] = json.RawMessage("2")
+			case bool:
+				current["t"] = json.RawMessage("4")
+			default:
+				current["t"] = json.RawMessage("1")
+			}
+		}
+		if encoded, err := json.Marshal(current); err == nil {
+			rowCells[colKey] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return config, false, nil
+	}
+	encodedCells, err := json.Marshal(cells)
+	if err != nil {
+		return nil, false, err
+	}
+	sheetData["cellData"] = encodedCells
+	encodedSheet, err := json.Marshal(sheetData)
+	if err != nil {
+		return nil, false, err
+	}
+	payload["univerSheetData"] = encodedSheet
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
 func (s *SheetService) RecalculateSheetFormulas(userID, sheetID int64, targetFilter func(dataRow int, colKey string) bool) (*FormulaRecalcReport, error) {
+	isAdmin := userID <= 0 || s.permService == nil
 	if userID > 0 && s.permService != nil {
-		isAdmin, err := s.permService.IsAdmin(userID)
+		var err error
+		isAdmin, err = s.permService.IsAdmin(userID)
 		if err != nil {
 			return nil, err
 		}
@@ -972,6 +1093,37 @@ func (s *SheetService) RecalculateSheetFormulas(userID, sheetID int64, targetFil
 	columnKeys, err := parseColumnKeys(sheet.Columns)
 	if err != nil {
 		return nil, err
+	}
+	if !isAdmin {
+		// Evaluate strictly against the caller's visibility-masked snapshot and
+		// masked visible sibling tabs so hidden cells, hidden formulas, and
+		// hidden/unauthorized sheets can NEVER be exfiltrated via recalc.
+		maskedSheet, err := s.maskSheetForUser(sheet, userID)
+		if err != nil {
+			return nil, err
+		}
+		loadForeign := s.loadForeignSheetCellLoaderForUser(userID, sheet.WorkbookID, sheet.ID)
+		recomputed, report, err := RecalculateSnapshotFormulas(maskedSheet.Config, sheet.Name, columnKeys, loadForeign, targetFilter)
+		if err != nil {
+			return nil, err
+		}
+		if report == nil {
+			report = &FormulaRecalcReport{}
+		}
+		report.SheetID = sheetID
+		if recomputed != nil && len(recomputed.values) > 0 {
+			patched, mutated, patchErr := patchComputedValuesOntoConfig(sheet.Config, columnKeys, recomputed.values)
+			if patchErr != nil {
+				return nil, patchErr
+			}
+			if mutated {
+				sheet.Config = patched
+				if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return report, nil
 	}
 	loadForeign := s.loadForeignSheetCellLoader(sheet.WorkbookID, sheet.ID)
 	recomputed, report, err := RecalculateSnapshotFormulas(sheet.Config, sheet.Name, columnKeys, loadForeign, targetFilter)
@@ -1014,6 +1166,16 @@ func (s *SheetService) SyncAssignedSheetGroup(userID, sheetID int64) ([]int64, e
 	}
 
 	sourceWorkbookID := assignmentSourceWorkbookID(sourceWorkbook)
+	// Strictly prevent lateral or upstream data leaks: an employee editing
+	// their own assigned workbook copy must NEVER push cell data to sibling
+	// employees' assigned copies or back into the master template workbook.
+	if sourceWorkbook.ID != sourceWorkbookID {
+		return nil, nil
+	}
+	canManage, err := s.CanManageWorkbook(userID, sourceWorkbook)
+	if err != nil || !canManage {
+		return nil, nil
+	}
 	workbooks, err := s.sheetRepo.ListWorkbooksInAssignmentGroup(sourceWorkbookID)
 	if err != nil {
 		return nil, err

@@ -152,9 +152,14 @@ func (r *ChannelRepo) ListChannelsWithOptions(userID int64, includeWhatsApp bool
 		   ) wa ON TRUE
 		   LEFT JOIN LATERAL (
 		       SELECT customer.id,
-		              CONCAT_WS(' ', customer.customer_code, customer.name, customer.company_name,
+		              CASE WHEN (
+		                  customer.owner_id = $1
+		                  OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1 AND r.code = 'admin')
+		                  OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $1 AND tp.code = 'manager' AND tp.enabled = TRUE)
+		              ) THEN CONCAT_WS(' ', customer.customer_code, customer.name, customer.company_name,
 		                        customer.contact_name, customer.phone, customer.email,
-		                        customer.whatsapp_chat_name, customer.whatsapp_chat_id) AS search_text
+		                        customer.whatsapp_chat_name, customer.whatsapp_chat_id)
+		              ELSE '' END AS search_text
 		         FROM trade_customers customer
 		        WHERE customer.channel_id = c.id
 		        ORDER BY customer.updated_at DESC
@@ -263,9 +268,14 @@ func (r *ChannelRepo) GetChannel(id, userID int64) (*model.Channel, error) {
 		   ) wa ON TRUE
 		   LEFT JOIN LATERAL (
 		       SELECT customer.id,
-		              CONCAT_WS(' ', customer.customer_code, customer.name, customer.company_name,
+		              CASE WHEN (
+		                  customer.owner_id = $2
+		                  OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
+		                  OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.code = 'manager' AND tp.enabled = TRUE)
+		              ) THEN CONCAT_WS(' ', customer.customer_code, customer.name, customer.company_name,
 		                        customer.contact_name, customer.phone, customer.email,
-		                        customer.whatsapp_chat_name, customer.whatsapp_chat_id) AS search_text
+		                        customer.whatsapp_chat_name, customer.whatsapp_chat_id)
+		              ELSE '' END AS search_text
 		         FROM trade_customers customer
 		        WHERE customer.channel_id = c.id
 		        ORDER BY customer.updated_at DESC
@@ -1869,7 +1879,39 @@ func (r *ChannelRepo) MoveGalleryImages(attachmentIDs []int64, directoryID, save
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`DELETE FROM gallery_images WHERE attachment_id = ANY($1)`, pq.Array(attachmentIDs)); err != nil {
+	// Only delete gallery rows the actor is authorized to manage so moving an
+	// attachment never strips another user's private directory copy.
+	if _, err := tx.Exec(
+		`DELETE FROM gallery_images gi
+		  WHERE gi.attachment_id = ANY($1)
+		    AND (
+		        gi.saved_by = $2
+		        OR EXISTS (
+		            SELECT 1 FROM gallery_directories gd
+		             WHERE gd.id = gi.directory_id
+		               AND (
+		                   gd.owner_id = $2
+		                   OR EXISTS (
+		                       SELECT 1 FROM gallery_directory_permissions gdp
+		                        WHERE gdp.directory_id = gd.id AND gdp.user_id = $2 AND gdp.can_edit
+		                   )
+		                   OR (gd.visibility = 'channel' AND EXISTS (
+		                       SELECT 1 FROM channel_members cm
+		                        WHERE cm.channel_id = gd.channel_id AND cm.user_id = $2
+		                   ))
+		               )
+		        )
+		        OR EXISTS (
+		            SELECT 1 FROM channels c
+		             WHERE c.id = gi.channel_id AND c.owner_id = $2
+		        )
+		        OR EXISTS (
+		            SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+		             WHERE ur.user_id = $2 AND role.code = 'admin'
+		        )
+		    )`,
+		pq.Array(attachmentIDs), savedBy,
+	); err != nil {
 		return 0, 0, err
 	}
 	inserted, err := tx.Exec(

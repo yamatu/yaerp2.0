@@ -380,14 +380,18 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 			if ord.ID == fullOrder.ID {
 				continue
 			}
+			redacted := *ord
+			if err := s.redactTradeOrder(userID, &redacted, access); err != nil {
+				continue
+			}
 			related = append(related, TradeScanOrderHit{
-				OrderID:           ord.ID,
-				OrderNo:           ord.OrderNo,
-				OrdoroOrderNumber: ord.OrdoroOrderNumber,
-				CustomerName:      ord.CustomerName,
-				Stage:             ord.Stage,
-				OwnerName:         ord.OwnerName,
-				SKUPreview:        ord.SKUPreview,
+				OrderID:           redacted.ID,
+				OrderNo:           redacted.OrderNo,
+				OrdoroOrderNumber: redacted.OrdoroOrderNumber,
+				CustomerName:      redacted.CustomerName,
+				Stage:             redacted.Stage,
+				OwnerName:         redacted.OwnerName,
+				SKUPreview:        redacted.SKUPreview,
 				MatchedSKU:        matchedSKU,
 			})
 		}

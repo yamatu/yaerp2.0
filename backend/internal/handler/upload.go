@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"mime"
@@ -48,6 +49,10 @@ type PaymentAttachmentAuthorizer interface {
 	AuthorizePaymentAttachment(userID, attachmentID int64) (protected, allowed bool, err error)
 }
 
+type TradeAttachmentAuthorizer interface {
+	AuthorizeTradeAttachment(userID, attachmentID int64) (matched, allowed bool, err error)
+}
+
 func NewUploadHandler(uploadService *service.UploadService, authorizers ...PaymentAttachmentAuthorizer) *UploadHandler {
 	handler := &UploadHandler{uploadService: uploadService}
 	if len(authorizers) > 0 {
@@ -85,14 +90,46 @@ func (h *UploadHandler) GetFile(c *gin.Context) {
 		response.BadRequest(c, "invalid file id")
 		return
 	}
+	userID := c.GetInt64("user_id")
+	authorizedByTrade := false
 	if h.paymentAttachmentAuthorizer != nil {
-		protected, allowed, accessErr := h.paymentAttachmentAuthorizer.AuthorizePaymentAttachment(c.GetInt64("user_id"), id)
+		if tradeAuth, ok := h.paymentAttachmentAuthorizer.(TradeAttachmentAuthorizer); ok {
+			matched, allowed, accessErr := tradeAuth.AuthorizeTradeAttachment(userID, id)
+			if accessErr != nil {
+				response.ServerError(c, accessErr.Error())
+				return
+			}
+			if matched {
+				if !allowed {
+					response.Forbidden(c, "没有查看该业务单附件的权限")
+					return
+				}
+				authorizedByTrade = true
+			}
+		} else {
+			protected, allowed, accessErr := h.paymentAttachmentAuthorizer.AuthorizePaymentAttachment(userID, id)
+			if accessErr != nil {
+				response.ServerError(c, accessErr.Error())
+				return
+			}
+			if protected && !allowed {
+				response.Forbidden(c, "没有查看该付款凭证的权限")
+				return
+			}
+		}
+	}
+	if !authorizedByTrade && h.uploadService != nil {
+		allowed, accessErr := h.uploadService.CanAccessAttachment(userID, id)
 		if accessErr != nil {
+			if errors.Is(accessErr, sql.ErrNoRows) {
+				response.NotFound(c, "attachment not found")
+				return
+			}
 			response.ServerError(c, accessErr.Error())
 			return
 		}
-		if protected && !allowed {
-			response.Forbidden(c, "没有查看该付款凭证的权限")
+		if !allowed {
+			response.Forbidden(c, "没有查看该文件的权限")
 			return
 		}
 	}

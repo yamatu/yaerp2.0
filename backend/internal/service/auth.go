@@ -24,6 +24,7 @@ const webSocketTicketTTL = 30 * time.Second
 type WebSocketTicketClaims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
+	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
 type AuthService struct {
@@ -204,13 +205,14 @@ func (s *AuthService) Logout(accessToken, refreshToken string) error {
 	return s.revokeToken(ctx, refreshToken, refreshClaims)
 }
 
-func (s *AuthService) CreateWebSocketTicket(ctx context.Context, userID int64, username string) (string, int, error) {
+func (s *AuthService) CreateWebSocketTicket(ctx context.Context, userID int64, username string, readOnly ...bool) (string, int, error) {
 	buffer := make([]byte, 32)
 	if _, err := rand.Read(buffer); err != nil {
 		return "", 0, fmt.Errorf("generate websocket ticket: %w", err)
 	}
 	ticket := base64.RawURLEncoding.EncodeToString(buffer)
-	payload, err := json.Marshal(WebSocketTicketClaims{UserID: userID, Username: username})
+	isReadOnly := len(readOnly) > 0 && readOnly[0]
+	payload, err := json.Marshal(WebSocketTicketClaims{UserID: userID, Username: username, ReadOnly: isReadOnly})
 	if err != nil {
 		return "", 0, err
 	}

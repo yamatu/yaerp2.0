@@ -1242,15 +1242,23 @@ export function VisualLabelEditor({
       <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200 bg-white px-2.5 py-1.5 text-xs">
         <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
           {(
-            [
-              { id: "select", label: "选择/改字", icon: MousePointer2, title: "选择移动、拖动表格线、双击修改文字 (V)" },
-              { id: "line", label: "画直线", icon: Minus, title: "按住拖拽手动画直线，靠近水平/垂直自动对齐 (L)" },
-              { id: "rect", label: "画方框", icon: Square, title: "按住拖拽画方框或圆角框 (R)" },
-              { id: "table", label: "画表格", icon: Table2, title: "按住拖拽画一个自由可调行列的表格" },
-              { id: "text", label: "加文字", icon: Type, title: "点一下画布直接输入文字 (T)" },
-              { id: "barcode", label: "加条码", icon: BarcodeIcon, title: "拖拽放置 SKU/运单条码" },
-              { id: "qrcode", label: "加密二维码", icon: QrCode, title: "拖拽放置 AES-256 加密二维码（仅本软件可扫码解码）" },
-            ] as const
+            plainTextMode
+              ? ([
+                  { id: "select", label: "选择/改字", icon: MousePointer2, title: "选择移动、拖动表格线、双击直接改字 (V)" },
+                  { id: "line", label: "画直线", icon: Minus, title: "按住拖拽手动画直线，靠近水平/垂直自动对齐 (L)" },
+                  { id: "rect", label: "画方框", icon: Square, title: "按住拖拽画方框或圆角框 (R)" },
+                  { id: "table", label: "画表格", icon: Table2, title: "按住拖拽画一个自由可调行列的表格" },
+                  { id: "text", label: "加文字", icon: Type, title: "点一下画布直接输入文字 (T)" },
+                ] as const)
+              : ([
+                  { id: "select", label: "选择/改字", icon: MousePointer2, title: "选择移动、拖动表格线、双击修改文字 (V)" },
+                  { id: "line", label: "画直线", icon: Minus, title: "按住拖拽手动画直线，靠近水平/垂直自动对齐 (L)" },
+                  { id: "rect", label: "画方框", icon: Square, title: "按住拖拽画方框或圆角框 (R)" },
+                  { id: "table", label: "画表格", icon: Table2, title: "按住拖拽画一个自由可调行列的表格" },
+                  { id: "text", label: "加文字", icon: Type, title: "点一下画布直接输入文字 (T)" },
+                  { id: "barcode", label: "加条码", icon: BarcodeIcon, title: "拖拽放置 SKU/运单条码" },
+                  { id: "qrcode", label: "二维码", icon: QrCode, title: "拖拽放置二维码" },
+                ] as const)
           ).map((item) => {
             const Icon = item.icon;
             const active = tool === item.id;

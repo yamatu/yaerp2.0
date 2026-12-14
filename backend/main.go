@@ -332,8 +332,6 @@ func main() {
 		}
 		if len(recipients) > 0 {
 			hub.BroadcastToUsers(recipients, payload)
-		} else {
-			hub.BroadcastAll(payload)
 		}
 	}
 	tradeService.SetOrderUpdatedHook(broadcastTradeOrderUpdate)

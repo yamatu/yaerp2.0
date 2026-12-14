@@ -16,7 +16,7 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-const sheetImportMaxRows = 5000
+const sheetImportMaxRows = 100000
 
 type SheetImportService struct {
 	sheetRepo    *repo.SheetRepo
@@ -109,14 +109,11 @@ func (s *SheetImportService) ImportXLSXWithPassword(userID, workbookID int64, fi
 		Config:     config,
 		Frozen:     json.RawMessage(`{"row":0,"col":0}`),
 	}
-	if err := s.sheetService.CreateSheetForUserWithSource(userID, sheet, "import", "导入 Excel 工作表"); err != nil {
-		return nil, err
-	}
 	versionNote := fmt.Sprintf("导入 Excel，共 %d 行", snapshot.RowCount)
 	if snapshot.ImportedImages > 0 {
 		versionNote = fmt.Sprintf("导入 Excel，共 %d 行、%d 张图片", snapshot.RowCount, snapshot.ImportedImages)
 	}
-	if _, err := s.sheetService.CaptureCurrentVersion(userID, sheet.ID, "import", versionNote, false); err != nil {
+	if err := s.sheetService.CreateSheetForUserWithSource(userID, sheet, "import", versionNote); err != nil {
 		return nil, err
 	}
 

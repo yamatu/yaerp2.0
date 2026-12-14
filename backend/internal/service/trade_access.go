@@ -9,9 +9,10 @@ import (
 )
 
 type tradeUserAccess struct {
-	profile       model.TradeAccessProfile
-	positionCodes map[string]bool
-	stageAccess   map[string]bool
+	profile                model.TradeAccessProfile
+	positionCodes          map[string]bool
+	stageAccess            map[string]bool
+	hasExplicitPaymentPerm bool
 	// Set while a list of orders is resolved; nil means look up per call.
 	stageLookup *tradeStageLookup
 }
@@ -47,16 +48,17 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 		allowedStages = append(allowedStages, position.Stage)
 	}
 	manager := admin || codes["manager"]
-	legacyOwnerMode := !admin && len(positions) == 0
 	paymentRecordAccess := model.TradePaymentRecordAccessNone
+	hasExplicitPaymentPerm := false
 	if admin {
 		paymentRecordAccess = model.TradePaymentRecordAccessAll
 	} else {
 		if manager {
 			paymentRecordAccess = model.TradePaymentRecordAccessAll
-		} else if codes["sales"] || codes["quotation"] || legacyOwnerMode {
-			// Procurement roles ("purchasing" / "sourcing") default to none so customer
-			// payment receipts cannot expose selling totals and profit margins.
+		} else if codes["sales"] || codes["quotation"] {
+			// Procurement roles ("purchasing" / "sourcing") and non-trade accounts
+			// default to none so customer payment receipts cannot expose selling
+			// totals and profit margins.
 			paymentRecordAccess = model.TradePaymentRecordAccessOwn
 		}
 		settings, settingsErr := s.repo.GetSettings()
@@ -66,20 +68,26 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 		for _, permission := range settings.PaymentRecordPermissions {
 			if permission.UserID == userID {
 				paymentRecordAccess = normalizeTradePaymentRecordAccess(permission.Access)
+				hasExplicitPaymentPerm = true
 				break
 			}
 		}
 	}
-	canViewOrderProgress := admin || manager || len(positions) > 0
-	canManageCustomerData := admin || manager || codes["sales"] || legacyOwnerMode
+	// Operational roles follow orders across workflow stages (with sensitive
+	// customer/pricing fields strictly redacted). Pure sales seats only see
+	// their own orders so competing salespersons never view colleagues' deals.
+	hasOperationalRole := codes["sourcing"] || codes["purchasing"] || codes["quotation"] ||
+		codes["warehouse"] || codes["quality"] || codes["packing"] || codes["logistics"]
+	canViewOrderProgress := admin || manager || hasOperationalRole
+	canManageCustomerData := admin || manager || codes["sales"]
 	// Supplier directory and supplier identities are strictly hidden from sales
 	// and customer-quotation seats; only admins, managers, and dedicated
 	// procurement roles (sourcing / purchasing without sales) may view/manage them.
 	canManageSupplierData := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
-	canViewCustomerPricing := admin || manager || codes["sales"] || codes["quotation"] || legacyOwnerMode
+	canViewCustomerPricing := admin || manager || codes["sales"] || codes["quotation"]
 	canViewSupplierPricing := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
 	isProcurementOnly := !admin && !manager && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]
-	scopeLabel := "仅显示本人负责的业务单"
+	scopeLabel := "未分配外贸岗位（仅本人历史业务单可见）"
 	switch {
 	case admin:
 		scopeLabel = "管理员：全部外贸数据"
@@ -87,6 +95,8 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 		scopeLabel = "业务负责人：全部外贸流程"
 	case isProcurementOnly:
 		scopeLabel = fmt.Sprintf("采购岗位（%s）：仅见供应商与采购成本，已隐藏卖价与利润", joinTradeLabels(positionNames))
+	case codes["sales"] && !hasOperationalRole:
+		scopeLabel = "业务员：仅显示本人负责的客户与业务单"
 	case len(positionNames) > 0:
 		scopeLabel = fmt.Sprintf("岗位进度：%s（详细数据按岗位权限显示）", joinTradeLabels(positionNames))
 	}
@@ -108,8 +118,9 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 			PaymentRecordAccess:    paymentRecordAccess,
 			ScopeLabel:             scopeLabel,
 		},
-		positionCodes: codes,
-		stageAccess:   stages,
+		positionCodes:          codes,
+		stageAccess:            stages,
+		hasExplicitPaymentPerm: hasExplicitPaymentPerm,
 	}, nil
 }
 
@@ -128,7 +139,10 @@ func (s *TradeService) canViewTradeOrder(userID int64, order *model.TradeOrder, 
 	if order == nil || access == nil {
 		return false
 	}
-	return access.profile.CanViewAllOrders || access.profile.CanViewOrderProgress || order.OwnerID == userID || access.stageAccess[order.Stage]
+	// "inquiry" is strictly owner-scoped so competing salespersons cannot view
+	// each other's inquiry orders simply by holding the shared sales position.
+	stageMatch := order.Stage != model.TradeStageInquiry && access.stageAccess[order.Stage]
+	return access.profile.CanViewAllOrders || access.profile.CanViewOrderProgress || order.OwnerID == userID || stageMatch
 }
 
 func tradeOrderScopeStages(access *tradeUserAccess) []string {
@@ -136,7 +150,19 @@ func tradeOrderScopeStages(access *tradeUserAccess) []string {
 		return nil
 	}
 	if !access.profile.CanViewOrderProgress || access.profile.CanViewAllOrders {
-		return access.profile.AllowedStages
+		if access.profile.CanViewAllOrders {
+			return access.profile.AllowedStages
+		}
+		// Never expose other salespersons' inquiry orders via shared stage matching;
+		// own orders are always matched by o.owner_id = $2.
+		stages := make([]string, 0, len(access.profile.AllowedStages))
+		for _, st := range access.profile.AllowedStages {
+			if st == model.TradeStageInquiry {
+				continue
+			}
+			stages = append(stages, st)
+		}
+		return stages
 	}
 	stages := append([]string{}, tradeStageOrder...)
 	return append(stages, model.TradeStageCancelled)
@@ -213,6 +239,9 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	canViewPayments, canViewAllPayments, canUploadPaymentProofs, canManagePaymentStatus := tradePaymentRecordScope(
 		full, owner, access.stageAccess[order.Stage], access.profile.PaymentRecordAccess,
 	)
+	if !full && access.hasExplicitPaymentPerm && normalizeTradePaymentRecordAccess(access.profile.PaymentRecordAccess) == model.TradePaymentRecordAccessNone {
+		canViewPayments, canViewAllPayments, canUploadPaymentProofs, canManagePaymentStatus = false, false, false, false
+	}
 	result := &model.TradeOrderAccess{
 		CanViewCustomer:          canViewCustomer,
 		CanViewCustomerContact:   canViewCustomerContact,
@@ -222,7 +251,7 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 		CanViewReceiving:         full || codes["purchasing"] || codes["warehouse"] || codes["quality"] || (owner && visibility.Receiving),
 		CanViewInspection:        full || codes["purchasing"] || codes["quality"] || codes["packing"] || (owner && visibility.Inspection),
 		CanViewPacking:           full || codes["packing"] || codes["logistics"] || (owner && visibility.Packing),
-		CanViewShipment:          full || owner || codes["sales"] || codes["logistics"],
+		CanViewShipment:          full || owner || codes["logistics"],
 		CanViewProfit:            full,
 		CanViewTimeline:          full || owner || access.profile.CanViewOrderProgress,
 		CanViewPI:                full || owner,
@@ -357,6 +386,70 @@ func (s *TradeService) AuthorizePaymentAttachment(userID, attachmentID int64) (b
 	return true, false, nil
 }
 
+// AuthorizeTradeAttachment enforces per-order access control for ALL trade
+// attachments (payment proofs, PI bank images, inspection photos, and product
+// item images). Payment proofs and PI bank images always take strict precedence.
+func (s *TradeService) AuthorizeTradeAttachment(userID, attachmentID int64) (bool, bool, error) {
+	protected, allowed, err := s.AuthorizePaymentAttachment(userID, attachmentID)
+	if err != nil || protected {
+		return protected, allowed, err
+	}
+	inspectionOrderIDs, err := s.repo.ListInspectionPhotoOrderIDsByAttachment(attachmentID)
+	if err != nil {
+		return false, false, err
+	}
+	itemImageRefs, err := s.repo.ListItemImageOrdersByAttachment(attachmentID)
+	if err != nil {
+		return false, false, err
+	}
+	if len(inspectionOrderIDs) == 0 && len(itemImageRefs) == 0 {
+		return false, false, nil
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return true, false, err
+	}
+	for _, orderID := range inspectionOrderIDs {
+		order, orderErr := s.repo.GetOrder(orderID, userID, true)
+		if errors.Is(orderErr, sql.ErrNoRows) {
+			continue
+		}
+		if orderErr != nil {
+			return true, false, orderErr
+		}
+		if !s.canViewTradeOrder(userID, order, access) {
+			continue
+		}
+		orderAccess, accessErr := s.orderAccessForUser(userID, order, access)
+		if accessErr != nil {
+			return true, false, accessErr
+		}
+		if orderAccess.CanViewInspection {
+			return true, true, nil
+		}
+	}
+	for _, ref := range itemImageRefs {
+		order, orderErr := s.repo.GetOrder(ref.OrderID, userID, true)
+		if errors.Is(orderErr, sql.ErrNoRows) {
+			continue
+		}
+		if orderErr != nil {
+			return true, false, orderErr
+		}
+		if !s.canViewTradeOrder(userID, order, access) {
+			continue
+		}
+		orderAccess, accessErr := s.orderAccessForUser(userID, order, access)
+		if accessErr != nil {
+			return true, false, accessErr
+		}
+		if ref.Source == "inquiry" || orderAccess.CanViewInspection {
+			return true, true, nil
+		}
+	}
+	return true, false, nil
+}
+
 func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, access *tradeUserAccess) error {
 	orderAccess, err := s.orderAccessForUser(userID, order, access)
 	if err != nil {
@@ -375,8 +468,14 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.CustomerCompany = ""
 		order.CustomerAvatarURL = ""
 		order.Customer = nil
+		// Order titles frequently embed the customer name ("美国Dustie · ..."),
+		// so fall back to the neutral OrderNo for non-customer roles.
+		order.Title = order.OrderNo
 	} else if order.Customer != nil && !orderAccess.CanViewCustomerContact {
 		redactTradeCustomerContact(order.Customer)
+	}
+	if !orderAccess.CanViewCustomer && !orderAccess.CanViewShipment && !orderAccess.CanViewPacking {
+		order.OrdoroOrderNumber = ""
 	}
 	if !orderAccess.CanViewCustomerContact {
 		order.ChannelID = nil

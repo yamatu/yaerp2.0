@@ -37,8 +37,8 @@ func (h *ImportHandler) ImportWorkbookXLSX(c *gin.Context) {
 		response.BadRequest(c, "file is empty")
 		return
 	}
-	if header.Size > 20<<20 {
-		response.BadRequest(c, "file size must be <= 20MB")
+	if header.Size > 50<<20 {
+		response.BadRequest(c, "file size must be <= 50MB")
 		return
 	}
 	if !service.IsSupportedExcelImportFilename(header.Filename) {
@@ -118,8 +118,8 @@ func (h *ImportHandler) ImportXLSX(c *gin.Context) {
 		response.BadRequest(c, "file is empty")
 		return
 	}
-	if header.Size > 20<<20 {
-		response.BadRequest(c, "file size must be <= 20MB")
+	if header.Size > 50<<20 {
+		response.BadRequest(c, "file size must be <= 50MB")
 		return
 	}
 	if !service.IsSupportedExcelImportFilename(header.Filename) {

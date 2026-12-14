@@ -75,6 +75,7 @@ func (h *WSHandler) HandleWS(c *gin.Context) {
 	}
 
 	client := NewClient(h.Hub, claims.UserID, claims.Username, c.Query("client_id"))
+	client.ReadOnly = claims.ReadOnly
 	if !h.Hub.Register(client) {
 		_ = conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "server shutting down"),
@@ -167,13 +168,17 @@ func (h *WSHandler) readPump(conn *websocket.Conn, client *Client) {
 				msg.Col = ""
 			}
 			if state == "editing" {
-				if row == nil || h.validateCellChange(client, *row, msg.Col) != nil {
+				if client.ReadOnly || row == nil || h.validateCellChange(client, *row, msg.Col) != nil {
 					continue
 				}
 			}
 			h.Hub.UpdatePresence(client, state, row, msg.Col)
 
 		case "cell_update", "batch_update", "row_insert", "row_delete":
+			if client.ReadOnly {
+				log.Printf("blocked read-only impersonation websocket mutation for user %d on sheet %d", client.UserID, h.Hub.CurrentSheetID(client))
+				continue
+			}
 			if err := h.validateMutationMessage(client, &msg); err != nil {
 				log.Printf("blocked websocket mutation for user %d on sheet %d: %v", client.UserID, h.Hub.CurrentSheetID(client), err)
 				continue

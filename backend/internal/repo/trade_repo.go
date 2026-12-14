@@ -874,7 +874,8 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 		WHERE ($1 OR o.owner_id = $2 OR o.stage = ANY($3))
 		  AND ($4 = '' OR o.stage = $4)
 		  AND ($5 = 0 OR o.customer_id = $5)
-		  AND ($6 = '' OR CONCAT_WS(' ', o.order_no, o.title, c.name, c.company_name, o.destination_country, o.destination_port, o.shipping_address) ILIKE '%' || $6 || '%'
+		  AND ($6 = '' OR o.order_no ILIKE '%' || $6 || '%'
+		       OR (($1 OR o.owner_id = $2) AND CONCAT_WS(' ', o.title, c.name, c.company_name, o.destination_country, o.destination_port, o.shipping_address) ILIKE '%' || $6 || '%')
 		       OR EXISTS (
 		           SELECT 1
 		           FROM trade_order_items search_item
@@ -2219,6 +2220,15 @@ func (r *TradeRepo) PositionForStage(stage string) (*model.TradePosition, error)
 	return &position, err
 }
 
+func (r *TradeRepo) GetPositionByCode(code string) (*model.TradePosition, error) {
+	var position model.TradePosition
+	err := r.db.QueryRow(
+		`SELECT id,code,name,description,stage,sort_order,enabled FROM trade_positions WHERE code=$1 AND enabled=TRUE LIMIT 1`,
+		code,
+	).Scan(&position.ID, &position.Code, &position.Name, &position.Description, &position.Stage, &position.SortOrder, &position.Enabled)
+	return &position, err
+}
+
 func (r *TradeRepo) UserHasPosition(userID int64, positionID int64) (bool, error) {
 	var exists bool
 	err := r.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM trade_user_positions WHERE user_id=$1 AND position_id=$2)`, userID, positionID).Scan(&exists)
@@ -2390,13 +2400,15 @@ func (r *TradeRepo) ImportedOrderNumbers(keys []string) (map[string]string, erro
 // SheetImportedImageNames returns the photo file names of orders imported
 // from a monthly workbook, by order number; the names carry the sales
 // channel's order reference (20261008-002 1-31822.jpg).
-func (r *TradeRepo) SheetImportedImageNames() (map[string][]string, error) {
+func (r *TradeRepo) SheetImportedImageNames(userID int64, canViewAll bool) (map[string][]string, error) {
 	rows, err := r.db.Query(
 		`SELECT o.order_no, a.filename
 		 FROM trade_item_images image
 		 JOIN trade_orders o ON o.id = image.order_id
 		 JOIN attachments a ON a.id = image.attachment_id
-		 WHERE o.deleted_at IS NULL AND o.import_key LIKE 'sheet:%' AND a.filename ~ '[0-9]-[0-9]{5}'`,
+		 WHERE o.deleted_at IS NULL AND o.import_key LIKE 'sheet:%' AND a.filename ~ '[0-9]-[0-9]{5}'
+		   AND ($1 OR o.owner_id = $2)`,
+		canViewAll, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -2637,6 +2649,48 @@ func (r *TradeRepo) ListPaymentProofReferencesByAttachment(attachmentID int64) (
 		result = append(result, proof)
 	}
 	return result, rows.Err()
+}
+
+type TradeItemImageAttachmentRef struct {
+	OrderID int64
+	Source  string
+}
+
+func (r *TradeRepo) ListInspectionPhotoOrderIDsByAttachment(attachmentID int64) ([]int64, error) {
+	rows, err := r.db.Query(`SELECT DISTINCT order_id FROM trade_inspection_photos WHERE attachment_id = $1`, attachmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *TradeRepo) ListItemImageOrdersByAttachment(attachmentID int64) ([]TradeItemImageAttachmentRef, error) {
+	rows, err := r.db.Query(
+		`SELECT DISTINCT order_id, COALESCE(source, 'inquiry') FROM trade_item_images WHERE attachment_id = $1`,
+		attachmentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := make([]TradeItemImageAttachmentRef, 0)
+	for rows.Next() {
+		var ref TradeItemImageAttachmentRef
+		if err := rows.Scan(&ref.OrderID, &ref.Source); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }
 
 func (r *TradeRepo) SoftDeletePaymentProof(orderID, proofID, deletedBy int64) error {

@@ -377,30 +377,36 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 		}
 	}
 	if remote != nil {
-		doc.Shipping, doc.Discount, doc.Tax = remote.ShippingAmount, remote.DiscountAmount, remote.TaxAmount
+		canViewPricing := order.Access == nil || order.Access.CanViewCustomerPricing
+		canViewShipTo := order.Access == nil || order.Access.CanViewCustomer || order.Access.CanViewShipment || order.Access.CanViewPacking
+		if canViewPricing {
+			doc.Shipping, doc.Discount, doc.Tax = remote.ShippingAmount, remote.DiscountAmount, remote.TaxAmount
+			doc.CustomerNotes = strings.TrimSpace(remote.NotesFromCustomer)
+			if bill := formatOrdoroRawAddress(remote.BillingAddress); bill != "" {
+				head := strings.Join(nonEmptyOrdoroParts(remote.BillingAddress.Company, remote.BillingAddress.Name), "\n")
+				if head != "" {
+					doc.BillingAddress = head + "\n" + bill
+				} else {
+					doc.BillingAddress = bill
+				}
+			}
+		}
 		doc.Barcode = strings.TrimSpace(remote.Barcode)
-		doc.ShipToName = strings.TrimSpace(remote.ShippingAddress.Name)
-		doc.ShipToCompany = strings.TrimSpace(remote.ShippingAddress.Company)
-		doc.ShipToPhone = strings.TrimSpace(remote.ShippingAddress.Phone)
-		doc.CustomerNotes = strings.TrimSpace(remote.NotesFromCustomer)
+		if canViewShipTo {
+			doc.ShipToName = strings.TrimSpace(remote.ShippingAddress.Name)
+			doc.ShipToCompany = strings.TrimSpace(remote.ShippingAddress.Company)
+			doc.ShipToPhone = strings.TrimSpace(remote.ShippingAddress.Phone)
+			if c := ordoroCountryName(remote.ShippingAddress.Country); c != "" {
+				doc.Country = c
+			}
+			if addr := formatOrdoroRawAddress(remote.ShippingAddress); addr != "" {
+				doc.ShippingAddress = addr
+			} else if addr := ordoroAddressText(remote.ShippingAddress); addr != "" {
+				doc.ShippingAddress = addr
+			}
+		}
 		if placed, ok := parseOrdoroTime(remote.OrderPlacedDate); ok {
 			doc.OrderDate = placed.In(time.Local).Format("2006-01-02")
-		}
-		if c := ordoroCountryName(remote.ShippingAddress.Country); c != "" {
-			doc.Country = c
-		}
-		if addr := formatOrdoroRawAddress(remote.ShippingAddress); addr != "" {
-			doc.ShippingAddress = addr
-		} else if addr := ordoroAddressText(remote.ShippingAddress); addr != "" {
-			doc.ShippingAddress = addr
-		}
-		if bill := formatOrdoroRawAddress(remote.BillingAddress); bill != "" {
-			head := strings.Join(nonEmptyOrdoroParts(remote.BillingAddress.Company, remote.BillingAddress.Name), "\n")
-			if head != "" {
-				doc.BillingAddress = head + "\n" + bill
-			} else {
-				doc.BillingAddress = bill
-			}
 		}
 		doc.ShippingMethod = firstNonEmptyTrade(
 			strings.TrimSpace(remote.ShippingInfo.DisplayShippingMethod),
@@ -421,8 +427,12 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 					doc.CartOrderID = strings.TrimSpace(line.CartOrderID)
 				}
 				name := firstNonEmptyTrade(strings.TrimSpace(line.OrderLineProductName), strings.TrimSpace(line.ProductName))
+				linePrice, lineTotal := 0.0, 0.0
+				if canViewPricing {
+					linePrice, lineTotal = line.ItemPrice, line.TotalPrice
+				}
 				remoteLines = append(remoteLines, ordoroLabelLine{
-					Price: line.ItemPrice, LineTotal: line.TotalPrice,
+					Price: linePrice, LineTotal: lineTotal,
 					SKU:         strings.TrimSpace(line.SKU),
 					ProductName: name,
 					Details:     strings.TrimSpace(line.Details),
@@ -484,9 +494,20 @@ func (s *TradeService) OrdoroLabel(userID, orderID int64, pdfType, overrideOrder
 	if err != nil {
 		return nil, "", "", fmt.Errorf("业务单不存在或无权访问")
 	}
+	if order.Access == nil || (!order.Access.CanViewShipment && !order.Access.CanViewPacking && !order.Access.CanViewCustomer) {
+		return nil, "", "", fmt.Errorf("当前岗位无权打印该业务单的面单或装箱单")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	boundNumber := orderOrdoroNumber(order)
 	number := strings.TrimSpace(overrideOrderNumber)
+	if number != "" && number != boundNumber && !access.profile.CanViewAllOrders && order.OwnerID != userID {
+		return nil, "", "", fmt.Errorf("无权指定其他 Ordoro 单号打印面单")
+	}
 	if number == "" {
-		number = orderOrdoroNumber(order)
+		number = boundNumber
 	}
 	pdfType = strings.TrimSpace(pdfType)
 	if pdfType == "" {
@@ -496,6 +517,9 @@ func (s *TradeService) OrdoroLabel(userID, orderID int64, pdfType, overrideOrder
 	case "single_page", "multi_page", "combined", "additional_docs", "ordoro_packing_list", "ordoro_packing_list_thermal":
 	default:
 		return nil, "", "", fmt.Errorf("无效的面单或装箱单格式")
+	}
+	if pdfType == "additional_docs" && !order.Access.CanViewCustomerPricing && !order.Access.CanViewCustomer {
+		return nil, "", "", fmt.Errorf("当前岗位无权下载 Ordoro 附加单据")
 	}
 
 	var remote *ordoroOrder
@@ -585,6 +609,9 @@ func (s *TradeService) OrdoroBatchLabels(userID int64, request *model.BatchOrdor
 		order, err := s.GetOrder(userID, id)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("业务单 #%d 不存在或无权访问", id)
+		}
+		if order.Access == nil || (!order.Access.CanViewShipment && !order.Access.CanViewPacking && !order.Access.CanViewCustomer) {
+			return nil, "", "", fmt.Errorf("当前岗位无权打印业务单 #%d 的面单或装箱单", id)
 		}
 		number := orderOrdoroNumber(order)
 		var remote *ordoroOrder
@@ -721,16 +748,30 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
+	if order.Access == nil || (!order.Access.CanViewShipment && !order.Access.CanViewPacking && !order.Access.CanViewCustomer) {
+		return nil, fmt.Errorf("当前岗位无权查看该业务单的 Ordoro 发货与装箱信息")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	canSeeAccountContact := access.profile.CanViewAllOrders || order.OwnerID == userID
+	canSeeShipmentMeta := order.Access.CanViewShipment || order.Access.CanViewCustomer
 	number := orderOrdoroNumber(order)
 	info := &model.TradeOrdoroOrderInfo{
-		OrderID:             order.ID,
-		OrderNo:             order.OrderNo,
-		OrdoroOrderNumber:   number,
-		OrdoroAccountUserID: order.OrdoroAccountUserID,
-		Country:             order.DestinationCountry,
-		ShippingAddress:     order.ShippingAddress,
-		LabelSource:         "smart_generated",
-		Lines:               make([]model.TradeOrdoroLine, 0, len(order.Items)),
+		OrderID:           order.ID,
+		OrderNo:           order.OrderNo,
+		OrdoroOrderNumber: number,
+		Country:           order.DestinationCountry,
+		ShippingAddress:   order.ShippingAddress,
+		LabelSource:       "smart_generated",
+		Lines:             make([]model.TradeOrdoroLine, 0, len(order.Items)),
+	}
+	if canSeeAccountContact {
+		info.OrdoroAccountUserID = order.OrdoroAccountUserID
+	}
+	if !canSeeShipmentMeta {
+		info.ShippingAddress = ""
 	}
 	for _, item := range order.Items {
 		info.Lines = append(info.Lines, model.TradeOrdoroLine{
@@ -755,7 +796,7 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 		return info, nil
 	}
 	info.HasOrdoroAccount = true
-	if info.OrdoroAccountUserID == nil && accountUserID > 0 {
+	if info.OrdoroAccountUserID == nil && accountUserID > 0 && canSeeAccountContact {
 		info.OrdoroAccountUserID = &accountUserID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -763,19 +804,22 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 	if profiles, pErr := client.packingLists(ctx); pErr == nil && len(profiles) > 0 {
 		info.PackingLists = make([]model.TradeOrdoroPackingListProfile, 0, len(profiles))
 		for _, p := range profiles {
-			info.PackingLists = append(info.PackingLists, model.TradeOrdoroPackingListProfile{
-				ID:                 p.ID,
-				Name:               strings.TrimSpace(p.Name),
-				IsDefault:          p.IsDefault,
-				CustomText:         strings.TrimSpace(p.CustomText),
-				Email:              strings.TrimSpace(p.Email),
-				Phone:              strings.TrimSpace(p.Phone),
-				Website:            strings.TrimSpace(p.Website),
-				Footer:             strings.TrimSpace(p.Footer),
-				ShipFromAliasName:  strings.TrimSpace(p.ShipFromAliasName),
-				CustomerNotesLabel: strings.TrimSpace(p.CustomerNotesLabel),
-				LogoHash:           strings.TrimSpace(p.LogoHash),
-			})
+			prof := model.TradeOrdoroPackingListProfile{
+				ID:        p.ID,
+				Name:      strings.TrimSpace(p.Name),
+				IsDefault: p.IsDefault,
+			}
+			if canSeeAccountContact {
+				prof.CustomText = strings.TrimSpace(p.CustomText)
+				prof.Email = strings.TrimSpace(p.Email)
+				prof.Phone = strings.TrimSpace(p.Phone)
+				prof.Website = strings.TrimSpace(p.Website)
+				prof.Footer = strings.TrimSpace(p.Footer)
+				prof.ShipFromAliasName = strings.TrimSpace(p.ShipFromAliasName)
+				prof.CustomerNotesLabel = strings.TrimSpace(p.CustomerNotesLabel)
+				prof.LogoHash = strings.TrimSpace(p.LogoHash)
+			}
+			info.PackingLists = append(info.PackingLists, prof)
 			if p.IsDefault && info.DefaultPackingListID == 0 {
 				info.DefaultPackingListID = p.ID
 			}
@@ -795,7 +839,7 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 	info.Status = remote.Status
 	info.Barcode = strings.TrimSpace(remote.Barcode)
 	info.HasOrdoroLabel = remote.ShippingInfo.HasLabel
-	info.HasAdditionalDocs = remote.ShippingInfo.HasAdditionalDocs
+	info.HasAdditionalDocs = remote.ShippingInfo.HasAdditionalDocs && (order.Access.CanViewCustomerPricing || order.Access.CanViewCustomer)
 	if remote.ShippingInfo.HasLabel {
 		info.LabelSource = "ordoro"
 	} else if len(info.PackingLists) > 0 {
@@ -803,17 +847,18 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 	} else {
 		info.LabelSource = "smart_generated"
 	}
-	info.ShippingMethod = firstNonEmptyTrade(
-		strings.TrimSpace(remote.ShippingInfo.DisplayShippingMethod),
-		strings.TrimSpace(remote.ShippingInfo.ShippingMethod),
-		strings.TrimSpace(remote.RequestedShippingMethod),
-	)
-	info.TrackingURL = strings.TrimSpace(remote.ShippingInfo.TrackingURL)
-	if len(remote.SiblingOrderNumbers) > 0 {
-		info.SiblingOrderNumbers = append([]string(nil), remote.SiblingOrderNumbers...)
+	if canSeeShipmentMeta {
+		info.ShippingMethod = firstNonEmptyTrade(
+			strings.TrimSpace(remote.ShippingInfo.DisplayShippingMethod),
+			strings.TrimSpace(remote.ShippingInfo.ShippingMethod),
+			strings.TrimSpace(remote.RequestedShippingMethod),
+		)
+		info.TrackingURL = strings.TrimSpace(remote.ShippingInfo.TrackingURL)
+		if len(remote.SiblingOrderNumbers) > 0 {
+			info.SiblingOrderNumbers = append([]string(nil), remote.SiblingOrderNumbers...)
+		}
 	}
-	canViewShipTo := order.Access != nil && (order.Access.CanViewCustomer || order.Access.CanViewShipment || order.Access.CanViewPacking)
-	if canViewShipTo {
+	if canSeeShipmentMeta {
 		if c := ordoroCountryName(remote.ShippingAddress.Country); c != "" {
 			info.Country = c
 		}
@@ -824,12 +869,16 @@ func (s *TradeService) GetOrderOrdoroInfo(userID, orderID int64, realActorID ...
 		} else if addr := ordoroAddressText(remote.ShippingAddress); addr != "" {
 			info.ShippingAddress = addr
 		}
+	} else if c := ordoroCountryName(remote.ShippingAddress.Country); c != "" {
+		info.Country = c
 	}
-	if tracking := strings.TrimSpace(remote.ShippingInfo.TrackingNumber); tracking != "" {
-		info.TrackingNumber = tracking
-		info.Carrier = ordoroCarrierName(remote.ShippingInfo.CarrierName, tracking)
-		if shipped, ok := parseOrdoroTime(remote.ShippingInfo.ShipDate); ok {
-			info.ShipDate = shipped.In(time.Local).Format("2006-01-02")
+	if canSeeShipmentMeta {
+		if tracking := strings.TrimSpace(remote.ShippingInfo.TrackingNumber); tracking != "" {
+			info.TrackingNumber = tracking
+			info.Carrier = ordoroCarrierName(remote.ShippingInfo.CarrierName, tracking)
+			if shipped, ok := parseOrdoroTime(remote.ShippingInfo.ShipDate); ok {
+				info.ShipDate = shipped.In(time.Local).Format("2006-01-02")
+			}
 		}
 	}
 	if len(remote.Lines) > 0 {

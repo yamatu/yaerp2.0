@@ -40,9 +40,7 @@ func (r *AttachmentRepo) GetByID(id int64) (*model.Attachment, error) {
 	return a, nil
 }
 
-// GetByContentHash looks up an already stored file with the same bytes. It is
-// used to avoid re-uploading identical content (mail attachments for example).
-// The oldest matching row wins so repeated lookups return the same file.
+// GetByContentHash looks up an already stored file with the same bytes.
 func (r *AttachmentRepo) GetByContentHash(contentHash string) (*model.Attachment, error) {
 	a := &model.Attachment{}
 	err := r.db.QueryRow(
@@ -58,6 +56,78 @@ func (r *AttachmentRepo) GetByContentHash(contentHash string) (*model.Attachment
 		return nil, err
 	}
 	return a, nil
+}
+
+// GetByContentHashForUploader scopes byte-level deduplication to the same
+// uploader so one user's private mail/upload attachment is never reused across
+// unrelated users.
+func (r *AttachmentRepo) GetByContentHashForUploader(contentHash string, uploaderID int64) (*model.Attachment, error) {
+	a := &model.Attachment{}
+	err := r.db.QueryRow(
+		`SELECT a.id, a.filename, a.mime_type, a.size, a.bucket, a.object_key, COALESCE(a.content_hash, ''), COALESCE(a.uploader_id, 0),
+		        COALESCE(u.username, ''), a.created_at
+		 FROM attachments a
+		 LEFT JOIN users u ON u.id = a.uploader_id
+		 WHERE a.content_hash = $1 AND a.uploader_id = $2
+		 ORDER BY a.id
+		 LIMIT 1`, contentHash, uploaderID,
+	).Scan(&a.ID, &a.Filename, &a.MimeType, &a.Size, &a.Bucket, &a.ObjectKey, &a.ContentHash, &a.UploaderID, &a.UploaderName, &a.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// IsUserAdmin returns true if userID holds the admin role.
+func (r *AttachmentRepo) IsUserAdmin(userID int64) (bool, error) {
+	var isAdmin bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS(
+			SELECT 1
+			  FROM user_roles ur
+			  JOIN roles role ON role.id = ur.role_id
+			 WHERE ur.user_id = $1 AND role.code = 'admin'
+		)`,
+		userID,
+	).Scan(&isAdmin)
+	return isAdmin, err
+}
+
+// HasAccessibleChannelOrAvatarRef returns true when attachmentID belongs to a
+// channel message, channel backup, or channel avatar that userID is a member
+// or owner of, or is referenced as a user profile avatar.
+func (r *AttachmentRepo) HasAccessibleChannelOrAvatarRef(attachmentID, userID int64) (bool, error) {
+	var allowed bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS (
+			SELECT 1
+			  FROM channel_messages m
+			  JOIN channels c ON c.id = m.channel_id
+			 WHERE m.attachment_id = $1
+			   AND m.recalled_at IS NULL
+			   AND (c.owner_id = $2 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2))
+		)
+		OR EXISTS (
+			SELECT 1
+			  FROM channels c
+			 WHERE c.avatar_attachment_id = $1
+			   AND (c.owner_id = $2 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2))
+		)
+		OR EXISTS (
+			SELECT 1
+			  FROM channel_backups cb
+			  JOIN channels c ON c.id = cb.channel_id
+			 WHERE cb.attachment_id = $1
+			   AND (c.owner_id = $2 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2))
+		)
+		OR EXISTS (
+			SELECT 1
+			  FROM users u
+			 WHERE u.avatar LIKE '%/files/' || $1::text || '/%'
+		)`,
+		attachmentID, userID,
+	).Scan(&allowed)
+	return allowed, err
 }
 
 func (r *AttachmentRepo) UpdateContentHash(id int64, contentHash string) error {

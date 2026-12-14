@@ -125,10 +125,12 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 }
 
 func (h *AuthHandler) CreateWebSocketTicket(c *gin.Context) {
+	readOnly := c.GetBool("impersonating") && !c.GetBool("impersonation_can_edit")
 	ticket, expiresIn, err := h.authService.CreateWebSocketTicket(
 		c.Request.Context(),
 		c.GetInt64("user_id"),
 		c.GetString("username"),
+		readOnly,
 	)
 	if err != nil {
 		response.ServerError(c, err.Error())

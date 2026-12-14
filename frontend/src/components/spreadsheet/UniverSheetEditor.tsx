@@ -5994,7 +5994,10 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       const rawFallbackName = originalWorkbookXlsxFilename || latestSheetRef.current.name || '工作簿'
       const fallbackBase = sanitizeDownloadFilename(rawFallbackName)
       const fallbackFilename = ensureExcelDownloadFilename(fallbackBase)
-      const response = await api.download(`/workbooks/${workbookId}/source/xlsx`)
+      let response = await api.download(`/workbooks/${workbookId}/source/xlsx`)
+      if (response.status === 403) {
+        response = await api.download(`/workbooks/${workbookId}/export?filename=${encodeURIComponent(fallbackFilename)}`)
+      }
       if (!response.ok) {
         let message = '下载原始 Excel 失败，请稍后再试。'
         try {

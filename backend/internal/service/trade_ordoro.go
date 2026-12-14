@@ -144,9 +144,12 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 	if err != nil {
 		return err
 	}
-	sheetRefs, err := s.sheetImportedRefs()
+	sheetRefs, err := s.sheetImportedRefs(userID, access.profile.CanViewAllOrders)
 	if err != nil {
 		return err
+	}
+	canManageOrder := func(order model.TradeImportedOrder) bool {
+		return access.profile.CanViewAllOrders || order.OwnerID == userID
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -165,6 +168,14 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 		var trashedFromKey bool
 		if order, ok := byKey[row.ImportKey]; ok {
 			if !order.Deleted {
+				if !canManageOrder(order) {
+					row.Action, row.Skip, row.CanReimport = "", true, false
+					row.MatchType = "other_owner"
+					row.MatchReason = "该 Ordoro 订单已由其他业务员导入"
+					row.SkipReason = "该 Ordoro 订单已由其他业务员导入，不可重复导入或覆盖"
+					row.Problems = []string{}
+					continue
+				}
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
 				applyOrdoroExisting(row, order)
@@ -173,12 +184,22 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 				row.MatchReason = "已从 Ordoro 导入为 " + order.OrderNo
 				continue
 			}
-			copied := order
-			trashedCandidate = &copied
-			trashedFromKey = true
+			if canManageOrder(order) {
+				copied := order
+				trashedCandidate = &copied
+				trashedFromKey = true
+			}
 		}
 		if order, ok := byOrdoroNo[row.OrderNumber]; ok {
 			if !order.Deleted {
+				if !canManageOrder(order) {
+					row.Action, row.Skip, row.CanReimport = "", true, false
+					row.MatchType = "other_owner"
+					row.MatchReason = "该 Ordoro 单号已由其他业务员关联"
+					row.SkipReason = "该 Ordoro 单号已由其他业务员关联，不可覆盖"
+					row.Problems = []string{}
+					continue
+				}
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
@@ -190,13 +211,13 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 				row.Problems = []string{}
 				continue
 			}
-			if trashedCandidate == nil {
+			if trashedCandidate == nil && canManageOrder(order) {
 				copied := order
 				trashedCandidate = &copied
 			}
 		}
 		if normTrack := strings.ToUpper(strings.TrimSpace(row.TrackingNumber)); normTrack != "" {
-			if order, ok := byTracking[normTrack]; ok {
+			if order, ok := byTracking[normTrack]; ok && canManageOrder(order) {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
@@ -212,7 +233,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 		}
 		if orderNo := sheetRefs[tradeSheetRefPattern.FindString(row.CartOrderID)]; orderNo != "" {
 			row.ExistingOrderNo = orderNo
-			if matched, ok := byRefToken[row.CartOrderID]; ok {
+			if matched, ok := byRefToken[row.CartOrderID]; ok && canManageOrder(matched) {
 				row.ExistingOrderID = matched.ID
 				row.ExistingPricingMode = firstNonEmptyTrade(matched.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = matched.OrdoroGrossAmount
@@ -232,7 +253,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			if tok == "" {
 				continue
 			}
-			if order, ok := byRefToken[tok]; ok {
+			if order, ok := byRefToken[tok]; ok && canManageOrder(order) {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
@@ -292,8 +313,8 @@ func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrd
 
 // sheetImportedRefs maps the channel order references found in the photo
 // names of workbook-imported orders (1-31822) to those orders.
-func (s *TradeService) sheetImportedRefs() (map[string]string, error) {
-	names, err := s.repo.SheetImportedImageNames()
+func (s *TradeService) sheetImportedRefs(userID int64, canViewAll bool) (map[string]string, error) {
+	names, err := s.repo.SheetImportedImageNames(userID, canViewAll)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +388,7 @@ func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdor
 		case !ok:
 			err = fmt.Errorf("Ordoro 中找不到这个订单，请重新预览")
 		case input.ForceReimport && row.ExistingInTrash && row.ExistingOrderID > 0:
-			if clearErr := s.repo.ClearTrashedImportKey(row.ExistingOrderID); clearErr != nil {
+			if clearErr := s.repo.ClearTrashedImportKey(row.ExistingOrderID, userID, access.profile.CanViewAllOrders); clearErr != nil {
 				err = fmt.Errorf("释放回收站旧单导入标记失败：%v", clearErr)
 			} else {
 				// Re-import trashed order as a fresh clean order using the Ordoro bundled template.
@@ -815,7 +836,7 @@ func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow)
 
 func (s *TradeService) loadOrdoroRecord(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, error) {
 	order, err := s.repo.GetOrder(row.ExistingOrderID, userID, true)
-	if err != nil || !s.canViewTradeOrder(userID, order, access) {
+	if err != nil || !s.canViewTradeOrder(userID, order, access) || (!access.profile.CanViewAllOrders && order.OwnerID != userID) {
 		return nil, fmt.Errorf("记录 %s 不存在或无权修改", row.ExistingOrderNo)
 	}
 	if order.Stage != model.TradeStageInquiry || order.DealDate != nil {

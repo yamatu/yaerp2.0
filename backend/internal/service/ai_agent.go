@@ -407,24 +407,28 @@ func (s *AIService) addAttachmentContext(userID int64, assistant *activeAIAssist
 	imageParts := make([]map[string]any, 0, len(attachmentIDs))
 
 	for _, attachmentID := range attachmentIDs {
+		allowed := false
+		if s.tradeService != nil {
+			matched, tradeAllowed, tradeErr := s.tradeService.AuthorizeTradeAttachment(userID, attachmentID)
+			if tradeErr != nil {
+				return nil, fmt.Errorf("无权读取附件 #%d", attachmentID)
+			}
+			if matched {
+				if !tradeAllowed {
+					return nil, fmt.Errorf("无权读取附件 #%d", attachmentID)
+				}
+				allowed = true
+			}
+		}
+		if !allowed {
+			accessAllowed, accessErr := s.uploadService.CanAccessAttachment(userID, attachmentID)
+			if accessErr != nil || !accessAllowed {
+				return nil, fmt.Errorf("无权读取附件 #%d", attachmentID)
+			}
+		}
 		attachment, reader, err := s.uploadService.OpenStoredFile(attachmentID)
 		if err != nil {
 			return nil, err
-		}
-		allowed := attachment.UploaderID == userID
-		if !allowed {
-			if admin, adminErr := s.permService.IsAdmin(userID); adminErr == nil && admin {
-				allowed = true
-			}
-		}
-		if !allowed {
-			if galleryAllowed, galleryErr := s.uploadService.CanAccessGalleryImage(userID, attachmentID); galleryErr == nil && galleryAllowed {
-				allowed = true
-			}
-		}
-		if !allowed {
-			_ = reader.Close()
-			return nil, fmt.Errorf("无权读取附件 %s", attachment.Filename)
 		}
 
 		if strings.HasPrefix(strings.ToLower(attachment.MimeType), "image/") {
@@ -2042,6 +2046,9 @@ func (s *AIService) toolInsertRow(userID int64, args map[string]any) (*toolExecu
 		rowValues = mapArg(args, "values")
 	}
 
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
 	operation, err := s.resolveSpreadsheetOperationForExecution(SpreadsheetOperation{
 		Kind:      "insert_row",
 		SheetID:   sheetID,
@@ -2121,6 +2128,9 @@ func (s *AIService) toolDeleteRow(userID int64, args map[string]any) (*toolExecu
 		return nil, err
 	}
 
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
 	operation, err := s.resolveSpreadsheetOperationForExecution(SpreadsheetOperation{
 		Kind:    "delete_row",
 		SheetID: sheetID,
@@ -2398,6 +2408,9 @@ func (s *AIService) toolUpdateSheetName(userID int64, args map[string]any) (*too
 		return nil, err
 	}
 
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, fmt.Errorf("工作表不存在: %w", err)
@@ -2480,6 +2493,9 @@ func (s *AIService) toolSetCellFormat(userID int64, args map[string]any) (*toolE
 	}
 	searchable, hasSearchable := optionalBoolArg(args, "searchable")
 
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, fmt.Errorf("工作表不存在: %w", err)
@@ -2630,6 +2646,9 @@ func (s *AIService) toolConfigureApprovalFlow(userID int64, args map[string]any)
 	}
 	name, err := stringArg(args, "name")
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureSheetEditAccess(userID, sheetID); err != nil {
 		return nil, err
 	}
 	sheet, err := s.sheetRepo.GetSheet(sheetID)

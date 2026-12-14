@@ -536,7 +536,9 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 
 	// Fast path: incremental raw cell patches avoid uploading and re-diffing
 	// the entire multi-megabyte worksheet snapshot on ordinary cell edits.
-	if len(req.CellPatches) > 0 && req.Config == nil && !req.StructureChanged && len(req.StructureOps) == 0 {
+	// Any request attempting to alter columns/structure falls through to the
+	// full validated path.
+	if len(req.CellPatches) > 0 && req.Config == nil && req.Columns == nil && !req.StructureChanged && len(req.StructureOps) == 0 {
 		_, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, existing, &req)
 		if err != nil {
 			if errors.Is(err, service.ErrSheetStructureConflict) {

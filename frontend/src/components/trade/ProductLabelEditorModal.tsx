@@ -9,12 +9,10 @@ import {
   Grid2X2,
   Layers,
   Loader2,
-  Lock,
   Pencil,
   Printer,
   RotateCcw,
   Save,
-  ShieldCheck,
   Star,
   Tag,
   Trash2,
@@ -32,11 +30,12 @@ import {
   BUILTIN_CANVAS_PRESETS,
   DEFAULT_A4_LAYOUT,
   buildOrderBindContext,
-  buildSkuCompactPreset,
+  buildStandardTradeLabelScene,
   computeA4GridMetrics,
   expandLabelRows,
   labelItems,
   normalizeA4Layout,
+  resolveOrderCountryAndCustomer,
   type A4LayoutConfig,
   type LabelSceneDoc,
   type LabelTemplateCategory,
@@ -45,20 +44,12 @@ import {
 
 const DEFAULT_TEMPLATE_KEY = "yaerp:default-sku-label-template-id";
 const QUICK_SIZES: Array<{ label: string; w: number; h: number }> = [
-  { label: "70×40", w: 70, h: 40 },
-  { label: "100×60", w: 100, h: 60 },
-  { label: "60×40", w: 60, h: 40 },
-  { label: "50×30", w: 50, h: 30 },
   { label: "100×40", w: 100, h: 40 },
+  { label: "100×60", w: 100, h: 60 },
+  { label: "70×40", w: 70, h: 40 },
+  { label: "80×50", w: 80, h: 50 },
+  { label: "100×80", w: 100, h: 80 },
 ];
-
-interface OrderLabelQRTokens {
-  scheme: string;
-  order_id: number;
-  order_no: string;
-  order_token: string;
-  item_tokens: Record<string, string>;
-}
 
 function isValidLabelScene(raw: unknown): raw is LabelSceneDoc {
   if (!raw || typeof raw !== "object") return false;
@@ -111,12 +102,10 @@ export function ProductLabelEditorModal({
   order,
   onClose,
   onOrderUpdated,
-  onTestScanToken,
 }: ProductLabelEditorModalProps) {
   const [fullOrder, setFullOrder] = useState<TradeOrder>(order);
   const [loading, setLoading] = useState(true);
   const [templates, setTemplates] = useState<RemoteLabelTemplate[]>([]);
-  const [qrTokens, setQRTokens] = useState<OrderLabelQRTokens | null>(null);
   const [defaultTemplateId, setDefaultTemplateId] = useState<number | null>(() =>
     readDefaultTemplateId(),
   );
@@ -129,16 +118,19 @@ export function ProductLabelEditorModal({
   const [scene, setScene] = useState<LabelSceneDoc>(() =>
     isValidLabelScene(order.sku_label_scene)
       ? cloneScene(order.sku_label_scene)
-      : buildSkuCompactPreset(),
+      : buildStandardTradeLabelScene(buildOrderBindContext(order)),
   );
   const [past, setPast] = useState<LabelSceneDoc[]>([]);
   const [future, setFuture] = useState<LabelSceneDoc[]>([]);
   const [dirty, setDirty] = useState(false);
 
-  // Product selection & print configuration
+  // Product grouping & print configuration:
+  // "combined" = put all order SKUs in one clean No./Part number/QTY table (exact Excel warehouse style)
+  // "single"   = one clean table per SKU
+  const [labelMode, setLabelMode] = useState<"combined" | "single">("combined");
   const [activeItemIndex, setActiveItemIndex] = useState(0);
+  const [copiesCount, setCopiesCount] = useState(1);
   const [copiesByItem, setCopiesByItem] = useState<Record<number, number>>({});
-  const [printScope, setPrintScope] = useState<"current" | "all">("current");
   const [paperMode, setPaperMode] = useState<"thermal" | "a4">("thermal");
   const [workspaceView, setWorkspaceView] = useState<"label" | "a4">("label");
   const [a4Layout, setA4Layout] = useState<A4LayoutConfig>(() =>
@@ -186,7 +178,7 @@ export function ProductLabelEditorModal({
     }, 3600);
   }, []);
 
-  // Load full order, templates, and AES-256-GCM encrypted QR tokens
+  // Load full order (items, shipping address, destination country, saved scene) & user templates
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -199,31 +191,25 @@ export function ProductLabelEditorModal({
         .get<RemoteLabelTemplate[]>("/trade/label-templates")
         .then((res) => (res.code === 0 && Array.isArray(res.data) ? res.data : []))
         .catch(() => [] as RemoteLabelTemplate[]),
-      api
-        .post<OrderLabelQRTokens>(`/trade/orders/${order.id}/label-qr-tokens`, {})
-        .then((res) => (res.code === 0 && res.data ? res.data : null))
-        .catch(() => null),
     ])
-      .then(([loadedOrder, loadedTemplates, loadedTokens]) => {
+      .then(([loadedOrder, loadedTemplates]) => {
         if (cancelled) return;
         const resolvedOrder = loadedOrder || order;
         const tplList = Array.isArray(loadedTemplates) ? loadedTemplates : [];
         setFullOrder(resolvedOrder);
         setTemplates(tplList);
-        setQRTokens(loadedTokens);
 
         const active = labelItems(resolvedOrder);
         const initCopies: Record<number, number> = {};
         active.forEach((it, idx) => {
-          const eff = Math.max(
-            1,
-            Math.round(it.quantity - (it.cancelled_quantity || 0)) || 1,
-          );
-          initCopies[it.id || idx] = Math.min(eff, 50);
+          initCopies[it.id || idx] = 1;
         });
         setCopiesByItem(initCopies);
+        setCopiesCount(1);
         setActiveItemIndex(0);
+        setLabelMode("combined");
 
+        const initialCtx = buildOrderBindContext(resolvedOrder, active[0] || null);
         const pinnedId = readDefaultTemplateId();
         let initialScene: LabelSceneDoc;
         if (isValidLabelScene(resolvedOrder.sku_label_scene)) {
@@ -237,15 +223,13 @@ export function ProductLabelEditorModal({
                 (t) => t.id === pinnedId && isValidLabelScene(t.scene_json),
               )
             : undefined;
-          const latestSku = tplList.find(
-            (t) => t.category === "sku" && isValidLabelScene(t.scene_json),
-          );
-          const chosen = pinned || latestSku;
-          if (chosen && isValidLabelScene(chosen.scene_json)) {
-            initialScene = cloneScene(chosen.scene_json);
-            setActiveTemplateId(chosen.id);
+          if (pinned && isValidLabelScene(pinned.scene_json)) {
+            initialScene = cloneScene(pinned.scene_json);
+            setActiveTemplateId(pinned.id);
           } else {
-            initialScene = buildSkuCompactPreset();
+            // Default directly to the clean 3-column warehouse label (国家+客户 / No. / Part number / QTY)
+            // with NO barcode and NO encrypted QR clutter.
+            initialScene = buildStandardTradeLabelScene(initialCtx);
             setActiveTemplateId(null);
           }
         }
@@ -286,21 +270,9 @@ export function ProductLabelEditorModal({
   const items = useMemo(() => labelItems(fullOrder), [fullOrder]);
   const activeItem: TradeOrderItem | null =
     items[activeItemIndex] || items[0] || null;
-
-  const getEncryptedQRForItem = useCallback(
-    (item: TradeOrderItem | null) => {
-      if (!qrTokens) return "";
-      if (item?.id && qrTokens.item_tokens?.[String(item.id)]) {
-        return qrTokens.item_tokens[String(item.id)];
-      }
-      return qrTokens.order_token || "";
-    },
-    [qrTokens],
-  );
-
-  const activeEncryptedToken = useMemo(
-    () => getEncryptedQRForItem(activeItem),
-    [activeItem, getEncryptedQRForItem],
+  const recognizedIdentity = useMemo(
+    () => resolveOrderCountryAndCustomer(fullOrder),
+    [fullOrder],
   );
 
   const bindCtx = useMemo(
@@ -309,9 +281,8 @@ export function ProductLabelEditorModal({
         fullOrder,
         activeItem,
         `${Math.min(activeItemIndex + 1, Math.max(1, items.length))}/${Math.max(1, items.length)}`,
-        activeEncryptedToken,
       ),
-    [fullOrder, activeItem, activeItemIndex, items.length, activeEncryptedToken],
+    [fullOrder, activeItem, activeItemIndex, items.length],
   );
 
   const handleSceneChange = useCallback(
@@ -360,6 +331,26 @@ export function ProductLabelEditorModal({
     });
   }, []);
 
+  const handleSwitchLabelMode = useCallback(
+    (nextMode: "combined" | "single", nextIdx?: number) => {
+      const idx = nextIdx ?? activeItemIndex;
+      setLabelMode(nextMode);
+      if (nextIdx !== undefined) setActiveItemIndex(nextIdx);
+      const targetItem = items[idx] || items[0] || null;
+      const nextCtx = buildOrderBindContext(fullOrder, targetItem);
+      const rebuilt = buildStandardTradeLabelScene(nextCtx, {
+        widthMM: scene.widthMM,
+        singleItemOnly: nextMode === "single",
+      });
+      rebuilt.a4Layout = a4Layout;
+      setPast((p) => [...p.slice(-49), scene]);
+      setFuture([]);
+      setScene(rebuilt);
+      setDirty(true);
+    },
+    [a4Layout, activeItemIndex, fullOrder, items, scene],
+  );
+
   const handleSaveOrderScene = useCallback(async () => {
     setSavingOrder(true);
     try {
@@ -376,7 +367,7 @@ export function ProductLabelEditorModal({
       setHasSavedOrderScene(true);
       setDirty(false);
       onOrderUpdated?.(updated);
-      flash("ok", "本单产品标签与排版已保存，下次打开自动还原");
+      flash("ok", "本单标签与排版已保存，下次打开自动还原");
     } catch (err) {
       flash("err", err instanceof Error ? err.message : "保存产品标签失败");
     } finally {
@@ -397,22 +388,23 @@ export function ProductLabelEditorModal({
       const updated = res.data;
       setFullOrder(updated);
       setHasSavedOrderScene(false);
-      const fallback = buildSkuCompactPreset();
+      const fallback = buildStandardTradeLabelScene(bindCtx);
       setScene(fallback);
       setA4Layout(DEFAULT_A4_LAYOUT);
+      setLabelMode("combined");
       setActiveTemplateId(null);
       setPast([]);
       setFuture([]);
       setDirty(false);
       onOrderUpdated?.(updated);
       setTemplateMenuOpen(false);
-      flash("ok", "已恢复为默认产品标签样式（含加密二维码）");
+      flash("ok", "已恢复为外贸标准标签（国家+客户 / No. / Part number / QTY）");
     } catch (err) {
       flash("err", err instanceof Error ? err.message : "恢复默认失败");
     } finally {
       setSavingOrder(false);
     }
-  }, [flash, fullOrder.id, onOrderUpdated]);
+  }, [bindCtx, flash, fullOrder.id, onOrderUpdated]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -569,7 +561,7 @@ export function ProductLabelEditorModal({
     setTplName(
       activeTpl
         ? activeTpl.name
-        : `产品贴纸 ${Math.round(scene.widthMM)}×${Math.round(scene.heightMM)}mm`,
+        : `标准标签 ${Math.round(scene.widthMM)}×${Math.round(scene.heightMM)}mm`,
     );
     setTplCategory(scene.category || "sku");
     setTplShared(activeTpl ? activeTpl.is_shared : true);
@@ -577,53 +569,55 @@ export function ProductLabelEditorModal({
     setSaveTplOpen((v) => !v);
   }, [activeTemplateId, scene.category, scene.heightMM, scene.widthMM, templates]);
 
-  // Build exact print queue with per-item AES-256-GCM encrypted QR tokens
+  // Build exact print queue
   const printJobs: A4PrintJob[] = useMemo(() => {
-    const targetItems: Array<{ item: TradeOrderItem | null; idx: number }> =
-      printScope === "all" && items.length > 0
-        ? items.map((item, idx) => ({ item, idx }))
-        : [{ item: activeItem, idx: activeItemIndex }];
+    if (labelMode === "combined" || items.length <= 1) {
+      const copies = Math.max(1, Math.min(120, copiesCount));
+      const renderedScene = expandLabelRows(scene, bindCtx);
+      const labelTitle = recognizedIdentity.countryCustomer || bindCtx.sku || fullOrder.order_no;
+      return Array.from({ length: copies }, (_, c) => ({
+        key: `combined-${c}`,
+        skuLabel: labelTitle,
+        scene: renderedScene,
+        ctx: bindCtx,
+      }));
+    }
 
     const jobs: A4PrintJob[] = [];
-
-    targetItems.forEach(({ item, idx }) => {
-      const copies = Math.max(
-        1,
-        Math.min(120, copiesByItem[item?.id || idx] ?? 1),
-      );
-      const token = getEncryptedQRForItem(item);
-      const itemCtx = buildOrderBindContext(
-        fullOrder,
-        item,
-        `${idx + 1}/${Math.max(1, items.length)}`,
-        token,
-      );
-      const renderedScene = expandLabelRows(scene, itemCtx);
-      const skuLabel = labelPartNumber(
-        item?.sku || item?.product_name || fullOrder.order_no,
-      );
+    items.forEach((item, idx) => {
+      const copies = Math.max(1, Math.min(120, copiesByItem[item.id || idx] ?? 1));
+      const itemCtx = buildOrderBindContext(fullOrder, item, `${idx + 1}/${items.length}`);
+      const itemScene =
+        idx === activeItemIndex
+          ? expandLabelRows(scene, itemCtx)
+          : buildStandardTradeLabelScene(itemCtx, {
+              widthMM: scene.widthMM,
+              heightMM: scene.heightMM,
+              singleItemOnly: true,
+            });
+      const skuLabel = labelPartNumber(item.sku || item.product_name || fullOrder.order_no);
       for (let c = 0; c < copies; c += 1) {
         jobs.push({
-          key: `${item?.id || idx}-${c}`,
+          key: `${item.id || idx}-${c}`,
           skuLabel,
-          scene: renderedScene,
+          scene: itemScene,
           ctx: itemCtx,
         });
       }
     });
     return jobs;
   }, [
-    activeItem,
     activeItemIndex,
+    bindCtx,
     copiesByItem,
+    copiesCount,
     fullOrder,
-    getEncryptedQRForItem,
     items,
-    printScope,
+    labelMode,
+    recognizedIdentity.countryCustomer,
     scene,
   ]);
 
-  // Pre-compute exact A4 pages for printing (matches A4SheetLayoutEditor 1:1!)
   const a4Metrics = useMemo(
     () => computeA4GridMetrics(scene.widthMM, scene.heightMM, a4Layout),
     [scene.widthMM, scene.heightMM, a4Layout],
@@ -649,7 +643,6 @@ export function ProductLabelEditorModal({
     return result;
   }, [a4Layout.startSlot, a4Metrics.perPage, printJobs]);
 
-  // Clean Portal Printing (thermal exact mm OR exact A4 grid sheet matching preview!)
   const handlePrint = useCallback(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     setPrinting(true);
@@ -713,27 +706,22 @@ export function ProductLabelEditorModal({
   );
 
   const activeItemKey = activeItem?.id || activeItemIndex;
-  const currentCopies = copiesByItem[activeItemKey] ?? 1;
+  const currentCopies =
+    labelMode === "combined" ? copiesCount : copiesByItem[activeItemKey] ?? 1;
 
-  const setItemCopies = (key: number, next: number) => {
+  const setCurrentCopies = (next: number) => {
     const safe = Math.max(1, Math.min(120, Math.round(next) || 1));
-    setCopiesByItem((prev) => ({ ...prev, [key]: safe }));
+    if (labelMode === "combined") {
+      setCopiesCount(safe);
+    } else {
+      setCopiesByItem((prev) => ({ ...prev, [activeItemKey]: safe }));
+    }
   };
 
   const handleSelectPaperMode = (mode: "thermal" | "a4") => {
     setPaperMode(mode);
-    if (mode === "a4") {
-      // Immediately open the interactive A4 paper layout workspace!
-      setWorkspaceView("a4");
-    } else {
-      setWorkspaceView("label");
-    }
+    setWorkspaceView(mode === "a4" ? "a4" : "label");
   };
-
-  const hasEncryptedQR = useMemo(
-    () => scene.elements.some((el) => el.type === "qrcode" && el.mode === "encrypted"),
-    [scene.elements],
-  );
 
   return (
     <>
@@ -755,25 +743,14 @@ export function ProductLabelEditorModal({
                   <h2 className="text-sm font-bold text-slate-900">
                     产品标签编辑
                   </h2>
-                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
-                    {fullOrder.order_no}
-                  </span>
-                  {fullOrder.customer_name && (
-                    <span className="hidden max-w-[160px] truncate text-xs text-slate-500 sm:inline">
-                      {fullOrder.customer_name}
+                  {recognizedIdentity.countryCustomer && (
+                    <span className="rounded-md bg-[#2F567E]/10 px-2 py-0.5 text-xs font-semibold text-[#2F567E]">
+                      {recognizedIdentity.countryCustomer}
                     </span>
                   )}
-                  {hasEncryptedQR && activeEncryptedToken && (
-                    <button
-                      type="button"
-                      onClick={() => onTestScanToken?.(activeEncryptedToken)}
-                      className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80 transition hover:bg-emerald-100"
-                      title="已启用 AES-256 加密二维码（仅 YaERP 软件可扫码解码），点击可模拟扫码验证"
-                    >
-                      <Lock className="h-2.5 w-2.5" />
-                      AES-256 加密二维码
-                    </button>
-                  )}
+                  <span className="hidden rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-500 sm:inline">
+                    {fullOrder.order_no}
+                  </span>
                   {dirty ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 ring-1 ring-amber-200/80">
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
@@ -787,7 +764,7 @@ export function ProductLabelEditorModal({
                   ) : null}
                 </div>
                 <p className="hidden text-[11px] text-slate-400 md:block">
-                  双击文字直接修改（无键值代码）· 切「A4 拼版」可实时整纸排版 · 加密二维码仅本软件可扫码查看产品详情
+                  自动识别国家与客户名 · 双击任意格子直接改字 · 拖动表格边框自由调整列宽行高 · 切「A4 拼版」可整纸排版
                 </p>
               </div>
             </div>
@@ -875,7 +852,7 @@ export function ProductLabelEditorModal({
                                   title={
                                     isDefault
                                       ? "取消默认模板"
-                                      : "设为新订单默认产品标签模板"
+                                      : "设为新订单默认标签模板"
                                   }
                                 >
                                   <Star
@@ -899,7 +876,7 @@ export function ProductLabelEditorModal({
 
                       <div className="mt-3 border-t border-slate-100 pt-2">
                         <div className="px-2 py-1 text-[11px] font-semibold text-slate-400">
-                          内置标准预设（含加密二维码）
+                          内置外贸标准预设
                         </div>
                         <div className="space-y-1">
                           {BUILTIN_CANVAS_PRESETS.map((preset) => (
@@ -935,7 +912,7 @@ export function ProductLabelEditorModal({
                             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-rose-600"
                           >
                             <RotateCcw className="h-3 w-3" />
-                            清空本单自定义，恢复默认样式
+                            清空本单自定义，恢复标准标签
                           </button>
                         </div>
                       )}
@@ -961,7 +938,7 @@ export function ProductLabelEditorModal({
                       保存为可复用标签模板
                     </div>
                     <p className="mt-0.5 text-[11px] text-slate-400">
-                      会同时记住当前标签尺寸、加密二维码布局与 A4 排版参数
+                      同时记住当前表格尺寸与 A4 排版参数
                     </p>
                     <div className="mt-2.5 space-y-2.5">
                       <div>
@@ -972,7 +949,7 @@ export function ProductLabelEditorModal({
                           type="text"
                           value={tplName}
                           onChange={(e) => setTplName(e.target.value)}
-                          placeholder="例如：PLC 加密贴纸 70×40"
+                          placeholder="例如：标准外贸贴纸 100×40"
                           className="h-8 w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-900 outline-none focus:border-[#2F567E]"
                           autoFocus
                         />
@@ -987,8 +964,8 @@ export function ProductLabelEditorModal({
                           }
                           className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none"
                         >
-                          <option value="sku">产品 SKU 贴纸</option>
-                          <option value="packing">外箱标签</option>
+                          <option value="sku">产品标签</option>
+                          <option value="packing">外箱/唛头标签</option>
                           <option value="custom">自定义标签</option>
                         </select>
                         <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
@@ -1098,20 +1075,46 @@ export function ProductLabelEditorModal({
             </div>
           )}
 
-          {/* Sub-bar: Product SKU Selector + Quick Size + Paper Mode + Workspace Switch */}
+          {/* Sub-bar: Product SKU Selector + Combined/Single Mode + Quick Size + Paper Mode */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/85 px-4 py-2 text-xs">
             {/* Left: Order Products Strip */}
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
               <span className="shrink-0 text-[11px] font-semibold text-slate-500">
-                本单产品：
+                本单型号 ({items.length})：
               </span>
+              {items.length > 1 && (
+                <div className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchLabelMode("combined")}
+                    className={`rounded-md px-2 py-0.5 font-medium transition ${
+                      labelMode === "combined"
+                        ? "bg-[#2F567E] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    整单合表
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchLabelMode("single")}
+                    className={`rounded-md px-2 py-0.5 font-medium transition ${
+                      labelMode === "single"
+                        ? "bg-[#2F567E] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    按型号分张
+                  </button>
+                </div>
+              )}
               {items.length === 0 ? (
                 <span className="rounded-md bg-white px-2 py-1 text-[11px] text-slate-400 ring-1 ring-slate-200">
-                  {fullOrder.sku_preview || "按订单号预览"}
+                  {fullOrder.sku_preview || "暂无型号"}
                 </span>
               ) : (
                 items.map((it, idx) => {
-                  const selected = idx === activeItemIndex;
+                  const selected = labelMode === "single" && idx === activeItemIndex;
                   const code = labelPartNumber(
                     it.sku || it.product_name || `#${idx + 1}`,
                   );
@@ -1119,17 +1122,27 @@ export function ProductLabelEditorModal({
                     0,
                     it.quantity - (it.cancelled_quantity || 0),
                   );
-                  const copies = copiesByItem[it.id || idx] ?? 1;
                   return (
                     <button
                       key={it.id || idx}
                       type="button"
-                      onClick={() => setActiveItemIndex(idx)}
+                      onClick={() => {
+                        if (items.length > 1) {
+                          handleSwitchLabelMode("single", idx);
+                        } else {
+                          setActiveItemIndex(idx);
+                        }
+                      }}
                       className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition ${
                         selected
                           ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs"
                           : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
                       }`}
+                      title={
+                        items.length > 1
+                          ? "点击单独编辑此型号标签"
+                          : code
+                      }
                     >
                       <span className="max-w-[160px] truncate font-mono">
                         {code}
@@ -1143,20 +1156,13 @@ export function ProductLabelEditorModal({
                       >
                         ×{qty}
                       </span>
-                      {printScope === "all" && (
-                        <span
-                          className={`text-[10px] ${selected ? "text-sky-100" : "text-slate-400"}`}
-                        >
-                          ({copies}张)
-                        </span>
-                      )}
                     </button>
                   );
                 })
               )}
             </div>
 
-            {/* Right: Quick sizes + Copies + Scope + Paper mode + View Switch */}
+            {/* Right: Quick sizes + Copies + Paper mode + View Switch */}
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {workspaceView === "label" && (
                 <div className="hidden items-center gap-1 xl:flex">
@@ -1188,7 +1194,7 @@ export function ProductLabelEditorModal({
                 </div>
               )}
 
-              {/* Copies for active item */}
+              {/* Copies */}
               <div className="inline-flex items-center gap-1 text-[11px] text-slate-600">
                 <span>份数</span>
                 <input
@@ -1196,42 +1202,12 @@ export function ProductLabelEditorModal({
                   min={1}
                   max={120}
                   value={currentCopies}
-                  onChange={(e) =>
-                    setItemCopies(activeItemKey, Number(e.target.value))
-                  }
+                  onChange={(e) => setCurrentCopies(Number(e.target.value))}
                   className="h-6 w-12 rounded border border-slate-200 bg-white px-1.5 text-center font-mono text-xs text-slate-800 outline-none focus:border-[#2F567E]"
                 />
               </div>
 
-              {/* Scope */}
-              {items.length > 1 && (
-                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setPrintScope("current")}
-                    className={`rounded-md px-2 py-0.5 font-medium transition ${
-                      printScope === "current"
-                        ? "bg-[#2F567E] text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    当前型号
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPrintScope("all")}
-                    className={`rounded-md px-2 py-0.5 font-medium transition ${
-                      printScope === "all"
-                        ? "bg-[#2F567E] text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    全部型号
-                  </button>
-                </div>
-              )}
-
-              {/* Paper Mode (Clicking A4 拼版 immediately opens interactive A4 paper layout!) */}
+              {/* Paper Mode */}
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
                 <button
                   type="button"
@@ -1258,7 +1234,6 @@ export function ProductLabelEditorModal({
                 </button>
               </div>
 
-              {/* When A4 mode is active, allow instant 1-click toggle between A4 Sheet and Single Sticker Editor */}
               {paperMode === "a4" && (
                 <div className="inline-flex rounded-lg border border-[#2F567E]/30 bg-sky-50/70 p-0.5 text-[11px]">
                   <button
@@ -1287,26 +1262,14 @@ export function ProductLabelEditorModal({
                   </button>
                 </div>
               )}
-
-              {onTestScanToken && activeEncryptedToken && (
-                <button
-                  type="button"
-                  onClick={() => onTestScanToken(activeEncryptedToken)}
-                  className="hidden h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 sm:inline-flex"
-                  title="用当前加密二维码测试扫码解密与产品展示效果"
-                >
-                  <ShieldCheck className="h-3 w-3" />
-                  模拟扫码验证
-                </button>
-              )}
             </div>
           </div>
 
-          {/* Main Studio Body: Single Sticker Editor OR Interactive A4 Paper Sheet Layout */}
+          {/* Main Studio Body */}
           {loading ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-slate-50 text-xs text-slate-500">
               <Loader2 className="h-6 w-6 animate-spin text-[#2F567E]" />
-              <span>正在加载订单产品明细与加密二维码...</span>
+              <span>正在加载订单国家、客户名与产品明细...</span>
             </div>
           ) : paperMode === "a4" && workspaceView === "a4" ? (
             <A4SheetLayoutEditor
@@ -1318,7 +1281,7 @@ export function ProductLabelEditorModal({
                 handleSceneChange({ ...scene, widthMM: w, heightMM: h }, true)
               }
               onFillFullPage={(count) => {
-                setItemCopies(activeItemKey, count);
+                setCurrentCopies(count);
                 flash("ok", `已将份数设为 ${count} 张，正好铺满当前 A4 纸`);
               }}
               onEditSingleLabel={() => setWorkspaceView("label")}

@@ -597,7 +597,17 @@ func (s *AIService) toolSortSheetRange(userID int64, args map[string]any) (*tool
 	}
 	// Compare unfiltered values with the permission-filtered preview while
 	// translating row-local and $-locked formulas safely across moved rows.
-	cellUpdates, movedFormulas, err := planSheetSortWithFormulas(sheet, buildAIPreviewRows(sheet, columns, rows), values, columns, startRow, endRow, key, descending)
+	var hiddenFormulaCheck func(dataRow int, columnKey string) bool
+	if isAdmin, aErr := s.permService.IsAdmin(userID); aErr == nil && !isAdmin {
+		if protections, _, pErr := readSheetProtections(sheet.Config); pErr == nil && hasHiddenFormulaProtection(protections) {
+			deptIDs, _ := s.permService.GetUserDepartmentIDs(userID)
+			deptSet := int64Set(deptIDs)
+			hiddenFormulaCheck = func(dataRow int, columnKey string) bool {
+				return protectionHidesFormula(protections, dataRow, columnKey, userID, false, deptSet)
+			}
+		}
+	}
+	cellUpdates, movedFormulas, err := planSheetSortWithFormulas(sheet, buildAIPreviewRows(sheet, columns, rows), values, columns, startRow, endRow, key, descending, hiddenFormulaCheck)
 	if err != nil {
 		return nil, err
 	}

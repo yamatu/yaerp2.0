@@ -150,9 +150,9 @@ func (s *UploadService) StoreOrReuseFile(filename, contentType string, data []by
 	}
 	contentHash := sha256.Sum256(data)
 	hash := hex.EncodeToString(contentHash[:])
-	if existing, err := s.attachmentRepo.GetByContentHash(hash); err == nil && existing != nil {
-		// Only reuse the row when it would be served with the same media type,
-		// otherwise the browser could refuse to render it inline.
+	if existing, err := s.attachmentRepo.GetByContentHashForUploader(hash, userID); err == nil && existing != nil {
+		// Only reuse the same uploader's row when it would be served with the
+		// same media type, preventing cross-user deduplication leaks.
 		if sameBaseContentType(existing.MimeType, contentType) {
 			if reader, openErr := s.minioClient.GetObject(context.Background(), existing.ObjectKey); openErr == nil {
 				_ = reader.Close()
@@ -569,6 +569,34 @@ func (s *UploadService) CanAccessGalleryImage(userID, attachmentID int64) (bool,
 		return false, nil
 	}
 	return s.channelRepo.CanAccessGalleryImage(attachmentID, userID)
+}
+
+// CanAccessAttachment performs a default-deny authorization check for an
+// attachment (admin, uploader, accessible gallery image, accessible channel
+// message/avatar/backup, or user profile avatar). Trade-specific attachments
+// (payment proofs, PI bank images, inspection photos, item images) are checked
+// separately via TradeService.AuthorizeTradeAttachment before calling this.
+func (s *UploadService) CanAccessAttachment(userID, attachmentID int64) (bool, error) {
+	if s.attachmentRepo == nil {
+		return false, nil
+	}
+	attachment, err := s.attachmentRepo.GetByID(attachmentID)
+	if err != nil {
+		return false, err
+	}
+	if attachment.UploaderID > 0 && attachment.UploaderID == userID {
+		return true, nil
+	}
+	if admin, adminErr := s.attachmentRepo.IsUserAdmin(userID); adminErr == nil && admin {
+		return true, nil
+	}
+	if allowed, galleryErr := s.CanAccessGalleryImage(userID, attachmentID); galleryErr == nil && allowed {
+		return true, nil
+	}
+	if allowed, refErr := s.attachmentRepo.HasAccessibleChannelOrAvatarRef(attachmentID, userID); refErr == nil && allowed {
+		return true, nil
+	}
+	return false, nil
 }
 
 func (s *UploadService) CanManageGalleryImage(userID, attachmentID int64) (bool, error) {

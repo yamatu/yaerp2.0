@@ -483,6 +483,16 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 	if err != nil {
 		return nil, err
 	}
+	if filter.CustomerID > 0 {
+		if !access.profile.CanViewCustomers {
+			return []model.TradeOrder{}, nil
+		}
+		if !access.profile.CanViewAllOrders {
+			if _, custErr := s.repo.GetCustomer(filter.CustomerID, userID, false); custErr != nil {
+				return []model.TradeOrder{}, nil
+			}
+		}
+	}
 	orders, err := s.repo.ListOrdersScoped(userID, access.profile.CanViewAllOrders, tradeOrderScopeStages(access), filter)
 	if err != nil {
 		return nil, err
@@ -2584,7 +2594,7 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 	}
 	directoryID := order.InspectionGalleryDirectoryID
 	if directoryID == nil {
-		visibility := "public"
+		visibility := "private"
 		directory, createErr := s.uploadSvc.CreateGalleryDirectory(userID, "质检照片 - "+order.OrderNo, nil, &visibility)
 		if createErr != nil {
 			_ = s.uploadSvc.DeleteFile(attachment.ID)
@@ -3276,12 +3286,23 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 	if err != nil {
 		return
 	}
-	userIDs, err := s.repo.PositionUserIDs(position.ID)
-	if err != nil {
-		return
+	var userIDs []int64
+	if stage == model.TradeStageInquiry {
+		// Inquiry stage is strictly owner-scoped; never notify competing salespersons.
+		if order.OwnerID > 0 {
+			userIDs = []int64{order.OwnerID}
+		}
+	} else {
+		userIDs, err = s.repo.PositionUserIDs(position.ID)
+		if err != nil {
+			return
+		}
+		if len(userIDs) == 0 && order.OwnerID > 0 {
+			userIDs = []int64{order.OwnerID}
+		}
 	}
-	if len(userIDs) == 0 && order.OwnerID > 0 {
-		userIDs = []int64{order.OwnerID}
+	if len(userIDs) == 0 {
+		return
 	}
 	customerLabel := firstNonEmptyTrade(order.CustomerName, order.CustomerCompany)
 	skuHint := strings.TrimSpace(order.SKUPreview)
@@ -3299,41 +3320,102 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 			skuHint = strings.Join(parts, "、")
 		}
 	}
-	detailParts := make([]string, 0, 4)
-	if customerLabel != "" {
-		detailParts = append(detailParts, "客户 "+customerLabel)
+
+	// Partition recipients by permission so buyers / warehouse / QC / logistics
+	// NEVER receive customer names, selling amounts, or supplier notes in
+	// notification titles, bodies, or metadata.
+	privilegedIDs := make([]int64, 0, len(userIDs))
+	operationalIDs := make([]int64, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		canSeeCommercial := uid == order.OwnerID
+		if !canSeeCommercial {
+			if acc, accErr := s.loadTradeUserAccess(uid); accErr == nil && acc != nil {
+				canSeeCommercial = acc.profile.CanViewAllOrders || (stage == model.TradeStageQuotation && acc.positionCodes["quotation"])
+			}
+		}
+		if canSeeCommercial {
+			privilegedIDs = append(privilegedIDs, uid)
+		} else {
+			operationalIDs = append(operationalIDs, uid)
+		}
 	}
-	if skuHint != "" {
-		detailParts = append(detailParts, "型号 "+skuHint)
-	}
-	if order.TotalAmount > 0 {
-		detailParts = append(detailParts, fmt.Sprintf("%s %.2f", firstNonEmptyTrade(order.Currency, "USD"), order.TotalAmount))
-	}
-	detailParts = append(detailParts, firstNonEmptyTrade(note, fmt.Sprintf("已进入「%s」阶段，请及时处理", tradeStageLabel(stage))))
-	metadata, _ := json.Marshal(map[string]any{
-		"order_id":      order.ID,
-		"order_no":      order.OrderNo,
-		"customer_name": customerLabel,
-		"sku_preview":   skuHint,
-		"stage":         stage,
-		"stage_label":   tradeStageLabel(stage),
-		"position":      position.Code,
-		"position_name": position.Name,
-		"currency":      firstNonEmptyTrade(order.Currency, "USD"),
-		"total_amount":  order.TotalAmount,
-	})
+
 	entityID := order.ID
-	title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
-	if customerLabel != "" {
-		title = fmt.Sprintf("%s · %s (%s)", position.Name, order.OrderNo, customerLabel)
+	stageText := fmt.Sprintf("已进入「%s」阶段，请及时处理", tradeStageLabel(stage))
+	notified := make([]int64, 0, len(userIDs))
+
+	if len(privilegedIDs) > 0 {
+		safeNote := note
+		// Never leak supplier/purchase notes to non-admin owners.
+		if stage == model.TradeStageSupplierQuote || stage == model.TradeStagePurchase {
+			safeNote = ""
+		}
+		detailParts := make([]string, 0, 4)
+		if customerLabel != "" {
+			detailParts = append(detailParts, "客户 "+customerLabel)
+		}
+		if skuHint != "" {
+			detailParts = append(detailParts, "型号 "+skuHint)
+		}
+		if order.TotalAmount > 0 {
+			detailParts = append(detailParts, fmt.Sprintf("%s %.2f", firstNonEmptyTrade(order.Currency, "USD"), order.TotalAmount))
+		}
+		detailParts = append(detailParts, firstNonEmptyTrade(safeNote, stageText))
+		metadata, _ := json.Marshal(map[string]any{
+			"order_id":      order.ID,
+			"order_no":      order.OrderNo,
+			"customer_name": customerLabel,
+			"sku_preview":   skuHint,
+			"stage":         stage,
+			"stage_label":   tradeStageLabel(stage),
+			"position":      position.Code,
+			"position_name": position.Name,
+			"currency":      firstNonEmptyTrade(order.Currency, "USD"),
+			"total_amount":  order.TotalAmount,
+		})
+		title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
+		if customerLabel != "" {
+			title = fmt.Sprintf("%s · %s (%s)", position.Name, order.OrderNo, customerLabel)
+		}
+		if createdFor, cErr := s.automationRepo.CreateNotifications(privilegedIDs, model.UserNotification{
+			NotificationType: "trade_workflow", Title: title,
+			Content: strings.Join(detailParts, " · "),
+			LinkURL: fmt.Sprintf("/trade?view=orders&order=%d", order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+		}); cErr == nil && len(createdFor) > 0 {
+			notified = append(notified, createdFor...)
+		}
 	}
-	createdFor, err := s.automationRepo.CreateNotifications(userIDs, model.UserNotification{
-		NotificationType: "trade_workflow", Title: title,
-		Content: strings.Join(detailParts, " · "),
-		LinkURL: fmt.Sprintf("/trade?view=orders&order=%d", order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
-	})
-	if err == nil && len(createdFor) > 0 && s.notificationHook != nil {
-		go s.notificationHook(createdFor)
+
+	if len(operationalIDs) > 0 {
+		detailParts := make([]string, 0, 2)
+		if skuHint != "" {
+			detailParts = append(detailParts, "型号 "+skuHint)
+		}
+		detailParts = append(detailParts, stageText)
+		metadata, _ := json.Marshal(map[string]any{
+			"order_id":      order.ID,
+			"order_no":      order.OrderNo,
+			"sku_preview":   skuHint,
+			"stage":         stage,
+			"stage_label":   tradeStageLabel(stage),
+			"position":      position.Code,
+			"position_name": position.Name,
+		})
+		title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
+		if createdFor, cErr := s.automationRepo.CreateNotifications(operationalIDs, model.UserNotification{
+			NotificationType: "trade_workflow", Title: title,
+			Content: strings.Join(detailParts, " · "),
+			LinkURL: fmt.Sprintf("/trade?view=orders&order=%d", order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+		}); cErr == nil && len(createdFor) > 0 {
+			notified = append(notified, createdFor...)
+		}
+	}
+
+	if len(notified) > 0 && s.notificationHook != nil {
+		go s.notificationHook(notified)
 	}
 }
 
@@ -3582,10 +3664,12 @@ func normalizeTradeTags(tags []string) []string {
 	return result
 }
 
-// BuildOrderWSEvent constructs a rich real-time payload and resolves authorized
-// recipient user IDs (order owner + current-stage assignees + view-all managers)
-// so mobile Atomic Island / heads-up alerts display full order details without
-// spamming unrelated employees or triggering 200-client REST storms.
+// BuildOrderWSEvent constructs a strictly redacted real-time refresh payload
+// and resolves authorized recipient user IDs (order owner + non-inquiry
+// current-stage assignees + admins/managers). Sensitive fields such as customer
+// names, selling amounts, tracking numbers, and stage notes are NEVER placed
+// into shared WS frames; each client fetches its own permission-redacted view
+// via REST upon receiving the signal.
 func (s *TradeService) BuildOrderWSEvent(orderID int64) (map[string]any, []int64) {
 	if orderID <= 0 {
 		return nil, nil
@@ -3597,28 +3681,6 @@ func (s *TradeService) BuildOrderWSEvent(orderID int64) (map[string]any, []int64
 	stageLabel := tradeStageLabels[order.Stage]
 	if stageLabel == "" {
 		stageLabel = order.Stage
-	}
-	var latestActorID int64
-	var latestActorName, latestSummary string
-	if events, err := s.repo.ListOrderEvents(orderID); err == nil && len(events) > 0 {
-		last := events[len(events)-1]
-		if last.ActorID != nil {
-			latestActorID = *last.ActorID
-		}
-		latestActorName = strings.TrimSpace(last.ActorName)
-		fromLbl := tradeStageLabels[last.FromStage]
-		toLbl := tradeStageLabels[last.ToStage]
-		if toLbl == "" {
-			toLbl = stageLabel
-		}
-		if fromLbl != "" && fromLbl != toLbl {
-			latestSummary = fmt.Sprintf("%s → %s", fromLbl, toLbl)
-		} else {
-			latestSummary = toLbl
-		}
-		if note := strings.TrimSpace(last.Note); note != "" {
-			latestSummary = latestSummary + " · " + note
-		}
 	}
 	totalQty := 0.0
 	skuList := make([]string, 0, 3)
@@ -3639,40 +3701,38 @@ func (s *TradeService) BuildOrderWSEvent(orderID int64) (map[string]any, []int64
 	if skuPreview == "" {
 		skuPreview = order.SKUPreview
 	}
-	trackingNo := ""
-	if ship, err := s.repo.GetShipment(orderID); err == nil && ship != nil {
-		trackingNo = strings.TrimSpace(ship.BookingNo)
-	}
 	payload := map[string]any{
-		"orderId":           order.ID,
-		"orderNo":           order.OrderNo,
-		"ordoroOrderNumber": order.OrdoroOrderNumber,
-		"title":             order.Title,
-		"customerName":      order.CustomerName,
-		"customerCompany":   order.CustomerCompany,
-		"stage":             order.Stage,
-		"stageLabel":        stageLabel,
-		"skuPreview":        skuPreview,
-		"itemCount":         order.ItemCount,
-		"totalQuantity":     totalQty,
-		"currency":          firstNonEmptyTrade(order.Currency, "USD"),
-		"totalAmount":       order.TotalAmount,
-		"ownerId":           order.OwnerID,
-		"ownerName":         order.OwnerName,
-		"actorId":           latestActorID,
-		"actorName":         latestActorName,
-		"summary":           latestSummary,
-		"trackingNo":        trackingNo,
-		"updatedAt":         order.UpdatedAt.Format(time.RFC3339),
+		"orderId":       order.ID,
+		"orderNo":       order.OrderNo,
+		"stage":         order.Stage,
+		"stageLabel":    stageLabel,
+		"skuPreview":    skuPreview,
+		"itemCount":     order.ItemCount,
+		"totalQuantity": totalQty,
+		"ownerId":       order.OwnerID,
+		"summary":       stageLabel,
+		"updatedAt":     order.UpdatedAt.Format(time.RFC3339),
 	}
 
 	recipientSet := map[int64]struct{}{}
 	if order.OwnerID > 0 {
 		recipientSet[order.OwnerID] = struct{}{}
 	}
-	if pos, err := s.repo.PositionForStage(order.Stage); err == nil && pos != nil {
-		if stageUsers, err := s.repo.PositionUserIDs(pos.ID); err == nil {
-			for _, uid := range stageUsers {
+	// Never fan out inquiry-stage updates to competing sales colleagues.
+	if order.Stage != model.TradeStageInquiry {
+		if pos, err := s.repo.PositionForStage(order.Stage); err == nil && pos != nil {
+			if stageUsers, err := s.repo.PositionUserIDs(pos.ID); err == nil {
+				for _, uid := range stageUsers {
+					if uid > 0 {
+						recipientSet[uid] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if managerPos, err := s.repo.GetPositionByCode("manager"); err == nil && managerPos != nil {
+		if mgrUsers, err := s.repo.PositionUserIDs(managerPos.ID); err == nil {
+			for _, uid := range mgrUsers {
 				if uid > 0 {
 					recipientSet[uid] = struct{}{}
 				}

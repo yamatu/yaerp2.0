@@ -304,7 +304,212 @@ export function resolveTemplateText(raw: string, ctx: LabelBindContext): string 
     .replace(/\{\{\s*tracking_no\s*\}\}/gi, ctx.trackingNo)
     .replace(/\{\{\s*carton_no\s*\}\}/gi, ctx.cartonNo)
     .replace(/\{\{\s*date\s*\}\}/gi, ctx.date)
+    .replace(/\{\{\s*index\s*\}\}/gi, "1")
     .replace(/\{\{\s*qr_encrypted\s*\}\}/gi, ctx.encryptedQR || "");
+}
+
+const COUNTRY_NAME_MAP: Record<string, string> = {
+  us: "美国", usa: "美国", "united states": "美国", "united states of america": "美国", america: "美国",
+  mx: "墨西哥", mexico: "墨西哥", "méxico": "墨西哥",
+  ca: "加拿大", canada: "加拿大",
+  gb: "英国", uk: "英国", "united kingdom": "英国", england: "英国", britain: "英国",
+  de: "德国", germany: "德国", deutschland: "德国",
+  fr: "法国", france: "法国",
+  it: "意大利", italy: "意大利", italia: "意大利",
+  es: "西班牙", spain: "西班牙", "españa": "西班牙",
+  nl: "荷兰", netherlands: "荷兰", holland: "荷兰",
+  ru: "俄罗斯", russia: "俄罗斯", "russian federation": "俄罗斯",
+  br: "巴西", brazil: "巴西", brasil: "巴西",
+  ar: "阿根廷", argentina: "阿根廷",
+  kr: "韩国", korea: "韩国", "south korea": "韩国", "republic of korea": "韩国",
+  pe: "秘鲁", peru: "秘鲁", "perú": "秘鲁",
+  py: "巴拉圭", paraguay: "巴拉圭",
+  in: "印度", india: "印度",
+  ir: "伊朗", iran: "伊朗",
+  tw: "台湾", taiwan: "台湾",
+  au: "澳大利亚", australia: "澳大利亚",
+  vn: "越南", vietnam: "越南",
+  pk: "巴基斯坦", pakistan: "巴基斯坦",
+  dk: "丹麦", denmark: "丹麦",
+  ec: "厄瓜多尔", ecuador: "厄瓜多尔",
+  cn: "中国", china: "中国",
+  jp: "日本", japan: "日本",
+  cl: "智利", chile: "智利",
+  co: "哥伦比亚", colombia: "哥伦比亚",
+  pl: "波兰", poland: "波兰",
+  tr: "土耳其", turkey: "土耳其", "türkiye": "土耳其",
+  sa: "沙特", "saudi arabia": "沙特",
+  ae: "阿联酋", uae: "阿联酋",
+  sg: "新加坡", singapore: "新加坡",
+  my: "马来西亚", malaysia: "马来西亚",
+  th: "泰国", thailand: "泰国",
+  id: "印度尼西亚", indonesia: "印度尼西亚",
+  be: "比利时", belgium: "比利时",
+  ch: "瑞士", switzerland: "瑞士",
+  se: "瑞典", sweden: "瑞典",
+  no: "挪威", norway: "挪威",
+  at: "奥地利", austria: "奥地利",
+  cz: "捷克", czech: "捷克", "czech republic": "捷克",
+  pt: "葡萄牙", portugal: "葡萄牙",
+  za: "南非", "south africa": "南非",
+  nz: "新西兰", "new zealand": "新西兰",
+  il: "以色列", israel: "以色列",
+  ph: "菲律宾", philippines: "菲律宾",
+  eg: "埃及", egypt: "埃及",
+};
+
+const CHINESE_COUNTRIES = Array.from(new Set(Object.values(COUNTRY_NAME_MAP))).sort(
+  (a, b) => b.length - a.length,
+);
+
+const US_STATE_ZIP_RE = /\b(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\s+\d{5}(?:-\d{4})?\b/;
+const RESELLER_CUSTOMER_RE = /^(?:plc\s*direct(?:\s*llc)?|ordoro|ebay|amazon|shopify|aliexpress|渠道客户|代发客户)$/i;
+
+function normalizeCountryToChinese(raw?: string | null): string {
+  const clean = (raw || "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase().replace(/[.,]/g, "").trim();
+  if (COUNTRY_NAME_MAP[lower]) return COUNTRY_NAME_MAP[lower];
+  for (const cn of CHINESE_COUNTRIES) {
+    if (clean === cn || clean.startsWith(cn)) return cn;
+  }
+  return clean;
+}
+
+function detectCountryFromAddress(address?: string | null): string {
+  const clean = (address || "").trim();
+  if (!clean) return "";
+  const tokens = clean
+    .split(/[\r\n,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const mapped = COUNTRY_NAME_MAP[tokens[i].toLowerCase().replace(/[.]/g, "")];
+    if (mapped) return mapped;
+  }
+  if (US_STATE_ZIP_RE.test(clean)) return "美国";
+  for (const cn of CHINESE_COUNTRIES) {
+    if (clean.includes(cn)) return cn;
+  }
+  return "";
+}
+
+function extractRecipientFromShippingAddress(address?: string | null): string {
+  const lines = (address || "")
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (const line of lines.slice(0, 3)) {
+    // Skip phone lines, pure zip codes, pure street addresses starting with numbers
+    if (/^(?:tel|phone|fax|attn|zip|postal)\s*[:：]/i.test(line)) continue;
+    if (/^\+?\d[\d\s\-()]{5,}$/.test(line)) continue;
+    if (/^\d{1,6}\s+[A-Za-z]/.test(line)) continue;
+    if (COUNTRY_NAME_MAP[line.toLowerCase().replace(/[.]/g, "")]) continue;
+    const cleaned = line
+      .replace(/^收货人[:：]\s*/i, "")
+      .replace(/[,，]\s*$/, "")
+      .trim();
+    if (cleaned.length >= 2) return cleaned;
+  }
+  return "";
+}
+
+function cleanOrdoroOrderTitleToCustomer(title?: string | null, ordoroNo?: string | null): string {
+  let text = (title || "").trim();
+  if (!text) return "";
+  if (ordoroNo) {
+    const escaped = ordoroNo.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(`[·\\-|/\\s]*${escaped}\\b`, "gi"), "").trim();
+  }
+  // Remove trailing Ordoro pattern like "· 1-1-32390", "· M-1234", dates, "成交订单"
+  text = text
+    .replace(/\s*[·•|/]\s*\d+-\d+-[A-Za-z0-9-]+\s*$/i, "")
+    .replace(/\s+\d+-\d+-\d+\s*$/i, "")
+    .replace(/\s*\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b.*$/g, "")
+    .replace(/\s*成交订单\s*$/g, "")
+    .replace(/[·•\-|/\s]+$/g, "")
+    .trim();
+  // Reject pure PO numbers, Order prefixes, reseller channel titles, or pure numeric IDs
+  if (
+    !text ||
+    /^(PO|Order|Ordoro|SO|INV)\s*#?\s*[\d-]*$/i.test(text) ||
+    /^#[\d-]*$/.test(text) ||
+    /^[\d-]+$/.test(text) ||
+    /^FT-\d+/i.test(text) ||
+    RESELLER_CUSTOMER_RE.test(text)
+  ) {
+    return "";
+  }
+  return text;
+}
+
+/**
+ * Automatically recognizes clean Chinese country + real recipient customer name
+ * for both Ordoro drop-ship orders (ignoring reseller channel names like
+ * "PLC Direct LLC") and normal trade orders, without order numbers or junk text.
+ */
+export function resolveOrderCountryAndCustomer(order: TradeOrder | null): {
+  country: string;
+  customer: string;
+  countryCustomer: string;
+} {
+  if (!order) {
+    return { country: "美国", customer: "Dustie Ball", countryCustomer: "美国Dustie Ball" };
+  }
+
+  let country =
+    normalizeCountryToChinese(order.destination_country) ||
+    detectCountryFromAddress(order.shipping_address);
+
+  const rawCustomer = (order.customer_name || "").trim();
+  const isOrdoro =
+    order.source === "ordoro" ||
+    Boolean((order.ordoro_order_number || "").trim()) ||
+    RESELLER_CUSTOMER_RE.test(rawCustomer);
+
+  let customer = rawCustomer;
+  if (isOrdoro && (!customer || RESELLER_CUSTOMER_RE.test(customer))) {
+    const fromTitle = cleanOrdoroOrderTitleToCustomer(order.title, order.ordoro_order_number);
+    const fromAddr = extractRecipientFromShippingAddress(order.shipping_address);
+    customer = fromTitle || fromAddr || rawCustomer;
+  } else if (!customer) {
+    customer =
+      cleanOrdoroOrderTitleToCustomer(order.title, order.ordoro_order_number) ||
+      extractRecipientFromShippingAddress(order.shipping_address);
+  }
+
+  // Clean trailing date / junk suffix from customer name if present
+  customer = customer
+    .replace(/\s*\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b.*$/g, "")
+    .replace(/\s*成交订单\s*$/g, "")
+    .trim();
+
+  // If country is still empty, check if customer already starts with a Chinese country name
+  if (!country) {
+    for (const cn of CHINESE_COUNTRIES) {
+      if (customer.startsWith(cn)) {
+        country = cn;
+        break;
+      }
+    }
+  }
+
+  // Avoid duplicate country prefix (e.g. "美国" + "美国Dustie Ball" -> "美国Dustie Ball")
+  let strippedCustomer = customer;
+  if (country && strippedCustomer.startsWith(country)) {
+    strippedCustomer = strippedCustomer.slice(country.length).replace(/^[\s:：·-]+/, "").trim();
+  }
+
+  const countryCustomer =
+    country && strippedCustomer
+      ? `${country}${strippedCustomer}`
+      : country || strippedCustomer || "";
+
+  return {
+    country,
+    customer: strippedCustomer || customer,
+    countryCustomer,
+  };
 }
 
 export function labelItems(order?:TradeOrder|null) {
@@ -347,9 +552,7 @@ export function buildOrderBindContext(
   }
   const active = labelItems(order);
   const item = activeItem || active[0];
-  const country = (order.destination_country || "").trim();
-  const customer = (order.customer_name || "").trim();
-  const countryCustomer = `${country}${customer}`.trim() || order.order_no;
+  const { country, customer, countryCustomer } = resolveOrderCountryAndCustomer(order);
   const trackingNo =
     (order.parcels || []).find((p) => (p.tracking_no || "").trim())?.tracking_no?.trim() ||
     order.ordoro_order_number ||
@@ -363,14 +566,14 @@ export function buildOrderBindContext(
     trackingNo,
     cartonNo,
     date: today,
-    sku: labelPartNumber(item?.sku || item?.product_name || order.order_no),
+    sku: labelPartNumber(item?.sku || item?.product_name || ""),
     productName: (item?.product_name || item?.sku || "").trim(),
     spec: (item?.specification || "").trim(),
     qty: formatQtyNumber(labelQty(item)),
     unit: (item?.unit || "PCS").trim(),
     encryptedQR: encryptedQR || "",
     items: active.map((it) => ({
-      sku: labelPartNumber(it.sku || it.product_name || `LINE-${it.line_no}`),
+      sku: labelPartNumber(it.sku || it.product_name || ""),
       productName: (it.product_name || "").trim(),
       spec: (it.specification || "").trim(),
       qty: labelQty(it),
@@ -435,12 +638,99 @@ export function computeTableCoverage(table: CanvasTableElement): Set<string> {
   return covered;
 }
 
-export function buildSkuCompactPreset(): LabelSceneDoc {
+/**
+ * Standard clean 3-column trade/Ordoro warehouse label (matching real Excel sheets):
+ * Row 0: 国家： | <国家+客户名> (merged B1:C1)
+ * Row 1: No.   | Part number | QTY
+ * Row 2+: 1..N | <Part No>   | <Qty>
+ * Zero barcode / zero QR / zero order-number clutter by default.
+ */
+export function buildStandardTradeLabelScene(
+  ctx?: LabelBindContext,
+  options?: {
+    widthMM?: number;
+    heightMM?: number;
+    includeMarkRow?: boolean;
+    markText?: string;
+    singleItemOnly?: boolean;
+  },
+): LabelSceneDoc {
+  const includeMark = Boolean(options?.includeMarkRow);
+  const itemsToRender =
+    ctx && !options?.singleItemOnly && ctx.items.length > 0
+      ? ctx.items
+      : ctx
+        ? [{ sku: ctx.sku, productName: ctx.productName, spec: ctx.spec, qty: Number(ctx.qty) || 1, unit: ctx.unit }]
+        : [{ sku: "{{sku}}", productName: "", spec: "", qty: 1, unit: "PCS" }];
+
+  const widthMM = options?.widthMM ?? 100;
+  const autoHeight = includeMark
+    ? Math.max(50, Math.min(120, 26 + itemsToRender.length * 11))
+    : itemsToRender.length <= 1
+      ? 40
+      : Math.max(46, Math.min(120, 22 + itemsToRender.length * 10));
+  const heightMM = options?.heightMM ?? autoHeight;
+
+  const countryCustomerText = ctx ? ctx.countryCustomer || "" : "{{country_customer}}";
+  const makeCell = (
+    text: string,
+    fontSizePt: number,
+    bold: boolean,
+    fontFamily: CanvasFontKey = "arial",
+    extra?: Partial<CanvasTableCell>,
+  ): CanvasTableCell => ({
+    text,
+    fontFamily,
+    fontSizePt,
+    bold,
+    align: "center",
+    vAlign: "middle",
+    ...extra,
+  });
+
+  const cells: Record<string, CanvasTableCell> = {};
+  const rowHeights: number[] = [];
+  let rowIdx = 0;
+
+  if (includeMark) {
+    cells[cellKey(rowIdx, 0)] = makeCell("唛头：", 10.5, false, "songti");
+    cells[cellKey(rowIdx, 1)] = makeCell(options?.markText || "", 11, true, "arial", { colSpan: 2 });
+    rowHeights.push(0.22);
+    rowIdx += 1;
+  }
+
+  cells[cellKey(rowIdx, 0)] = makeCell("国家：", 11, false, "songti");
+  cells[cellKey(rowIdx, 1)] = makeCell(countryCustomerText, 12, false, "songti", { colSpan: 2 });
+  rowHeights.push(itemsToRender.length <= 2 ? 0.36 : 0.24);
+  rowIdx += 1;
+
+  cells[cellKey(rowIdx, 0)] = makeCell("No.", 10, true, "arial");
+  cells[cellKey(rowIdx, 1)] = makeCell("Part number", 10, true, "arial");
+  cells[cellKey(rowIdx, 2)] = makeCell("QTY", 10, true, "arial");
+  rowHeights.push(itemsToRender.length <= 2 ? 0.28 : 0.18);
+  rowIdx += 1;
+
+  const remainingWeight = Math.max(0.3, 1 - rowHeights.reduce((a, b) => a + b, 0));
+  const perItemWeight = remainingWeight / Math.max(1, itemsToRender.length);
+  const skuFontPt = itemsToRender.length >= 6 ? 9 : itemsToRender.length >= 3 ? 10 : 11;
+
+  itemsToRender.forEach((it, idx) => {
+    const skuText = ctx ? it.sku : "{{sku}}";
+    const qtyText = ctx ? formatQtyNumber(it.qty) : "{{qty}}";
+    cells[cellKey(rowIdx, 0)] = makeCell(ctx ? String(idx + 1) : "{{index}}", skuFontPt, true, "arial");
+    cells[cellKey(rowIdx, 1)] = makeCell(skuText, skuFontPt, true, "arial");
+    cells[cellKey(rowIdx, 2)] = makeCell(qtyText, skuFontPt, true, "arial");
+    rowHeights.push(perItemWeight);
+    rowIdx += 1;
+  });
+
+  const padX = 2.5;
+  const padY = 2;
   return {
     version: 2,
     category: "sku",
-    widthMM: 70,
-    heightMM: 40,
+    widthMM,
+    heightMM,
     backgroundColor: "#ffffff",
     borderColor: "#000000",
     borderWidth: 0,
@@ -448,116 +738,40 @@ export function buildSkuCompactPreset(): LabelSceneDoc {
     borderRadiusMM: 0,
     elements: [
       {
-        id: "tbl-sku-main",
+        id: "carton-grid",
         type: "table",
-        x: 2,
-        y: 2,
-        w: 45,
-        h: 23,
-        colWidths: [0.24, 0.52, 0.24],
-        rowHeights: [0.54, 0.46],
+        x: padX,
+        y: padY,
+        w: widthMM - padX * 2,
+        h: heightMM - padY * 2,
+        colWidths: [0.18, 0.66, 0.16],
+        rowHeights: normalizeFractions(rowHeights),
         borderColor: "#000000",
-        borderWidth: 1.3,
+        borderWidth: 1.35,
         borderStyle: "solid",
-        cells: {
-          "0:0": { text: "SKU", fontFamily: "arial", fontSizePt: 8.5, bold: true, align: "center", vAlign: "middle", bgColor: "#f8fafc" },
-          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 10.5, bold: true, align: "center", vAlign: "middle" },
-          "0:2": { text: "QTY\n{{qty}}", fontFamily: "arial", fontSizePt: 8.5, bold: true, align: "center", vAlign: "middle", rowSpan: 2 },
-          "1:0": { text: "品名", fontFamily: "yahei", fontSizePt: 8, bold: true, align: "center", vAlign: "middle", bgColor: "#f8fafc" },
-          "1:1": { text: "{{product_name}}", fontFamily: "yahei", fontSizePt: 8, bold: false, align: "center", vAlign: "middle" },
-        },
-      },
-      {
-        id: "qr-sku-encrypted",
-        type: "qrcode",
-        x: 48.5,
-        y: 2,
-        w: 19.5,
-        h: 23,
-        mode: "encrypted",
-        value: "{{qr_encrypted}}",
-        caption: "YaERP 专属码",
-        showCaption: true,
-        color: "#000000",
-      },
-      {
-        id: "bc-sku-main",
-        type: "barcode",
-        x: 4,
-        y: 26.5,
-        w: 62,
-        h: 11.5,
-        value: "{{sku}}",
-        showText: true,
-        fontSizePt: 7.5,
-        color: "#000000",
+        cells,
+        autoBindItems: !ctx,
+        dataStartRow: includeMark ? 3 : 2,
       },
     ],
   };
 }
 
-export function buildSkuDetailedPreset(): LabelSceneDoc {
-  return {
-    version: 2,
-    category: "sku",
+export function buildSkuCompactPreset(ctx?: LabelBindContext): LabelSceneDoc {
+  return buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 40 });
+}
+
+export function buildSkuDetailedPreset(ctx?: LabelBindContext): LabelSceneDoc {
+  return buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 60 });
+}
+
+export function buildShippingMarkPreset(ctx?: LabelBindContext): LabelSceneDoc {
+  return buildStandardTradeLabelScene(ctx, {
     widthMM: 100,
-    heightMM: 60,
-    backgroundColor: "#ffffff",
-    borderColor: "#000000",
-    borderWidth: 0,
-    borderStyle: "none",
-    borderRadiusMM: 0,
-    elements: [
-      {
-        id: "tbl-sku-100x60",
-        type: "table",
-        x: 3,
-        y: 3,
-        w: 66,
-        h: 36,
-        colWidths: [0.24, 0.52, 0.24],
-        rowHeights: [0.34, 0.34, 0.32],
-        borderColor: "#000000",
-        borderWidth: 1.4,
-        borderStyle: "solid",
-        cells: {
-          "0:0": { text: "Part No.", fontFamily: "arial", fontSizePt: 9.5, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "0:1": { text: "{{sku}}", fontFamily: "mono", fontSizePt: 12, bold: true, align: "center", vAlign: "middle", colSpan: 2 },
-          "1:0": { text: "品名/规格", fontFamily: "yahei", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "1:1": { text: "{{product_name}}", fontFamily: "yahei", fontSizePt: 9.5, bold: false, align: "center", vAlign: "middle" },
-          "1:2": { text: "QTY: {{qty}}", fontFamily: "arial", fontSizePt: 10.5, bold: true, align: "center", vAlign: "middle" },
-          "2:0": { text: "订单", fontFamily: "yahei", fontSizePt: 9, bold: true, align: "center", vAlign: "middle", bgColor: "#f1f5f9" },
-          "2:1": { text: "{{order_no}}", fontFamily: "mono", fontSizePt: 9, bold: false, align: "center", vAlign: "middle" },
-          "2:2": { text: "QC PASS", fontFamily: "arial", fontSizePt: 9, bold: true, align: "center", vAlign: "middle" },
-        },
-      },
-      {
-        id: "qr-sku-100x60",
-        type: "qrcode",
-        x: 71,
-        y: 3,
-        w: 26,
-        h: 36,
-        mode: "encrypted",
-        value: "{{qr_encrypted}}",
-        caption: "YaERP 加密二维码",
-        showCaption: true,
-        color: "#000000",
-      },
-      {
-        id: "bc-sku-100x60",
-        type: "barcode",
-        x: 6,
-        y: 41.5,
-        w: 88,
-        h: 15.5,
-        value: "{{sku}}",
-        showText: true,
-        fontSizePt: 8.5,
-        color: "#000000",
-      },
-    ],
-  };
+    heightMM: 52,
+    includeMarkRow: true,
+    markText: "",
+  });
 }
 
 // The row template stays editable. Expand only at preview/print time so
@@ -640,25 +854,25 @@ export function buildBlankCanvasPreset(): LabelSceneDoc {
 
 export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
   {
-    key: "sku-compact-70x40",
-    name: "SKU 精简网格标签 (70×40mm)",
-    description: "带 SKU、品名、数量与条码，支持手动画线改格子",
+    key: "trade-standard-100x40",
+    name: "外贸标准标签 (100×40mm)",
+    description: "国家+客户 / No. / Part number / QTY，自动识别 Ordoro 国家与客户名",
     category: "sku",
-    build: () => buildSkuCompactPreset(),
+    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 40 }),
   },
   {
-    key: "sku-detailed-100x60",
-    name: "SKU 大号定制标签 (100×60mm)",
-    description: "大字号型号 + 客户订单 + QC 栏 + 条码",
+    key: "trade-multi-100x60",
+    name: "多型号标签 (100×60mm)",
+    description: "适合同单含 3~8 个产品型号的整张装箱/产品贴纸",
     category: "sku",
-    build: () => buildSkuDetailedPreset(),
+    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 60 }),
   },
   {
-    key: "packing-photo-150x100",
-    name: "外箱标签 (100×40mm)",
-    description: "国家、客户、型号和每箱数量，随订单自动填充",
+    key: "trade-mark-100x52",
+    name: "带唛头标准标签 (100×52mm)",
+    description: "顶部带「唛头：」行（适合俄罗斯/货代专线唛头）+ 国家客户 + 型号数量",
     category: "packing",
-    build: (ctx) => buildPhotoPackingPreset(ctx),
+    build: (ctx) => buildShippingMarkPreset(ctx),
   },
   {
     key: "blank-free-100x60",

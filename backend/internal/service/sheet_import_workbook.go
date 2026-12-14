@@ -16,7 +16,8 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-const sheetImportMaxSheets = 50
+const sheetImportMaxSheets = 100
+const sheetImportMaxFileBytes = 50 << 20
 const sheetImportDefaultColumnWidth = 140
 const sheetImportDefaultRowHeight = 28
 
@@ -114,12 +115,12 @@ func (s *SheetImportService) ImportStoredWorkbookXLSX(userID, attachmentID int64
 	if !IsSupportedExcelImportFilename(attachment.Filename) {
 		return nil, fmt.Errorf("只有 XLS、XLSX、XLSM、XLTX 或 XLTM 附件可以保存为工作簿")
 	}
-	data, err := io.ReadAll(io.LimitReader(reader, (20<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(reader, sheetImportMaxFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取附件失败: %w", err)
 	}
-	if len(data) > 20<<20 {
-		return nil, fmt.Errorf("Excel 附件不能超过 20MB")
+	if len(data) > sheetImportMaxFileBytes {
+		return nil, fmt.Errorf("Excel 附件不能超过 50MB")
 	}
 	return s.importWorkbookXLSXData(userID, data, attachment.Filename, attachment.Filename, data, requestedWorkbookName, folderID, "")
 }
@@ -301,14 +302,33 @@ func (s *SheetImportService) ensureWorkbookSourceXLSXDownloadAllowed(userID int6
 	if len(sheets) == 0 {
 		return fmt.Errorf("%w: 当前账号没有下载原始 Excel 文件的权限", ErrSheetExportDenied)
 	}
+	departmentIDs, err := s.sheetService.permService.GetUserDepartmentIDs(userID)
+	if err != nil {
+		return err
+	}
+	deptSet := int64Set(departmentIDs)
 
-	for _, sheet := range sheets {
+	for i := range sheets {
+		sheet := &sheets[i]
+		if err := applySheetLifecycleState(sheet); err != nil {
+			return err
+		}
+		if sheet.IsHidden {
+			return fmt.Errorf("%w: 该工作簿包含受限或隐藏的工作表，不能下载未脱敏的原始 Excel 文件，请改用安全导出", ErrSheetExportDenied)
+		}
 		matrix, err := s.sheetService.permService.GetPermissionMatrix(sheet.ID, userID)
 		if err != nil {
 			return err
 		}
-		if !matrix.Sheet.CanExport {
+		if matrix == nil || !matrix.Sheet.CanView || !matrix.Sheet.CanExport {
 			return fmt.Errorf("%w: 当前账号没有下载原始 Excel 文件的权限，请联系管理员开启导出权限", ErrSheetExportDenied)
+		}
+		protections, _, err := readSheetProtections(sheet.Config)
+		if err != nil {
+			return err
+		}
+		if needsVisibilityMask(protections, matrix) || hidesFormulaFromUser(protections, userID, deptSet) {
+			return fmt.Errorf("%w: 该工作簿包含按权限隐藏的列、行、单元格或公式，不能下载未脱敏的原始 Excel 文件，请改用安全导出", ErrSheetExportDenied)
 		}
 	}
 
@@ -389,18 +409,32 @@ func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName 
 	}
 	sheetImages := extractSheetImportImages(opts.RawData, file, sheetName)
 
-	startCol, startRow, endCol, endRow := parseExcelDimension(dimension)
-	startCol, startRow, endCol, endRow = expandExcelDimensionFromRows(file, sheetName, startCol, startRow, endCol, endRow)
-	startCol, startRow, endCol, endRow = expandExcelDimensionFromMerges(file, sheetName, startCol, startRow, endCol, endRow)
-	for coord := range sheetImages {
-		if coord.Col >= 1 {
-			startCol = minInt(startCol, coord.Col)
-			endCol = maxInt(endCol, coord.Col)
-		}
-		if coord.Row >= 1 {
-			startRow = minInt(startRow, coord.Row)
-			endRow = maxInt(endRow, coord.Row)
-		}
+	displayRows, _ := file.GetRows(sheetName)
+	rawRows, _ := file.GetRows(sheetName, excelize.Options{RawCellValue: true})
+
+	// Compute real non-empty content bounds so Excel/WPS sheets with whole-column
+	// formatting (e.g. <dimension ref="A1:O1048576"/>) do not bloat into millions
+	// of ghost empty rows and fail import.
+	lastContentRow, lastContentCol := findExcelContentBounds(displayRows, rawRows, file, sheetName, sheetImages)
+	dimStartCol, dimStartRow, dimEndCol, dimEndRow := parseExcelDimension(dimension)
+
+	startCol := 1
+	startRow := 1
+	endCol := lastContentCol
+	endRow := lastContentRow
+	if dimStartCol >= 1 && dimStartCol <= endCol {
+		startCol = minInt(startCol, dimStartCol)
+	}
+	if dimStartRow >= 1 && dimStartRow <= endRow {
+		startRow = minInt(startRow, dimStartRow)
+	}
+	// Honor exact <dimension> for small sheets (preserves blank styled templates),
+	// while clamping bloated ghost dimensions (like 65536 / 1048576 empty rows).
+	if dimEndRow <= maxInt(lastContentRow+50, 500) {
+		endRow = maxInt(endRow, dimEndRow)
+	}
+	if dimEndCol <= maxInt(lastContentCol+10, 50) {
+		endCol = maxInt(endCol, dimEndCol)
 	}
 	if endRow < startRow {
 		endRow = startRow
@@ -411,23 +445,75 @@ func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName 
 	rowCount := endRow - startRow + 1
 	columnCount := endCol - startCol + 1
 	if rowCount > sheetImportMaxRows {
-		return nil, &SheetImportError{Row: sheetImportMaxRows + 1, Message: fmt.Sprintf("工作表「%s」导入数据不能超过 %d 行", sheetName, sheetImportMaxRows)}
+		return nil, &SheetImportError{Row: sheetImportMaxRows + 1, Message: fmt.Sprintf("工作表「%s」有效数据不能超过 %d 行（当前 %d 行）", sheetName, sheetImportMaxRows, rowCount)}
 	}
 
 	styles := make(map[string]univerStyleData)
 	styleIDs := make(map[int]string)
 	cellData := make(map[string]map[string]univerExportCell)
+	isLargeSheet := rowCount > 2000 || rowCount*columnCount > 40000
 
 	for row := startRow; row <= endRow; row++ {
 		targetRow := row - startRow
 		rowKey := strconv.Itoa(targetRow)
-		for col := startCol; col <= endCol; col++ {
+		var dispRow, rawRow []string
+		if row-1 >= 0 && row-1 < len(displayRows) {
+			dispRow = displayRows[row-1]
+		}
+		if row-1 >= 0 && row-1 < len(rawRows) {
+			rawRow = rawRows[row-1]
+		}
+		if isLargeSheet && len(dispRow) == 0 && len(rawRow) == 0 {
+			// Still check if an image sits on this row
+			hasRowImg := false
+			for coord := range sheetImages {
+				if coord.Row == row {
+					hasRowImg = true
+					break
+				}
+			}
+			if !hasRowImg {
+				continue
+			}
+		}
+
+		rowMaxCol := endCol
+		if isLargeSheet {
+			rowMaxCol = maxInt(len(dispRow), len(rawRow))
+			if rowMaxCol < startCol {
+				rowMaxCol = startCol
+			}
+			if rowMaxCol > endCol {
+				rowMaxCol = endCol
+			}
+		}
+
+		for col := startCol; col <= rowMaxCol; col++ {
 			targetCol := col - startCol
-			axis, _ := excelize.CoordinatesToCellName(col, row)
 			hasImportedImg := len(sheetImages[sheetImageCoord{Row: row, Col: col}]) > 0
-			cell, ok, err := buildWorkbookImportCell(file, sheetName, axis, hasImportedImg, styles, styleIDs)
-			if err != nil {
-				return nil, err
+			var preDisp, preRaw string
+			if col-1 >= 0 && col-1 < len(dispRow) {
+				preDisp = dispRow[col-1]
+			}
+			if col-1 >= 0 && col-1 < len(rawRow) {
+				preRaw = rawRow[col-1]
+			}
+			if isLargeSheet && strings.TrimSpace(preDisp) == "" && strings.TrimSpace(preRaw) == "" && !hasImportedImg {
+				continue
+			}
+			axis, _ := excelize.CoordinatesToCellName(col, row)
+			var (
+				cell univerExportCell
+				ok   bool
+				cErr error
+			)
+			if isLargeSheet {
+				cell, ok, cErr = buildWorkbookImportCellFast(file, sheetName, axis, preDisp, preRaw, hasImportedImg, rowCount <= 10000, styles, styleIDs)
+			} else {
+				cell, ok, cErr = buildWorkbookImportCell(file, sheetName, axis, hasImportedImg, styles, styleIDs)
+			}
+			if cErr != nil {
+				return nil, cErr
 			}
 			if !ok {
 				continue
@@ -609,6 +695,121 @@ func expandExcelDimensionFromMerges(file *excelize.File, sheetName string, start
 	return startCol, startRow, endCol, endRow
 }
 
+func findExcelContentBounds(displayRows, rawRows [][]string, file *excelize.File, sheetName string, sheetImages map[sheetImageCoord][]importedExcelImage) (int, int) {
+	maxRow := 1
+	maxCol := 1
+	scanRows := func(rows [][]string) {
+		for rIdx, row := range rows {
+			foundInRow := false
+			for cIdx := len(row) - 1; cIdx >= 0; cIdx-- {
+				if strings.TrimSpace(row[cIdx]) != "" {
+					if rIdx+1 > maxRow {
+						maxRow = rIdx + 1
+					}
+					if cIdx+1 > maxCol {
+						maxCol = cIdx + 1
+					}
+					foundInRow = true
+					break
+				}
+			}
+			// Catch rows that contain uncached formulas (e.g. B4 = SUM(B2:B3) without cached display value)
+			if !foundInRow && len(row) > 0 && rIdx+1 > maxRow {
+				for cIdx := len(row) - 1; cIdx >= 0; cIdx-- {
+					axis, _ := excelize.CoordinatesToCellName(cIdx+1, rIdx+1)
+					if f, err := file.GetCellFormula(sheetName, axis); err == nil && strings.TrimSpace(f) != "" {
+						maxRow = rIdx + 1
+						if cIdx+1 > maxCol {
+							maxCol = cIdx + 1
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	scanRows(displayRows)
+	scanRows(rawRows)
+
+	if mergeCells, err := file.GetMergeCells(sheetName); err == nil {
+		for _, merge := range mergeCells {
+			left, top, err1 := excelize.CellNameToCoordinates(merge.GetStartAxis())
+			right, bottom, err2 := excelize.CellNameToCoordinates(merge.GetEndAxis())
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			// Ignore bogus whole-column / whole-sheet merges (>1000 rows spanning empty tail)
+			if bottom-top > 1000 && bottom > maxRow+100 {
+				continue
+			}
+			if bottom > maxRow {
+				maxRow = bottom
+			}
+			if right > maxCol {
+				maxCol = right
+			}
+			_ = left
+		}
+	}
+	for coord := range sheetImages {
+		if coord.Row > maxRow {
+			maxRow = coord.Row
+		}
+		if coord.Col > maxCol {
+			maxCol = coord.Col
+		}
+	}
+	return maxRow, maxCol
+}
+
+// buildWorkbookImportCellFast uses pre-fetched row values from GetRows to avoid
+// redundant XML scans on 5,000–100,000 row sheets while keeping formulas, styles,
+// hyperlinks, and number formatting intact.
+func buildWorkbookImportCellFast(file *excelize.File, sheetName, axis, displayValue, rawValue string, hasImportedImage, includeRichText bool, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
+	formula, _ := file.GetCellFormula(sheetName, axis)
+	cellType, err := file.GetCellType(sheetName, axis)
+	if err != nil {
+		cellType = excelize.CellTypeUnset
+	}
+	styleRef, err := workbookImportCellStyleRef(file, sheetName, axis, styles, styleIDs)
+	if err != nil {
+		return univerExportCell{}, false, err
+	}
+
+	cell := univerExportCell{}
+	isWPSDispImg := isDispImgFormula(formula) || isDispImgFormula(rawValue) || isDispImgFormula(displayValue)
+	if !isWPSDispImg {
+		if value, ok := normalizeWorkbookImportCellValue(cellType, rawValue, displayValue); ok {
+			cell.Value = value
+		}
+		if strings.TrimSpace(formula) != "" {
+			cell.Formula = normalizeUniverFormula(formula)
+		} else if !hasImportedImage && (strings.TrimSpace(displayValue) != "" || strings.TrimSpace(rawValue) != "") {
+			if hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis); linkErr == nil && hasLink && strings.TrimSpace(linkTarget) != "" {
+				label := firstNonEmpty(strings.TrimSpace(displayValue), firstNonEmpty(strings.TrimSpace(rawValue), strings.TrimSpace(linkTarget)))
+				cell.P = buildUniverHyperlinkDocument(label, strings.TrimSpace(linkTarget), "")
+				cell.Value = label
+				cell.T = intPtr(1)
+			} else if includeRichText {
+				if richRuns, rtErr := file.GetCellRichText(sheetName, axis); rtErr == nil && len(richRuns) > 1 {
+					if rtDoc := buildUniverRichTextDocument(richRuns, strings.ToLower(axis)); rtDoc != nil {
+						cell.P = rtDoc
+						cell.T = intPtr(1)
+						cell.Value = nil
+					}
+				}
+			}
+		}
+	}
+	if styleRef != "" {
+		cell.Style = styleRef
+	}
+	if cell.Value == nil && cell.Formula == "" && cell.Style == nil && cell.P == nil {
+		return cell, false, nil
+	}
+	return cell, true, nil
+}
+
 func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImportedImage bool, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
 	formula, err := file.GetCellFormula(sheetName, axis)
 	if err != nil {
@@ -639,7 +840,7 @@ func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImp
 		}
 		if strings.TrimSpace(formula) != "" {
 			cell.Formula = normalizeUniverFormula(formula)
-		} else if !hasImportedImage {
+		} else if !hasImportedImage && (strings.TrimSpace(displayValue) != "" || strings.TrimSpace(rawValue) != "") {
 			if hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis); linkErr == nil && hasLink && strings.TrimSpace(linkTarget) != "" {
 				label := strings.TrimSpace(displayValue)
 				if label == "" {

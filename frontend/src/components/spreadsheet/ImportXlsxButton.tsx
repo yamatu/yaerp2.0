@@ -65,7 +65,7 @@ export const EXCEL_IMPORT_ACCEPT = [
   'application/vnd.ms-excel.template.macroEnabled.12',
 ].join(',')
 
-const EXCEL_IMPORT_MAX_BYTES = 20 * 1024 * 1024
+const EXCEL_IMPORT_MAX_BYTES = 50 * 1024 * 1024
 
 export function getExcelImportExtension(filename: string) {
   const normalized = filename.trim().toLowerCase()
@@ -91,7 +91,7 @@ async function prepareExcelImportUpload(file: File, password?: string) {
     throw new Error(`仅支持 ${EXCEL_IMPORT_FORMATS_LABEL} 格式。`)
   }
   if (file.size > EXCEL_IMPORT_MAX_BYTES) {
-    throw new Error('文件大小不能超过 20MB。')
+    throw new Error('文件大小不能超过 50MB。')
   }
   if (extension !== '.xls') {
     return { importFile: file, sourceFile: null as File | null }
@@ -123,12 +123,12 @@ async function prepareExcelImportUpload(file: File, password?: string) {
       { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
     )
     if (importFile.size > EXCEL_IMPORT_MAX_BYTES) {
-      throw new Error('旧版 Excel 转换后超过 20MB，无法导入。')
+      throw new Error('旧版 Excel 转换后超过 50MB，无法导入。')
     }
     return { importFile, sourceFile: file }
   } catch (error) {
     if (error instanceof Error) {
-      if (error.message.includes('20MB') || error.message.includes('工作表')) {
+      if (error.message.includes('50MB') || error.message.includes('工作表')) {
         throw error
       }
       if (/password|encrypt/i.test(error.message)) {

@@ -214,17 +214,21 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 		return nil, nil, nil, ErrSheetStructureConflict
 	}
 
-	columnsRaw := existing.Columns
-	if req.Columns != nil && len(*req.Columns) > 0 {
-		columnsRaw = *req.Columns
-	}
-	columnKeys, err := parseColumnKeys(columnsRaw)
+	// Always trust the persisted server column schema for authorization; never
+	// let a client-supplied req.Columns remap column indices past permissions.
+	columnKeys, err := parseColumnKeys(existing.Columns)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	columnIndexByKey := make(map[string]int, len(columnKeys))
 	for index, key := range columnKeys {
 		columnIndexByKey[key] = index
+	}
+	resolvePatchColumnKey := func(colIdx int) string {
+		if colIdx >= 0 && colIdx < len(columnKeys) {
+			return columnKeys[colIdx]
+		}
+		return columnIndexToLetters(colIdx)
 	}
 
 	accessCache, err := newSheetCellAccessCache(s.permService, userID, existing.ID, existing.Config, true)
@@ -247,8 +251,16 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 	}
 
 	// Validate and filter raw cell patches in O(K), never letting a non-admin
-	// overwrite hidden/masked or protected cells.
+	// overwrite hidden/masked or protected cells (including columns beyond
+	// len(columnKeys)). Also collect server-derived cell changes so the approval
+	// interceptor cannot be bypassed by omitting req.CellChanges.
 	workingPatches := make(map[string]map[string]json.RawMessage, len(req.CellPatches))
+	derivedChanges := make([]model.CellUpdate, 0, len(req.CellChanges))
+	seenChangeKey := make(map[string]bool, len(req.CellChanges))
+	for _, change := range req.CellChanges {
+		seenChangeKey[fmt.Sprintf("%d:%s", change.Row, change.Col)] = true
+		derivedChanges = append(derivedChanges, change)
+	}
 	for rowKey, cols := range req.CellPatches {
 		worksheetRow, err := strconv.Atoi(rowKey)
 		if err != nil || worksheetRow < 0 || len(cols) == 0 {
@@ -260,8 +272,8 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 			if err != nil || colIdx < 0 {
 				continue
 			}
-			if !accessCache.isAdmin && colIdx < len(columnKeys) {
-				columnKey := columnKeys[colIdx]
+			columnKey := resolvePatchColumnKey(colIdx)
+			if !accessCache.isAdmin {
 				// Skip masked placeholder round-trips on hidden/masked cells.
 				if cellIsRestored(accessCache.protections, accessCache.matrix, dataRowIndex, columnKey, userID, accessCache.departmentIDs) {
 					var parsed any
@@ -286,13 +298,34 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 				workingPatches[rowKey] = make(map[string]json.RawMessage, len(cols))
 			}
 			workingPatches[rowKey][colKey] = rawCell
+			if dataRowIndex >= 0 {
+				changeKey := fmt.Sprintf("%d:%s", dataRowIndex, columnKey)
+				if !seenChangeKey[changeKey] {
+					seenChangeKey[changeKey] = true
+					var cellObj map[string]json.RawMessage
+					valRaw := json.RawMessage("null")
+					if json.Unmarshal(rawCell, &cellObj) == nil && cellObj != nil {
+						if f, ok := cellObj["f"]; ok && len(bytes.TrimSpace(f)) > 0 && string(bytes.TrimSpace(f)) != "null" {
+							valRaw = f
+						} else if v, ok := cellObj["v"]; ok && len(bytes.TrimSpace(v)) > 0 {
+							valRaw = v
+						}
+					}
+					derivedChanges = append(derivedChanges, model.CellUpdate{
+						SheetID: existing.ID,
+						Row:     dataRowIndex,
+						Col:     columnKey,
+						Value:   valRaw,
+					})
+				}
+			}
 		}
 	}
 
-	// Run approval interception if configured.
-	cellResult := &model.CellUpdateResult{AppliedChanges: req.CellChanges}
-	if len(req.CellChanges) > 0 {
-		collapsed, err := collapseCellChanges(req.CellChanges)
+	// Run approval interception if configured across ALL effective cell edits.
+	cellResult := &model.CellUpdateResult{AppliedChanges: derivedChanges}
+	if len(derivedChanges) > 0 {
+		collapsed, err := collapseCellChanges(derivedChanges)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -307,8 +340,14 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 			}
 		}
 		for _, reverted := range cellResult.RevertedChanges {
+			if reverted.Row < 0 {
+				continue
+			}
 			colIdx, exists := columnIndexByKey[reverted.Col]
-			if !exists || reverted.Row < 0 {
+			if !exists {
+				colIdx = columnLettersToIndex(reverted.Col)
+			}
+			if colIdx < 0 {
 				continue
 			}
 			rowKey := strconv.Itoa(reverted.Row + 1)

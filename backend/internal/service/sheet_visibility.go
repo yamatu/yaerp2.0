@@ -224,12 +224,18 @@ func maskUniverSheetConfig(config json.RawMessage, columnKeys []string, protecti
 		dataRowIndex := worksheetRow - 1
 		for columnIndexKey, cellValue := range rowCells {
 			columnIndex, err := strconv.Atoi(columnIndexKey)
-			if err != nil || columnIndex < 0 || columnIndex >= len(columnKeys) {
+			if err != nil || columnIndex < 0 {
 				continue
 			}
-			if !protectionHidesCell(protections, dataRowIndex, columnKeys[columnIndex], userID, false, departmentIDs) &&
-				permissionMatrixAllowsCell(matrix, columnKeys[columnIndex], dataRowIndex, "read") {
-				if hidesFormulas && protectionHidesFormula(protections, dataRowIndex, columnKeys[columnIndex], userID, false, departmentIDs) {
+			var columnKey string
+			if columnIndex < len(columnKeys) {
+				columnKey = columnKeys[columnIndex]
+			} else {
+				columnKey = columnIndexToLetters(columnIndex)
+			}
+			if !protectionHidesCell(protections, dataRowIndex, columnKey, userID, false, departmentIDs) &&
+				permissionMatrixAllowsCell(matrix, columnKey, dataRowIndex, "read") {
+				if hidesFormulas && protectionHidesFormula(protections, dataRowIndex, columnKey, userID, false, departmentIDs) {
 					if original, ok := cellValue.(map[string]interface{}); ok {
 						stripCellFormula(original)
 					}

@@ -166,14 +166,22 @@ func (s *AIService) loadExistingERPOrderIndex(userID int64, orders []erpComplete
 		if err != nil {
 			return nil, err
 		}
-		idx.byImportKey = byKey
+		for k, ord := range byKey {
+			if canViewAll || userID <= 0 || ord.OwnerID == userID {
+				idx.byImportKey[k] = ord
+			}
+		}
 	}
 	if len(trackings) > 0 {
 		byTrack, err := s.tradeService.repo.FindOrdersByTrackingNumbers(trackings)
 		if err != nil {
 			return nil, err
 		}
-		idx.byTracking = byTrack
+		for k, ord := range byTrack {
+			if canViewAll || userID <= 0 || ord.OwnerID == userID {
+				idx.byTracking[k] = ord
+			}
+		}
 	}
 
 	existingOrders, err := s.tradeService.repo.ListOrdersForProfit()
@@ -472,6 +480,9 @@ func (s *AIService) extractCompletedOrdersFromSheet(
 	overrideRate float64,
 	defaultSettlementMonth string,
 ) (*aiSheetProfitAnalysis, error) {
+	if err := s.ensureSheetViewAccess(userID, sheetID); err != nil {
+		return nil, err
+	}
 	sheet, rows, err := s.loadAgentRowsByID(sheetID)
 	if err != nil {
 		return nil, err

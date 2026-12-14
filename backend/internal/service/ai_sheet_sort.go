@@ -232,7 +232,7 @@ func canMoveFormulaAcrossRowSort(formula, sheetName string, excelRow int) bool {
 // planSheetSortWithFormulas extends planSheetSort by translating row-local or
 // $-locked formulas with moveFormulaRelativeRefs, while refusing cross-row or
 // cross-sheet relative formulas that permutation would corrupt.
-func planSheetSortWithFormulas(sheet *model.Sheet, original, visible []aiPreviewRow, columns []sheetColumnPayload, start, end int, key string, descending bool) ([]model.CellUpdate, int, error) {
+func planSheetSortWithFormulas(sheet *model.Sheet, original, visible []aiPreviewRow, columns []sheetColumnPayload, start, end int, key string, descending bool, hiddenFormulaCheck ...func(dataRow int, columnKey string) bool) ([]model.CellUpdate, int, error) {
 	if start < 0 || end < start {
 		return nil, 0, fmt.Errorf("排序范围无效")
 	}
@@ -282,6 +282,9 @@ func planSheetSortWithFormulas(sheet *model.Sheet, original, visible []aiPreview
 				}
 			}
 			if formula, ok := resolveCellFormula(row, column.Key, raw.Data[column.Key]); ok {
+				if len(hiddenFormulaCheck) > 0 && hiddenFormulaCheck[0] != nil && hiddenFormulaCheck[0](row, column.Key) {
+					return nil, 0, fmt.Errorf("第 %d 行 %s 列包含受保护的隐藏公式，无法排序", row+1, column.Key)
+				}
 				if !canMoveFormulaAcrossRowSort(formula, sheet.Name, row+2) {
 					return nil, 0, fmt.Errorf("第 %d 行 %s 列公式（%s）包含跨行或跨表相对引用，直接排序会破坏公式；请先锁定 $ 行号或缩小范围", row+1, column.Key, formula)
 				}
