@@ -399,6 +399,11 @@ type TradeShipment struct {
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
+const (
+	TradePhotoCategoryProduct = "product"
+	TradePhotoCategoryPacking = "packing"
+)
+
 type TradeInspectionPhoto struct {
 	ID                 int64     `json:"id"`
 	OrderID            int64     `json:"order_id"`
@@ -410,6 +415,7 @@ type TradeInspectionPhoto struct {
 	ThumbnailURL       string    `json:"thumbnail_url"`
 	Filename           string    `json:"filename"`
 	Note               string    `json:"note"`
+	PhotoCategory      string    `json:"photo_category"`
 	UploadedBy         int64     `json:"uploaded_by"`
 	UploadedByName     string    `json:"uploaded_by_name"`
 	GalleryDirectoryID *int64    `json:"gallery_directory_id,omitempty"`
@@ -1474,6 +1480,11 @@ type LinkTradeInspectionPhotosRequest struct {
 	OrderItemID   *int64  `json:"order_item_id"`
 	AttachmentIDs []int64 `json:"attachment_ids" binding:"required,min=1"`
 	Note          string  `json:"note"`
+	PhotoCategory string  `json:"photo_category"`
+}
+
+type SetTradeOrderPackingPhotosRequest struct {
+	AttachmentIDs []int64 `json:"attachment_ids"`
 }
 
 type TradePackingGroupItemInput struct {

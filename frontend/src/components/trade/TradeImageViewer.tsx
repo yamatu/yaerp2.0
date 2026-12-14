@@ -24,6 +24,23 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
   if (target.kind === "order_all") {
     const result: ViewerImage[] = [];
     const seenAttachmentIDs = new Set<number>();
+    // 1. Packing (box + label) photos first so lightbox order matches the dual sections
+    for (const photo of order.inspection_photos || []) {
+      if (photo.photo_category !== "packing") continue;
+      if (!photo.attachment_url || seenAttachmentIDs.has(photo.attachment_id)) continue;
+      seenAttachmentIDs.add(photo.attachment_id);
+      result.push({
+        key: `att-${photo.attachment_id}`,
+        name: photo.filename,
+        url: photo.attachment_url,
+        mimeType: "image/jpeg",
+        meta: ["📦 装箱完成图（箱子+标签）", photo.sku, photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+        attachmentID: photo.attachment_id,
+        deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
+        editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),
+      });
+    }
+    // 2. Product item images
     for (const item of order.items || []) {
       for (const image of item.images || []) {
         if (!image.url || seenAttachmentIDs.has(image.attachment_id)) continue;
@@ -34,7 +51,7 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
           name: image.filename,
           url: image.url,
           mimeType: "image/jpeg",
-          meta: [item.sku || item.product_name || "订单商品", inspection ? "到货 / 质检实拍" : "产品图片"]
+          meta: ["📷 产品实拍", item.sku || item.product_name || "订单商品", inspection ? "到货实拍" : "产品图片"]
             .filter(Boolean)
             .join(" · "),
           attachmentID: image.attachment_id,
@@ -45,7 +62,9 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
         });
       }
     }
+    // 3. Remaining product-category inspection photos
     for (const photo of order.inspection_photos || []) {
+      if (photo.photo_category === "packing") continue;
       if (!photo.attachment_url || seenAttachmentIDs.has(photo.attachment_id)) continue;
       seenAttachmentIDs.add(photo.attachment_id);
       result.push({
@@ -53,7 +72,7 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
         name: photo.filename,
         url: photo.attachment_url,
         mimeType: "image/jpeg",
-        meta: [photo.sku || "整单实拍", photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+        meta: ["📷 产品实拍", photo.sku, photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
         attachmentID: photo.attachment_id,
         deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
         editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),
@@ -67,7 +86,14 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
       name: photo.filename,
       url: photo.attachment_url,
       mimeType: "image/jpeg",
-      meta: [photo.sku || "整单质检", photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+      meta: [
+        photo.photo_category === "packing" ? "📦 装箱完成图（箱子+标签）" : "📷 产品实拍",
+        photo.sku || (photo.photo_category === "packing" ? "整单装箱" : "整单实拍"),
+        photo.uploaded_by_name,
+        photo.note,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       attachmentID: photo.attachment_id,
       deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
       editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),

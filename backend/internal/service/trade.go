@@ -2622,7 +2622,16 @@ func (s *TradeService) canUploadOrderPhotos(userID int64, order *model.TradeOrde
 	return false, nil
 }
 
-func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int64, note string, file multipart.File, header *multipart.FileHeader) (*model.TradeInspectionPhoto, error) {
+func normalizeTradePhotoCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case model.TradePhotoCategoryPacking:
+		return model.TradePhotoCategoryPacking
+	default:
+		return model.TradePhotoCategoryProduct
+	}
+}
+
+func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int64, note, photoCategory string, file multipart.File, header *multipart.FileHeader) (*model.TradeInspectionPhoto, error) {
 	order, err := s.repo.GetOrder(orderID, userID, true)
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
@@ -2681,7 +2690,8 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 	}
 	photo := &model.TradeInspectionPhoto{
 		OrderID: orderID, OrderItemID: itemID, AttachmentID: effectiveAttachmentID,
-		GalleryDirectoryID: directoryID, Note: strings.TrimSpace(note), UploadedBy: userID,
+		GalleryDirectoryID: directoryID, Note: strings.TrimSpace(note),
+		PhotoCategory: normalizeTradePhotoCategory(photoCategory), UploadedBy: userID,
 	}
 	if err := s.repo.CreateInspectionPhoto(photo); err != nil {
 		return nil, err
@@ -2747,7 +2757,8 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 		}
 		photo := &model.TradeInspectionPhoto{
 			OrderID: orderID, OrderItemID: request.OrderItemID, AttachmentID: attachmentID,
-			Note: strings.TrimSpace(request.Note), UploadedBy: userID,
+			Note: strings.TrimSpace(request.Note),
+			PhotoCategory: normalizeTradePhotoCategory(request.PhotoCategory), UploadedBy: userID,
 		}
 		if err := s.repo.CreateInspectionPhoto(photo); err != nil {
 			return nil, err
@@ -2757,6 +2768,42 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 				_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachmentID, linkedSKUs, false)
 			}
 		}
+	}
+	s.notifyOrderUpdated(orderID)
+	return s.GetOrder(userID, orderID)
+}
+
+// SetOrderPackingPhotos selects which already-uploaded order photos belong in
+// the "装箱完成图（箱子+标签）" slot and leaves the rest as product photos.
+func (s *TradeService) SetOrderPackingPhotos(userID, orderID int64, attachmentIDs []int64) (*model.TradeOrder, error) {
+	order, err := s.repo.GetOrder(orderID, userID, true)
+	if err != nil {
+		return nil, fmt.Errorf("业务单不存在或无权访问")
+	}
+	if order.Stage == model.TradeStageCancelled {
+		return nil, fmt.Errorf("已取消的业务单无法调整装箱图片")
+	}
+	allowed, err := s.canUploadOrderPhotos(userID, order)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, fmt.Errorf("只有质检、装箱、仓库岗位、订单负责人或管理员可以管理装箱图片")
+	}
+	dedup := make([]int64, 0, len(attachmentIDs))
+	seen := make(map[int64]struct{}, len(attachmentIDs))
+	for _, id := range attachmentIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	if err := s.repo.SetOrderPackingPhotos(orderID, userID, dedup); err != nil {
+		return nil, err
 	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)

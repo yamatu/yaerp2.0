@@ -63,7 +63,6 @@ import {
   Wallet,
   Warehouse,
   X,
-  ZoomIn,
   type LucideIcon,
 } from "lucide-react";
 import { labelPartNumber } from "@/lib/trade/parts";
@@ -91,6 +90,7 @@ import {
 } from "@/components/trade/OrderItemsEditor";
 import { PackingGroupsModal } from "@/components/trade/PackingGroupsModal";
 import { PackingPhotoUploadCard } from "@/components/trade/PackingPhotoUploadCard";
+import { OrderPhotoSections, canEditOrderPhotos } from "@/components/trade/OrderPhotoSections";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import { PaymentProofPanel } from "@/components/trade/PaymentProofPanel";
 import { PhotoCaptureSheet } from "@/components/trade/PhotoCaptureSheet";
@@ -802,53 +802,6 @@ function safeDetailViewStage(stage: TradeStage | undefined | null): Exclude<Trad
   return stage;
 }
 
-interface OrderPreviewPhoto {
-  key: string;
-  attachmentID: number;
-  url: string;
-  thumbnailUrl: string;
-  label: string;
-  sublabel?: string;
-  isInspection: boolean;
-}
-
-function collectOrderPreviewPhotos(order: TradeOrder): OrderPreviewPhoto[] {
-  const photos: OrderPreviewPhoto[] = [];
-  const seen = new Set<number>();
-  for (const item of order.items || []) {
-    for (const img of item.images || []) {
-      const url = img.url || img.thumbnail_url;
-      if (!url || seen.has(img.attachment_id)) continue;
-      seen.add(img.attachment_id);
-      const isInspection = img.source === "inspection";
-      photos.push({
-        key: `att-${img.attachment_id}`,
-        attachmentID: img.attachment_id,
-        url,
-        thumbnailUrl: img.thumbnail_url || url,
-        label: item.sku || item.product_name || "订单商品",
-        sublabel: isInspection ? "实拍" : "产品图",
-        isInspection,
-      });
-    }
-  }
-  for (const photo of order.inspection_photos || []) {
-    const url = photo.attachment_url || photo.thumbnail_url;
-    if (!url || seen.has(photo.attachment_id)) continue;
-    seen.add(photo.attachment_id);
-    photos.push({
-      key: `att-${photo.attachment_id}`,
-      attachmentID: photo.attachment_id,
-      url,
-      thumbnailUrl: photo.thumbnail_url || url,
-      label: photo.sku || "整单实拍",
-      sublabel: photo.note || "质检/装箱",
-      isInspection: true,
-    });
-  }
-  return photos;
-}
-
 function stageItemValue(item: TradeOrderItem, field: StageDataField) {
   // Purchases are paid in CNY unless another currency was recorded.
   if (field.key === "purchase_currency")
@@ -1349,9 +1302,11 @@ export default function TradeWorkspacePage() {
     number | "" | null
   >(null);
   const [inspectionNote, setInspectionNote] = useState("");
+  const [inspectionPhotoCategory, setInspectionPhotoCategory] = useState<"product" | "packing">("product");
   const [photoSheet, setPhotoSheet] = useState<{
     kind: "inspection" | "inquiry";
     itemID: number | null;
+    photoCategory?: "product" | "packing";
   } | null>(null);
   const [uploadingInspection, setUploadingInspection] = useState(false);
 
@@ -4178,8 +4133,13 @@ export default function TradeWorkspacePage() {
     itemID: number | null,
     note: string,
     onProgress: (done: number) => void,
+    photoCategory?: "product" | "packing",
   ) => {
     if (!detailOrder) return;
+    const effectiveCategory =
+      photoCategory ||
+      photoSheet?.photoCategory ||
+      (["packing", "forwarder", "shipment"].includes(detailViewStage) ? "packing" : "product");
     setUploadingInspection(true);
     setError("");
     try {
@@ -4188,6 +4148,7 @@ export default function TradeWorkspacePage() {
         body.append("file", file);
         if (itemID) body.append("order_item_id", String(itemID));
         body.append("note", note);
+        body.append("photo_category", effectiveCategory);
         const response = await api.form<TradeInspectionPhoto>(
           `/trade/orders/${detailOrder.id}/inspection-photos`,
           body,
@@ -4197,10 +4158,33 @@ export default function TradeWorkspacePage() {
         onProgress(index + 1);
       }
       await loadOrderDetail(detailOrder.id, false);
-      setNotice(`已上传 ${files.length} 张到货/质检照片，产品报价库会优先展示这些实拍图。`);
+      void loadData(true);
+      setNotice(
+        effectiveCategory === "packing"
+          ? `已上传 ${files.length} 张装箱完成图（箱子 + 标签）。`
+          : `已上传 ${files.length} 张产品实拍照片，产品报价库会优先展示这些实拍图。`,
+      );
     } finally {
       setUploadingInspection(false);
     }
+  };
+
+  const saveDetailPackingPhotoIDs = async (attachmentIDs: number[]) => {
+    if (!detailOrder) return;
+    const response = await api.put<TradeOrder>(
+      `/trade/orders/${detailOrder.id}/packing-photos`,
+      { attachment_ids: attachmentIDs },
+    );
+    if (response.code !== 0 || !response.data) {
+      throw new Error(response.message || "保存装箱图归类失败");
+    }
+    setDetailOrder(response.data);
+    patchOrderInList(response.data);
+    setNotice(
+      attachmentIDs.length > 0
+        ? `已将 ${attachmentIDs.length} 张照片归入「装箱完成图（箱子+标签）」。`
+        : "已清空装箱完成图，全部图片已移回「产品实拍图」。",
+    );
   };
 
   const uploadInquiryFiles = async (
@@ -4248,9 +4232,11 @@ export default function TradeWorkspacePage() {
   const openInspectionGalleryPicker = async (
     itemOverride?: number | null,
     noteOverride?: string,
+    categoryOverride?: "product" | "packing",
   ) => {
     if (!detailOrder) return;
     if (noteOverride !== undefined) setInspectionNote(noteOverride);
+    if (categoryOverride) setInspectionPhotoCategory(categoryOverride);
     const effectiveItemID = resolveInspectionItemID(
       detailOrder,
       itemOverride === undefined ? inspectionItemID : itemOverride ?? "",
@@ -4297,14 +4283,20 @@ export default function TradeWorkspacePage() {
           order_item_id: effectiveItemID || undefined,
           attachment_ids: gallerySelectedIDs,
           note: inspectionNote.trim(),
+          photo_category: inspectionPhotoCategory,
         },
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "关联图库图片失败");
       setDetailOrder(response.data);
+      patchOrderInList(response.data);
       setGalleryPickerOpen(false);
       setGallerySelectedIDs([]);
-      setNotice(`已关联 ${gallerySelectedIDs.length} 张图库图片到质检记录。`);
+      setNotice(
+        inspectionPhotoCategory === "packing"
+          ? `已关联 ${gallerySelectedIDs.length} 张图库图片到「装箱完成图（箱子+标签）」。`
+          : `已关联 ${gallerySelectedIDs.length} 张图库图片到产品实拍记录。`,
+      );
     } catch (linkError) {
       setError(
         linkError instanceof Error ? linkError.message : "关联图库图片失败",
@@ -5895,46 +5887,23 @@ export default function TradeWorkspacePage() {
                                   );
                                 })
                               )}
-                              {(() => {
-                                const orderPhotos = collectOrderPreviewPhotos(order);
-                                if (orderPhotos.length === 0) return null;
-                                return (
-                                  <div className="rounded-lg border border-slate-200/80 bg-white p-2">
-                                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-500">
-                                      <span className="inline-flex items-center gap-1 text-slate-700">
-                                        <Images className="h-3.5 w-3.5 text-[#2F567E]" />
-                                        物品图片（{orderPhotos.length} 张 · 点按放大）
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-wrap gap-2">
-                                      {orderPhotos.map((photo) => (
-                                        <button
-                                          key={photo.key}
-                                          type="button"
-                                          onClick={() =>
-                                            setInlineImageViewer({
-                                              order,
-                                              target: { kind: "order_all", key: photo.key },
-                                            })
-                                          }
-                                          className="group relative h-16 w-16 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 text-left active:scale-95"
-                                          title={`${photo.label}${photo.sublabel ? ` · ${photo.sublabel}` : ""}（点击放大查看）`}
-                                        >
-                                          <img
-                                            src={photo.thumbnailUrl}
-                                            alt={photo.label}
-                                            loading="lazy"
-                                            className="h-full w-full object-cover"
-                                          />
-                                          <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/60 px-1 py-0.5 text-[9px] font-medium text-white">
-                                            {photo.label}
-                                          </span>
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                );
-                              })()}
+                              <OrderPhotoSections
+                                order={order}
+                                compact
+                                canManage={canEditOrderPhotos(order, tradeAccess?.is_admin, profile?.id)}
+                                onPreview={(photoKey) =>
+                                  setInlineImageViewer({
+                                    order,
+                                    target: { kind: "order_all", key: photoKey },
+                                  })
+                                }
+                                onOrderUpdated={(updated) => {
+                                  patchOrderInList(updated);
+                                  if (detailOrder?.id === updated.id) setDetailOrder(updated);
+                                  setNotice("已更新订单图片归类。");
+                                }}
+                                onOpenDetail={() => void openOrderDetail(order)}
+                              />
                               <div className="flex justify-end gap-2 pt-1">
                                 <button
                                   type="button"
@@ -6738,73 +6707,22 @@ export default function TradeWorkspacePage() {
                                           </table>
                                         </div>
                                       )}
-                                      {(() => {
-                                        const orderPhotos = collectOrderPreviewPhotos(order);
-                                        return (
-                                          <div className="border-t border-slate-100 bg-slate-50/55 px-4 py-2.5">
-                                            {orderPhotos.length > 0 ? (
-                                              <div>
-                                                <div className="mb-2 flex items-center justify-between gap-2">
-                                                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
-                                                    <Images className="h-3.5 w-3.5 text-[#2F567E]" />
-                                                    <span>物品与订单图片</span>
-                                                    <span className="rounded-full bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#2F567E]">
-                                                      {orderPhotos.length} 张
-                                                    </span>
-                                                    <span className="font-normal text-slate-400">
-                                                      · 点击任意图片可放大预览
-                                                    </span>
-                                                  </div>
-                                                </div>
-                                                <div className="flex flex-wrap gap-2.5">
-                                                  {orderPhotos.map((photo) => (
-                                                    <button
-                                                      key={photo.key}
-                                                      type="button"
-                                                      onClick={() =>
-                                                        setInlineImageViewer({
-                                                          order,
-                                                          target: { kind: "order_all", key: photo.key },
-                                                        })
-                                                      }
-                                                      className="group relative h-20 w-20 overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-2xs transition hover:-translate-y-0.5 hover:border-[#2F567E] hover:shadow-md"
-                                                      title={`${photo.label}${photo.sublabel ? ` · ${photo.sublabel}` : ""}（点击放大查看）`}
-                                                    >
-                                                      <img
-                                                        src={photo.thumbnailUrl}
-                                                        alt={photo.label}
-                                                        loading="lazy"
-                                                        className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                                                      />
-                                                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/0 transition group-hover:bg-slate-950/25">
-                                                        <ZoomIn className="h-5 w-5 text-white opacity-0 drop-shadow transition group-hover:opacity-100" />
-                                                      </span>
-                                                      <span className="absolute inset-x-0 bottom-0 truncate bg-slate-950/65 px-1.5 py-0.5 text-left text-[10px] font-medium text-white">
-                                                        {photo.label}
-                                                      </span>
-                                                    </button>
-                                                  ))}
-                                                </div>
-                                              </div>
-                                            ) : (
-                                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                                                <span className="inline-flex items-center gap-1.5">
-                                                  <Images className="h-3.5 w-3.5 text-slate-300" />
-                                                  该订单暂未上传物品或实拍图片
-                                                </span>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => void openOrderDetail(order)}
-                                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:border-[#2F567E]/40 hover:text-[#2F567E]"
-                                                >
-                                                  <ImagePlus className="h-3 w-3" />
-                                                  去详情上传
-                                                </button>
-                                              </div>
-                                            )}
-                                          </div>
-                                        );
-                                      })()}
+                                      <OrderPhotoSections
+                                        order={order}
+                                        canManage={canEditOrderPhotos(order, tradeAccess?.is_admin, profile?.id)}
+                                        onPreview={(photoKey) =>
+                                          setInlineImageViewer({
+                                            order,
+                                            target: { kind: "order_all", key: photoKey },
+                                          })
+                                        }
+                                        onOrderUpdated={(updated) => {
+                                          patchOrderInList(updated);
+                                          if (detailOrder?.id === updated.id) setDetailOrder(updated);
+                                          setNotice("已更新订单图片归类。");
+                                        }}
+                                        onOpenDetail={() => void openOrderDetail(order)}
+                                      />
                                     </div>
                                   </td>
                                 </tr>
@@ -11971,14 +11889,17 @@ export default function TradeWorkspacePage() {
                             )}
                           </section>
                         )}
-                      {showPhotos && (detailViewStage==="receiving" || detailViewStage==="packing" || detailViewStage==="forwarder" || detailViewStage==="inspection" || detailViewStage==="shipment") && (
+                      {showPhotos && (detailViewStage==="receiving" || detailViewStage==="packing" || detailViewStage==="forwarder" || detailViewStage==="inspection" || detailViewStage==="shipment" || detailViewStage==="completed") && (
                           <PackingPhotoUploadCard
-                            mode={detailViewStage}
+                            mode={detailViewStage === "completed" ? "packing" : detailViewStage}
+                            orderNo={detailOrder.order_no}
                             photos={detailOrder.inspection_photos || []}
                             items={detailOrder.items || []}
                             canUpload={Boolean(
                               detailOrder.stage !== "cancelled" &&
-                                (detailOrder.access?.can_manage_inspection_photos ||
+                                (tradeAccess?.is_admin ||
+                                  detailOrder.owner_id === profile?.id ||
+                                  detailOrder.access?.can_manage_inspection_photos ||
                                   (detailOrder.can_operate_stage &&
                                     (detailOrder.stage === "inspection" ||
                                       detailOrder.stage === "packing" ||
@@ -11988,11 +11909,11 @@ export default function TradeWorkspacePage() {
                             )}
                             uploading={uploadingInspection}
                             onDirectUpload={uploadInspectionFiles}
-                            onOpenCameraSheet={(itemID) =>
-                              setPhotoSheet({ kind: "inspection", itemID })
+                            onOpenCameraSheet={(itemID, photoCategory) =>
+                              setPhotoSheet({ kind: "inspection", itemID, photoCategory })
                             }
-                            onOpenGalleryPicker={(itemID, noteText) =>
-                              void openInspectionGalleryPicker(itemID, noteText)
+                            onOpenGalleryPicker={(itemID, noteText, photoCategory) =>
+                              void openInspectionGalleryPicker(itemID, noteText, photoCategory)
                             }
                             onPreviewPhoto={(photo) =>
                               setImageViewer({
@@ -12000,6 +11921,7 @@ export default function TradeWorkspacePage() {
                                 key: `inspection-${photo.id}`,
                               })
                             }
+                            onSavePackingPhotoIDs={saveDetailPackingPhotoIDs}
                           />
                         )}
                       <div id="trade-drawer-flow" className="scroll-mt-14">

@@ -2621,19 +2621,24 @@ func (r *TradeRepo) SetPaymentGalleryDirectory(orderID, directoryID int64) error
 }
 
 func (r *TradeRepo) CreateInspectionPhoto(photo *model.TradeInspectionPhoto) error {
+	category := photo.PhotoCategory
+	if category != model.TradePhotoCategoryPacking {
+		category = model.TradePhotoCategoryProduct
+	}
+	photo.PhotoCategory = category
 	return r.db.QueryRow(
-		`INSERT INTO trade_inspection_photos(order_id,order_item_id,attachment_id,gallery_directory_id,note,uploaded_by,created_at)
-		 VALUES($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT(order_id,attachment_id) DO UPDATE SET
+		`INSERT INTO trade_inspection_photos(order_id,order_item_id,attachment_id,gallery_directory_id,note,photo_category,uploaded_by,created_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,NOW()) ON CONFLICT(order_id,attachment_id) DO UPDATE SET
 		 order_item_id=EXCLUDED.order_item_id,gallery_directory_id=EXCLUDED.gallery_directory_id,
-		 note=EXCLUDED.note RETURNING id,created_at`,
-		photo.OrderID, photo.OrderItemID, photo.AttachmentID, photo.GalleryDirectoryID, photo.Note, photo.UploadedBy,
+		 note=EXCLUDED.note,photo_category=EXCLUDED.photo_category RETURNING id,created_at`,
+		photo.OrderID, photo.OrderItemID, photo.AttachmentID, photo.GalleryDirectoryID, photo.Note, category, photo.UploadedBy,
 	).Scan(&photo.ID, &photo.CreatedAt)
 }
 
 func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspectionPhoto, error) {
 	rows, err := r.db.Query(
 		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,a.filename,
-		 p.note,p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
+		 p.note,COALESCE(p.photo_category,'product'),p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
 		 FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		 LEFT JOIN trade_order_items item ON item.id=p.order_item_id
 		 LEFT JOIN users u ON u.id=p.uploaded_by WHERE p.order_id=$1 ORDER BY p.created_at DESC,p.id DESC`, orderID,
@@ -2647,7 +2652,7 @@ func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspection
 		var photo model.TradeInspectionPhoto
 		var itemID, directoryID, lineNo sql.NullInt64
 		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID,
-			&photo.Filename, &photo.Note, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
+			&photo.Filename, &photo.Note, &photo.PhotoCategory, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
 			return nil, err
 		}
 		if itemID.Valid {
@@ -2674,7 +2679,7 @@ func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64]
 	}
 	rows, err := r.db.Query(
 		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,a.filename,
-		 p.note,p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
+		 p.note,COALESCE(p.photo_category,'product'),p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
 		 FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		 LEFT JOIN trade_order_items item ON item.id=p.order_item_id
 		 LEFT JOIN users u ON u.id=p.uploaded_by
@@ -2689,7 +2694,7 @@ func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64]
 		var photo model.TradeInspectionPhoto
 		var itemID, directoryID, lineNo sql.NullInt64
 		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID,
-			&photo.Filename, &photo.Note, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
+			&photo.Filename, &photo.Note, &photo.PhotoCategory, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
 			return nil, err
 		}
 		if itemID.Valid {
@@ -2705,6 +2710,105 @@ func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64]
 		result[photo.OrderID] = append(result[photo.OrderID], photo)
 	}
 	return result, rows.Err()
+}
+
+// SetOrderPackingPhotos atomically marks the specified order attachments as
+// packing (box + label) photos and moves all other order inspection photos back
+// to product photos. Any selected attachment that only existed in trade_item_images
+// is promoted into trade_inspection_photos with photo_category='packing'.
+func (r *TradeRepo) SetOrderPackingPhotos(orderID, userID int64, attachmentIDs []int64) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type orderAttachmentMeta struct {
+		inInspection bool
+		orderItemID  sql.NullInt64
+	}
+	valid := make(map[int64]orderAttachmentMeta)
+
+	rows, err := tx.Query(
+		`SELECT attachment_id, order_item_id FROM trade_inspection_photos WHERE order_id = $1`, orderID,
+	)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var attID int64
+		var itemID sql.NullInt64
+		if err := rows.Scan(&attID, &itemID); err != nil {
+			rows.Close()
+			return err
+		}
+		valid[attID] = orderAttachmentMeta{inInspection: true, orderItemID: itemID}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	itemRows, err := tx.Query(
+		`SELECT attachment_id, order_item_id FROM trade_item_images WHERE order_id = $1`, orderID,
+	)
+	if err != nil {
+		return err
+	}
+	for itemRows.Next() {
+		var attID int64
+		var itemID sql.NullInt64
+		if err := itemRows.Scan(&attID, &itemID); err != nil {
+			itemRows.Close()
+			return err
+		}
+		if _, exists := valid[attID]; !exists {
+			valid[attID] = orderAttachmentMeta{inInspection: false, orderItemID: itemID}
+		}
+	}
+	if err := itemRows.Close(); err != nil {
+		return err
+	}
+
+	for _, attID := range attachmentIDs {
+		if _, ok := valid[attID]; !ok {
+			return fmt.Errorf("图片 #%d 不属于当前业务单", attID)
+		}
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE trade_inspection_photos SET photo_category = 'product' WHERE order_id = $1 AND photo_category = 'packing'`,
+		orderID,
+	); err != nil {
+		return err
+	}
+
+	for _, attID := range attachmentIDs {
+		meta := valid[attID]
+		if meta.inInspection {
+			if _, err := tx.Exec(
+				`UPDATE trade_inspection_photos SET photo_category = 'packing' WHERE order_id = $1 AND attachment_id = $2`,
+				orderID, attID,
+			); err != nil {
+				return err
+			}
+		} else {
+			var itemIDPtr *int64
+			if meta.orderItemID.Valid {
+				v := meta.orderItemID.Int64
+				itemIDPtr = &v
+			}
+			if _, err := tx.Exec(
+				`INSERT INTO trade_inspection_photos(order_id, order_item_id, attachment_id, note, photo_category, uploaded_by, created_at)
+				 VALUES($1, $2, $3, '装箱完成图', 'packing', $4, NOW())
+				 ON CONFLICT(order_id, attachment_id) DO UPDATE SET photo_category = 'packing'`,
+				orderID, itemIDPtr, attID, userID,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (r *TradeRepo) CreatePaymentProof(proof *model.TradePaymentProof) error {

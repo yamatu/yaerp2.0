@@ -1300,7 +1300,9 @@ func (h *TradeHandler) UploadInspectionPhoto(c *gin.Context) {
 		}
 		itemID = &parsed
 	}
-	photo, err := h.service.UploadInspectionPhoto(c.GetInt64("user_id"), orderID, itemID, c.PostForm("note"), file, header)
+	photo, err := h.service.UploadInspectionPhoto(
+		c.GetInt64("user_id"), orderID, itemID, c.PostForm("note"), c.PostForm("photo_category"), file, header,
+	)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -1320,6 +1322,25 @@ func (h *TradeHandler) LinkInspectionPhotos(c *gin.Context) {
 		return
 	}
 	order, err := h.service.LinkInspectionPhotos(c.GetInt64("user_id"), orderID, &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, order)
+}
+
+func (h *TradeHandler) SetOrderPackingPhotos(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	var request model.SetTradeOrderPackingPhotosRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	order, err := h.service.SetOrderPackingPhotos(c.GetInt64("user_id"), orderID, request.AttachmentIDs)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

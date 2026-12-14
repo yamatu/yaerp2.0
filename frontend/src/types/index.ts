@@ -1729,6 +1729,7 @@ export interface TradeInspectionPhoto {
   thumbnail_url: string;
   filename: string;
   note: string;
+  photo_category?: "product" | "packing";
   uploaded_by: number;
   uploaded_by_name: string;
   gallery_directory_id?: number;

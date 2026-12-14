@@ -47,11 +47,18 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 		          CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
 		   FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
 		   WHERE i.order_item_id = ANY($1)
+		     AND NOT EXISTS (
+		       SELECT 1 FROM trade_inspection_photos p2
+		       WHERE p2.order_id = i.order_id
+		         AND p2.attachment_id = i.attachment_id
+		         AND COALESCE(p2.photo_category, 'product') = 'packing'
+		     )
 		   UNION ALL
 		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,a.filename,'inspection' AS source,
 		          CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
 		   FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		   WHERE p.order_item_id = ANY($1)
+		     AND COALESCE(p.photo_category, 'product') <> 'packing'
 		 ) images ORDER BY rank,created_at,id`,
 		pq.Array(itemIDs), preferInspection,
 	)

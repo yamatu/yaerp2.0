@@ -584,6 +584,7 @@ func main() {
 		api.POST("/trade/orders/:id/pi/send", tradeHandler.SendPI)
 		api.POST("/trade/orders/:id/inspection-photos", tradeHandler.UploadInspectionPhoto)
 		api.POST("/trade/orders/:id/inspection-photos/link", tradeHandler.LinkInspectionPhotos)
+		api.PUT("/trade/orders/:id/packing-photos", tradeHandler.SetOrderPackingPhotos)
 		api.DELETE("/trade/orders/:id/inspection-photos/:photoId", tradeHandler.DeleteInspectionPhoto)
 		api.PUT("/trade/orders/:id/parcels", tradeHandler.UpdateParcels)
 		api.PUT("/trade/orders/:id/forwarder", tradeHandler.UpdateOrderForwarder)
