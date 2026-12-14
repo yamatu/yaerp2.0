@@ -99,3 +99,28 @@ func TestNormalizeAndValidateForwarderInput(t *testing.T) {
 		t.Fatalf("expected both sentAt and recvAt populated for received status: sent=%v recv=%v", sentAt, recvAt)
 	}
 }
+
+func TestOrdoroCancelAppliesToPurchaseStageOrders(t *testing.T) {
+	row := &model.TradeOrdoroRow{Status: "cancelled"}
+	applyOrdoroExisting(row, model.TradeImportedOrder{
+		ID:      112,
+		OrderNo: "FT-20261210-000112",
+		Stage:   model.TradeStagePurchase,
+		Dealt:   true,
+	})
+	if row.Action != model.TradeOrdoroActionCancel {
+		t.Fatalf("expected purchase-stage order cancelled in Ordoro to get TradeOrdoroActionCancel, got %q", row.Action)
+	}
+
+	// Completed orders must not be auto-cancelled.
+	row2 := &model.TradeOrdoroRow{Status: "cancelled"}
+	applyOrdoroExisting(row2, model.TradeImportedOrder{
+		ID:      99,
+		OrderNo: "FT-20261201-000099",
+		Stage:   model.TradeStageCompleted,
+		Dealt:   true,
+	})
+	if row2.Action == model.TradeOrdoroActionCancel {
+		t.Fatal("completed order must not receive cancel action")
+	}
+}

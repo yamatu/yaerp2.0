@@ -296,10 +296,11 @@ func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrd
 	row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 	row.Action, row.Skip = "", false
 	waiting := order.Stage == model.TradeStageInquiry && !order.Dealt
+	canCancel := order.Stage != model.TradeStageCompleted && order.Stage != model.TradeStageCancelled
 	switch {
 	case waiting && ordoroIsDeal(row.Status):
 		row.Action = model.TradeOrdoroActionUpgrade
-	case waiting && row.Status == "cancelled":
+	case canCancel && row.Status == "cancelled":
 		row.Action = model.TradeOrdoroActionCancel
 		row.Problems = []string{}
 	case waiting:
@@ -948,7 +949,8 @@ func (s *TradeService) cancelOrdoroRecord(userID int64, access *tradeUserAccess,
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
+	fromStage := firstNonEmptyTrade(order.Stage, model.TradeStageInquiry)
+	if err := s.repo.AdvanceOrder(order.ID, userID, true, fromStage, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
 		return nil, err
 	}
 	s.notifyOrderUpdated(order.ID)

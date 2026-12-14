@@ -5,6 +5,7 @@ import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, use
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  Ban,
   BarChart3,
   BookOpen,
   Bot,
@@ -862,7 +863,57 @@ function resolveInspectionItemID(
   return items[0]?.id || "";
 }
 
+const CANCELLED_STAGE_DEF = {
+  key: "cancelled" as const,
+  label: "取消订单",
+  shortLabel: "已取消",
+  icon: Ban,
+  color: "text-rose-700",
+  background: "bg-rose-50",
+};
+
+function isOrderEffectivelyCancelled(
+  order: Pick<TradeOrder, "stage" | "items"> | null | undefined,
+): boolean {
+  if (!order) return false;
+  if (order.stage === "cancelled") return true;
+  if (order.stage === "completed") return false;
+  const items = order.items || [];
+  if (items.length === 0) return false;
+  return items.every((item) => {
+    const qty = Number(item.quantity) || 0;
+    const cancelledQty = Number(item.cancelled_quantity) || 0;
+    if (qty > 0 && cancelledQty >= qty) return true;
+    const status = (item.status || "").trim();
+    if (status === "没买到") return true;
+    if (Boolean(item.workflow_data?.supplier_unavailable)) return true;
+    if (Boolean(item.workflow_data?.customer_declined)) return true;
+    return false;
+  });
+}
+
+function orderCancelReasonLabel(
+  order: Pick<TradeOrder, "stage" | "items"> | null | undefined,
+): string {
+  if (!order) return "客户已取消";
+  const items = order.items || [];
+  if (items.some((it) => (Number(it.cancelled_quantity) || 0) > 0 && it.cancel_settlement === "credit")) {
+    return "缺货转挂账取消";
+  }
+  if (items.some((it) => (Number(it.cancelled_quantity) || 0) > 0 && it.cancel_settlement === "refunded")) {
+    return "缺货退款取消";
+  }
+  if (
+    order.stage !== "cancelled" &&
+    items.some((it) => (it.status || "").trim() === "没买到" || Boolean(it.workflow_data?.supplier_unavailable))
+  ) {
+    return "全单没买到";
+  }
+  return "客户已取消";
+}
+
 function stageDefinition(stage: TradeStage) {
+  if (stage === "cancelled") return CANCELLED_STAGE_DEF;
   return STAGES.find((item) => item.key === stage);
 }
 
@@ -1231,6 +1282,9 @@ export default function TradeWorkspacePage() {
   const [parcelDirty,setParcelDirty]=useState(false);
   const [forwarderDirty,setForwarderDirty]=useState(false);
   const [batchForwarderOpen,setBatchForwarderOpen]=useState(false);
+  const [cancelOrderOpen,setCancelOrderOpen]=useState(false);
+  const [cancelOrderReason,setCancelOrderReason]=useState("客户主动取消订单");
+  const [cancellingOrder,setCancellingOrder]=useState(false);
   const [savingStage,setSavingStage]=useState(false);
   const stageQueue=useRef(Promise.resolve());
   const lastStageSave=useRef<TradeOrder|null>(null);
@@ -1813,6 +1867,22 @@ export default function TradeWorkspacePage() {
     }
   }, []);
 
+  const handleSearchChange = useCallback(
+    (nextValue: string, forceOrderClear = false) => {
+      setSearch(nextValue);
+      if ((activeView === "orders" || forceOrderClear) && nextValue.trim().length > 0) {
+        // Automatically clear stage, quick-view, owner, customer, and "mine"
+        // filters while strictly preserving the chosen settlement month.
+        setStageFilter("all");
+        setOrderQuickFilter("all");
+        setOwnerFilter("all");
+        setCustomerFilter("all");
+        setShowOnlyMine(false);
+      }
+    },
+    [activeView],
+  );
+
   const filteredOrders = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     return orders.filter((order) => {
@@ -1821,15 +1891,17 @@ export default function TradeWorkspacePage() {
       if (ownerFilter !== "all" && order.owner_id !== ownerFilter) return false;
       if (customerFilter !== "all" && order.customer_id !== customerFilter)
         return false;
-      if (stageFilter !== "all" && order.stage !== stageFilter) return false;
+      const effectivelyCancelled = isOrderEffectivelyCancelled(order);
+      const effectiveStage: TradeStage = effectivelyCancelled ? "cancelled" : order.stage;
+      if (stageFilter !== "all" && effectiveStage !== stageFilter) return false;
       const hasOrdoro = Boolean(
         order.ordoro_order_number || order.source === "ordoro",
       );
-      if (orderQuickFilter === "actionable" && !order.can_operate_stage)
+      if (orderQuickFilter === "actionable" && (!order.can_operate_stage || effectivelyCancelled))
         return false;
       if (orderQuickFilter === "forwarder_pending") {
         const fwStatus = normalizeForwarderStatus(order.forwarder_status);
-        if (order.stage !== "forwarder" || fwStatus !== "待发货代") return false;
+        if (effectivelyCancelled || order.stage !== "forwarder" || fwStatus !== "待发货代") return false;
       }
       if (orderQuickFilter === "forwarder_shanghai") {
         if (!(order.forwarder_hub || "").includes("上海")) return false;
@@ -1907,8 +1979,10 @@ export default function TradeWorkspacePage() {
     let ordoroUnlinked = 0;
     let missingRate = 0;
     orders.forEach((order) => {
-      if (order.can_operate_stage) actionable += 1;
+      const effectivelyCancelled = isOrderEffectivelyCancelled(order);
+      if (order.can_operate_stage && !effectivelyCancelled) actionable += 1;
       if (
+        !effectivelyCancelled &&
         order.stage === "forwarder" &&
         normalizeForwarderStatus(order.forwarder_status) === "待发货代"
       ) {
@@ -1981,7 +2055,10 @@ export default function TradeWorkspacePage() {
   const orderStageCounts = useMemo(() => {
     const counts: Partial<Record<TradeStage, number>> = {};
     orders.forEach((order) => {
-      counts[order.stage] = (counts[order.stage] || 0) + 1;
+      const effectiveStage: TradeStage = isOrderEffectivelyCancelled(order)
+        ? "cancelled"
+        : order.stage;
+      counts[effectiveStage] = (counts[effectiveStage] || 0) + 1;
     });
     return counts;
   }, [orders]);
@@ -3492,13 +3569,20 @@ export default function TradeWorkspacePage() {
         throw new Error(response.message || "流转业务流程失败");
       const handedOff = response.data.access?.scope_label === "任务已交接";
       setDetailOrder(handedOff ? null : response.data);
-      if (!handedOff)
-        setDetailViewStage(response.data.stage as Exclude<TradeStage, "cancelled">);
+      if (!handedOff) {
+        setDetailViewStage(
+          response.data.stage === "cancelled"
+            ? "purchase"
+            : (response.data.stage as Exclude<TradeStage, "cancelled">),
+        );
+      }
       detailOrderIDRef.current = handedOff ? null : response.data.id;
       setAdvanceNote("");
       requestAnimationFrame(()=>detailDrawerScrollRef.current?.scrollTo({top:0}));
       setNotice(
-        `${response.data.order_no} 已进入${stageDefinition(targetStage)?.label || targetStage}阶段${handedOff ? "，任务已交接给下一岗位。" : "。"}`,
+        targetStage === "cancelled"
+          ? `${response.data.order_no} 已标记为取消订单。`
+          : `${response.data.order_no} 已进入${stageDefinition(targetStage)?.label || targetStage}阶段${handedOff ? "，任务已交接给下一岗位。" : "。"}`,
       );
       await loadData(true);
     } catch (flowError) {
@@ -3507,6 +3591,17 @@ export default function TradeWorkspacePage() {
       );
     } finally {
       setFlowing(false);
+    }
+  };
+
+  const confirmCancelOrder = async () => {
+    if (!detailOrder || cancellingOrder) return;
+    setCancellingOrder(true);
+    try {
+      await flowOrder("cancelled", cancelOrderReason.trim() || "客户取消订单");
+      setCancelOrderOpen(false);
+    } finally {
+      setCancellingOrder(false);
     }
   };
 
@@ -4935,10 +5030,10 @@ export default function TradeWorkspacePage() {
                       />
                       <input
                         value={search}
-                        onChange={(event) => setSearch(event.target.value)}
+                        onChange={(event) => handleSearchChange(event.target.value)}
                         placeholder={
                           activeView === "orders"
-                            ? "搜索单号、客户、型号 SKU..."
+                            ? "搜索单号、客户、型号、国内/国际单号（自动清筛选，保留当前月份）..."
                             : activeView === "customers"
                               ? "搜索客户名称、编号、电话..."
                               : "搜索供应商、联系人、电话..."
@@ -5173,7 +5268,9 @@ export default function TradeWorkspacePage() {
                       </span>
                     )}
                     <span className="text-slate-500">
-                      · 共匹配{" "}
+                      {activeView === "orders" && search.trim()
+                        ? `· ${orderMonth === "all" ? "全部月份" : formatSettlementMonth(orderMonth)}全状态匹配 `
+                        : "· 共匹配 "}
                       <strong className="font-semibold text-slate-800">
                         {activeView === "orders"
                           ? filteredOrders.length
@@ -5188,6 +5285,15 @@ export default function TradeWorkspacePage() {
                           ? "客户"
                           : "供应商"}
                     </span>
+                    {activeView === "orders" && search.trim() && orderMonth !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => setMonthChoice("all")}
+                        className="rounded-md border border-[#2F567E]/30 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#2F567E] transition hover:bg-[#2F567E] hover:text-white"
+                      >
+                        改搜全部月份
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -5235,6 +5341,19 @@ export default function TradeWorkspacePage() {
                         </button>
                       );
                     })}
+                    {((orderStageCounts.cancelled || 0) > 0 || stageFilter === "cancelled") && (
+                      <button
+                        type="button"
+                        onClick={() => setStageFilter("cancelled")}
+                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold leading-none transition ${stageFilter === "cancelled" ? "border-rose-400 bg-rose-50 text-rose-700 shadow-2xs" : "border-rose-200/80 bg-white text-rose-700 hover:bg-rose-50/70"}`}
+                      >
+                        <Ban className="h-3.5 w-3.5 text-rose-600" />
+                        <span>已取消</span>
+                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-100/80 px-1 text-[10px] font-bold tabular-nums leading-none text-rose-700">
+                          {orderStageCounts.cancelled || 0}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 <TradeOrderQuickFilters
@@ -5454,7 +5573,10 @@ export default function TradeWorkspacePage() {
                     )
                   ) : (
                     filteredOrders.map((order) => {
-                      const stage = stageDefinition(order.stage);
+                      const isCancelledOrder = isOrderEffectivelyCancelled(order);
+                      const stage = isCancelledOrder
+                        ? CANCELLED_STAGE_DEF
+                        : stageDefinition(order.stage);
                       const StageIcon = stage?.icon || BriefcaseBusiness;
                       const items = order.items || [];
                       const totalQty = items.reduce(
@@ -5464,7 +5586,7 @@ export default function TradeWorkspacePage() {
                       const isExpanded = expandedOrderIdSet.has(order.id);
                       const kw = search.trim().toLowerCase();
                       return (
-                        <div key={order.id} className="px-3 py-3">
+                        <div key={order.id} className={`px-3 py-3 ${isCancelledOrder ? "bg-rose-50/35" : ""}`}>
                           <div
                             role="button"
                             tabIndex={0}
@@ -5480,21 +5602,23 @@ export default function TradeWorkspacePage() {
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                                  <span className="font-mono font-semibold text-slate-700">
+                                  <span className={`font-mono font-semibold ${isCancelledOrder ? "text-rose-700 line-through" : "text-slate-700"}`}>
                                     {order.order_no}
                                   </span>
-                                  <span
-                                    className={`rounded px-1 py-px text-[10px] font-semibold ${priorityClass(order.priority)}`}
-                                  >
-                                    {PRIORITY_LABELS[order.priority]}
-                                  </span>
-                                  {order.can_operate_stage && (
+                                  {!isCancelledOrder && (
+                                    <span
+                                      className={`rounded px-1 py-px text-[10px] font-semibold ${priorityClass(order.priority)}`}
+                                    >
+                                      {PRIORITY_LABELS[order.priority]}
+                                    </span>
+                                  )}
+                                  {order.can_operate_stage && !isCancelledOrder && (
                                     <span className="rounded-full bg-emerald-50 px-1.5 py-px text-[10px] font-semibold text-emerald-700">
                                       待处理
                                     </span>
                                   )}
                                 </div>
-                                <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
+                                <div className={`mt-0.5 truncate text-sm font-semibold ${isCancelledOrder ? "text-rose-900/80 line-through" : "text-slate-900"}`}>
                                   {order.title}
                                 </div>
                                 <div className="truncate text-xs text-slate-500">
@@ -5514,7 +5638,7 @@ export default function TradeWorkspacePage() {
                                     )}
                                   </div>
                                 )}
-                                {(() => {
+                                {!isCancelledOrder && (() => {
                                   const fwBadge = getForwarderBadgeInfo(order);
                                   if (!fwBadge) return null;
                                   return (
@@ -5537,10 +5661,14 @@ export default function TradeWorkspacePage() {
                                 })()}
                               </div>
                               <span
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold ${stage?.background || "bg-slate-100"} ${stage?.color || "text-slate-600"}`}
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold ${
+                                  isCancelledOrder
+                                    ? "border border-rose-300 bg-rose-50 text-rose-700"
+                                    : `${stage?.background || "bg-slate-100"} ${stage?.color || "text-slate-600"}`
+                                }`}
                               >
                                 <StageIcon className="h-3 w-3" />
-                                {stage?.shortLabel || order.stage}
+                                {isCancelledOrder ? "取消订单" : stage?.shortLabel || order.stage}
                               </span>
                             </div>
                           </div>
@@ -5847,12 +5975,24 @@ export default function TradeWorkspacePage() {
                       ) : filteredOrders.length === 0 ? (
                         <tr>
                           <td colSpan={10} className="h-48 text-center text-sm text-slate-400">
-                            没有匹配的业务单
+                            <div>没有匹配的业务单</div>
+                            {search.trim() && orderMonth !== "all" && (
+                              <button
+                                type="button"
+                                onClick={() => setMonthChoice("all")}
+                                className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-3 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E] hover:text-white"
+                              >
+                                当前仅搜 {formatSettlementMonth(orderMonth)}，点击改搜全部月份
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ) : (
                         filteredOrders.map((order) => {
-                          const stage = stageDefinition(order.stage);
+                          const isCancelledOrder = isOrderEffectivelyCancelled(order);
+                          const stage = isCancelledOrder
+                            ? CANCELLED_STAGE_DEF
+                            : stageDefinition(order.stage);
                           const StageIcon = stage?.icon || BriefcaseBusiness;
                           const hasOrdoro = Boolean(
                             order.ordoro_order_number || order.source === "ordoro",
@@ -5888,7 +6028,7 @@ export default function TradeWorkspacePage() {
                           return (
                             <Fragment key={order.id}>
                               <tr
-                                className={`border-t border-slate-100 transition hover:bg-slate-50/70 ${isChecked ? "bg-slate-50/90" : ""} ${isExpanded ? "bg-[#2F567E]/[0.03]" : ""} ${tableDensity === "compact" ? "[&>td]:py-1.5" : ""}`}
+                                className={`border-t border-slate-100 transition ${isCancelledOrder ? "bg-rose-50/40 hover:bg-rose-50/70" : "hover:bg-slate-50/70"} ${isChecked ? "bg-slate-50/90" : ""} ${isExpanded ? "bg-[#2F567E]/[0.03]" : ""} ${tableDensity === "compact" ? "[&>td]:py-1.5" : ""}`}
                               >
                                 <td className="px-2 py-2.5">
                                   <div className="flex items-center gap-1">
@@ -5978,7 +6118,17 @@ export default function TradeWorkspacePage() {
                                     )}
                                 </td>
                                 <td className="px-2 py-2.5">
-                                  {(() => {
+                                  {isCancelledOrder ? (
+                                    <div className="space-y-1">
+                                      <span className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-xs font-bold leading-none text-rose-700">
+                                        <Ban className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                        <span>取消订单</span>
+                                      </span>
+                                      <div className="text-[10px] font-semibold text-rose-600/90">
+                                        {orderCancelReasonLabel(order)}
+                                      </div>
+                                    </div>
+                                  ) : (() => {
                                     const idx = visibleStages.findIndex((s) => s.key === order.stage);
                                     const pct = order.stage === "completed" ? 100 : idx >= 0 ? Math.round(((idx + 1) / Math.max(visibleStages.length, 1)) * 100) : 12;
                                     return (
@@ -6021,13 +6171,21 @@ export default function TradeWorkspacePage() {
                                   })()}
                                 </td>
                                 <td className="hidden px-2.5 py-2.5 2xl:table-cell">
-                                  <div className="text-xs font-medium">
-                                    {order.required_position_name || "业务负责人"}
-                                  </div>
-                                  {order.can_operate_stage && (
-                                    <div className="mt-0.5 text-[11px] font-semibold text-emerald-600">
-                                      可处理
+                                  {isCancelledOrder ? (
+                                    <div className="text-xs font-semibold text-rose-600">
+                                      已取消
                                     </div>
+                                  ) : (
+                                    <>
+                                      <div className="text-xs font-medium">
+                                        {order.required_position_name || "业务负责人"}
+                                      </div>
+                                      {order.can_operate_stage && (
+                                        <div className="mt-0.5 text-[11px] font-semibold text-emerald-600">
+                                          可处理
+                                        </div>
+                                      )}
+                                    </>
                                   )}
                                 </td>
                                 <td className="min-w-[150px] max-w-[198px] px-2 py-2.5">
@@ -8583,7 +8741,7 @@ export default function TradeWorkspacePage() {
             }}
             onSearchCode={(query) => {
               setProductLabelOrder(null);
-              setSearch(query);
+              handleSearchChange(query, true);
               setActiveView("orders");
             }}
           />
@@ -9298,8 +9456,21 @@ export default function TradeWorkspacePage() {
                     <span className="font-mono text-xs font-bold text-slate-600">
                       {detailOrder.order_no}
                     </span>
-                    <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${stageDefinition(detailOrder.stage)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage)?.color || "text-slate-600"}`}>
-                      {stageDefinition(detailOrder.stage)?.label || detailOrder.stage}
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                        isOrderEffectivelyCancelled(detailOrder)
+                          ? "border border-rose-300 bg-rose-50 text-rose-700"
+                          : `${stageDefinition(detailOrder.stage)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage)?.color || "text-slate-600"}`
+                      }`}
+                    >
+                      {isOrderEffectivelyCancelled(detailOrder) ? (
+                        <>
+                          <Ban className="h-2.5 w-2.5" />
+                          取消订单
+                        </>
+                      ) : (
+                        stageDefinition(detailOrder.stage)?.label || detailOrder.stage
+                      )}
                     </span>
                     {showFinancial && detailOrder.access?.can_view_customer_pricing !== false && (
                       <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${detailOrder.pricing_mode === "ordoro_bundled" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
@@ -9388,14 +9559,67 @@ export default function TradeWorkspacePage() {
                   </div>
                 ) : (
                   <>
-                    <div className="sticky top-0 z-20 border-b border-slate-200 bg-white px-4 py-2.5" aria-live="polite">
+                    <div className={`sticky top-0 z-20 border-b px-4 py-2.5 ${isOrderEffectivelyCancelled(detailOrder) ? "border-rose-200 bg-rose-50/90" : "border-slate-200 bg-white"}`} aria-live="polite">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <strong className="text-sm text-[#21486f]">当前 · {stageDefinition(detailOrder.stage)?.label || "已取消"}</strong>
-                        <span className="text-slate-500">{savingStage?"正在保存…":nextStage(detailOrder) ? "下一步 · "+stageDefinition(nextStage(detailOrder)!)?.shortLabel : "流程结束"}</span>
+                        <strong className={`text-sm ${isOrderEffectivelyCancelled(detailOrder) ? "text-rose-700" : "text-[#21486f]"}`}>
+                          当前 · {isOrderEffectivelyCancelled(detailOrder) ? "取消订单" : stageDefinition(detailOrder.stage)?.label || "已取消"}
+                        </strong>
+                        <span className={isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}>
+                          {isOrderEffectivelyCancelled(detailOrder)
+                            ? `${orderCancelReasonLabel(detailOrder)} · 无需采购发货`
+                            : savingStage
+                              ? "正在保存…"
+                              : nextStage(detailOrder)
+                                ? "下一步 · " + stageDefinition(nextStage(detailOrder)!)?.shortLabel
+                                : "流程结束"}
+                        </span>
                       </div>
-                      {detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(detailOrder.stage as Exclude<TradeStage,"cancelled">)}>正在查看{stageDefinition(detailViewStage)?.shortLabel} · 回到当前环节</button>}
+                      {detailOrder.stage !== "cancelled" && detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(detailOrder.stage as Exclude<TradeStage,"cancelled">)}>正在查看{stageDefinition(detailViewStage)?.shortLabel} · 回到当前环节</button>}
                       {error && <div role="alert" className="text-sm text-rose-700">{error}</div>}
                     </div>
+                    {isOrderEffectivelyCancelled(detailOrder) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <Ban className="h-4 w-4 shrink-0 text-rose-600" />
+                          <span>
+                            {detailOrder.stage === "cancelled"
+                              ? "该订单已取消，列表与看板均已标红提示，不再要求采购或发货。"
+                              : "该订单所有商品均已缺货/没买到取消，列表已自动标红为「取消订单」。"}
+                          </span>
+                        </div>
+                        {(tradeAccess?.can_view_all_orders || detailOrder.owner_id === profile?.id) && (
+                          <div className="flex items-center gap-2">
+                            {detailOrder.stage !== "cancelled" ? (
+                              <button
+                                type="button"
+                                disabled={flowing}
+                                onClick={() => void flowOrder("cancelled", orderCancelReasonLabel(detailOrder))}
+                                className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                正式归档为取消订单
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={flowing}
+                                onClick={() => {
+                                  const restoreTarget =
+                                    (["purchase", "receiving", "inspection", "packing", "forwarder", "shipment", "completed"] as const).find(
+                                      (st) => tradeStageEnabled(st, modules),
+                                    ) || "purchase";
+                                  void flowOrder(restoreTarget, "恢复已取消订单");
+                                }}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                恢复订单
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {detailOrder.can_operate_stage && detailViewStage===detailOrder.stage && nextStage(detailOrder) && blockers.length>0 &&
                       <section className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-sm text-amber-900">
                         <strong>推进前还需完成 {blockers.length} 项</strong>
@@ -9643,6 +9867,23 @@ export default function TradeWorkspacePage() {
                               )}
                             </button>
                           )}
+                          {detailOrder.stage !== "cancelled" &&
+                            detailOrder.stage !== "completed" &&
+                            (tradeAccess?.can_view_all_orders ||
+                              detailOrder.owner_id === profile?.id) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelOrderReason("客户主动取消订单");
+                                  setCancelOrderOpen(true);
+                                }}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100"
+                                title="客户取消该订单（列表中将以红色取消订单展示）"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                客户取消订单
+                              </button>
+                            )}
                         </div>
 
                         {/* Secondary & Destructive Actions neatly grouped in More Menu */}
@@ -9725,6 +9966,26 @@ export default function TradeWorkspacePage() {
                                   打开客户协作频道
                                 </button>
                               )}
+                              {detailOrder.stage !== "cancelled" &&
+                                detailOrder.stage !== "completed" &&
+                                (tradeAccess?.can_view_all_orders ||
+                                  detailOrder.owner_id === profile?.id) && (
+                                  <>
+                                    <div className="my-1 border-t border-slate-100" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDetailMoreActionsOpen(false);
+                                        setCancelOrderReason("客户主动取消订单");
+                                        setCancelOrderOpen(true);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+                                    >
+                                      <Ban className="h-3.5 w-3.5" />
+                                      客户取消订单
+                                    </button>
+                                  </>
+                                )}
                               {tradeAccess?.is_admin && (
                                 <>
                                   <div className="my-1 border-t border-slate-100" />
@@ -13193,6 +13454,87 @@ export default function TradeWorkspacePage() {
               setPhotoSheet({ kind: "inquiry", itemID });
             }}
           />
+        )}
+
+        {cancelOrderOpen && detailOrder && (
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="客户取消订单"
+          >
+            <div className="w-full max-w-md overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-rose-100 bg-rose-50/70 px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
+                    <Ban className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-rose-900">标记为取消订单</h3>
+                    <p className="text-xs text-rose-700/80">
+                      {detailOrder.order_no} · 取消后列表标红显示，不再要求采购或发货
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCancelOrderOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-rose-400 hover:bg-rose-100 hover:text-rose-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-3 p-5">
+                <div className="flex flex-wrap gap-1.5">
+                  {["客户主动取消订单", "缺货无法采购取消", "价格/交期未达成取消", "重复下单取消"].map(
+                    (preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCancelOrderReason(preset)}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                          cancelOrderReason === preset
+                            ? "border-rose-400 bg-rose-50 text-rose-700"
+                            : "border-slate-200 bg-slate-50 text-slate-600 hover:border-rose-200"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ),
+                  )}
+                </div>
+                <label className="block text-xs text-slate-500">
+                  取消说明
+                  <textarea
+                    value={cancelOrderReason}
+                    onChange={(e) => setCancelOrderReason(e.target.value)}
+                    rows={3}
+                    placeholder="填写客户取消原因（选填）"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-rose-400 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
+                <button
+                  type="button"
+                  disabled={cancellingOrder}
+                  onClick={() => setCancelOrderOpen(false)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  再想想
+                </button>
+                <button
+                  type="button"
+                  disabled={cancellingOrder}
+                  onClick={() => void confirmCancelOrder()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {cancellingOrder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Ban className="h-3.5 w-3.5" />}
+                  确认取消订单
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         <TradeBatchForwarderModal

@@ -1265,35 +1265,57 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 		nextStage = nextEnabledTradeStage(order.Stage, modules)
 	}
 	prevStage := prevEnabledTradeStage(order.Stage, modules)
-	if order.Stage == model.TradeStageCompleted || order.Stage == model.TradeStageCancelled {
-		if targetStage != prevStage {
-			return nil, fmt.Errorf("当前业务单已经结束，只能退回上一阶段")
-		}
-	}
-	canOperate, position, err := s.canOperateStage(userID, order)
-	if err != nil {
-		return nil, err
-	}
-	if !canOperate {
-		positionName := "当前环节负责人"
-		if position != nil {
-			positionName = position.Name
-		}
-		return nil, fmt.Errorf("当前阶段由%s处理，您没有流转权限", positionName)
-	}
 	isCancelled := targetStage == model.TradeStageCancelled
-	if isCancelled && order.OwnerID != userID {
-		userAccess, accessErr := s.loadTradeUserAccess(userID)
-		if accessErr != nil {
-			return nil, accessErr
+	restoreStage := confirmedOrderStartStage(modules)
+	isRestore := order.Stage == model.TradeStageCancelled && targetStage == restoreStage
+
+	if isCancelled {
+		if order.Stage == model.TradeStageCancelled {
+			return nil, fmt.Errorf("该业务单已经是取消状态")
 		}
-		if !userAccess.profile.CanViewAllOrders {
-			return nil, fmt.Errorf("只有业务单负责人、业务负责人或管理员可以取消业务单")
+		if order.Stage == model.TradeStageCompleted {
+			return nil, fmt.Errorf("已完成订单不能直接取消，请先退回上一环节")
+		}
+		if order.OwnerID != userID {
+			userAccess, accessErr := s.loadTradeUserAccess(userID)
+			if accessErr != nil {
+				return nil, accessErr
+			}
+			if !userAccess.profile.CanViewAllOrders {
+				return nil, fmt.Errorf("只有业务单负责人、业务负责人或管理员可以取消业务单")
+			}
+		}
+	} else if isRestore {
+		if order.OwnerID != userID {
+			userAccess, accessErr := s.loadTradeUserAccess(userID)
+			if accessErr != nil {
+				return nil, accessErr
+			}
+			if !userAccess.profile.CanViewAllOrders {
+				return nil, fmt.Errorf("只有业务单负责人、业务负责人或管理员可以恢复已取消的业务单")
+			}
+		}
+	} else {
+		if order.Stage == model.TradeStageCompleted || order.Stage == model.TradeStageCancelled {
+			if targetStage != prevStage {
+				return nil, fmt.Errorf("当前业务单已经结束，只能退回上一阶段")
+			}
+		}
+		canOperate, position, err := s.canOperateStage(userID, order)
+		if err != nil {
+			return nil, err
+		}
+		if !canOperate {
+			positionName := "当前环节负责人"
+			if position != nil {
+				positionName = position.Name
+			}
+			return nil, fmt.Errorf("当前阶段由%s处理，您没有流转权限", positionName)
 		}
 	}
 	isForward := targetStage != "" && targetStage == nextStage
 	isBackward := targetStage != "" && targetStage == prevStage
-	if !isCancelled && !isForward && !isBackward {
+	if !isCancelled && !isRestore && !isForward && !isBackward {
 		return nil, fmt.Errorf("当前处于%s阶段，只能进入相邻的上一步或下一步", tradeStageLabel(order.Stage))
 	}
 	if isForward {
@@ -1307,11 +1329,16 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	}
 	note := strings.TrimSpace(request.Note)
 	if note == "" {
-		action := "推进"
-		if isBackward {
-			action = "退回"
+		switch {
+		case isCancelled:
+			note = "客户取消订单"
+		case isRestore:
+			note = fmt.Sprintf("从已取消恢复到%s", tradeStageLabel(targetStage))
+		case isBackward:
+			note = fmt.Sprintf("从%s退回到%s", tradeStageLabel(order.Stage), tradeStageLabel(targetStage))
+		default:
+			note = fmt.Sprintf("从%s推进到%s", tradeStageLabel(order.Stage), tradeStageLabel(targetStage))
 		}
-		note = fmt.Sprintf("从%s%s到%s", tradeStageLabel(order.Stage), action, tradeStageLabel(targetStage))
 	}
 	if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, note); err != nil {
 		return nil, err
@@ -2821,6 +2848,17 @@ func (s *TradeService) enrichOrderPermissions(userID int64, order *model.TradeOr
 
 func (s *TradeService) enrichOrderPermissionsWith(lookup *tradeStageLookup, userID int64, order *model.TradeOrder) {
 	if order == nil {
+		return
+	}
+	if order.Stage == model.TradeStageCancelled {
+		order.CanOperateStage = false
+		order.RequiredPositionCode = ""
+		order.RequiredPositionName = "已取消"
+		order.NextStage = ""
+		order.PrevStage = ""
+		order.AdvanceBlockers = nil
+		order.CanAdvance = false
+		order.CanReturn = false
 		return
 	}
 	allowed, position, err := lookup.canOperateStage(userID, order, order.Stage)

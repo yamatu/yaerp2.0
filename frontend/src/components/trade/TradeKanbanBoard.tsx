@@ -51,6 +51,19 @@ export default function TradeKanbanBoard({
   const grouped = new Map<string, TradeOrder[]>();
   for (const stage of stages) grouped.set(stage.key, []);
   for (const order of orders) {
+    if (order.stage === "cancelled") continue;
+    const items = order.items || [];
+    const allItemsCancelled =
+      order.stage !== "completed" &&
+      items.length > 0 &&
+      items.every(
+        (it) =>
+          ((Number(it.quantity) || 0) > 0 && (Number(it.cancelled_quantity) || 0) >= (Number(it.quantity) || 0)) ||
+          (it.status || "").trim() === "没买到" ||
+          Boolean(it.workflow_data?.supplier_unavailable) ||
+          Boolean(it.workflow_data?.customer_declined),
+      );
+    if (allItemsCancelled) continue;
     const bucket = grouped.get(order.stage);
     if (bucket) bucket.push(order);
   }
