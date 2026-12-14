@@ -33,10 +33,16 @@ function accentForColor(colorClass: string): { bar: string; bg: string } {
 }
 
 export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
+  const desktopCols =
+    items.length >= 7
+      ? "lg:grid-cols-7"
+      : items.length === 5
+        ? "lg:grid-cols-5"
+        : "lg:grid-cols-6";
   return (
     <section
       aria-label="外贸业务关键指标"
-      className="flex snap-x snap-mandatory gap-2 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:grid md:grid-cols-3 md:gap-2.5 md:overflow-visible md:pb-0 lg:grid-cols-6"
+      className={`flex snap-x snap-mandatory gap-2 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:grid md:grid-cols-3 md:gap-2.5 md:overflow-visible md:pb-0 ${desktopCols}`}
     >
       {items.map((metric) => {
         const Icon = metric.icon;

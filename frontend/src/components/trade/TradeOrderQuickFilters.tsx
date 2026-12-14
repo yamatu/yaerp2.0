@@ -18,6 +18,9 @@ import {
 export type OrderQuickFilter =
   | "all"
   | "actionable"
+  | "forwarder_pending"
+  | "forwarder_shanghai"
+  | "forwarder_ningbo"
   | "urgent"
   | "ordoro_linked"
   | "ordoro_unlinked"
@@ -28,6 +31,9 @@ export type OrdersViewMode = "table" | "kanban";
 
 interface QuickFilterCounts {
   actionable: number;
+  forwarderPending?: number;
+  forwarderShanghai?: number;
+  forwarderNingbo?: number;
   urgent: number;
   ordoroLinked: number;
   ordoroUnlinked: number;
@@ -51,6 +57,7 @@ interface TradeOrderQuickFiltersProps {
   onAskAI?: () => void;
   allModelsExpanded?: boolean;
   onToggleAllModels?: () => void;
+  showForwarderFilters?: boolean;
 }
 
 export default function TradeOrderQuickFilters({
@@ -70,6 +77,7 @@ export default function TradeOrderQuickFilters({
   onAskAI,
   allModelsExpanded,
   onToggleAllModels,
+  showForwarderFilters,
 }: TradeOrderQuickFiltersProps) {
   const pills: Array<{
     id: OrderQuickFilter;
@@ -91,6 +99,31 @@ export default function TradeOrderQuickFilters({
       activeClass: "border-emerald-300 bg-emerald-50/90 text-emerald-800 ring-1 ring-inset ring-emerald-200",
       badgeClass: "bg-emerald-50/80 text-emerald-700",
     },
+    ...(showForwarderFilters
+      ? [
+          {
+            id: "forwarder_pending" as const,
+            label: "待发货代",
+            count: counts.forwarderPending || 0,
+            activeClass: "border-amber-300 bg-amber-50/90 text-amber-800 ring-1 ring-inset ring-amber-200",
+            badgeClass: "bg-amber-50/90 text-amber-700",
+          },
+          {
+            id: "forwarder_shanghai" as const,
+            label: "上海货代",
+            count: counts.forwarderShanghai || 0,
+            activeClass: "border-sky-300 bg-sky-50/90 text-sky-800 ring-1 ring-inset ring-sky-200",
+            badgeClass: "bg-sky-50/90 text-sky-700",
+          },
+          {
+            id: "forwarder_ningbo" as const,
+            label: "宁波货代",
+            count: counts.forwarderNingbo || 0,
+            activeClass: "border-indigo-300 bg-indigo-50/90 text-indigo-800 ring-1 ring-inset ring-indigo-200",
+            badgeClass: "bg-indigo-50/90 text-indigo-700",
+          },
+        ]
+      : []),
     {
       id: "urgent",
       label: "加急 / 高优",

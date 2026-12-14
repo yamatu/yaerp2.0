@@ -77,7 +77,7 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 	// customer/pricing fields strictly redacted). Pure sales seats only see
 	// their own orders so competing salespersons never view colleagues' deals.
 	hasOperationalRole := codes["sourcing"] || codes["purchasing"] || codes["quotation"] ||
-		codes["warehouse"] || codes["quality"] || codes["packing"] || codes["logistics"]
+		codes["warehouse"] || codes["quality"] || codes["packing"] || codes["forwarder"] || codes["logistics"]
 	canViewOrderProgress := admin || manager || hasOperationalRole
 	canManageCustomerData := admin || manager || codes["sales"]
 	// Supplier directory and supplier identities are strictly hidden from sales
@@ -198,7 +198,7 @@ func tradeSupplierAccessScope(full bool, stage string, codes map[string]bool) (b
 	case model.TradeStagePurchase:
 		canView = codes["purchasing"] || codes["sourcing"]
 		canViewPricing = canView
-	case model.TradeStageReceiving, model.TradeStageInspection, model.TradeStagePacking, model.TradeStageShipment, model.TradeStageCompleted:
+	case model.TradeStageReceiving, model.TradeStageInspection, model.TradeStagePacking, model.TradeStageForwarder, model.TradeStageShipment, model.TradeStageCompleted:
 		// Buyers need ongoing visibility of their own supplier and purchase cost
 		// during receiving, QC rework/RMA, and historical reorder checks.
 		// Selling prices remain strictly hidden unless full manager/admin access.
@@ -250,8 +250,9 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 		CanViewSupplierPricing:   canViewSupplierPricing,
 		CanViewReceiving:         full || codes["purchasing"] || codes["warehouse"] || codes["quality"] || (owner && visibility.Receiving),
 		CanViewInspection:        full || codes["purchasing"] || codes["quality"] || codes["packing"] || (owner && visibility.Inspection),
-		CanViewPacking:           full || codes["packing"] || codes["logistics"] || (owner && visibility.Packing),
-		CanViewShipment:          full || owner || codes["logistics"],
+		CanViewPacking:           full || codes["packing"] || codes["forwarder"] || codes["logistics"] || (owner && visibility.Packing),
+		CanViewForwarder:         full || codes["packing"] || codes["forwarder"] || codes["logistics"] || (owner && visibility.Forwarder),
+		CanViewShipment:          full || owner || codes["forwarder"] || codes["logistics"],
 		CanViewProfit:            full,
 		CanViewTimeline:          full || owner || access.profile.CanViewOrderProgress,
 		CanViewPI:                full || owner,
@@ -537,7 +538,20 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.InspectionPhotos = nil
 		order.InspectionGalleryDirectoryID = nil
 	}
+	if !orderAccess.CanViewForwarder && !orderAccess.CanViewShipment {
+		order.ForwarderHub = ""
+		order.ForwarderName = ""
+		order.ForwarderStatus = ""
+		order.DomesticCarrier = ""
+		order.DomesticTrackingNo = ""
+		order.ForwarderSentAt = nil
+		order.ForwarderReceivedAt = nil
+		order.ForwarderNotes = ""
+	}
 	if !orderAccess.CanViewShipment {
+		order.ShippingCarrier = ""
+		order.ShippingTrackingNo = ""
+		order.ShippingStatus = ""
 		order.Shipment = nil
 		order.Parcels = nil
 	}

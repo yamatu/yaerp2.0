@@ -432,7 +432,7 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 		return buildResultFromOrder(matched[0].ID, "trade_order_no", "ERP 业务单号", "", matched)
 	}
 
-	// 4. Match on parcel tracking number
+	// 4. Match on parcel tracking number (international) or domestic forwarder tracking number
 	if matched, _ := findAccessibleOrders(
 		`SELECT DISTINCT o.id FROM trade_orders o
 		 JOIN trade_order_parcels p ON p.order_id = o.id
@@ -440,7 +440,16 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 		 ORDER BY o.id DESC LIMIT 8`,
 		candidate,
 	); len(matched) > 0 {
-		return buildResultFromOrder(matched[0].ID, "tracking_no", "物流运单条码", "", matched)
+		return buildResultFromOrder(matched[0].ID, "tracking_no", "国际物流运单条码", "", matched)
+	}
+	if matched, _ := findAccessibleOrders(
+		`SELECT DISTINCT o.id FROM trade_orders o
+		 JOIN trade_order_shipments sh ON sh.order_id = o.id
+		 WHERE o.deleted_at IS NULL AND LOWER(TRIM(sh.domestic_tracking_no)) = LOWER($1)
+		 ORDER BY o.id DESC LIMIT 8`,
+		candidate,
+	); len(matched) > 0 {
+		return buildResultFromOrder(matched[0].ID, "domestic_tracking_no", "发往货代国内单号", "", matched)
 	}
 
 	// 5. Exact or fuzzy match on SKU / product_name barcode

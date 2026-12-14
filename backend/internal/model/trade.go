@@ -13,9 +13,14 @@ const (
 	TradeStageReceiving     = "receiving"
 	TradeStageInspection    = "inspection"
 	TradeStagePacking       = "packing"
+	TradeStageForwarder     = "forwarder"
 	TradeStageShipment      = "shipment"
 	TradeStageCompleted     = "completed"
 	TradeStageCancelled     = "cancelled"
+
+	TradeForwarderStatusPending  = "待发货代"
+	TradeForwarderStatusSent     = "已发往货代"
+	TradeForwarderStatusReceived = "货代已签收"
 
 	TradePaymentRecordAccessNone = "none"
 	TradePaymentRecordAccessOwn  = "own"
@@ -378,6 +383,14 @@ type TradeShipment struct {
 	ETA                    *time.Time `json:"eta,omitempty"`
 	BLNo                   string     `json:"bl_no"`
 	ShippingStatus         string     `json:"shipping_status"`
+	ForwarderHub           string     `json:"forwarder_hub"`
+	ForwarderName          string     `json:"forwarder_name"`
+	ForwarderStatus        string     `json:"forwarder_status"`
+	DomesticCarrier        string     `json:"domestic_carrier"`
+	DomesticTrackingNo     string     `json:"domestic_tracking_no"`
+	ForwarderSentAt        *time.Time `json:"forwarder_sent_at,omitempty"`
+	ForwarderReceivedAt    *time.Time `json:"forwarder_received_at,omitempty"`
+	ForwarderNotes         string     `json:"forwarder_notes"`
 	ActualFreightCurrency  string     `json:"actual_freight_currency"`
 	ActualFreightAmount    float64    `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64    `json:"actual_freight_to_cny_rate"`
@@ -436,6 +449,7 @@ type TradeParcel struct {
 	ID                     int64            `json:"id"`
 	OrderID                int64            `json:"order_id"`
 	ParcelNo               int              `json:"parcel_no"`
+	ForwarderHub           string           `json:"forwarder_hub"`
 	Carrier                string           `json:"carrier"`
 	TrackingNo             string           `json:"tracking_no"`
 	ShippingStatus         string           `json:"shipping_status"`
@@ -458,6 +472,7 @@ type TradeParcelBox struct {
 type TradeParcelInput struct {
 	// Existing parcel being edited; zero for a new one.
 	ID                     int64            `json:"id"`
+	ForwarderHub           string           `json:"forwarder_hub"`
 	Carrier                string           `json:"carrier"`
 	TrackingNo             string           `json:"tracking_no"`
 	ShippingStatus         string           `json:"shipping_status"`
@@ -467,6 +482,37 @@ type TradeParcelInput struct {
 	ActualFreightToCNYRate float64          `json:"actual_freight_to_cny_rate"`
 	Boxes                  []TradeParcelBox `json:"boxes"`
 	Notes                  string           `json:"notes"`
+}
+
+type UpdateTradeForwarderRequest struct {
+	ForwarderHub        string `json:"forwarder_hub"`
+	ForwarderName       string `json:"forwarder_name"`
+	ForwarderStatus     string `json:"forwarder_status"`
+	DomesticCarrier     string `json:"domestic_carrier"`
+	DomesticTrackingNo  string `json:"domestic_tracking_no"`
+	ForwarderSentAt     string `json:"forwarder_sent_at"`
+	ForwarderReceivedAt string `json:"forwarder_received_at"`
+	ForwarderNotes      string `json:"forwarder_notes"`
+}
+
+type BatchUpdateTradeForwarderRequest struct {
+	OrderIDs            []int64 `json:"order_ids" binding:"required,min=1"`
+	ForwarderHub        string  `json:"forwarder_hub"`
+	ForwarderName       string  `json:"forwarder_name"`
+	ForwarderStatus     string  `json:"forwarder_status"`
+	DomesticCarrier     string  `json:"domestic_carrier"`
+	DomesticTrackingNo  string  `json:"domestic_tracking_no"`
+	ForwarderSentAt     string  `json:"forwarder_sent_at"`
+	ForwarderReceivedAt string  `json:"forwarder_received_at"`
+	ForwarderNotes      string  `json:"forwarder_notes"`
+	AdvanceToShipment   bool    `json:"advance_to_shipment"`
+}
+
+type BatchUpdateTradeForwarderResult struct {
+	UpdatedCount  int      `json:"updated_count"`
+	AdvancedCount int      `json:"advanced_count"`
+	SkippedCount  int      `json:"skipped_count"`
+	Skipped       []string `json:"skipped,omitempty"`
 }
 
 type UpdateTradeParcelsRequest struct {
@@ -520,10 +566,11 @@ type TradeOwnerVisibility struct {
 	Receiving  bool `json:"receiving"`
 	Inspection bool `json:"inspection"`
 	Packing    bool `json:"packing"`
+	Forwarder  bool `json:"forwarder"`
 }
 
 func DefaultTradeOwnerVisibility() TradeOwnerVisibility {
-	return TradeOwnerVisibility{Receiving: true, Inspection: true, Packing: true}
+	return TradeOwnerVisibility{Receiving: true, Inspection: true, Packing: true, Forwarder: true}
 }
 
 // TradeModules switches optional parts of the order workflow on or off. A
@@ -536,6 +583,7 @@ type TradeModules struct {
 	Receiving  bool `json:"receiving"`
 	Inspection bool `json:"inspection"`
 	Packing    bool `json:"packing"`
+	Forwarder  bool `json:"forwarder"`
 	Shipment   bool `json:"shipment"`
 	// Keep switched-off stages that still hold old orders in the stage filter.
 	ShowLegacyStages bool `json:"show_legacy_stages"`
@@ -563,7 +611,7 @@ func (m TradeModules) SettlementRange(year int, month time.Month, location *time
 }
 
 func DefaultTradeModules() TradeModules {
-	return TradeModules{Purchase: true, Receiving: true, Inspection: true, Packing: true, Shipment: true}
+	return TradeModules{Purchase: true, Receiving: true, Inspection: true, Packing: true, Forwarder: true, Shipment: true}
 }
 
 func AllTradeModules() TradeModules {
@@ -585,6 +633,8 @@ func (m TradeModules) StageEnabled(stage string) bool {
 		return m.Inspection
 	case TradeStagePacking:
 		return m.Packing
+	case TradeStageForwarder:
+		return m.Forwarder
 	case TradeStageShipment:
 		return m.Shipment
 	default:
@@ -657,6 +707,7 @@ type TradeOrderAccess struct {
 	CanViewReceiving         bool   `json:"can_view_receiving"`
 	CanViewInspection        bool   `json:"can_view_inspection"`
 	CanViewPacking           bool   `json:"can_view_packing"`
+	CanViewForwarder         bool   `json:"can_view_forwarder"`
 	CanViewShipment          bool   `json:"can_view_shipment"`
 	CanViewProfit            bool   `json:"can_view_profit"`
 	CanViewTimeline          bool   `json:"can_view_timeline"`
@@ -708,6 +759,17 @@ type TradeOrder struct {
 	ActualFreightAmount    float64    `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64    `json:"actual_freight_to_cny_rate"`
 	ActualFreightNotes     string     `json:"actual_freight_notes"`
+	ForwarderHub           string     `json:"forwarder_hub"`
+	ForwarderName          string     `json:"forwarder_name"`
+	ForwarderStatus        string     `json:"forwarder_status"`
+	DomesticCarrier        string     `json:"domestic_carrier"`
+	DomesticTrackingNo     string     `json:"domestic_tracking_no"`
+	ForwarderSentAt        *time.Time `json:"forwarder_sent_at,omitempty"`
+	ForwarderReceivedAt    *time.Time `json:"forwarder_received_at,omitempty"`
+	ForwarderNotes         string     `json:"forwarder_notes"`
+	ShippingCarrier        string     `json:"shipping_carrier"`
+	ShippingTrackingNo     string     `json:"shipping_tracking_no"`
+	ShippingStatus         string     `json:"shipping_status"`
 	AdditionalCostAmount   float64    `json:"additional_cost_amount"`
 	AdditionalCostNotes    string     `json:"additional_cost_notes"`
 	// Fee charged to the customer for paying by PayPal or similar (pass-through platform fee, not profit).
@@ -1083,15 +1145,17 @@ type TradeBossReport struct {
 }
 
 type TradeDashboard struct {
-	CustomerCount      int64            `json:"customer_count"`
-	ActiveOrderCount   int64            `json:"active_order_count"`
-	PendingQuoteCount  int64            `json:"pending_quote_count"`
-	PurchaseCount      int64            `json:"purchase_count"`
-	WarehouseCount     int64            `json:"warehouse_count"`
-	ShippingCount      int64            `json:"shipping_count"`
-	OverdueQuoteCount  int64            `json:"overdue_quote_count"`
-	CompletedThisMonth int64            `json:"completed_this_month"`
-	StageCounts        map[string]int64 `json:"stage_counts"`
+	CustomerCount         int64            `json:"customer_count"`
+	ActiveOrderCount      int64            `json:"active_order_count"`
+	PendingQuoteCount     int64            `json:"pending_quote_count"`
+	PurchaseCount         int64            `json:"purchase_count"`
+	WarehouseCount        int64            `json:"warehouse_count"`
+	ForwarderCount        int64            `json:"forwarder_count"`
+	ForwarderPendingCount int64            `json:"forwarder_pending_count"`
+	ShippingCount         int64            `json:"shipping_count"`
+	OverdueQuoteCount     int64            `json:"overdue_quote_count"`
+	CompletedThisMonth    int64            `json:"completed_this_month"`
+	StageCounts           map[string]int64 `json:"stage_counts"`
 }
 
 type CreateTradeCustomerRequest struct {

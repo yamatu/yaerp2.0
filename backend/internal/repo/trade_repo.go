@@ -713,6 +713,17 @@ const tradeOrderSelect = `
 	       COALESCE(sh.actual_freight_amount, 0),
 	       COALESCE(sh.actual_freight_to_cny_rate, 1),
 	       COALESCE(sh.actual_freight_notes, ''),
+	       COALESCE(sh.forwarder_hub, ''),
+	       COALESCE(sh.forwarder_name, ''),
+	       COALESCE(NULLIF(TRIM(sh.forwarder_status), ''), '待发货代'),
+	       COALESCE(sh.domestic_carrier, ''),
+	       COALESCE(sh.domestic_tracking_no, ''),
+	       sh.forwarder_sent_at,
+	       sh.forwarder_received_at,
+	       COALESCE(sh.forwarder_notes, ''),
+	       COALESCE(sh.carrier, ''),
+	       COALESCE(sh.booking_no, ''),
+	       COALESCE(sh.shipping_status, ''),
 	       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
 	       o.pricing_mode, o.ordoro_gross_amount,
 	       o.channel_id, o.notes, o.label_width_mm, o.label_height_mm,
@@ -738,7 +749,7 @@ const tradeOrderSelect = `
 
 func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	var order model.TradeOrder
-	var quoteDeadline, expectedShipDate, dealDate sql.NullTime
+	var quoteDeadline, expectedShipDate, dealDate, forwarderSentAt, forwarderReceivedAt sql.NullTime
 	var channelID sql.NullInt64
 	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID, ordoroAccountUserID sql.NullInt64
 	var aiMissingFieldsRaw []byte
@@ -751,6 +762,9 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.PaymentMethod, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
 		&order.FreightMode, &order.QuotedFreightAmount, &order.ActualFreightCurrency,
 		&order.ActualFreightAmount, &order.ActualFreightToCNYRate, &order.ActualFreightNotes,
+		&order.ForwarderHub, &order.ForwarderName, &order.ForwarderStatus,
+		&order.DomesticCarrier, &order.DomesticTrackingNo, &forwarderSentAt, &forwarderReceivedAt,
+		&order.ForwarderNotes, &order.ShippingCarrier, &order.ShippingTrackingNo, &order.ShippingStatus,
 		&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
 		&order.PricingMode, &order.OrdoroGrossAmount,
 		&channelID, &order.Notes,
@@ -766,6 +780,14 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.OrdoroOrderNumber, &ordoroAccountUserID, &skuLabelSceneRaw,
 	); err != nil {
 		return nil, err
+	}
+	if forwarderSentAt.Valid {
+		t := forwarderSentAt.Time
+		order.ForwarderSentAt = &t
+	}
+	if forwarderReceivedAt.Valid {
+		t := forwarderReceivedAt.Time
+		order.ForwarderReceivedAt = &t
 	}
 	if ordoroAccountUserID.Valid {
 		order.OrdoroAccountUserID = &ordoroAccountUserID.Int64
@@ -884,8 +906,10 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 		       )
 		       OR EXISTS (
 		           SELECT 1 FROM trade_order_parcels search_parcel
-		           WHERE search_parcel.order_id = o.id AND search_parcel.tracking_no ILIKE '%' || $6 || '%'
-		       ))
+		           WHERE search_parcel.order_id = o.id
+		             AND CONCAT_WS(' ', search_parcel.tracking_no, search_parcel.carrier, search_parcel.forwarder_hub) ILIKE '%' || $6 || '%'
+		       )
+		       OR CONCAT_WS(' ', COALESCE(sh.forwarder_hub, ''), COALESCE(sh.forwarder_name, ''), COALESCE(sh.domestic_carrier, ''), COALESCE(sh.domestic_tracking_no, ''), COALESCE(sh.carrier, ''), COALESCE(sh.booking_no, '')) ILIKE '%' || $6 || '%')
 		  AND ($7 = '' OR o.settlement_month = $7)
 		ORDER BY CASE WHEN o.stage IN ('completed', 'cancelled') THEN 1 ELSE 0 END,
 		         o.updated_at DESC, o.id DESC
@@ -1321,15 +1345,61 @@ func (r *TradeRepo) UpsertShipment(shipment *model.TradeShipment) error {
 	return err
 }
 
+func (r *TradeRepo) UpsertOrderForwarder(
+	orderID int64,
+	hub, name, status, domesticCarrier, domesticTrackingNo string,
+	sentAt, receivedAt *time.Time,
+	notes string,
+) error {
+	if orderID <= 0 {
+		return fmt.Errorf("invalid order id")
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`INSERT INTO trade_order_shipments(
+		     order_id, forwarder_hub, forwarder_name, forwarder_status,
+		     domestic_carrier, domestic_tracking_no, forwarder_sent_at,
+		     forwarder_received_at, forwarder_notes, updated_at
+		 )
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+		 ON CONFLICT(order_id) DO UPDATE SET
+		     forwarder_hub = EXCLUDED.forwarder_hub,
+		     forwarder_name = EXCLUDED.forwarder_name,
+		     forwarder_status = EXCLUDED.forwarder_status,
+		     domestic_carrier = EXCLUDED.domestic_carrier,
+		     domestic_tracking_no = EXCLUDED.domestic_tracking_no,
+		     forwarder_sent_at = EXCLUDED.forwarder_sent_at,
+		     forwarder_received_at = EXCLUDED.forwarder_received_at,
+		     forwarder_notes = EXCLUDED.forwarder_notes,
+		     updated_at = NOW()`,
+		orderID, hub, name, status, domesticCarrier, domesticTrackingNo, sentAt, receivedAt, notes,
+	); err != nil {
+		return fmt.Errorf("upsert order forwarder: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE trade_orders SET updated_at = NOW() WHERE id = $1`, orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *TradeRepo) GetShipment(orderID int64) (*model.TradeShipment, error) {
 	var shipment model.TradeShipment
-	var etd, eta sql.NullTime
+	var etd, eta, forwarderSentAt, forwarderReceivedAt sql.NullTime
 	err := r.db.QueryRow(
 		`SELECT order_id,booking_no,carrier,vessel_flight,etd,eta,bl_no,shipping_status,
+		 COALESCE(forwarder_hub,''),COALESCE(forwarder_name,''),COALESCE(NULLIF(TRIM(forwarder_status),''),'待发货代'),
+		 COALESCE(domestic_carrier,''),COALESCE(domestic_tracking_no,''),forwarder_sent_at,forwarder_received_at,COALESCE(forwarder_notes,''),
 		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,notes,updated_at
 		 FROM trade_order_shipments WHERE order_id=$1`, orderID,
 	).Scan(&shipment.OrderID, &shipment.BookingNo, &shipment.Carrier, &shipment.VesselFlight, &etd,
-		&eta, &shipment.BLNo, &shipment.ShippingStatus, &shipment.ActualFreightCurrency,
+		&eta, &shipment.BLNo, &shipment.ShippingStatus,
+		&shipment.ForwarderHub, &shipment.ForwarderName, &shipment.ForwarderStatus,
+		&shipment.DomesticCarrier, &shipment.DomesticTrackingNo, &forwarderSentAt, &forwarderReceivedAt, &shipment.ForwarderNotes,
+		&shipment.ActualFreightCurrency,
 		&shipment.ActualFreightAmount, &shipment.ActualFreightToCNYRate, &shipment.ActualFreightNotes,
 		&shipment.Notes, &shipment.UpdatedAt)
 	if err != nil {
@@ -1340,6 +1410,14 @@ func (r *TradeRepo) GetShipment(orderID int64) (*model.TradeShipment, error) {
 	}
 	if eta.Valid {
 		shipment.ETA = &eta.Time
+	}
+	if forwarderSentAt.Valid {
+		t := forwarderSentAt.Time
+		shipment.ForwarderSentAt = &t
+	}
+	if forwarderReceivedAt.Valid {
+		t := forwarderReceivedAt.Time
+		shipment.ForwarderReceivedAt = &t
 	}
 	return &shipment, nil
 }
@@ -2955,19 +3033,24 @@ func (r *TradeRepo) DashboardScopedForCycle(
 	todayStr := time.Now().Format("2006-01-02")
 	rows, err := r.db.Query(
 		`SELECT
-			stage,
+			o.stage,
 			COUNT(*),
-			COUNT(*) FILTER (WHERE stage IN ('inquiry','supplier_quote','quotation') AND quote_deadline IS NOT NULL AND quote_deadline < $7::date),
+			COUNT(*) FILTER (WHERE o.stage IN ('inquiry','supplier_quote','quotation') AND o.quote_deadline IS NOT NULL AND o.quote_deadline < $7::date),
 			COUNT(*) FILTER (
-				WHERE stage = 'completed'
+				WHERE o.stage = 'completed'
 				  AND (
-				    (NULLIF(TRIM(settlement_month), '') IS NOT NULL AND TRIM(settlement_month) = $4)
-				    OR (NULLIF(TRIM(settlement_month), '') IS NULL AND COALESCE(deal_date::timestamptz, stage_updated_at, created_at) >= $5 AND COALESCE(deal_date::timestamptz, stage_updated_at, created_at) < $6)
+				    (NULLIF(TRIM(o.settlement_month), '') IS NOT NULL AND TRIM(o.settlement_month) = $4)
+				    OR (NULLIF(TRIM(o.settlement_month), '') IS NULL AND COALESCE(o.deal_date::timestamptz, o.stage_updated_at, o.created_at) >= $5 AND COALESCE(o.deal_date::timestamptz, o.stage_updated_at, o.created_at) < $6)
 				  )
+			),
+			COUNT(*) FILTER (
+				WHERE o.stage = 'forwarder'
+				  AND COALESCE(NULLIF(TRIM(sh.forwarder_status), ''), '待发货代') = '待发货代'
 			)
-		 FROM trade_orders
-		 WHERE deleted_at IS NULL AND ($1 OR owner_id = $2 OR stage = ANY($3))
-		 GROUP BY stage`,
+		 FROM trade_orders o
+		 LEFT JOIN trade_order_shipments sh ON sh.order_id = o.id
+		 WHERE o.deleted_at IS NULL AND ($1 OR o.owner_id = $2 OR o.stage = ANY($3))
+		 GROUP BY o.stage`,
 		canViewAll, userID, pq.Array(stages), strings.TrimSpace(currentSettlementMonth), cycleStart, cycleEnd, todayStr,
 	)
 	if err != nil {
@@ -2976,13 +3059,14 @@ func (r *TradeRepo) DashboardScopedForCycle(
 	defer rows.Close()
 	for rows.Next() {
 		var stage string
-		var count, overdue, completedInCycle int64
-		if err := rows.Scan(&stage, &count, &overdue, &completedInCycle); err != nil {
+		var count, overdue, completedInCycle, forwarderPending int64
+		if err := rows.Scan(&stage, &count, &overdue, &completedInCycle, &forwarderPending); err != nil {
 			return nil, err
 		}
 		dashboard.StageCounts[stage] = count
 		dashboard.OverdueQuoteCount += overdue
 		dashboard.CompletedThisMonth += completedInCycle
+		dashboard.ForwarderPendingCount += forwarderPending
 		switch stage {
 		case model.TradeStageCompleted, model.TradeStageCancelled:
 			// not active
@@ -2996,6 +3080,8 @@ func (r *TradeRepo) DashboardScopedForCycle(
 			dashboard.PurchaseCount += count
 		case model.TradeStageReceiving, model.TradeStageInspection, model.TradeStagePacking:
 			dashboard.WarehouseCount += count
+		case model.TradeStageForwarder:
+			dashboard.ForwarderCount += count
 		case model.TradeStageShipment:
 			dashboard.ShippingCount += count
 		}

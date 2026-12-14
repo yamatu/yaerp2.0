@@ -1398,6 +1398,7 @@ export type TradeStage =
   | "receiving"
   | "inspection"
   | "packing"
+  | "forwarder"
   | "shipment"
   | "completed"
   | "cancelled";
@@ -1701,6 +1702,14 @@ export interface TradeShipment {
   eta?: string;
   bl_no: string;
   shipping_status: string;
+  forwarder_hub?: string;
+  forwarder_name?: string;
+  forwarder_status?: string;
+  domestic_carrier?: string;
+  domestic_tracking_no?: string;
+  forwarder_sent_at?: string;
+  forwarder_received_at?: string;
+  forwarder_notes?: string;
   actual_freight_currency: string;
   actual_freight_amount: number;
   actual_freight_to_cny_rate: number;
@@ -1777,6 +1786,7 @@ export interface TradeParcel {
   id: number;
   order_id: number;
   parcel_no: number;
+  forwarder_hub?: string;
   carrier: string;
   tracking_no: string;
   shipping_status: string;
@@ -1819,6 +1829,7 @@ export interface TradeOwnerVisibility {
   receiving: boolean;
   inspection: boolean;
   packing: boolean;
+  forwarder?: boolean;
 }
 
 export interface TradeModules {
@@ -1827,6 +1838,7 @@ export interface TradeModules {
   receiving: boolean;
   inspection: boolean;
   packing: boolean;
+  forwarder?: boolean;
   shipment: boolean;
   show_legacy_stages?: boolean;
   settlement_start_day?: number;
@@ -1890,6 +1902,7 @@ export interface TradeOrderAccess {
   can_view_receiving: boolean;
   can_view_inspection: boolean;
   can_view_packing: boolean;
+  can_view_forwarder?: boolean;
   can_view_shipment: boolean;
   can_view_profit: boolean;
   can_view_timeline: boolean;
@@ -2237,6 +2250,17 @@ export interface TradeOrder {
   actual_freight_amount: number;
   actual_freight_to_cny_rate: number;
   actual_freight_notes: string;
+  forwarder_hub?: string;
+  forwarder_name?: string;
+  forwarder_status?: string;
+  domestic_carrier?: string;
+  domestic_tracking_no?: string;
+  forwarder_sent_at?: string;
+  forwarder_received_at?: string;
+  forwarder_notes?: string;
+  shipping_carrier?: string;
+  shipping_tracking_no?: string;
+  shipping_status?: string;
   additional_cost_amount: number;
   additional_cost_notes: string;
   payment_fee_amount?: number;
@@ -2308,6 +2332,8 @@ export interface TradeDashboard {
   pending_quote_count: number;
   purchase_count: number;
   warehouse_count: number;
+  forwarder_count?: number;
+  forwarder_pending_count?: number;
   shipping_count: number;
   overdue_quote_count: number;
   completed_this_month: number;

@@ -204,7 +204,7 @@ func (r *TradeRepo) TradeImageSource(orderID, attachmentID int64) (string, int64
 
 func (r *TradeRepo) ListParcels(orderID int64) ([]model.TradeParcel, error) {
 	rows, err := r.db.Query(
-		`SELECT id,order_id,parcel_no,carrier,tracking_no,shipping_status,ship_date,actual_freight_currency,
+		`SELECT id,order_id,parcel_no,COALESCE(forwarder_hub,''),carrier,tracking_no,shipping_status,ship_date,actual_freight_currency,
 		 actual_freight_amount,actual_freight_to_cny_rate,boxes,notes,updated_at
 		 FROM trade_order_parcels WHERE order_id=$1 ORDER BY parcel_no,id`, orderID,
 	)
@@ -217,7 +217,7 @@ func (r *TradeRepo) ListParcels(orderID int64) ([]model.TradeParcel, error) {
 		var parcel model.TradeParcel
 		var shipDate sql.NullTime
 		var boxesRaw []byte
-		if err := rows.Scan(&parcel.ID, &parcel.OrderID, &parcel.ParcelNo, &parcel.Carrier, &parcel.TrackingNo,
+		if err := rows.Scan(&parcel.ID, &parcel.OrderID, &parcel.ParcelNo, &parcel.ForwarderHub, &parcel.Carrier, &parcel.TrackingNo,
 			&parcel.ShippingStatus, &shipDate, &parcel.ActualFreightCurrency, &parcel.ActualFreightAmount,
 			&parcel.ActualFreightToCNYRate, &boxesRaw, &parcel.Notes, &parcel.UpdatedAt); err != nil {
 			return nil, err
@@ -290,10 +290,10 @@ func (r *TradeRepo) ReplaceParcels(orderID int64, parcels []model.TradeParcel, s
 			return err
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO trade_order_parcels(order_id,parcel_no,carrier,tracking_no,shipping_status,ship_date,
+			`INSERT INTO trade_order_parcels(order_id,parcel_no,forwarder_hub,carrier,tracking_no,shipping_status,ship_date,
 			 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,boxes,notes,created_at,updated_at)
-			 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW())`,
-			orderID, parcel.ParcelNo, parcel.Carrier, parcel.TrackingNo, parcel.ShippingStatus, parcel.ShipDate,
+			 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),NOW())`,
+			orderID, parcel.ParcelNo, parcel.ForwarderHub, parcel.Carrier, parcel.TrackingNo, parcel.ShippingStatus, parcel.ShipDate,
 			parcel.ActualFreightCurrency, parcel.ActualFreightAmount, parcel.ActualFreightToCNYRate, boxes, parcel.Notes,
 		); err != nil {
 			return fmt.Errorf("save parcel %d: %w", parcel.ParcelNo, err)

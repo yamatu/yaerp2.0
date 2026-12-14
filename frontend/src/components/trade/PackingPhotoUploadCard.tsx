@@ -29,6 +29,14 @@ const QUICK_TAGS_PACKING = [
   "打托装车",
 ];
 
+const QUICK_TAGS_FORWARDER = [
+  "快递面单",
+  "发上海货代",
+  "发宁波货代",
+  "装车交接",
+  "货代签收",
+];
+
 const QUICK_TAGS_INSPECTION = [
   "到货实拍",
   "型号铭牌",
@@ -38,7 +46,7 @@ const QUICK_TAGS_INSPECTION = [
 ];
 
 interface PackingPhotoUploadCardProps {
-  mode: "packing" | "inspection" | "shipment" | "receiving";
+  mode: "packing" | "forwarder" | "inspection" | "shipment" | "receiving";
   photos: TradeInspectionPhoto[];
   items: TradeOrderItem[];
   canUpload: boolean;
@@ -77,15 +85,24 @@ export function PackingPhotoUploadCard({
   const [localError, setLocalError] = useState("");
   const [filterKey, setFilterKey] = useState<string>("all");
 
-  const isPackingContext = mode === "packing" || mode === "shipment";
-  const quickTags = isPackingContext ? QUICK_TAGS_PACKING : QUICK_TAGS_INSPECTION;
+  const isForwarderContext = mode === "forwarder";
+  const isPackingContext = mode === "packing" || mode === "shipment" || isForwarderContext;
+  const quickTags = isForwarderContext
+    ? QUICK_TAGS_FORWARDER
+    : isPackingContext
+      ? QUICK_TAGS_PACKING
+      : QUICK_TAGS_INSPECTION;
 
-  const title = isPackingContext
-    ? "装箱与打包实拍照片"
-    : "到货与质检实拍照片";
-  const subtitle = isPackingContext
-    ? "集中上传外箱封箱、称重磅单、箱贴与内部装箱照片；自动同步到订单与公共图库，方便发给客户核对。"
-    : "上传到货实拍与质检细节图，自动关联对应型号 SKU 并在产品报价库中优先展示。";
+  const title = isForwarderContext
+    ? "发往货代面单与交接照片"
+    : isPackingContext
+      ? "装箱与打包实拍照片"
+      : "到货与质检实拍照片";
+  const subtitle = isForwarderContext
+    ? "可拍摄国内发往上海/宁波货代的快递底单、贴单外箱或交接装车照片，留底方便对账查件。"
+    : isPackingContext
+      ? "集中上传外箱封箱、称重磅单、箱贴与内部装箱照片；自动同步到订单与公共图库，方便发给客户核对。"
+      : "上传到货实拍与质检细节图，自动关联对应型号 SKU 并在产品报价库中优先展示。";
 
   const itemOptions = useMemo(
     () => [

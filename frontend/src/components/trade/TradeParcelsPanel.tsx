@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Boxes, Loader2, PackagePlus, Save, Trash2, Truck } from "lucide-react";
+import { Boxes, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeOrder, TradePackingGroup, TradeParcel } from "@/types";
+import { FORWARDER_HUB_PRESETS, getForwarderBadgeInfo } from "./TradeForwarderPanel";
 
 const CARRIERS = ["DHL", "FedEx", "UPS", "TNT", "EMS", "顺丰", "货代"];
 const STATUSES = ["未发货", "已发货"];
@@ -12,6 +13,7 @@ const STATUSES = ["未发货", "已发货"];
 interface ParcelDraft {
   key: string;
   id: number;
+  forwarder_hub: string;
   carrier: string;
   tracking_no: string;
   shipping_status: string;
@@ -26,11 +28,12 @@ interface ParcelDraft {
 
 let draftCounter = 0;
 
-function draftFromParcel(parcel?: TradeParcel): ParcelDraft {
+function draftFromParcel(parcel?: TradeParcel, defaultHub = ""): ParcelDraft {
   draftCounter += 1;
   return {
     key: `parcel-${parcel?.id || "new"}-${draftCounter}`,
     id: parcel?.id || 0,
+    forwarder_hub: parcel?.forwarder_hub || defaultHub,
     carrier: parcel?.carrier || "",
     tracking_no: parcel?.tracking_no || "",
     shipping_status: parcel?.shipping_status || "未发货",
@@ -70,11 +73,13 @@ export function TradeParcelsPanel({
   editable,
   onDirtyChange,
   onSaved,
+  onEditForwarder,
 }: {
   order: TradeOrder;
   editable: boolean;
   onDirtyChange?: (dirty:boolean)=>void;
   onSaved: (order: TradeOrder) => void | Promise<void>;
+  onEditForwarder?: () => void;
 }) {
   const showFreight = Boolean(order.access?.can_view_profit);
   const groups = useMemo(() => order.packing_groups || [], [order.packing_groups]);
@@ -82,7 +87,11 @@ export function TradeParcelsPanel({
     () => new Map((order.items || []).map((item) => [item.id, item.sku || item.product_name])),
     [order.items],
   );
-  const [drafts, setDrafts] = useState<ParcelDraft[]>(() => (order.parcels || []).map(draftFromParcel));
+  const defaultHub = order.shipment?.forwarder_hub || order.forwarder_hub || "";
+  const forwarderBadge = getForwarderBadgeInfo(order);
+  const [drafts, setDrafts] = useState<ParcelDraft[]>(() =>
+    (order.parcels || []).map((p) => draftFromParcel(p, defaultHub)),
+  );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -92,8 +101,8 @@ export function TradeParcelsPanel({
 
   // Follow updates from elsewhere (another user, a reload) while not editing.
   useEffect(() => {
-    if (!dirty) setDrafts((order.parcels || []).map(draftFromParcel));
-  }, [order.parcels, dirty]);
+    if (!dirty) setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
+  }, [order.parcels, defaultHub, dirty]);
 
   const assigned = (groupNo: number, except?: string) =>
     drafts.reduce((sum, draft) => (draft.key === except ? sum : sum + (draft.boxes[groupNo] || 0)), 0);
@@ -109,7 +118,7 @@ export function TradeParcelsPanel({
     change(draft.key, { boxes: { ...draft.boxes, [groupNo]: copies } });
 
   const addParcel = () => {
-    const next = draftFromParcel();
+    const next = draftFromParcel(undefined, defaultHub);
     // The first parcel takes every box; later ones start empty.
     if (!drafts.length) for (const group of groups) next.boxes[group.group_no] = group.copies;
     setDrafts((current) => [...current, next]);
@@ -124,6 +133,7 @@ export function TradeParcelsPanel({
       const response = await api.put<TradeOrder>(`/trade/orders/${order.id}/parcels`, {
         parcels: drafts.map((draft) => ({
           id: draft.id,
+          forwarder_hub: draft.forwarder_hub.trim(),
           carrier: draft.carrier.trim(),
           tracking_no: draft.tracking_no.trim(),
           shipping_status: draft.shipping_status,
@@ -141,7 +151,7 @@ export function TradeParcelsPanel({
       if (response.code !== 0 || !response.data) throw new Error(response.message || "保存发货包裹失败");
       setDirty(false);
       setSaved(true);
-      setDrafts((response.data.parcels || []).map(draftFromParcel));
+      setDrafts((response.data.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
       await onSaved(response.data);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存发货包裹失败");
@@ -161,12 +171,12 @@ export function TradeParcelsPanel({
         <div className="min-w-0">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-blue-900">
             <Truck className="h-4 w-4" />
-            发货包裹
+            国际物流发货包裹（DHL / FedEx / UPS）
           </h3>
           <p className="mt-0.5 text-xs text-blue-800/70">
             {groups.length
               ? `共 ${totalBoxes} 箱，已分到包裹 ${placedBoxes} 箱${totalBoxes > placedBoxes ? `，还剩 ${totalBoxes - placedBoxes} 箱` : ""}。不同物流的箱子分成不同包裹。`
-              : "还没有装箱分组，可直接按包裹填写物流公司和单号。"}
+              : "还没有装箱分组，可直接按包裹填写国际物流公司和运单号。"}
           </p>
         </div>
         {editable && (
@@ -192,6 +202,44 @@ export function TradeParcelsPanel({
         )}
       </div>
       {error && <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+          <MapPin className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+          <span className="font-semibold text-indigo-950">前序国内发往货代：</span>
+          {forwarderBadge ? (
+            <>
+              <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${forwarderBadge.className}`}>
+                {forwarderBadge.text}
+              </span>
+              {order.forwarder_name && <span className="text-slate-600">{order.forwarder_name}</span>}
+              {(order.domestic_carrier || order.domestic_tracking_no) && (
+                <span className="font-mono text-slate-600">
+                  {[order.domestic_carrier, order.domestic_tracking_no].filter(Boolean).join(" ")}
+                </span>
+              )}
+              {order.forwarder_sent_at && (
+                <span className="text-slate-400">({order.forwarder_sent_at.slice(0, 10)} 发出)</span>
+              )}
+            </>
+          ) : (
+            <span className="text-amber-700">尚未登记发往哪个货代（上海/宁波等）</span>
+          )}
+        </div>
+        {onEditForwarder && (
+          <button
+            type="button"
+            onClick={onEditForwarder}
+            className="shrink-0 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+          >
+            {forwarderBadge ? "查看/修改货代" : "去登记发往货代"}
+          </button>
+        )}
+      </div>
+      <datalist id="trade-parcel-forwarder-hubs">
+        {FORWARDER_HUB_PRESETS.map((hub) => (
+          <option key={hub} value={hub} />
+        ))}
+      </datalist>
       {!drafts.length && (
         <div className="mt-3 rounded-lg border border-dashed border-blue-200 bg-white py-6 text-center text-sm text-slate-400">
           {editable ? "点「添加包裹」开始登记发货；第一个包裹默认装入全部箱子。" : "还没有登记发货包裹"}
@@ -274,6 +322,18 @@ export function TradeParcelsPanel({
                   disabled={!editable}
                   onChange={(event) => change(draft.key, { ship_date: event.target.value })}
                   aria-label={`包裹 ${index + 1} 发货日期`}
+                  className={`mt-0.5 ${inputClass}`}
+                />
+              </label>
+              <label className="block text-xs text-slate-500">
+                经由货代网点
+                <input
+                  value={draft.forwarder_hub}
+                  list="trade-parcel-forwarder-hubs"
+                  disabled={!editable}
+                  onChange={(event) => change(draft.key, { forwarder_hub: event.target.value })}
+                  placeholder="上海货代 / 宁波货代"
+                  aria-label={`包裹 ${index + 1} 货代网点`}
                   className={`mt-0.5 ${inputClass}`}
                 />
               </label>

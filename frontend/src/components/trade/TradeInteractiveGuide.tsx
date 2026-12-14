@@ -298,7 +298,7 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
       {
         id: "pack-photos",
         title: "3. 登记箱规并上传装箱实拍图",
-        summary: "填写每个纸箱的长宽高/毛重与装箱数量，并上传封箱前/封箱后照片，完成后推进至「物流发货」。",
+        summary: "填写每个纸箱的长宽高/毛重与装箱数量，并上传封箱前/封箱后照片，完成后推进至「发往货代」。",
         bullets: [
           "手机端支持多张连拍上传，上传区已加大显示，操作顺手防漏拍。",
         ],
@@ -309,22 +309,33 @@ export const TRADE_GUIDE_TRACKS: RoleTrack[] = [
   },
   {
     id: "shipment",
-    label: "物流发货",
-    shortDesc: "多包裹拆分、运单号与货代实付运费",
+    label: "货代与国际发货",
+    shortDesc: "先发上海/宁波货代，再走 DHL/FedEx/UPS 国际单号与实付运费",
     steps: [
       {
-        id: "ship-queue",
-        title: "1. 查看「运输中 / 待发货」订单",
-        summary: "在订单列表筛选「发货」环节，统一安排货代提货与快递单号回填。",
+        id: "ship-forwarder",
+        title: "1. 发往上海/宁波等货代并登记国内快递单号",
+        summary: "在「发往货代」环节选择发往上海货代、宁波货代或其他网点，填写顺丰/德邦等国内快递单号并标记已发出或货代已签收。",
         bullets: [
-          "支持一单拆分为多个包裹（不同货代/快递渠道与运单号）。",
+          "支持在订单列表用快捷筛选「待发货代」「上海货代」「宁波货代」一眼排查未发出的货。",
+          "多单合并发往同一货代时，可勾选多单后点击「批量发往货代」一次登记完成！",
+        ],
+        target: "trade-kpi",
+        preferredView: "orders",
+      },
+      {
+        id: "ship-queue",
+        title: "2. 进入「国际发货」回填 DHL / FedEx / UPS 运单",
+        summary: "货代收货出国际单后，在「国际发货」包裹面板中填写国际快递公司与运单号，面板顶部会自动展示前序货代网点（上海/宁波）和国内单号。",
+        bullets: [
+          "支持一单拆分为多个包裹（不同货代网点、不同国际快递渠道与运单号）。",
         ],
         target: "trade-kpi",
         preferredView: "orders",
       },
       {
         id: "ship-cost",
-        title: "2. 录入国内货代实际运费（CNY）并标记已发货",
+        title: "3. 录入国内货代实际运费（CNY）并标记已发货",
         summary: "可在发货包裹面板录入各包裹运费，也可在「价格与成本核算」中一次性填写国内货代总运费（CNY）。",
         bullets: [
           "录入实际货代运费后，系统立即自动算出「运费毛利 = 客户付运费折 CNY − 国内货代实际运费」。",
@@ -343,7 +354,7 @@ export function detectDefaultGuideRole(access: TradeAccessProfile | null): Trade
   if (access.is_procurement_only) return "buyer";
   const codes = (access.position_codes || []).map((c) => c.toLowerCase());
   if (codes.some((c) => c.includes("pack"))) return "packing";
-  if (codes.some((c) => c.includes("ship") || c.includes("logistics"))) return "shipment";
+  if (codes.some((c) => c.includes("ship") || c.includes("logistics") || c.includes("forwarder"))) return "shipment";
   if (codes.some((c) => c.includes("inspect") || c.includes("qc"))) return "inspection";
   if (codes.some((c) => c.includes("receiv") || c.includes("warehouse"))) return "receiving";
   if (codes.some((c) => c.includes("purchas") || c.includes("buyer"))) return "buyer";

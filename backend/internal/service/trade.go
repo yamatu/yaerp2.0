@@ -31,6 +31,7 @@ var tradeStageOrder = []string{
 	model.TradeStageReceiving,
 	model.TradeStageInspection,
 	model.TradeStagePacking,
+	model.TradeStageForwarder,
 	model.TradeStageShipment,
 	model.TradeStageCompleted,
 }
@@ -43,7 +44,8 @@ var tradeStageLabels = map[string]string{
 	model.TradeStageReceiving:     "仓库到货",
 	model.TradeStageInspection:    "质检",
 	model.TradeStagePacking:       "装箱",
-	model.TradeStageShipment:      "发货",
+	model.TradeStageForwarder:     "发往货代",
+	model.TradeStageShipment:      "国际发货",
 	model.TradeStageCompleted:     "已完成",
 	model.TradeStageCancelled:     "已取消",
 }
@@ -994,6 +996,9 @@ func (s *TradeService) UpdateStageData(userID, orderID int64, request *model.Upd
 		return nil, fmt.Errorf("已结束业务单不能继续修改环节数据")
 	}
 
+	if order.Stage == model.TradeStageForwarder {
+		return nil, fmt.Errorf("请使用发往货代面板保存国内发运资料")
+	}
 	if order.Stage == model.TradeStageShipment {
 		if request.Shipment == nil {
 			return nil, fmt.Errorf("请填写发货跟踪数据")
@@ -2435,6 +2440,7 @@ func (s *TradeService) canEditOrderLabels(userID int64, order *model.TradeOrder)
 	}
 	for _, stage := range []string{
 		model.TradeStagePacking,
+		model.TradeStageForwarder,
 		model.TradeStageInspection,
 		model.TradeStageReceiving,
 		model.TradeStagePurchase,
@@ -2548,7 +2554,7 @@ func (s *TradeService) canUploadOrderPhotos(userID int64, order *model.TradeOrde
 	if order.OwnerID == userID {
 		return true, nil
 	}
-	for _, stage := range []string{model.TradeStageInspection, model.TradeStagePacking, model.TradeStageReceiving, model.TradeStageShipment} {
+	for _, stage := range []string{model.TradeStageInspection, model.TradeStagePacking, model.TradeStageForwarder, model.TradeStageReceiving, model.TradeStageShipment} {
 		allowed, _, err := s.canOperateStageForStage(userID, order, stage)
 		if err != nil {
 			return false, err
@@ -2875,6 +2881,14 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 			}
 			order.InspectionPhotos = photos
 		}
+	case model.TradeStageForwarder:
+		if order.Shipment == nil {
+			shipment, err := s.repo.GetShipment(order.ID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			order.Shipment = shipment
+		}
 	case model.TradeStageShipment:
 		if order.Shipment == nil {
 			shipment, err := s.repo.GetShipment(order.ID)
@@ -3045,6 +3059,8 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}); labels != "" {
 			blockers = append(blockers, "尚未完成装箱数量或箱数："+labels)
 		}
+	case model.TradeStageForwarder:
+		blockers = append(blockers, tradeForwarderBlockers(order)...)
 	case model.TradeStageShipment:
 		if len(order.Parcels) > 0 {
 			blockers = append(blockers, tradeParcelBlockers(order.Parcels, order.PackingGroups)...)

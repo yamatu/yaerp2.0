@@ -7,9 +7,11 @@ import {
   Package,
   Printer,
   Sparkles,
+  Truck,
   UserRound,
 } from "lucide-react";
 import type { TradeOrder, TradeStage } from "@/types";
+import { getForwarderBadgeInfo } from "./TradeForwarderPanel";
 
 export interface KanbanStageColumn {
   key: Exclude<TradeStage, "cancelled">;
@@ -109,6 +111,7 @@ export default function TradeKanbanBoard({
                     const hasOrdoro = Boolean(
                       order.ordoro_order_number || order.source === "ordoro",
                     );
+                    const forwarderBadge = getForwarderBadgeInfo(order);
                     return (
                       <div
                         key={order.id}
@@ -168,6 +171,25 @@ export default function TradeKanbanBoard({
                               {order.customer_name || "未填客户"}
                             </span>
                           </div>
+                          {forwarderBadge && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${forwarderBadge.className}`}
+                                title={forwarderBadge.title}
+                              >
+                                <Truck className="h-2.5 w-2.5 shrink-0" />
+                                {forwarderBadge.text}
+                              </span>
+                              {order.domestic_tracking_no && (
+                                <span
+                                  className="max-w-[130px] truncate font-mono text-[10px] text-slate-400"
+                                  title={`${order.domestic_carrier || "国内单号"} ${order.domestic_tracking_no}`}
+                                >
+                                  {order.domestic_tracking_no}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 truncate">
                               <Package className="h-3 w-3 shrink-0 text-slate-400" />

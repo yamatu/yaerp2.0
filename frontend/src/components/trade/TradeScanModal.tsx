@@ -73,7 +73,8 @@ const STAGE_LABELS: Record<string, string> = {
   receiving: "仓库到货",
   inspection: "质量检验",
   packing: "装箱贴标",
-  shipment: "安排发货",
+  forwarder: "发往货代",
+  shipment: "国际发货",
   completed: "已完成",
   cancelled: "已取消",
 };

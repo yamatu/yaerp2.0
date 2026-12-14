@@ -1,11 +1,12 @@
 "use client";
 
-import { Download, Loader2, Printer, X } from "lucide-react";
+import { Download, Loader2, Printer, Truck, X } from "lucide-react";
 
 interface TradeBulkActionBarProps {
   selectedCount: number;
   linkedOrdoroCount: number;
   printing: boolean;
+  onBatchForwarder?: () => void;
   onPrintOrdoroPackingList?: () => void;
   onPrintSinglePage: () => void;
   onPrintMultiPage: () => void;
@@ -17,6 +18,7 @@ export default function TradeBulkActionBar({
   selectedCount,
   linkedOrdoroCount,
   printing,
+  onBatchForwarder,
   onPrintOrdoroPackingList,
   onPrintSinglePage,
   onPrintMultiPage,
@@ -36,6 +38,16 @@ export default function TradeBulkActionBar({
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {onBatchForwarder && (
+          <button
+            type="button"
+            onClick={onBatchForwarder}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-indigo-500 px-2.5 font-semibold text-white transition hover:bg-indigo-600"
+          >
+            <Truck className="h-3.5 w-3.5" />
+            批量发往货代
+          </button>
+        )}
         {onPrintOrdoroPackingList && (
           <button
             type="button"

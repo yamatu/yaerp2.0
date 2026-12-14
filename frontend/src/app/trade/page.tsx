@@ -106,6 +106,12 @@ import {
 import { ProfitWarnings } from "@/components/trade/ProfitWarnings";
 import { EditableCell } from "@/components/trade/EditableCell";
 import { TradeParcelsPanel } from "@/components/trade/TradeParcelsPanel";
+import {
+  TradeForwarderPanel,
+  getForwarderBadgeInfo,
+  normalizeForwarderStatus,
+} from "@/components/trade/TradeForwarderPanel";
+import { TradeBatchForwarderModal } from "@/components/trade/TradeBatchForwarderModal";
 import { TradeBossPanel } from "@/components/trade/TradeBossPanel";
 import {
   MonthExchangeRateModal,
@@ -321,9 +327,14 @@ const MODULE_OPTIONS: Array<{
     description: "装箱分组、箱数和外箱标签打印。",
   },
   {
+    key: "forwarder",
+    label: "发往货代",
+    description: "走 DHL/FedEx 等国际快递之前，先登记发往上海/宁波等货代及国内单号。",
+  },
+  {
     key: "shipment",
-    label: "物流发货",
-    description: "物流公司、运单号和实际运费（计入利润）。",
+    label: "国际发货",
+    description: "DHL / FedEx / UPS 国际物流单号和实际运费（计入利润）。",
   },
 ];
 
@@ -489,9 +500,17 @@ const STAGES: StageDefinition[] = [
     background: "bg-orange-50",
   },
   {
+    key: "forwarder",
+    label: "发往货代",
+    shortLabel: "货代",
+    icon: Truck,
+    color: "text-indigo-700",
+    background: "bg-indigo-50",
+  },
+  {
     key: "shipment",
-    label: "物流发货",
-    shortLabel: "发货",
+    label: "国际发货",
+    shortLabel: "国际发货",
     icon: Ship,
     color: "text-blue-700",
     background: "bg-blue-50",
@@ -817,8 +836,10 @@ function stageItemStatus(stage: TradeStage, item: TradeOrderItem) {
       return String(workflow.inspection_result || "待检");
     case "packing":
       return item.packed_quantity > 0 ? "装箱中" : "待装箱";
+    case "forwarder":
+      return "发往货代";
     case "shipment":
-      return "发货跟踪";
+      return "国际发货";
     case "completed":
       return "已完成";
     default:
@@ -860,6 +881,7 @@ const DEFAULT_TRADE_MODULES: TradeModules = {
   receiving: true,
   inspection: true,
   packing: true,
+  forwarder: true,
   shipment: true,
 };
 
@@ -869,6 +891,7 @@ const DEFAULT_OWNER_VISIBILITY: TradeOwnerVisibility = {
   receiving: true,
   inspection: true,
   packing: true,
+  forwarder: true,
 };
 
 const OWNER_VISIBILITY_OPTIONS: Array<{
@@ -879,6 +902,7 @@ const OWNER_VISIBILITY_OPTIONS: Array<{
   { key: "receiving", label: "到货资料", description: "实到数量、库位、到货日期和到货状态。" },
   { key: "inspection", label: "质检资料和照片", description: "合格数量、质检结论和到货 / 质检实拍照片。" },
   { key: "packing", label: "装箱资料", description: "装箱数量、箱数、箱规、重量和装箱分组。" },
+  { key: "forwarder", label: "发往货代资料", description: "发往上海/宁波等货代网点、国内快递单号和货代签收状态。" },
 ];
 
 function tradeStageEnabled(stage: TradeStage, modules: TradeModules) {
@@ -887,6 +911,7 @@ function tradeStageEnabled(stage: TradeStage, modules: TradeModules) {
   if (stage === "receiving") return modules.receiving;
   if (stage === "inspection") return modules.inspection;
   if (stage === "packing") return modules.packing;
+  if (stage === "forwarder") return modules.forwarder !== false;
   if (stage === "shipment") return modules.shipment;
   return true;
 }
@@ -1204,6 +1229,8 @@ export default function TradeWorkspacePage() {
   const [flowing, setFlowing] = useState(false);
   const [completingAIImport, setCompletingAIImport] = useState(false);
   const [parcelDirty,setParcelDirty]=useState(false);
+  const [forwarderDirty,setForwarderDirty]=useState(false);
+  const [batchForwarderOpen,setBatchForwarderOpen]=useState(false);
   const [savingStage,setSavingStage]=useState(false);
   const stageQueue=useRef(Promise.resolve());
   const lastStageSave=useRef<TradeOrder|null>(null);
@@ -1800,6 +1827,16 @@ export default function TradeWorkspacePage() {
       );
       if (orderQuickFilter === "actionable" && !order.can_operate_stage)
         return false;
+      if (orderQuickFilter === "forwarder_pending") {
+        const fwStatus = normalizeForwarderStatus(order.forwarder_status);
+        if (order.stage !== "forwarder" || fwStatus !== "待发货代") return false;
+      }
+      if (orderQuickFilter === "forwarder_shanghai") {
+        if (!(order.forwarder_hub || "").includes("上海")) return false;
+      }
+      if (orderQuickFilter === "forwarder_ningbo") {
+        if (!(order.forwarder_hub || "").includes("宁波")) return false;
+      }
       if (
         orderQuickFilter === "urgent" &&
         order.priority !== "urgent" &&
@@ -1830,6 +1867,13 @@ export default function TradeWorkspacePage() {
         order.sku_preview,
         order.shipping_address,
         order.ordoro_order_number,
+        order.forwarder_hub,
+        order.forwarder_name,
+        order.forwarder_status,
+        order.domestic_carrier,
+        order.domestic_tracking_no,
+        order.shipping_carrier,
+        order.shipping_tracking_no,
       ].some((value) => value?.toLowerCase().includes(keyword));
       if (baseMatched) return true;
       return (order.items || []).some((item) =>
@@ -1855,12 +1899,23 @@ export default function TradeWorkspacePage() {
 
   const quickFilterCounts = useMemo(() => {
     let actionable = 0;
+    let forwarderPending = 0;
+    let forwarderShanghai = 0;
+    let forwarderNingbo = 0;
     let urgent = 0;
     let ordoroLinked = 0;
     let ordoroUnlinked = 0;
     let missingRate = 0;
     orders.forEach((order) => {
       if (order.can_operate_stage) actionable += 1;
+      if (
+        order.stage === "forwarder" &&
+        normalizeForwarderStatus(order.forwarder_status) === "待发货代"
+      ) {
+        forwarderPending += 1;
+      }
+      if ((order.forwarder_hub || "").includes("上海")) forwarderShanghai += 1;
+      if ((order.forwarder_hub || "").includes("宁波")) forwarderNingbo += 1;
       if (order.priority === "urgent" || order.priority === "high") urgent += 1;
       const hasOrdoro = Boolean(
         order.ordoro_order_number || order.source === "ordoro",
@@ -1876,7 +1931,16 @@ export default function TradeWorkspacePage() {
         missingRate += 1;
       }
     });
-    return { actionable, urgent, ordoroLinked, ordoroUnlinked, missingRate };
+    return {
+      actionable,
+      forwarderPending,
+      forwarderShanghai,
+      forwarderNingbo,
+      urgent,
+      ordoroLinked,
+      ordoroUnlinked,
+      missingRate,
+    };
   }, [orders]);
 
   const exportOrdersCsv = useCallback((rows: TradeOrder[], filenamePrefix: string) => {
@@ -2356,7 +2420,7 @@ export default function TradeWorkspacePage() {
     }
   };
   const contractStage = paidContract
-    ? (["purchase", "receiving", "inspection", "packing", "shipment", "completed"] as const).find((st) =>
+    ? (["purchase", "receiving", "inspection", "packing", "forwarder", "shipment", "completed"] as const).find((st) =>
         tradeStageEnabled(st, modules),
       ) || "completed"
     : "receiving";
@@ -3415,14 +3479,14 @@ export default function TradeWorkspacePage() {
     }
   };
 
-  const flowOrder = async (targetStage: TradeStage) => {
-    if (!detailOrder || flowing || savingStage || parcelDirty || uploadingInspection) return;
+  const flowOrder = async (targetStage: TradeStage, noteOverride?: string) => {
+    if (!detailOrder || flowing || savingStage || parcelDirty || forwarderDirty || uploadingInspection) return;
     setFlowing(true);
     setError("");
     try {
       const response = await api.post<TradeOrder>(
         `/trade/orders/${detailOrder.id}/advance`,
-        { to_stage: targetStage, note: advanceNote.trim() },
+        { to_stage: targetStage, note: (noteOverride ?? advanceNote).trim() },
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "流转业务流程失败");
@@ -4297,11 +4361,31 @@ export default function TradeWorkspacePage() {
           },
         ]
       : []),
+    ...(modules.forwarder !== false
+      ? [
+          {
+            id: "forwarder",
+            label: "发往货代",
+            value: dashboard?.forwarder_count || 0,
+            hint:
+              (dashboard?.forwarder_pending_count || 0) > 0
+                ? `${dashboard?.forwarder_pending_count} 单待发出`
+                : "上海/宁波等货代",
+            icon: Truck,
+            color: "text-indigo-600",
+            active: activeView === "orders" && stageFilter === "forwarder",
+            onClick: () => {
+              switchTradeView("orders");
+              setStageFilter("forwarder");
+            },
+          },
+        ]
+      : []),
     ...(modules.shipment
       ? [
           {
             id: "shipping",
-            label: "运输中",
+            label: "国际发货",
             value: dashboard?.shipping_count || 0,
             icon: Ship,
             color: "text-blue-700",
@@ -4379,17 +4463,22 @@ export default function TradeWorkspacePage() {
       ? STAGE_DATA_FIELDS[detailOrder.stage] || []
       : [];
   const showFinancial = ["quotation", "inquiry", "completed"].includes(detailViewStage);
-  const showPacking = ["packing", "shipment", "completed"].includes(detailViewStage);
+  const showPacking = ["packing", "forwarder", "shipment", "completed"].includes(detailViewStage);
   const showPhotos =
-    ["receiving", "inspection", "packing", "shipment"].includes(detailViewStage) &&
+    ["receiving", "inspection", "packing", "forwarder", "shipment"].includes(detailViewStage) &&
     Boolean(
       detailOrder?.access?.can_view_inspection ||
       detailOrder?.access?.can_view_packing ||
+      detailOrder?.access?.can_view_forwarder ||
       (detailViewStage === "receiving" && detailOrder?.access?.can_view_receiving),
     );
   const canHandleMoney = showFinancial || detailViewStage === "purchase";
-  const stagePending = savingStage || uploadingInspection || parcelDirty;
-  const blockers = parcelDirty ? ["请先保存包裹资料"] : detailOrder?.advance_blockers || [];
+  const stagePending = savingStage || uploadingInspection || parcelDirty || forwarderDirty;
+  const blockers = parcelDirty
+    ? ["请先保存包裹资料"]
+    : forwarderDirty
+      ? ["请先保存发往货代资料"]
+      : detailOrder?.advance_blockers || [];
   const goToTask = (msg: string) => {
     if (!detailOrder) return;
     const proof = msg.includes("付款凭证");
@@ -4399,13 +4488,15 @@ export default function TradeWorkspacePage() {
         ? "photos"
         : msg.includes("导入")
           ? "import"
-          : detailOrder.stage === "shipment"
-            ? "shipment"
-            : detailOrder.stage === "supplier_quote"
-              ? "quotes"
-              : detailOrder.stage === "quotation"
-                ? "quotation"
-                : "items";
+          : detailOrder.stage === "forwarder"
+            ? "forwarder"
+            : detailOrder.stage === "shipment"
+              ? "shipment"
+              : detailOrder.stage === "supplier_quote"
+                ? "quotes"
+                : detailOrder.stage === "quotation"
+                  ? "quotation"
+                  : "items";
     setDetailViewStage(proof ? "quotation" : (detailOrder.stage as Exclude<TradeStage, "cancelled">));
     requestAnimationFrame(() =>
       document.getElementById("trade-drawer-" + id)?.scrollIntoView({ block: "start", behavior: "smooth" }),
@@ -4432,6 +4523,18 @@ export default function TradeWorkspacePage() {
   );
   const shipmentEditable = Boolean(
     detailOrder?.stage === "shipment" && detailOrder.can_operate_stage,
+  );
+  const forwarderEditable = Boolean(
+    detailOrder &&
+      detailOrder.stage !== "cancelled" &&
+      ((detailOrder.stage === "forwarder" && detailOrder.can_operate_stage) ||
+        (stageAtOrAfter(detailOrder.stage, "packing") &&
+          (detailOrder.access?.can_view_profit ||
+            (detailOrder.stage !== "completed" &&
+              (tradeAccess?.position_codes?.includes("forwarder") ||
+                tradeAccess?.position_codes?.includes("logistics") ||
+                (detailOrder.stage === "packing" &&
+                  tradeAccess?.position_codes?.includes("packing"))))))),
   );
   const canDeleteEarlyItems = Boolean(
     detailOrder?.access?.can_add_items &&
@@ -5193,6 +5296,7 @@ export default function TradeWorkspacePage() {
                     filteredOrders.length > 0 &&
                     filteredOrders.every((o) => expandedOrderIdSet.has(o.id))
                   }
+                  showForwarderFilters={modules.forwarder !== false}
                   onToggleAllModels={() => {
                     const allExpanded =
                       filteredOrders.length > 0 &&
@@ -5273,6 +5377,26 @@ export default function TradeWorkspacePage() {
                           {quickFilterCounts.actionable}
                         </span>
                       </button>
+                      {modules.forwarder !== false && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOrderQuickFilter((cur) =>
+                              cur === "forwarder_pending" ? "all" : "forwarder_pending",
+                            )
+                          }
+                          className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition ${
+                            orderQuickFilter === "forwarder_pending"
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-slate-200 bg-white text-slate-600"
+                          }`}
+                        >
+                          <span>待发货代</span>
+                          <span className="rounded-full bg-amber-100/80 px-1.5 text-[10px] tabular-nums text-amber-700">
+                            {quickFilterCounts.forwarderPending}
+                          </span>
+                        </button>
+                      )}
                     </div>
                     {(() => {
                       const allExpanded =
@@ -5390,6 +5514,27 @@ export default function TradeWorkspacePage() {
                                     )}
                                   </div>
                                 )}
+                                {(() => {
+                                  const fwBadge = getForwarderBadgeInfo(order);
+                                  if (!fwBadge) return null;
+                                  return (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${fwBadge.className}`}
+                                        title={fwBadge.title}
+                                      >
+                                        <Truck className="h-2.5 w-2.5 shrink-0" />
+                                        {fwBadge.text}
+                                      </span>
+                                      {order.domestic_tracking_no && (
+                                        <span className="truncate font-mono text-[10px] text-slate-400">
+                                          {order.domestic_carrier ? `${order.domestic_carrier} ` : ""}
+                                          {order.domestic_tracking_no}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                               <span
                                 className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold ${stage?.background || "bg-slate-100"} ${stage?.color || "text-slate-600"}`}
@@ -5605,6 +5750,15 @@ export default function TradeWorkspacePage() {
                     ).length
                   }
                   printing={batchPrintingLabels}
+                  onBatchForwarder={
+                    modules.forwarder !== false &&
+                    (tradeAccess?.can_view_all_orders ||
+                      tradeAccess?.position_codes?.includes("forwarder") ||
+                      tradeAccess?.position_codes?.includes("logistics") ||
+                      tradeAccess?.position_codes?.includes("packing"))
+                      ? () => setBatchForwarderOpen(true)
+                      : undefined
+                  }
                   onPrintOrdoroPackingList={() => void printBatchOrdoroLabels("ordoro_packing_list")}
                   onPrintSinglePage={() => void printBatchOrdoroLabels("single_page")}
                   onPrintMultiPage={() => void printBatchOrdoroLabels("multi_page")}
@@ -5835,6 +5989,21 @@ export default function TradeWorkspacePage() {
                                           <StageIcon className="h-3.5 w-3.5 shrink-0" />
                                           <span>{stage?.label || order.stage}</span>
                                         </span>
+                                        {(() => {
+                                          const fwBadge = getForwarderBadgeInfo(order);
+                                          if (!fwBadge) return null;
+                                          return (
+                                            <div className="flex flex-wrap items-center gap-1">
+                                              <span
+                                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${fwBadge.className}`}
+                                                title={fwBadge.title}
+                                              >
+                                                <Truck className="h-2.5 w-2.5 shrink-0" />
+                                                {fwBadge.text}
+                                              </span>
+                                            </div>
+                                          );
+                                        })()}
                                         <div className="flex items-center gap-1.5">
                                           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-100">
                                             <div
@@ -9360,7 +9529,7 @@ export default function TradeWorkspacePage() {
                           )}
                         </div>
                       )}
-                    <details key={detailViewStage} open={showFinancial || detailViewStage==="shipment"}>
+                    <details key={detailViewStage} open={showFinancial || detailViewStage==="forwarder" || detailViewStage==="shipment"}>
                       <summary className="cursor-pointer px-4 py-2 text-xs font-medium text-slate-600">订单信息与收货地址</summary>
                     <div id="trade-drawer-overview" className="grid scroll-mt-12 grid-cols-2 gap-px border-b border-slate-200 bg-slate-200 sm:grid-cols-4">
                       <div className="bg-white px-4 py-3">
@@ -9466,7 +9635,7 @@ export default function TradeWorkspacePage() {
                             <button type="button" onClick={()=>document.getElementById("trade-drawer-photos")?.scrollIntoView({block:"start"})}
                               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-2.5 text-xs font-semibold text-[#2F567E]">
                               <Camera className="h-3.5 w-3.5" />
-                              {detailViewStage==="receiving"?"到货拍照":detailViewStage==="inspection"?"质检照片":"装箱照片"}
+                              {detailViewStage==="receiving"?"到货拍照":detailViewStage==="inspection"?"质检照片":detailViewStage==="forwarder"?"面单/交接拍照":"装箱照片"}
                               {(detailOrder.inspection_photos || []).length > 0 && (
                                 <span className="rounded-full bg-white px-1.5 text-[10px] font-bold">
                                   {(detailOrder.inspection_photos || []).length}
@@ -9977,7 +10146,7 @@ export default function TradeWorkspacePage() {
                             {stageDefinition(detailViewStage)?.shortLabel} · 产品明细
                           </h3>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            {({purchase:"填入供应商单价自动标记已采购，按有效数量计算成本。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",shipment:"填写物流公司、单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
+                            {({purchase:"填入供应商单价自动标记已采购，按有效数量计算成本。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",forwarder:"选择发往上海/宁波等货代网点，填写国内快递单号并标记发出/签收。",shipment:"填写 DHL/FedEx/UPS 国际物流单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-end gap-2">
@@ -10519,6 +10688,27 @@ export default function TradeWorkspacePage() {
                           </tbody>
                         </table>
                       </div>
+                      {detailViewStage === "forwarder" &&
+                        (detailOrder.access?.can_view_forwarder !== false ||
+                          detailOrder.access?.can_view_shipment) && (
+                          <div id="trade-drawer-forwarder" className="scroll-mt-16">
+                            <TradeForwarderPanel
+                              order={detailOrder}
+                              editable={forwarderEditable}
+                              canAdvanceToShipment={Boolean(
+                                detailOrder.stage === "forwarder" &&
+                                  detailOrder.can_operate_stage &&
+                                  nextStage(detailOrder),
+                              )}
+                              onDirtyChange={setForwarderDirty}
+                              onSaved={applyEditedOrder}
+                              onAdvanceToShipment={async (note) => {
+                                const target = nextStage(detailOrder);
+                                if (target) await flowOrder(target, note);
+                              }}
+                            />
+                          </div>
+                        )}
                       {detailViewStage === "shipment" &&
                         detailOrder.access?.can_view_shipment && (
                           <div id="trade-drawer-shipment" className="scroll-mt-16"><TradeParcelsPanel
@@ -10531,6 +10721,11 @@ export default function TradeWorkspacePage() {
                                   detailOrder.stage !== "cancelled" &&
                                   stageAtOrAfter(detailOrder.stage, "packing"),
                               )
+                            }
+                            onEditForwarder={
+                              modules.forwarder !== false || forwarderEditable
+                                ? () => setDetailViewStage("forwarder")
+                                : undefined
                             }
                             onSaved={applyEditedOrder}
                           /></div>
@@ -11303,7 +11498,7 @@ export default function TradeWorkspacePage() {
                             )}
                           </section>
                         )}
-                      {showPhotos && (detailViewStage==="receiving" || detailViewStage==="packing" || detailViewStage==="inspection" || detailViewStage==="shipment") && (
+                      {showPhotos && (detailViewStage==="receiving" || detailViewStage==="packing" || detailViewStage==="forwarder" || detailViewStage==="inspection" || detailViewStage==="shipment") && (
                           <PackingPhotoUploadCard
                             mode={detailViewStage}
                             photos={detailOrder.inspection_photos || []}
@@ -11314,6 +11509,7 @@ export default function TradeWorkspacePage() {
                                   (detailOrder.can_operate_stage &&
                                     (detailOrder.stage === "inspection" ||
                                       detailOrder.stage === "packing" ||
+                                      detailOrder.stage === "forwarder" ||
                                       detailOrder.stage === "receiving" ||
                                       detailOrder.stage === "shipment"))),
                             )}
@@ -11363,6 +11559,7 @@ export default function TradeWorkspacePage() {
                               "receiving",
                               "inspection",
                               "packing",
+                              "forwarder",
                               "shipment",
                               "completed",
                             ].includes(detailOrder.stage)}
@@ -11483,7 +11680,7 @@ export default function TradeWorkspacePage() {
                       if(blockers.length){goToTask(blockers[0]);return}
                       void flowOrder(nextStage(detailOrder)!);
                     }}>
-                    {detailViewStage!==detailOrder.stage ? "回到当前环节" : savingStage ? "保存中…" : parcelDirty ? "去保存包裹" : blockers.length ? `去补充 · 还差 ${blockers.length} 项` : flowing?"交接中…":"推进到"+stageDefinition(nextStage(detailOrder)!)?.shortLabel}
+                    {detailViewStage!==detailOrder.stage ? "回到当前环节" : savingStage ? "保存中…" : parcelDirty ? "去保存包裹" : forwarderDirty ? "去保存货代资料" : blockers.length ? `去补充 · 还差 ${blockers.length} 项` : flowing?"交接中…":"推进到"+stageDefinition(nextStage(detailOrder)!)?.shortLabel}
                   </button>
                 </div>
               )}
@@ -12997,6 +13194,17 @@ export default function TradeWorkspacePage() {
             }}
           />
         )}
+
+        <TradeBatchForwarderModal
+          open={batchForwarderOpen}
+          orderIds={selectedOrderIds}
+          onClose={() => setBatchForwarderOpen(false)}
+          onCompleted={async (summary) => {
+            setSelectedOrderIds([]);
+            setNotice(summary);
+            await loadData(true);
+          }}
+        />
 
         {activeView === "customers" &&
           tradeAccess?.can_create_customers &&

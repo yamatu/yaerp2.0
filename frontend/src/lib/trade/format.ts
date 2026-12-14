@@ -72,6 +72,12 @@ export function buildRoleAwareOrdersCsv(opts: RoleAwareOrderCsvOptions): string 
   }
 
   columns.push(
+    { header: "货代网点", value: (o) => o.forwarder_hub || "" },
+    { header: "发往货代状态", value: (o) => o.forwarder_status || "" },
+    { header: "国内快递", value: (o) => o.domestic_carrier || "" },
+    { header: "国内单号", value: (o) => o.domestic_tracking_no || "" },
+    { header: "国际物流", value: (o) => o.shipping_carrier || "" },
+    { header: "国际运单号", value: (o) => o.shipping_tracking_no || "" },
     { header: "Ordoro单号", value: (o) => o.ordoro_order_number || "" },
     { header: "来源", value: (o) => (o.source === "ordoro" ? "Ordoro" : o.source === "ai_import" ? "AI自动导入" : "手工录入") },
     { header: "业务员", value: (o) => o.owner_name || "" },

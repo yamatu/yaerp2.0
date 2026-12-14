@@ -49,6 +49,7 @@ const DEFAULT_MODULES: TradeModules = {
   receiving: true,
   inspection: true,
   packing: true,
+  forwarder: true,
   shipment: true,
   show_legacy_stages: false,
   settlement_start_day: 1,
@@ -58,6 +59,7 @@ const DEFAULT_VISIBILITY: TradeOwnerVisibility = {
   receiving: true,
   inspection: true,
   packing: true,
+  forwarder: true,
 }
 
 const STAGE_LABEL_MAP: Record<string, string> = {
@@ -68,7 +70,8 @@ const STAGE_LABEL_MAP: Record<string, string> = {
   receiving: '仓储入库',
   inspection: '质检验货',
   packing: '装箱打单',
-  shipment: '物流发货',
+  forwarder: '发往货代',
+  shipment: '国际发货',
   completed: '完结监管',
   // Legacy aliases kept as fallback
   lead_quote: '建单 / 报价',
@@ -170,15 +173,26 @@ const POSITION_VISIBILITY_MATRIX: PositionVisibilityRule[] = [
     summary: '负责分箱、称重、打印 SKU 标签与装箱单，零价格零利润。',
   },
   {
-    code: 'logistics',
-    name: '物流发货',
-    stageLabel: '物流发货',
+    code: 'forwarder',
+    name: '货代发运员',
+    stageLabel: '发往货代',
     customer: { text: '仅收货目的地', tone: 'scoped' },
     sellPrice: { text: '严禁可见', tone: 'deny' },
     purchaseCost: { text: '严禁可见', tone: 'deny' },
     profitBoss: { text: '严禁可见', tone: 'deny' },
     paymentProof: { text: '不可见', tone: 'deny' },
-    summary: '负责订舱、运单号与物流状态跟踪，看不到货款卖价、采购价与利润。',
+    summary: '负责安排发往上海/宁波等货代网点、登记国内快递单号并跟踪货代签收，零价格零利润。',
+  },
+  {
+    code: 'logistics',
+    name: '物流发货',
+    stageLabel: '国际发货',
+    customer: { text: '仅收货目的地', tone: 'scoped' },
+    sellPrice: { text: '严禁可见', tone: 'deny' },
+    purchaseCost: { text: '严禁可见', tone: 'deny' },
+    profitBoss: { text: '严禁可见', tone: 'deny' },
+    paymentProof: { text: '不可见', tone: 'deny' },
+    summary: '负责 DHL/FedEx/UPS 国际单号与物流状态跟踪，看不到货款卖价、采购价与利润。',
   },
   {
     code: 'manager',
@@ -233,8 +247,8 @@ const ROLE_PRESETS: RoleTemplatePreset[] = [
     id: 'logistics_ops',
     name: '物流单证专员',
     badge: '发货岗',
-    codes: ['packing', 'logistics'],
-    description: '授予「装箱打单 + 物流发货」两岗，处理 Ordoro 面单、物流单号与出运状态。',
+    codes: ['packing', 'forwarder', 'logistics'],
+    description: '授予「装箱打单 + 货代发运 + 国际发货」三岗，处理面单、发往上海/宁波货代与 DHL 国际运单。',
     isolationNote: '自动屏蔽：货款售价、采购成本与利润明细。',
   },
   {
@@ -828,8 +842,14 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
               onChange={(checked) => setModules((m) => ({ ...m, packing: checked }))}
             />
             <SwitchField
-              label="物流发货（Shipment）"
-              hint="国际/国内物流跟踪单号与发货状态"
+              label="发往货代（Forwarder）"
+              hint="走 DHL 等国际快递前，先发往上海/宁波等货代并跟踪国内单号与签收"
+              checked={modules.forwarder !== false}
+              onChange={(checked) => setModules((m) => ({ ...m, forwarder: checked }))}
+            />
+            <SwitchField
+              label="国际发货（Shipment）"
+              hint="DHL / FedEx / UPS 国际物流跟踪单号与发货状态"
               checked={modules.shipment}
               onChange={(checked) => setModules((m) => ({ ...m, shipment: checked }))}
             />
@@ -865,6 +885,12 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
               hint="允许订单负责人查看箱数、重量体积与面单号"
               checked={ownerVisibility.packing}
               onChange={(checked) => setOwnerVisibility((v) => ({ ...v, packing: checked }))}
+            />
+            <SwitchField
+              label="业务员可查看发往货代进度"
+              hint="允许订单负责人查看货代网点（上海/宁波等）、国内快递单号与签收状态"
+              checked={ownerVisibility.forwarder !== false}
+              onChange={(checked) => setOwnerVisibility((v) => ({ ...v, forwarder: checked }))}
             />
           </div>
 

@@ -27,8 +27,9 @@ func TestEnabledTradeStagesSkipSwitchedOffModules(t *testing.T) {
 	}
 	modules.Packing = false
 	modules.Inspection = false
+	modules.Forwarder = false
 	if got := nextEnabledTradeStage(model.TradeStageReceiving, modules); got != model.TradeStageShipment {
-		t.Fatalf("receiving should skip inspection and packing, got %q", got)
+		t.Fatalf("receiving should skip inspection, packing and forwarder, got %q", got)
 	}
 	if got := prevEnabledTradeStage(model.TradeStageShipment, modules); got != model.TradeStageReceiving {
 		t.Fatalf("shipment should return to receiving, got %q", got)

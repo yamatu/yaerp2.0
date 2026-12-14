@@ -91,6 +91,7 @@ func buildTradeParcels(inputs []model.TradeParcelInput, groups []model.TradePack
 		label := fmt.Sprintf("包裹 %d", index+1)
 		parcel := model.TradeParcel{
 			ParcelNo:               index + 1,
+			ForwarderHub:           strings.TrimSpace(input.ForwarderHub),
 			Carrier:                strings.TrimSpace(input.Carrier),
 			TrackingNo:             strings.TrimSpace(input.TrackingNo),
 			ShippingStatus:         normalizeTradeShippingStatus(input.ShippingStatus),

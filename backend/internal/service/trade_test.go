@@ -298,7 +298,8 @@ func TestTradeStageSequence(t *testing.T) {
 		model.TradeStagePurchase:      model.TradeStageReceiving,
 		model.TradeStageReceiving:     model.TradeStageInspection,
 		model.TradeStageInspection:    model.TradeStagePacking,
-		model.TradeStagePacking:       model.TradeStageShipment,
+		model.TradeStagePacking:       model.TradeStageForwarder,
+		model.TradeStageForwarder:     model.TradeStageShipment,
 		model.TradeStageShipment:      model.TradeStageCompleted,
 		model.TradeStageCompleted:     "",
 	}
