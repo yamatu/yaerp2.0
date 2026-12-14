@@ -7,6 +7,8 @@ import (
 	"unicode"
 
 	"yaerp/internal/model"
+
+	"github.com/lib/pq"
 )
 
 type AttachmentRepo struct {
@@ -283,17 +285,38 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFilteredWithQuery(prefix stri
 			args = append(args, likeArg)
 			likeIdx := len(args)
 			compact := compactSearchToken(term)
+			orderMatchSQL := fmt.Sprintf(
+				` OR EXISTS (
+					SELECT 1
+					  FROM trade_item_images ti
+					  JOIN trade_orders o ON o.id = ti.order_id AND o.deleted_at IS NULL
+					  JOIN trade_order_items it ON it.id = ti.order_item_id
+					 WHERE ti.attachment_id = a.id
+					   AND (o.order_no ILIKE $%d OR it.sku ILIKE $%d OR it.product_name ILIKE $%d%%s)
+				) OR EXISTS (
+					SELECT 1
+					  FROM trade_inspection_photos ip
+					  JOIN trade_orders o ON o.id = ip.order_id AND o.deleted_at IS NULL
+					  JOIN trade_order_items it ON it.order_id = o.id AND (ip.order_item_id IS NULL OR it.id = ip.order_item_id)
+					 WHERE ip.attachment_id = a.id
+					   AND (o.order_no ILIKE $%d OR it.sku ILIKE $%d OR it.product_name ILIKE $%d%%s)
+				)`,
+				likeIdx, likeIdx, likeIdx, likeIdx, likeIdx, likeIdx,
+			)
 			if len(compact) >= 2 {
 				args = append(args, "%"+compact+"%")
 				compactIdx := len(args)
+				compactClause := fmt.Sprintf(` OR regexp_replace(UPPER(it.sku), '[^A-Z0-9]+', '', 'g') LIKE $%d`, compactIdx)
+				orderMatchSQL = fmt.Sprintf(orderMatchSQL, compactClause, compactClause)
 				where += fmt.Sprintf(
-					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d OR COALESCE(aoi.sku_compact, '') LIKE $%d OR regexp_replace(UPPER(a.filename), '[^A-Z0-9]+', '', 'g') LIKE $%d)`,
-					likeIdx, likeIdx, likeIdx, likeIdx, compactIdx, compactIdx,
+					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d OR COALESCE(aoi.sku_compact, '') LIKE $%d OR regexp_replace(UPPER(a.filename), '[^A-Z0-9]+', '', 'g') LIKE $%d%s)`,
+					likeIdx, likeIdx, likeIdx, likeIdx, compactIdx, compactIdx, orderMatchSQL,
 				)
 			} else {
+				orderMatchSQL = fmt.Sprintf(orderMatchSQL, "", "")
 				where += fmt.Sprintf(
-					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d)`,
-					likeIdx, likeIdx, likeIdx, likeIdx,
+					` AND (a.filename ILIKE $%d OR COALESCE(aoi.ocr_text, '') ILIKE $%d OR COALESCE(aoi.brand, '') ILIKE $%d OR COALESCE(aoi.summary, '') ILIKE $%d%s)`,
+					likeIdx, likeIdx, likeIdx, likeIdx, orderMatchSQL,
 				)
 			}
 		}
@@ -365,6 +388,79 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFilteredWithQuery(prefix stri
 		list = append(list, a)
 	}
 	return list, total, nil
+}
+
+type AttachmentOrderLink struct {
+	OrderNos []string
+	SKUs     []string
+}
+
+// ListOrderLinksForAttachments resolves linked trade order numbers and SKUs
+// for a batch of gallery attachments, strictly scoped to active orders the
+// caller has permission to view (admin, manager, owner, or operational seat).
+func (r *AttachmentRepo) ListOrderLinksForAttachments(attachmentIDs []int64, userID int64) (map[int64]*AttachmentOrderLink, error) {
+	result := make(map[int64]*AttachmentOrderLink, len(attachmentIDs))
+	if len(attachmentIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT attachment_id, order_no, sku
+		 FROM (
+			SELECT ti.attachment_id, o.order_no, COALESCE(NULLIF(TRIM(it.sku), ''), TRIM(it.product_name), '') AS sku
+			  FROM trade_item_images ti
+			  JOIN trade_orders o ON o.id = ti.order_id AND o.deleted_at IS NULL
+			  JOIN trade_order_items it ON it.id = ti.order_item_id
+			 WHERE ti.attachment_id = ANY($1)
+			   AND (
+			       o.owner_id = $2
+			       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
+			       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+			   )
+			UNION
+			SELECT ip.attachment_id, o.order_no, COALESCE(NULLIF(TRIM(it.sku), ''), TRIM(it.product_name), '') AS sku
+			  FROM trade_inspection_photos ip
+			  JOIN trade_orders o ON o.id = ip.order_id AND o.deleted_at IS NULL
+			  JOIN trade_order_items it ON it.order_id = o.id AND (ip.order_item_id IS NULL OR it.id = ip.order_item_id)
+			 WHERE ip.attachment_id = ANY($1)
+			   AND (
+			       o.owner_id = $2
+			       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
+			       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+			   )
+		 ) links
+		 ORDER BY attachment_id, order_no, sku`,
+		pq.Array(attachmentIDs), userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	seenOrder := make(map[int64]map[string]bool)
+	seenSKU := make(map[int64]map[string]bool)
+	for rows.Next() {
+		var attID int64
+		var orderNo, sku string
+		if err := rows.Scan(&attID, &orderNo, &sku); err != nil {
+			return nil, err
+		}
+		entry := result[attID]
+		if entry == nil {
+			entry = &AttachmentOrderLink{}
+			result[attID] = entry
+			seenOrder[attID] = map[string]bool{}
+			seenSKU[attID] = map[string]bool{}
+		}
+		if orderNo != "" && !seenOrder[attID][orderNo] {
+			seenOrder[attID][orderNo] = true
+			entry.OrderNos = append(entry.OrderNos, orderNo)
+		}
+		if sku != "" && !seenSKU[attID][sku] {
+			seenSKU[attID][sku] = true
+			entry.SKUs = append(entry.SKUs, sku)
+		}
+	}
+	return result, rows.Err()
 }
 
 func (r *AttachmentRepo) Delete(id int64) (*model.Attachment, error) {

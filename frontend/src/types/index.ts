@@ -474,6 +474,8 @@ export interface GalleryImage {
   url: string;
   thumbnail_url?: string;
   can_manage: boolean;
+  linked_skus?: string[];
+  linked_order_nos?: string[];
   ocr_status?: 'pending' | 'processing' | 'done' | 'manual' | 'failed' | 'filename_only' | string;
   ocr_skus?: string[];
   ocr_brand?: string;

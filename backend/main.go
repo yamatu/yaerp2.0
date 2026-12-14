@@ -684,6 +684,7 @@ func main() {
 		api.POST("/gallery/ocr/search-by-image", uploadHandler.SearchGalleryByImage)
 		api.POST("/gallery/images/:id/ocr", uploadHandler.RecognizeGalleryImageOCR)
 		api.PUT("/gallery/images/:id/ocr", uploadHandler.UpdateGalleryImageOCR)
+		api.POST("/gallery/sync-order-sku-names", uploadHandler.SyncOrderImageSKUNames)
 		api.GET("/sheets/template", importHandler.DownloadTemplate)
 		api.POST("/workbooks/:id/import/xlsx", importHandler.ImportXLSX)
 

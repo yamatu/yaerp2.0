@@ -63,6 +63,49 @@ function skuMatchesSearch(sku: string, query: string) {
   return compactQ.length >= 2 && compactSkuToken(sku).includes(compactQ)
 }
 
+function mergeImageSKUs(img: GalleryImage): Array<{ sku: string; fromOrder: boolean }> {
+  const seen = new Set<string>()
+  const out: Array<{ sku: string; fromOrder: boolean }> = []
+  for (const raw of img.linked_skus || []) {
+    const sku = raw.trim()
+    if (!sku) continue
+    const key = compactSkuToken(sku) || sku.toUpperCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ sku, fromOrder: true })
+  }
+  for (const raw of img.ocr_skus || []) {
+    const sku = raw.trim()
+    if (!sku) continue
+    const key = compactSkuToken(sku) || sku.toUpperCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ sku, fromOrder: false })
+  }
+  return out
+}
+
+function generateRandomSkuSuffix(length = 6) {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789'
+  const bytes = new Uint8Array(length)
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  let suffix = ''
+  for (let i = 0; i < length; i += 1) suffix += alphabet[bytes[i] % alphabet.length]
+  return suffix
+}
+
+function buildSkuRenamedFilename(skus: string[], currentFilename: string) {
+  const base = skus.slice(0, 3).map((s) => s.trim().replace(/[/\\:*?"<>|\s]+/g, '-')).filter(Boolean).join('+').slice(0, 96)
+  if (!base) return currentFilename
+  const dot = currentFilename.lastIndexOf('.')
+  const ext = dot > 0 && currentFilename.length - dot <= 6 ? currentFilename.slice(dot).toLowerCase() : '.jpg'
+  return `${base}_${generateRandomSkuSuffix(6)}${ext}`
+}
+
 function ocrStatusBadge(status?: string) {
   switch (status) {
     case 'done':
@@ -131,6 +174,7 @@ export default function GalleryPage() {
   const [ocrOnly, setOcrOnly] = useState(false)
   const [ocrStatus, setOcrStatus] = useState<GalleryOCRStatusSummary | null>(null)
   const [batchIndexing, setBatchIndexing] = useState(false)
+  const [syncingOrderSKUs, setSyncingOrderSKUs] = useState(false)
   const [ocrNotice, setOcrNotice] = useState('')
   const [ocrError, setOcrError] = useState('')
   const [imageSearchLoading, setImageSearchLoading] = useState(false)
@@ -409,6 +453,39 @@ export default function GalleryPage() {
       setOcrError('启动批量 OCR 识别失败')
     } finally {
       setBatchIndexing(false)
+    }
+  }
+
+  const handleSyncOrderSKUNames = async () => {
+    if (syncingOrderSKUs) return
+    setSyncingOrderSKUs(true)
+    setOcrError('')
+    setOcrNotice('')
+    try {
+      const res = await api.post<{
+        total_scanned: number
+        renamed_count: number
+        added_to_gallery_count: number
+        skipped_count: number
+      }>('/gallery/sync-order-sku-names', { force: false })
+      if (res.code !== 0 || !res.data) {
+        setOcrError(res.message || '按关联订单型号命名失败')
+        return
+      }
+      const { renamed_count, added_to_gallery_count, total_scanned } = res.data
+      if (renamed_count === 0 && added_to_gallery_count === 0) {
+        setOcrNotice(`已扫描 ${total_scanned} 张订单关联图片，均已按型号命名，无需重复处理。`)
+      } else {
+        const parts: string[] = []
+        if (renamed_count > 0) parts.push(`重命名 ${renamed_count} 张图片为「订单型号_随机后缀」`)
+        if (added_to_gallery_count > 0) parts.push(`同步补录 ${added_to_gallery_count} 张订单产品图进图库`)
+        setOcrNotice(`已完成：${parts.join('，')}，现在可直接搜型号找到对应图片。`)
+      }
+      await Promise.all([fetchImages(page), fetchDirectories(), fetchOCRStatus()])
+    } catch {
+      setOcrError('按关联订单型号命名请求失败')
+    } finally {
+      setSyncingOrderSKUs(false)
     }
   }
 
@@ -868,7 +945,7 @@ export default function GalleryPage() {
                     setSearchInput(e.target.value)
                     if (!e.target.value.trim()) setImageSearchResult(null)
                   }}
-                  placeholder="输入型号 / SKU / 品牌 / 铭牌文字搜图（自动忽略横杠，如 6SL31201TE22、A660、DSQC679）"
+                  placeholder="输入型号 / SKU / 订单号 / 品牌 / 铭牌文字搜图（自动忽略横杠，如 EFC3600、CPV10、FT-20261210）"
                   className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-9 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:bg-white"
                 />
                 {searchInput && (
@@ -890,6 +967,17 @@ export default function GalleryPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSyncOrderSKUNames()}
+                  disabled={syncingOrderSKUs}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 sm:text-sm"
+                  title="自动用关联订单的产品型号 + 随机后缀命名图片，并将订单产品图同步进图库，方便按型号秒搜"
+                >
+                  {syncingOrderSKUs ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Tag className="h-4 w-4" />}
+                  {syncingOrderSKUs ? '同步命名中…' : '按订单型号命名'}
+                </button>
+
                 <button
                   type="button"
                   onClick={() => imageSearchInputRef.current?.click()}
@@ -1276,7 +1364,9 @@ export default function GalleryPage() {
               {/* Phones get an edge-to-edge photo grid; the card details and
                   per-image actions live in the full-screen viewer instead. */}
               <div className="-mx-2 grid grid-cols-3 gap-0.5 sm:mx-0 sm:gap-2 md:grid-cols-4 md:gap-4 lg:grid-cols-5">
-                {images.map((img) => (
+                {images.map((img) => {
+                  const displaySKUs = mergeImageSKUs(img)
+                  return (
                   <div
                     key={img.id}
                     {...imageLongPress.bind(img)}
@@ -1314,17 +1404,17 @@ export default function GalleryPage() {
                         loading="lazy"
                       />
                       {/* Mobile & quick visual SKU chip overlay */}
-                      {img.ocr_skus && img.ocr_skus.length > 0 && (
+                      {displaySKUs.length > 0 && (
                         <span className="pointer-events-none absolute inset-x-1 bottom-1 truncate rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white backdrop-blur-xs md:hidden">
-                          {img.ocr_skus[0]}{img.ocr_skus.length > 1 ? ` +${img.ocr_skus.length - 1}` : ''}
+                          {displaySKUs[0].sku}{displaySKUs.length > 1 ? ` +${displaySKUs.length - 1}` : ''}
                         </span>
                       )}
                     </button>
                     <div className="hidden p-2 sm:p-3 md:block">
-                      <p className="truncate text-xs font-semibold text-slate-800">{img.filename}</p>
-                      {img.ocr_skus && img.ocr_skus.length > 0 ? (
+                      <p className="truncate text-xs font-semibold text-slate-800" title={img.filename}>{img.filename}</p>
+                      {displaySKUs.length > 0 ? (
                         <div className="mt-1.5 flex flex-wrap gap-1">
-                          {img.ocr_skus.slice(0, 2).map((sku) => (
+                          {displaySKUs.slice(0, 2).map(({ sku, fromOrder }) => (
                             <button
                               key={sku}
                               type="button"
@@ -1333,23 +1423,26 @@ export default function GalleryPage() {
                                 setDebouncedSearch(sku)
                                 setPage(1)
                               }}
-                              className={`max-w-full truncate rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                              className={`inline-flex max-w-full items-center gap-1 truncate rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
                                 skuMatchesSearch(sku, debouncedSearch)
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                  : 'border-indigo-200/80 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100'
+                                  ? 'border-emerald-400 bg-emerald-100 text-emerald-900'
+                                  : fromOrder
+                                    ? 'border-emerald-200/90 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100'
+                                    : 'border-indigo-200/80 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100'
                               }`}
-                              title={`点击搜索同型号：${sku}`}
+                              title={fromOrder ? `订单关联型号（点击搜同型号）：${sku}` : `OCR 型号（点击搜同型号）：${sku}`}
                             >
-                              {sku}
+                              {fromOrder && <Tag className="h-2.5 w-2.5 shrink-0" />}
+                              <span className="truncate">{sku}</span>
                             </button>
                           ))}
-                          {img.ocr_skus.length > 2 && (
+                          {displaySKUs.length > 2 && (
                             <button
                               type="button"
                               onClick={() => openOCRInspector(img)}
                               className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
                             >
-                              +{img.ocr_skus.length - 2}
+                              +{displaySKUs.length - 2}
                             </button>
                           )}
                         </div>
@@ -1363,18 +1456,34 @@ export default function GalleryPage() {
                           )}
                         </div>
                       )}
+                      {img.linked_order_nos && img.linked_order_nos.length > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {img.linked_order_nos.slice(0, 2).map((orderNo) => (
+                            <a
+                              key={orderNo}
+                              href={`/trade?view=orders&search=${encodeURIComponent(orderNo)}`}
+                              className="inline-flex max-w-full items-center gap-0.5 truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 transition hover:bg-sky-50 hover:text-sky-700"
+                              title={`查看关联业务单 ${orderNo}`}
+                            >
+                              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate">{orderNo}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
                       <p className="mt-1 truncate text-[11px] text-slate-500">上传者：{img.uploader_name || `用户 #${img.uploader_id}`}</p>
                       <span className="mt-1 block text-[10px] text-slate-400">{formatSize(img.size)}</span>
                       <div className={`mt-2 grid gap-1 ${admin ? 'grid-cols-5' : 'grid-cols-4'}`}>
                         <button type="button" onClick={() => { setPreview(img); setTransformError('') }} className="flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-sky-200 hover:bg-sky-50 hover:text-sky-600" title="查看大图" aria-label={`查看 ${img.filename}`}><ZoomIn className="h-3.5 w-3.5" /></button>
-                        <button type="button" onClick={() => openOCRInspector(img)} className={`flex h-8 w-full items-center justify-center rounded-lg border transition ${img.ocr_skus?.length ? 'border-indigo-200 bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100' : 'border-slate-200 text-slate-500 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600'}`} title="OCR 识别型号与详情" aria-label={`OCR 详情 ${img.filename}`}><ScanText className="h-3.5 w-3.5" /></button>
+                        <button type="button" onClick={() => openOCRInspector(img)} className={`flex h-8 w-full items-center justify-center rounded-lg border transition ${displaySKUs.length ? 'border-indigo-200 bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100' : 'border-slate-200 text-slate-500 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600'}`} title="OCR 识别型号与详情" aria-label={`OCR 详情 ${img.filename}`}><ScanText className="h-3.5 w-3.5" /></button>
                         <a href={downloadURL(img)} download={img.filename} className="flex h-8 w-full items-center justify-center rounded-lg border border-slate-200 text-slate-500 transition hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-600" title="下载原图" aria-label={`下载原图 ${img.filename}`}><Download className="h-3.5 w-3.5" /></a>
                         <button type="button" onClick={() => setWhatsAppResource({ attachmentId: img.id, title: img.filename, defaultContent: img.filename })} className="flex h-8 w-full items-center justify-center rounded-lg border border-emerald-200 text-emerald-600 transition hover:bg-emerald-50" title="发送到 WhatsApp" aria-label={`发送 ${img.filename} 到 WhatsApp`}><MessageCircle className="h-3.5 w-3.5" /></button>
                         {admin && <button type="button" onClick={() => handleDelete(img.id)} disabled={deleting === img.id} className="flex h-8 w-full items-center justify-center rounded-lg border border-rose-200 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50" title="删除图片" aria-label={`删除 ${img.filename}`}><Trash2 className="h-3.5 w-3.5" /></button>}
                       </div>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
 
               {/* Pagination */}
@@ -1754,6 +1863,19 @@ export default function GalleryPage() {
                   <span className="mb-1.5 block text-xs font-medium text-slate-600">图片名称</span>
                   <input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void handleRename() }} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-300" />
                 </label>
+                {mergeImageSKUs(renaming).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const skus = mergeImageSKUs(renaming).map((item) => item.sku)
+                      setRenameValue(buildSkuRenamedFilename(skus, renaming.filename))
+                    }}
+                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                  >
+                    <Tag className="h-3.5 w-3.5" />
+                    填入关联型号 + 随机后缀（{mergeImageSKUs(renaming)[0].sku}）
+                  </button>
+                )}
                 <div className="mt-2 text-xs text-slate-400">不填写扩展名时会保留原图片扩展名。</div>
                 {renameError && <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{renameError}</div>}
               </div>

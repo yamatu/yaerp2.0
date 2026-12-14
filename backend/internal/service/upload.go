@@ -197,17 +197,19 @@ func (s *UploadService) SetOnGalleryImageSaved(fn func(attachmentID int64)) {
 
 type AttachmentWithURL struct {
 	model.Attachment
-	URL          string     `json:"url"`
-	ThumbnailURL string     `json:"thumbnail_url,omitempty"`
-	CanManage    bool       `json:"can_manage"`
-	OCRStatus    string     `json:"ocr_status,omitempty"`
-	OCRSKUs      []string   `json:"ocr_skus,omitempty"`
-	OCRBrand     string     `json:"ocr_brand,omitempty"`
-	OCRSummary   string     `json:"ocr_summary,omitempty"`
-	OCRText      string     `json:"ocr_text,omitempty"`
-	OCRModel     string     `json:"ocr_model,omitempty"`
-	OCRError     string     `json:"ocr_error,omitempty"`
-	OCRUpdatedAt *time.Time `json:"ocr_updated_at,omitempty"`
+	URL            string     `json:"url"`
+	ThumbnailURL   string     `json:"thumbnail_url,omitempty"`
+	CanManage      bool       `json:"can_manage"`
+	LinkedSKUs     []string   `json:"linked_skus,omitempty"`
+	LinkedOrderNos []string   `json:"linked_order_nos,omitempty"`
+	OCRStatus      string     `json:"ocr_status,omitempty"`
+	OCRSKUs        []string   `json:"ocr_skus,omitempty"`
+	OCRBrand       string     `json:"ocr_brand,omitempty"`
+	OCRSummary     string     `json:"ocr_summary,omitempty"`
+	OCRText        string     `json:"ocr_text,omitempty"`
+	OCRModel       string     `json:"ocr_model,omitempty"`
+	OCRError       string     `json:"ocr_error,omitempty"`
+	OCRUpdatedAt   *time.Time `json:"ocr_updated_at,omitempty"`
 }
 
 func (s *UploadService) GetAttachment(id int64) (*model.Attachment, error) {
@@ -327,6 +329,10 @@ func (s *UploadService) ListImagesFilteredWithQuery(userID int64, page, size int
 	if s.ocrRepo != nil && len(attachmentIDs) > 0 {
 		ocrMap, _ = s.ocrRepo.GetByAttachmentIDs(attachmentIDs)
 	}
+	var orderLinks map[int64]*repo.AttachmentOrderLink
+	if len(attachmentIDs) > 0 {
+		orderLinks, _ = s.attachmentRepo.ListOrderLinksForAttachments(attachmentIDs, userID)
+	}
 	for _, a := range list {
 		item := s.attachmentWithURLs(a)
 		item.CanManage = allManageable
@@ -336,6 +342,12 @@ func (s *UploadService) ListImagesFilteredWithQuery(userID int64, page, size int
 		if ocrMap != nil {
 			if idx, ok := ocrMap[a.ID]; ok && idx != nil {
 				applyOCRIndexToAttachment(item, idx)
+			}
+		}
+		if orderLinks != nil {
+			if link, ok := orderLinks[a.ID]; ok && link != nil {
+				item.LinkedOrderNos = link.OrderNos
+				item.LinkedSKUs = collectCleanOrderSKUs(link.SKUs)
 			}
 		}
 		result = append(result, item)
@@ -479,6 +491,75 @@ func (s *UploadService) MoveGalleryImages(userID int64, req *model.GalleryImages
 func (s *UploadService) SaveImageToGallery(attachmentID int64, directoryID *int64, channelID *int64, savedBy int64) error {
 	_, _, err := s.SaveImageToGalleryDeduplicated(attachmentID, directoryID, channelID, savedBy)
 	return err
+}
+
+// EnsureGalleryDirectoryViewer grants view-only permission on a private order
+// gallery directory to the order owner so they can find their own order's
+// photos in Gallery without making the directory public.
+func (s *UploadService) EnsureGalleryDirectoryViewer(directoryID, userID int64) error {
+	if s.channelRepo == nil || directoryID <= 0 || userID <= 0 {
+		return nil
+	}
+	return s.channelRepo.EnsureGalleryDirectoryViewer(directoryID, userID)
+}
+
+// SaveOrderImageToGallery saves an order-linked image directly into the
+// order's gallery directory (already authorized at the TradeService layer).
+func (s *UploadService) SaveOrderImageToGallery(attachmentID int64, directoryID *int64, savedBy int64) (int64, bool, error) {
+	if s.channelRepo == nil {
+		return attachmentID, false, nil
+	}
+	attachment, err := s.ensureContentHash(attachmentID)
+	if err != nil {
+		return 0, false, err
+	}
+	effectiveID, duplicate, err := s.channelRepo.SaveGalleryImage(attachmentID, directoryID, nil, savedBy, attachment.ContentHash)
+	if err == nil && !duplicate && s.onGalleryImageSave != nil {
+		s.onGalleryImageSave(effectiveID)
+	}
+	return effectiveID, duplicate, err
+}
+
+// SeedOrderSKUIndex writes order-linked SKUs directly into the gallery SKU
+// index (merging with any existing OCR tokens, never clobbering manual edits)
+// so order photos are searchable immediately without waiting for vision OCR.
+func (s *UploadService) SeedOrderSKUIndex(attachmentID int64, skus []string, filename string) {
+	if s.ocrRepo == nil || attachmentID <= 0 || len(skus) == 0 {
+		return
+	}
+	existing, err := s.ocrRepo.GetByAttachmentID(attachmentID)
+	if err == nil && existing != nil && existing.Status == "manual" {
+		return
+	}
+	mergedExplicit := append([]string(nil), skus...)
+	ocrText, brand, summary, modelUsed, status := "", "", "", "order-sku-sync", "filename_only"
+	if err == nil && existing != nil {
+		mergedExplicit = append(mergedExplicit, existing.SKUTokens...)
+		ocrText = existing.OCRText
+		brand = existing.Brand
+		summary = existing.Summary
+		if existing.Status == "done" {
+			status = "done"
+			modelUsed = existing.ModelUsed
+		}
+	}
+	tokens := ExtractIndustrialSKUs(mergedExplicit, ocrText, filename)
+	if len(tokens) == 0 {
+		tokens = collectCleanOrderSKUs(skus)
+	}
+	if summary == "" && len(tokens) > 0 {
+		summary = "订单关联型号：" + strings.Join(tokens, " / ")
+	}
+	_ = s.ocrRepo.Upsert(&model.GalleryOCRIndex{
+		AttachmentID: attachmentID,
+		Status:       status,
+		OCRText:      ocrText,
+		SKUTokens:    tokens,
+		SKUCompact:   BuildSKUCompactIndex(tokens, filename),
+		Brand:        brand,
+		Summary:      summary,
+		ModelUsed:    modelUsed,
+	})
 }
 
 func (s *UploadService) SaveImageToGalleryDeduplicated(attachmentID int64, directoryID *int64, channelID *int64, savedBy int64) (int64, bool, error) {

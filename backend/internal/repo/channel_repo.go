@@ -1679,6 +1679,19 @@ func (r *ChannelRepo) GetGalleryDirectoryAccess(directoryID int64) (*model.Galle
 	return access, rows.Err()
 }
 
+func (r *ChannelRepo) EnsureGalleryDirectoryViewer(directoryID, userID int64) error {
+	if directoryID <= 0 || userID <= 0 {
+		return nil
+	}
+	_, err := r.db.Exec(
+		`INSERT INTO gallery_directory_permissions (directory_id, user_id, can_view, can_edit, created_at)
+		 VALUES ($1, $2, TRUE, FALSE, NOW())
+		 ON CONFLICT (directory_id, user_id) DO NOTHING`,
+		directoryID, userID,
+	)
+	return err
+}
+
 func (r *ChannelRepo) UpdateGalleryDirectoryAccess(directoryID int64, visibility string, viewUserIDs, editUserIDs []int64) error {
 	tx, err := r.db.Begin()
 	if err != nil {

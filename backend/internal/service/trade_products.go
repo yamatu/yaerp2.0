@@ -46,13 +46,27 @@ func (s *TradeService) validateOwnImageAttachment(userID, attachmentID int64) er
 // attachRequestedItemImages relies on items keeping the request order, which
 // buildTradeOrderItems and the repo inserts guarantee.
 func (s *TradeService) attachRequestedItemImages(userID, orderID int64, items []model.TradeOrderItem, inputs []model.CreateTradeOrderItemRequest) error {
+	order, _ := s.repo.GetOrder(orderID, userID, true)
+	var dirID *int64
 	for index, input := range inputs {
 		if index >= len(items) || items[index].ID <= 0 {
 			break
 		}
+		itemSKU := firstNonEmptyTrade(items[index].SKU, items[index].ProductName)
 		for _, attachmentID := range input.ImageAttachmentIDs {
 			if err := s.repo.AddItemImage(orderID, items[index].ID, attachmentID, userID); err != nil {
 				return err
+			}
+			if itemSKU != "" {
+				_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachmentID, []string{itemSKU}, false)
+			}
+			if order != nil && s.uploadSvc != nil {
+				if dirID == nil {
+					dirID, _ = s.ensureOrderGalleryDirectory(order, userID)
+				}
+				if dirID != nil {
+					_, _, _ = s.uploadSvc.SaveOrderImageToGallery(attachmentID, dirID, userID)
+				}
 			}
 		}
 	}
@@ -142,9 +156,21 @@ func (s *TradeService) UploadItemImage(userID, orderID, itemID int64, file multi
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
 		return nil, fmt.Errorf("产品图片必须是图片文件")
 	}
+	// Auto-name uploaded product image with its item SKU + random suffix and
+	// register it in the order's gallery directory so Gallery search finds it.
+	if itemRows, itemErr := s.repo.ListOrderItemsByIDs([]int64{itemID}); itemErr == nil && len(itemRows) > 0 {
+		if sku := firstNonEmptyTrade(itemRows[0].SKU, itemRows[0].ProductName); sku != "" {
+			_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, []string{sku}, false)
+		}
+	}
 	if err := s.repo.AddItemImage(orderID, itemID, attachment.ID, userID); err != nil {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
 		return nil, err
+	}
+	if order, oErr := s.repo.GetOrder(orderID, userID, true); oErr == nil && order != nil {
+		if dirID, dirErr := s.ensureOrderGalleryDirectory(order, userID); dirErr == nil && dirID != nil {
+			_, _, _ = s.uploadSvc.SaveOrderImageToGallery(attachment.ID, dirID, userID)
+		}
 	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)

@@ -2656,6 +2656,62 @@ type TradeItemImageAttachmentRef struct {
 	Source  string
 }
 
+type TradeOrderImageSKUBinding struct {
+	AttachmentID int64
+	OrderID      int64
+	OrderItemID  *int64
+	UploadedBy   int64
+	InGallery    bool
+}
+
+// ListOrderImageSKUBindings returns all active order-linked attachments
+// (product item images + inspection/packing photos) the caller is authorized
+// to manage, ordered so item-specific links win over order-level links.
+func (r *TradeRepo) ListOrderImageSKUBindings(userID int64, canViewAll bool) ([]TradeOrderImageSKUBinding, error) {
+	rows, err := r.db.Query(
+		`SELECT attachment_id, order_id, order_item_id, uploaded_by, in_gallery
+		 FROM (
+			SELECT ti.attachment_id, ti.order_id, ti.order_item_id::bigint AS order_item_id,
+			       COALESCE(ti.uploaded_by, o.owner_id, 0) AS uploaded_by,
+			       EXISTS(SELECT 1 FROM gallery_images gi WHERE gi.attachment_id = ti.attachment_id) AS in_gallery,
+			       1 AS prio
+			  FROM trade_item_images ti
+			  JOIN trade_orders o ON o.id = ti.order_id AND o.deleted_at IS NULL
+			  JOIN attachments a ON a.id = ti.attachment_id AND a.mime_type LIKE 'image/%'
+			 WHERE $1 OR o.owner_id = $2 OR a.uploader_id = $2
+			UNION ALL
+			SELECT ip.attachment_id, ip.order_id, ip.order_item_id,
+			       COALESCE(ip.uploaded_by, o.owner_id, 0) AS uploaded_by,
+			       EXISTS(SELECT 1 FROM gallery_images gi WHERE gi.attachment_id = ip.attachment_id) AS in_gallery,
+			       CASE WHEN ip.order_item_id IS NOT NULL THEN 2 ELSE 3 END AS prio
+			  FROM trade_inspection_photos ip
+			  JOIN trade_orders o ON o.id = ip.order_id AND o.deleted_at IS NULL
+			  JOIN attachments a ON a.id = ip.attachment_id AND a.mime_type LIKE 'image/%'
+			 WHERE $1 OR o.owner_id = $2 OR a.uploader_id = $2
+		 ) combined
+		 ORDER BY prio ASC, attachment_id DESC`,
+		canViewAll, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TradeOrderImageSKUBinding, 0)
+	for rows.Next() {
+		var item TradeOrderImageSKUBinding
+		var orderItemID sql.NullInt64
+		if err := rows.Scan(&item.AttachmentID, &item.OrderID, &orderItemID, &item.UploadedBy, &item.InGallery); err != nil {
+			return nil, err
+		}
+		if orderItemID.Valid && orderItemID.Int64 > 0 {
+			val := orderItemID.Int64
+			item.OrderItemID = &val
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (r *TradeRepo) ListInspectionPhotoOrderIDsByAttachment(attachmentID int64) ([]int64, error) {
 	rows, err := r.db.Query(`SELECT DISTINCT order_id FROM trade_inspection_photos WHERE attachment_id = $1`, attachmentID)
 	if err != nil {

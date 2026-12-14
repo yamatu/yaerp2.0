@@ -2592,27 +2592,30 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
 		return nil, fmt.Errorf("质检附件必须是图片")
 	}
-	directoryID := order.InspectionGalleryDirectoryID
-	if directoryID == nil {
-		visibility := "private"
-		directory, createErr := s.uploadSvc.CreateGalleryDirectory(userID, "质检照片 - "+order.OrderNo, nil, &visibility)
-		if createErr != nil {
-			_ = s.uploadSvc.DeleteFile(attachment.ID)
-			return nil, createErr
-		}
-		directoryID = &directory.ID
-		if err := s.repo.SetInspectionGalleryDirectory(orderID, directory.ID); err != nil {
-			_ = s.uploadSvc.DeleteFile(attachment.ID)
-			return nil, err
+	// Auto-name uploaded inspection/packing photos using the linked order's
+	// SKU(s) + random suffix so searching any model in Gallery finds them immediately.
+	if items, itemErr := s.repo.ListOrderItems(orderID); itemErr == nil && len(items) > 0 {
+		if skus := extractSKUsFromOrderItems(items, itemID); len(skus) > 0 {
+			_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, skus, false)
 		}
 	}
-	effectiveAttachmentID, duplicate, err := s.uploadSvc.SaveImageToGalleryDeduplicated(attachment.ID, directoryID, nil, userID)
+	directoryID, dirErr := s.ensureOrderGalleryDirectory(order, userID)
+	if dirErr != nil {
+		_ = s.uploadSvc.DeleteFile(attachment.ID)
+		return nil, dirErr
+	}
+	effectiveAttachmentID, duplicate, err := s.uploadSvc.SaveOrderImageToGallery(attachment.ID, directoryID, userID)
 	if err != nil {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
 		return nil, err
 	}
 	if duplicate && effectiveAttachmentID != attachment.ID {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
+		if items, itemErr := s.repo.ListOrderItems(orderID); itemErr == nil && len(items) > 0 {
+			if skus := extractSKUsFromOrderItems(items, itemID); len(skus) > 0 {
+				_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, skus, false)
+			}
+		}
 	}
 	photo := &model.TradeInspectionPhoto{
 		OrderID: orderID, OrderItemID: itemID, AttachmentID: effectiveAttachmentID,
@@ -2658,6 +2661,8 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 			return nil, fmt.Errorf("所选产品不属于当前业务单")
 		}
 	}
+	orderItems, _ := s.repo.ListOrderItems(orderID)
+	linkedSKUs := extractSKUsFromOrderItems(orderItems, request.OrderItemID)
 	seen := make(map[int64]struct{}, len(request.AttachmentIDs))
 	for _, attachmentID := range request.AttachmentIDs {
 		if attachmentID <= 0 {
@@ -2684,6 +2689,11 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 		}
 		if err := s.repo.CreateInspectionPhoto(photo); err != nil {
 			return nil, err
+		}
+		if len(linkedSKUs) > 0 {
+			if canManage, mErr := s.uploadSvc.CanManageGalleryImage(userID, attachmentID); mErr == nil && canManage {
+				_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachmentID, linkedSKUs, false)
+			}
 		}
 	}
 	s.notifyOrderUpdated(orderID)

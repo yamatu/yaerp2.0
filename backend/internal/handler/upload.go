@@ -53,6 +53,10 @@ type TradeAttachmentAuthorizer interface {
 	AuthorizeTradeAttachment(userID, attachmentID int64) (matched, allowed bool, err error)
 }
 
+type GalleryOrderSKUSyncer interface {
+	SyncOrderImageSKUNames(userID int64, force bool) (*service.GalleryOrderSKUSyncResult, error)
+}
+
 func NewUploadHandler(uploadService *service.UploadService, authorizers ...PaymentAttachmentAuthorizer) *UploadHandler {
 	handler := &UploadHandler{uploadService: uploadService}
 	if len(authorizers) > 0 {
@@ -308,6 +312,26 @@ func (h *UploadHandler) UpdateGalleryImageOCR(c *gin.Context) {
 		return
 	}
 	response.OK(c, idx)
+}
+
+func (h *UploadHandler) SyncOrderImageSKUNames(c *gin.Context) {
+	syncer, ok := h.paymentAttachmentAuthorizer.(GalleryOrderSKUSyncer)
+	if !ok || syncer == nil {
+		response.ServerError(c, "订单型号同步命名服务未启用")
+		return
+	}
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if c.Request.ContentLength > 0 {
+		_ = c.ShouldBindJSON(&req)
+	}
+	result, err := syncer.SyncOrderImageSKUNames(c.GetInt64("user_id"), req.Force)
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, result)
 }
 
 func (h *UploadHandler) StartGalleryOCRBatch(c *gin.Context) {
