@@ -100,6 +100,8 @@ import {
   ConfirmedOrderModal,
   OrderPricingModal,
 } from "@/components/trade/TradePricingEditor";
+import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
+import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { TradeShortageModal } from "@/components/trade/TradeShortageModal";
 import { TradeCustomerCreditModal } from "@/components/trade/TradeCustomerCreditModal";
 import {
@@ -1119,6 +1121,8 @@ export default function TradeWorkspacePage() {
   const isPhone = useMediaQuery(MOBILE_QUERY);
   const [monthRateOpen, setMonthRateOpen] = useState(false);
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
+  const [quoteSheetBindingsOpen, setQuoteSheetBindingsOpen] = useState(false);
+  const [quoteSheetLookupOpen, setQuoteSheetLookupOpen] = useState(false);
   const [pricingOrder, setPricingOrder] = useState<{
     order: TradeOrder;
     convert: boolean;
@@ -4799,6 +4803,28 @@ export default function TradeWorkspacePage() {
                   className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                 />
               </button>
+              {tradeAccess?.can_view_supplier_pricing && (
+                <button
+                  type="button"
+                  onClick={() => setQuoteSheetLookupOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-2 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 sm:px-2.5"
+                  title="在已关联的历史报价表中按型号速查不同时间与供应商价格"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">查报价表</span>
+                </button>
+              )}
+              {adminMode && (
+                <button
+                  type="button"
+                  onClick={() => setQuoteSheetBindingsOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-2.5"
+                  title="关联《博睿凯外贸销售统计表》等在线报价表，录单自动匹配历史供应商价格"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#2F567E]" />
+                  <span className="hidden xl:inline">关联报价表</span>
+                </button>
+              )}
               {adminMode && (
                 <button
                   type="button"
@@ -8397,6 +8423,7 @@ export default function TradeWorkspacePage() {
             editing={editingSupplierQuoteID !== null}
             saving={savingQuote}
             canAddItems={Boolean(detailOrder.access?.can_add_items)}
+            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
             defaultCurrency={defaultSupplierQuoteCurrency}
             onAddItems={openAddItems}
             onCreateSupplier={() => openNewSupplierModal(paymentOptions[0])}
@@ -8796,6 +8823,7 @@ export default function TradeWorkspacePage() {
             customers={customers}
             suppliers={suppliers}
             showCost={Boolean(tradeAccess?.can_view_all_orders)}
+            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
             onClose={() => setConfirmedOrderOpen(false)}
             onCreated={handleConfirmedOrderCreated}
             onCreateCustomer={
@@ -8897,9 +8925,31 @@ export default function TradeWorkspacePage() {
             suppliers={suppliers}
             convert={pricingOrder.convert}
             showCost={Boolean(pricingOrder.order.access?.can_view_profit)}
+            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
             initialModeOverride={pricingOrder.modeOverride}
             onClose={() => setPricingOrder(null)}
             onSaved={handlePricingSaved}
+          />
+        )}
+
+        {quoteSheetLookupOpen && (
+          <QuoteSheetPickerModal
+            canManageBindings={Boolean(tradeAccess?.can_view_all_orders)}
+            onOpenBindings={
+              tradeAccess?.can_view_all_orders
+                ? () => {
+                    setQuoteSheetLookupOpen(false);
+                    setQuoteSheetBindingsOpen(true);
+                  }
+                : undefined
+            }
+            onClose={() => setQuoteSheetLookupOpen(false)}
+          />
+        )}
+
+        {quoteSheetBindingsOpen && (
+          <QuoteSheetBindingsModal
+            onClose={() => setQuoteSheetBindingsOpen(false)}
           />
         )}
 

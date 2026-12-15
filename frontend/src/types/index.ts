@@ -2614,3 +2614,139 @@ export interface TradeOrdoroImportResult {
     message?: string;
   }[];
 }
+
+export interface TradeQuoteSheetColumnMap {
+  sku?: number | null;
+  supplier_price?: number | null;
+  sales_price?: number | null;
+  supplier_name?: number | null;
+  quote_date?: number | null;
+  order_date?: number | null;
+  customer_name?: number | null;
+  quantity?: number | null;
+  notes?: number | null;
+  profit?: number | null;
+  weight_kg?: number | null;
+  order_status?: number | null;
+}
+
+export interface TradeQuoteSheetBinding {
+  id: number;
+  workbook_id: number;
+  workbook_name: string;
+  sheet_id: number;
+  sheet_name: string;
+  label: string;
+  header_row: number;
+  column_map: TradeQuoteSheetColumnMap;
+  supplier_currency: string;
+  sales_currency: string;
+  priority: number;
+  enabled: boolean;
+  allow_sales_sell_price: boolean;
+  indexed_row_count: number;
+  sheet_updated_at: string;
+  created_by?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TradeQuoteSheetCandidateSheet {
+  sheet_id: number;
+  sheet_name: string;
+  sort_order: number;
+  bound: boolean;
+  binding_id?: number;
+  updated_at: string;
+}
+
+export interface TradeQuoteSheetCandidateWorkbook {
+  workbook_id: number;
+  workbook_name: string;
+  owner_name: string;
+  updated_at: string;
+  sheets: TradeQuoteSheetCandidateSheet[];
+}
+
+export interface TradeQuoteSheetHeaderCol {
+  col_index: number;
+  col_label: string;
+  title: string;
+}
+
+export interface TradeQuoteSheetMatch {
+  binding_id: number;
+  binding_label: string;
+  workbook_id: number;
+  workbook_name: string;
+  sheet_id: number;
+  sheet_name: string;
+  row_number: number;
+  sku: string;
+  supplier_price?: number;
+  supplier_price_raw?: string;
+  supplier_currency?: string;
+  sales_price?: number;
+  sales_price_raw?: string;
+  sales_currency?: string;
+  supplier_name?: string;
+  quote_date?: string;
+  date_inherited?: boolean;
+  customer_name?: string;
+  quantity?: string;
+  weight_kg?: string;
+  profit?: string;
+  order_status?: string;
+  notes?: string;
+  match_type?: "exact" | "prefix" | "contains" | "recent" | string;
+  match_score?: number;
+}
+
+export interface TradeQuoteSheetPreview {
+  workbook_id: number;
+  workbook_name: string;
+  sheet_id: number;
+  sheet_name: string;
+  detected_header_row: number;
+  headers: TradeQuoteSheetHeaderCol[];
+  resolved_column_map: TradeQuoteSheetColumnMap;
+  total_sheet_rows: number;
+  indexed_quote_rows: number;
+  samples: TradeQuoteSheetMatch[];
+}
+
+export interface TradeQuoteSheetSearchResponse {
+  query: string;
+  sort: string;
+  can_view_supplier_pricing: boolean;
+  can_view_customer_pricing: boolean;
+  can_manage_bindings: boolean;
+  binding_count: number;
+  total: number;
+  suppliers: string[];
+  matches: TradeQuoteSheetMatch[];
+}
+
+export interface TradeQuoteSheetBatchSummary {
+  sku: string;
+  match_count: number;
+  exact_count: number;
+  min_supplier_price?: number;
+  max_supplier_price?: number;
+  latest_supplier_price?: number;
+  latest_supplier_currency?: string;
+  latest_supplier_name?: string;
+  latest_sales_price?: number;
+  latest_sales_currency?: string;
+  latest_quote_date?: string;
+  suppliers?: string[];
+  top_matches?: TradeQuoteSheetMatch[];
+}
+
+export interface TradeQuoteSheetBatchMatchResponse {
+  binding_count: number;
+  can_view_supplier_pricing: boolean;
+  can_view_customer_pricing: boolean;
+  can_manage_bindings: boolean;
+  results: Record<string, TradeQuoteSheetBatchSummary>;
+}

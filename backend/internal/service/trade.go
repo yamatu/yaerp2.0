@@ -63,6 +63,7 @@ type TradeService struct {
 	orderUpdatedHook func(orderID int64)
 	modulesCache     tradeModulesCache
 	bossCache        tradeBossReportCache
+	quoteSheetCache  tradeQuoteSheetCache
 	ordoroSecretKey  [32]byte
 	labelQRKey       [32]byte
 	ordoroBaseURL    string

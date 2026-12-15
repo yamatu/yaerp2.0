@@ -1,7 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Ban, ClipboardPaste, Copy, Loader2, Plus, RotateCcw, Trash2, Wand2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Ban, ClipboardPaste, Copy, FileSpreadsheet, Link2, Loader2, Plus, RotateCcw, Search, Trash2, Wand2, X } from "lucide-react";
+import api from "@/lib/api";
+import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
+import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { SupplierCombobox } from "@/components/trade/SupplierCombobox";
 import { SupplierInlineSelect } from "@/components/trade/SupplierInlineSelect";
 import {
@@ -10,7 +13,14 @@ import {
   type ParsedQuoteRow,
 } from "@/lib/supplierQuoteImport";
 import { tradeItemUnavailable, tradeItemUnavailableReason } from "@/lib/tradeItems";
-import type { TradeOrder, TradeSupplier } from "@/types";
+import type {
+  TradeOrder,
+  TradeQuoteSheetBatchMatchResponse,
+  TradeQuoteSheetBatchSummary,
+  TradeQuoteSheetBinding,
+  TradeQuoteSheetMatch,
+  TradeSupplier,
+} from "@/types";
 
 export interface SupplierQuoteDraft {
   order_item_id: number;
@@ -92,6 +102,7 @@ interface SupplierQuoteBatchModalProps {
   editing: boolean;
   saving: boolean;
   canAddItems: boolean;
+  canManageQuoteSheets?: boolean;
   defaultCurrency: (supplier?: TradeSupplier) => string;
   onAddItems: () => void;
   onCreateSupplier: () => void;
@@ -107,6 +118,7 @@ export function SupplierQuoteBatchModal({
   editing,
   saving,
   canAddItems,
+  canManageQuoteSheets = false,
   defaultCurrency,
   onAddItems,
   onCreateSupplier,
@@ -137,6 +149,57 @@ export function SupplierQuoteBatchModal({
   const [tabItems, setTabItems] = useState<Set<number> | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
+  const [quoteBindings, setQuoteBindings] = useState<TradeQuoteSheetBinding[]>([]);
+  const [quoteBindingsVersion, setQuoteBindingsVersion] = useState(0);
+  const [batchSummaries, setBatchSummaries] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
+  const [pickerDraftIndex, setPickerDraftIndex] = useState<number | null>(null);
+  const [bindingsModalOpen, setBindingsModalOpen] = useState(false);
+
+  const enabledBindings = useMemo(() => quoteBindings.filter((b) => b.enabled), [quoteBindings]);
+
+  const loadQuoteSheetMatches = useCallback(async () => {
+    const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
+    if (res.code !== 0 || !Array.isArray(res.data)) return;
+    setQuoteBindings(res.data);
+    const active = res.data.filter((b) => b.enabled);
+    const skus = Array.from(new Set(items.map((it) => (it.sku || it.product_name || "").trim()).filter((s) => s.length >= 2)));
+    if (active.length === 0 || skus.length === 0) {
+      setBatchSummaries({});
+      return;
+    }
+    const batch = await api.post<TradeQuoteSheetBatchMatchResponse>("/trade/quote-sheets/batch-match", { skus });
+    if (batch.code === 0 && batch.data) {
+      setBatchSummaries(batch.data.results || {});
+    }
+  }, [items]);
+
+  useEffect(() => {
+    void loadQuoteSheetMatches();
+  }, [loadQuoteSheetMatches, quoteBindingsVersion]);
+
+  const applyQuoteMatchToDraft = (draftIndex: number, match: TradeQuoteSheetMatch) => {
+    const current = drafts[draftIndex];
+    if (!current) return;
+    const matchedSup = match.supplier_name
+      ? suppliers.find(
+          (s) =>
+            s.name.trim().toLowerCase() === match.supplier_name!.trim().toLowerCase() ||
+            s.company_name?.trim().toLowerCase() === match.supplier_name!.trim().toLowerCase(),
+        )
+      : undefined;
+    const noteParts = [
+      match.quote_date ? `历史表 ${match.quote_date}` : "",
+      match.notes || "",
+    ].filter(Boolean);
+    update(draftIndex, {
+      supplier_id: matchedSup ? matchedSup.id : 0,
+      supplier_name: matchedSup ? "" : match.supplier_name || current.supplier_name,
+      currency: (match.supplier_currency || (matchedSup ? defaultCurrency(matchedSup) : current.currency) || "CNY").toUpperCase(),
+      unit_price: (match.supplier_price || 0) > 0 ? String(match.supplier_price) : current.unit_price,
+      notes: current.notes.trim() || noteParts.join(" · "),
+    });
+    setPickerDraftIndex(null);
+  };
 
   const isUnavailable = (itemID: number) => Boolean(availability[itemID]?.unavailable);
   const itemStatus = (itemID: number): Exclude<Tab, "all"> => {
@@ -263,14 +326,26 @@ export function SupplierQuoteBatchModal({
               {order.order_no} · 供应商直接输入名称，已有的会自动提示，没有的保存时自动新增；没有货源的产品可标记「无法报价」。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-            title="关闭"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {canManageQuoteSheets && (
+              <button
+                type="button"
+                onClick={() => setBindingsModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {enabledBindings.length > 0 ? `已关联 ${enabledBindings.length} 张报价表` : "关联报价表"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
+              title="关闭"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {!editing && (
@@ -545,6 +620,35 @@ export function SupplierQuoteBatchModal({
                                   已有 {saved} 家
                                 </span>
                               )}
+                              {enabledBindings.length > 0 && !unavailable && (() => {
+                                const skuText = (item.sku || item.product_name || "").trim();
+                                const sum = skuText ? batchSummaries[skuText] : undefined;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPickerDraftIndex(index)}
+                                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                                      sum && sum.match_count > 0
+                                        ? "bg-teal-50 text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100"
+                                        : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700"
+                                    }`}
+                                    title="从关联历史报价表选择供应商与价格"
+                                  >
+                                    {sum && sum.match_count > 0 ? (
+                                      <>
+                                        <FileSpreadsheet className="h-2.5 w-2.5" />
+                                        报价表 {sum.match_count}条
+                                        {sum.min_supplier_price ? ` · ¥${sum.min_supplier_price}` : ""}
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Search className="h-2.5 w-2.5" />
+                                        查报价表
+                                      </>
+                                    )}
+                                  </button>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>
@@ -733,6 +837,37 @@ export function SupplierQuoteBatchModal({
           </div>
         </div>
       </div>
+
+      {pickerDraftIndex !== null && drafts[pickerDraftIndex] && (() => {
+        const targetItem = itemByID.get(drafts[pickerDraftIndex].order_item_id);
+        const initialSKU = (targetItem?.sku || targetItem?.product_name || "").trim();
+        return (
+          <QuoteSheetPickerModal
+            initialQuery={initialSKU}
+            targetLabel={initialSKU ? `型号：${initialSKU}` : undefined}
+            bindings={quoteBindings}
+            allowFillSales={false}
+            canManageBindings={canManageQuoteSheets}
+            onSelect={(match) => applyQuoteMatchToDraft(pickerDraftIndex, match)}
+            onOpenBindings={
+              canManageQuoteSheets
+                ? () => {
+                    setPickerDraftIndex(null);
+                    setBindingsModalOpen(true);
+                  }
+                : undefined
+            }
+            onClose={() => setPickerDraftIndex(null)}
+          />
+        );
+      })()}
+
+      {bindingsModalOpen && (
+        <QuoteSheetBindingsModal
+          onClose={() => setBindingsModalOpen(false)}
+          onChanged={() => setQuoteBindingsVersion((v) => v + 1)}
+        />
+      )}
     </div>
   );
 }

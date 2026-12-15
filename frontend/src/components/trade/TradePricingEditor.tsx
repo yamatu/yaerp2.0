@@ -3,10 +3,12 @@
 import { labelPartNumber, matchSupplierCosts } from "@/lib/trade/parts";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Calculator, Loader2, Plus, Save, Trash2, UserPlus, Wallet, X } from "lucide-react";
+import { Calculator, FileSpreadsheet, Link2, Loader2, Plus, Save, Search, Sparkles, Trash2, UserPlus, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
+import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
+import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { amountValue, parseAmountText, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { tradeActiveItems } from "@/lib/tradeItems";
 import { calculateTradeProfitPreview } from "@/lib/trade/profit";
@@ -16,6 +18,10 @@ import type {
   TradeCustomerCreditLedger,
   TradeOrder,
   TradePricingMode,
+  TradeQuoteSheetBatchMatchResponse,
+  TradeQuoteSheetBatchSummary,
+  TradeQuoteSheetBinding,
+  TradeQuoteSheetMatch,
   TradeShortageSettlement,
   TradeSupplier,
 } from "@/types";
@@ -327,12 +333,14 @@ function PricingGrid({
   currency,
   showCost,
   pricingMode,
+  canManageQuoteSheets = false,
 }: {
   lines: PricingLine[];
   onChange: (lines: PricingLine[]) => void;
   currency: string;
   showCost: boolean;
   pricingMode: TradePricingMode;
+  canManageQuoteSheets?: boolean;
 }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState("");
@@ -341,6 +349,168 @@ function PricingGrid({
   const [showOptionalPIColumns, setShowOptionalPIColumns] = useState(() =>
     lines.some((l) => amountValue(l.sales_price) > 0 || amountValue(l.freight_amount) > 0),
   );
+
+  // Linked historical quote sheet integration
+  const [quoteBindings, setQuoteBindings] = useState<TradeQuoteSheetBinding[]>([]);
+  const [quoteBindingsLoaded, setQuoteBindingsLoaded] = useState(false);
+  const [quoteBindingsVersion, setQuoteBindingsVersion] = useState(0);
+  const [batchSummaries, setBatchSummaries] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
+  const [batchCanManage, setBatchCanManage] = useState(false);
+  const [batchMatching, setBatchMatching] = useState(false);
+  const [pickerRow, setPickerRow] = useState<number | null>(null);
+  const [bindingsModalOpen, setBindingsModalOpen] = useState(false);
+
+  const enabledBindings = useMemo(
+    () => quoteBindings.filter((b) => b.enabled),
+    [quoteBindings],
+  );
+  const effectiveCanManageBindings = canManageQuoteSheets || batchCanManage;
+
+  const loadQuoteBindings = useCallback(async () => {
+    try {
+      const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setQuoteBindings(res.data);
+      }
+    } finally {
+      setQuoteBindingsLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadQuoteBindings();
+  }, [loadQuoteBindings, quoteBindingsVersion]);
+
+  const skuKeyList = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          lines
+            .map((l) => l.sku.trim())
+            .filter((s) => s.length >= 2),
+        ),
+      ),
+    [lines],
+  );
+  const skuListSignature = skuKeyList.join("\u0001");
+
+  useEffect(() => {
+    if (!quoteBindingsLoaded || enabledBindings.length === 0 || skuKeyList.length === 0) {
+      if (skuKeyList.length === 0) setBatchSummaries({});
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setBatchMatching(true);
+      try {
+        const res = await api.post<TradeQuoteSheetBatchMatchResponse>(
+          "/trade/quote-sheets/batch-match",
+          { skus: skuKeyList },
+        );
+        if (!cancelled && res.code === 0 && res.data) {
+          setBatchSummaries(res.data.results || {});
+          setBatchCanManage(Boolean(res.data.can_manage_bindings));
+        }
+      } finally {
+        if (!cancelled) setBatchMatching(false);
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [quoteBindingsLoaded, enabledBindings.length, skuListSignature, quoteBindingsVersion, skuKeyList]);
+
+  const applyQuoteMatchToRow = (
+    rowIndex: number,
+    match: TradeQuoteSheetMatch,
+    mode: "purchase_only" | "purchase_and_sales",
+  ) => {
+    const next = [...lines];
+    const current = next[rowIndex];
+    if (!current) return;
+    const updated: PricingLine = { ...current };
+    if (!updated.sku.trim() && match.sku) {
+      updated.sku = match.sku;
+    }
+    if (!updated.quantity.trim()) {
+      updated.quantity = "1";
+    }
+    if (showCost) {
+      if ((match.supplier_price || 0) > 0) {
+        updated.purchase_price = String(match.supplier_price);
+      }
+      if (match.supplier_name) {
+        updated.supplier_name = match.supplier_name;
+      }
+      if (match.supplier_currency) {
+        updated.purchase_currency = match.supplier_currency.toUpperCase();
+      }
+    }
+    if (mode === "purchase_and_sales" && (match.sales_price || 0) > 0) {
+      updated.sales_price = String(match.sales_price);
+    }
+    next[rowIndex] = updated;
+    onChange(next);
+    setPickerRow(null);
+    const parts: string[] = [];
+    if (showCost && (match.supplier_price || 0) > 0) {
+      parts.push(
+        `采购价 ${match.supplier_currency || "CNY"} ${match.supplier_price}`,
+      );
+    }
+    if (showCost && match.supplier_name) {
+      parts.push(`供应商「${match.supplier_name}」`);
+    }
+    if (mode === "purchase_and_sales" && (match.sales_price || 0) > 0) {
+      parts.push(`对客价 ${match.sales_price}`);
+    }
+    setNotice(
+      `第 ${rowIndex + 1} 行已从《${match.binding_label || match.sheet_name}》${match.quote_date ? `（${match.quote_date}）` : ""}填入：${parts.join(" · ")}`,
+    );
+  };
+
+  const autoFillCount = useMemo(() => {
+    if (!showCost || enabledBindings.length === 0) return 0;
+    let count = 0;
+    for (const line of lines) {
+      const sku = line.sku.trim();
+      if (!sku || amountValue(line.purchase_price) > 0) continue;
+      const summary = batchSummaries[sku];
+      if (summary && (summary.latest_supplier_price || 0) > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [showCost, enabledBindings.length, lines, batchSummaries]);
+
+  const applyLatestQuoteMatchesToEmptyRows = () => {
+    if (!showCost || enabledBindings.length === 0) return;
+    let filled = 0;
+    let multiChoice = 0;
+    const next = lines.map((line) => {
+      const sku = line.sku.trim();
+      if (!sku || amountValue(line.purchase_price) > 0) return line;
+      const summary = batchSummaries[sku];
+      if (!summary || !(summary.latest_supplier_price || 0)) return line;
+      filled += 1;
+      if (summary.match_count > 1) multiChoice += 1;
+      return {
+        ...line,
+        purchase_price: String(summary.latest_supplier_price),
+        purchase_currency: (summary.latest_supplier_currency || line.purchase_currency || "CNY").toUpperCase(),
+        supplier_name: line.supplier_name.trim() || summary.latest_supplier_name || "",
+      };
+    });
+    if (filled === 0) {
+      setNotice("没有需要自动填充的空采购价行，您可以点击行内「查表」按钮手动切换历史报价。");
+      return;
+    }
+    onChange(next);
+    setNotice(
+      `已按最新历史报价自动填入 ${filled} 行采购价与供应商${multiChoice > 0 ? `（其中 ${multiChoice} 行有多条不同时间/供应商报价，可点击行内绿色标签切换）` : ""}。`,
+    );
+  };
 
   const isOrdoroBundled = pricingMode === "ordoro_bundled";
   const showSellingCols = !isOrdoroBundled || showOptionalPIColumns;
@@ -491,6 +661,61 @@ function PricingGrid({
 
   return (
     <div>
+      {/* Linked Quote Sheets Status & One-Click Match Bar */}
+      {quoteBindingsLoaded && (enabledBindings.length > 0 || effectiveCanManageBindings) && (
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50/80 via-white to-[#2F567E]/[0.04] px-3 py-2 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800">
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+              {enabledBindings.length > 0
+                ? `已关联 ${enabledBindings.length} 张报价表`
+                : "尚未关联历史报价表"}
+            </span>
+            {enabledBindings.length > 0 ? (
+              <span className="truncate text-[11px] text-slate-600">
+                {enabledBindings
+                  .slice(0, 2)
+                  .map((b) => b.label || `${b.workbook_name}·${b.sheet_name}`)
+                  .join(" / ")}
+                {enabledBindings.length > 2 ? ` 等 ${enabledBindings.length} 张` : ""}
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-500">
+                绑定《博睿凯外贸销售统计表》后，录型号自动搜历史供应商报价与不同时间价格对比
+              </span>
+            )}
+            {batchMatching && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-teal-700">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                正在匹配型号...
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {showCost && autoFillCount > 0 && (
+              <button
+                type="button"
+                onClick={applyLatestQuoteMatchesToEmptyRows}
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-teal-600 px-2.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-teal-700"
+              >
+                <Sparkles className="h-3 w-3" />
+                一键填入最新采购价 ({autoFillCount}行)
+              </button>
+            )}
+            {effectiveCanManageBindings && (
+              <button
+                type="button"
+                onClick={() => setBindingsModalOpen(true)}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                <Link2 className="h-3 w-3 text-[#2F567E]" />
+                {enabledBindings.length > 0 ? "管理关联表" : "立即关联报价表"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-medium text-slate-600">
           {isOrdoroBundled
@@ -653,6 +878,48 @@ function PricingGrid({
                             有效 {effQty} / 缺货 {cancelledQty}
                           </div>
                         )}
+                        {enabledBindings.length > 0 &&
+                          ((showCost && column.key === "purchase_price") ||
+                            (!showCost && column.key === "sku")) && (() => {
+                            const skuTrim = line.sku.trim();
+                            const summary = skuTrim ? batchSummaries[skuTrim] : undefined;
+                            const hasMatch = Boolean(summary && summary.match_count > 0);
+                            const priceRangeText =
+                              showCost && summary && (summary.min_supplier_price || 0) > 0
+                                ? summary.max_supplier_price &&
+                                  summary.max_supplier_price > (summary.min_supplier_price || 0)
+                                  ? `${summary.latest_supplier_currency || "CNY"} ${summary.min_supplier_price}~${summary.max_supplier_price}`
+                                  : `${summary.latest_supplier_currency || "CNY"} ${summary.min_supplier_price}`
+                                : !showCost && summary && (summary.latest_sales_price || 0) > 0
+                                  ? `${summary.latest_sales_currency || "USD"} ${summary.latest_sales_price}`
+                                  : "";
+                            return (
+                              <div className="flex justify-end px-1.5 pb-1">
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  onClick={() => setPickerRow(row)}
+                                  title={
+                                    hasMatch
+                                      ? `在关联报价表中找到 ${summary?.match_count} 条历史记录，点击对比并选择`
+                                      : "在关联报价表中搜索历史价格"
+                                  }
+                                  className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                                    hasMatch
+                                      ? "bg-teal-50 text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100"
+                                      : "text-slate-400 hover:bg-slate-100 hover:text-[#2F567E]"
+                                  }`}
+                                >
+                                  <Search className="h-2.5 w-2.5 shrink-0" />
+                                  <span className="truncate">
+                                    {hasMatch
+                                      ? `选价(${summary?.match_count}条)${priceRangeText ? ` · ${priceRangeText}` : ""}`
+                                      : "查报价表"}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })()}
                       </td>
                     );
                   })}
@@ -733,6 +1000,33 @@ function PricingGrid({
         <div className="mt-2 text-xs text-amber-700">
           第 {missingPrice.slice(0, 8).join("、")} 行还没有填对客报价，保存后利润会少算。
         </div>
+      )}
+
+      {pickerRow !== null && lines[pickerRow] && (
+        <QuoteSheetPickerModal
+          initialQuery={lines[pickerRow].sku.trim()}
+          targetLabel={`第 ${pickerRow + 1} 行${lines[pickerRow].sku.trim() ? ` · ${lines[pickerRow].sku.trim()}` : ""}`}
+          bindings={quoteBindings}
+          allowFillSales={!isOrdoroBundled || showOptionalPIColumns}
+          canManageBindings={effectiveCanManageBindings}
+          onSelect={(match, mode) => applyQuoteMatchToRow(pickerRow, match, mode)}
+          onOpenBindings={
+            effectiveCanManageBindings
+              ? () => {
+                  setPickerRow(null);
+                  setBindingsModalOpen(true);
+                }
+              : undefined
+          }
+          onClose={() => setPickerRow(null)}
+        />
+      )}
+
+      {bindingsModalOpen && (
+        <QuoteSheetBindingsModal
+          onClose={() => setBindingsModalOpen(false)}
+          onChanged={() => setQuoteBindingsVersion((v) => v + 1)}
+        />
       )}
     </div>
   );
@@ -1383,6 +1677,7 @@ export function ConfirmedOrderModal({
   customers,
   suppliers,
   showCost,
+  canManageQuoteSheets = false,
   onClose,
   onCreated,
   onCreateCustomer,
@@ -1390,6 +1685,7 @@ export function ConfirmedOrderModal({
   customers: TradeCustomer[];
   suppliers: TradeSupplier[];
   showCost: boolean;
+  canManageQuoteSheets?: boolean;
   onClose: () => void;
   onCreated: (order: TradeOrder) => void | Promise<void>;
   onCreateCustomer?: () => void;
@@ -1561,7 +1857,14 @@ export function ConfirmedOrderModal({
         </div>
       )}
 
-      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} pricingMode={pricingMode} />
+      <PricingGrid
+        lines={lines}
+        onChange={setLines}
+        currency={currency}
+        showCost={showCost}
+        pricingMode={pricingMode}
+        canManageQuoteSheets={canManageQuoteSheets}
+      />
 
       <CostAndCreditSection
         currency={currency}
@@ -1630,6 +1933,7 @@ export function OrderPricingModal({
   suppliers,
   convert,
   showCost,
+  canManageQuoteSheets = false,
   initialModeOverride,
   onClose,
   onSaved,
@@ -1638,6 +1942,7 @@ export function OrderPricingModal({
   suppliers: TradeSupplier[];
   convert: boolean;
   showCost: boolean;
+  canManageQuoteSheets?: boolean;
   initialModeOverride?: TradePricingMode;
   onClose: () => void;
   onSaved: (order: TradeOrder, convert: boolean) => void | Promise<void>;
@@ -1877,7 +2182,14 @@ export function OrderPricingModal({
         </div>
       )}
 
-      <PricingGrid lines={lines} onChange={setLines} currency={currency} showCost={showCost} pricingMode={pricingMode} />
+      <PricingGrid
+        lines={lines}
+        onChange={setLines}
+        currency={currency}
+        showCost={showCost}
+        pricingMode={pricingMode}
+        canManageQuoteSheets={canManageQuoteSheets}
+      />
 
       <CostAndCreditSection
         currency={currency}
