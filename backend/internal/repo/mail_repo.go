@@ -95,6 +95,31 @@ func (r *MailRepo) ListOwnAccounts(userID int64) ([]model.MailAccount, error) {
 	return accounts, rows.Err()
 }
 
+func (r *MailRepo) ListAccountsByProviderEmail(provider, emailAddress string) ([]model.MailAccount, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	emailAddress = strings.ToLower(strings.TrimSpace(emailAddress))
+	if provider == "" || emailAddress == "" {
+		return nil, nil
+	}
+	rows, err := r.db.Query(
+		mailAccountSelectSQL()+` WHERE LOWER(account.provider) = $1 AND LOWER(account.email_address) = $2`,
+		provider, emailAddress,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	accounts := make([]model.MailAccount, 0)
+	for rows.Next() {
+		account, scanErr := scanMailAccount(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		accounts = append(accounts, *account)
+	}
+	return accounts, rows.Err()
+}
+
 func (r *MailRepo) UpsertAccount(account *model.MailAccount) error {
 	return r.SaveAccount(account)
 }

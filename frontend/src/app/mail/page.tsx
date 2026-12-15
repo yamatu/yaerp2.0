@@ -154,13 +154,31 @@ interface MailAccountInput {
   forward_attachments: boolean;
 }
 
+interface MailAccountSummary {
+  id: number;
+  email_address: string;
+  display_name?: string;
+  provider: string;
+  is_default: boolean;
+  enabled: boolean;
+  unread: number;
+  total: number;
+  latest_uid?: string;
+  latest_from?: string;
+  latest_subject?: string;
+  latest_at?: string;
+  last_error?: string;
+}
 interface MailSummary {
   configured: boolean;
   enabled: boolean;
+  account_id?: number;
   address?: string;
+  display_name?: string;
   unread: number;
   total: number;
   last_error?: string;
+  accounts?: MailAccountSummary[];
 }
 interface MailFolder {
   name: string;
@@ -720,7 +738,10 @@ export default function MailPage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
-  const previousInboxUnreadRef = useRef<number | null>(null);
+  const previousAccountUnreadRef = useRef<Map<number, number>>(new Map());
+  const mailMutationVersionRef = useRef(0);
+  const openMessageSeqRef = useRef(0);
+  const markingReadKeysRef = useRef<Set<string>>(new Set());
   const mailStatusPollingRef = useRef(false);
   const mailAudioContextRef = useRef<AudioContext | null>(null);
   // Newest active account id. Requests that were issued for an earlier account
@@ -882,6 +903,27 @@ export default function MailPage() {
     () => new Map(folders.map((folder) => [folder.name, folder])),
     [folders],
   );
+  const accountSummaryById = useMemo(
+    () => new Map((summary?.accounts || []).map((item) => [item.id, item])),
+    [summary?.accounts],
+  );
+  const activeAccountUnread = useMemo(() => {
+    const inbox = folders.find((folder) => folder.role === "inbox");
+    if (inbox) return inbox.unread;
+    if (account) {
+      const accSummary = accountSummaryById.get(account.id);
+      if (accSummary) return accSummary.unread;
+      if (!summary?.accounts?.length) return summary?.unread ?? 0;
+    }
+    return 0;
+  }, [account, accountSummaryById, folders, summary?.accounts?.length, summary?.unread]);
+  const otherAccountsUnread = useMemo(() => {
+    if (!account || !summary?.accounts?.length) return 0;
+    return summary.accounts.reduce(
+      (sum, item) => sum + (item.enabled && item.id !== account.id ? item.unread : 0),
+      0,
+    );
+  }, [account, summary?.accounts]);
   const globalSearch =
     Boolean(searchQuery) && searchScope === "all" && !correspondenceContact;
   const crossFolderList = globalSearch || Boolean(correspondenceContact);
@@ -1131,27 +1173,110 @@ export default function MailPage() {
     }
   }, []);
 
-  const loadFolders = useCallback(async () => {
+  const notifyShellMailBadges = useCallback((silentMail = true) => {
+    api.invalidateReadCache("/mail/summary");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("yaerp:refresh-shell-badges", { detail: { silentMail } }),
+      );
+    }
+  }, []);
+
+  const folderMatchesName = useCallback(
+    (folder: MailFolder, targetName: string) =>
+      folder.name === targetName ||
+      (folder.role === "inbox" && targetName.trim().toLowerCase() === "inbox"),
+    [],
+  );
+
+  const applyLocalUnreadDelta = useCallback(
+    (folderName: string, delta: number) => {
+      if (!delta) return;
+      let isInboxFolder = folderName.trim().toLowerCase() === "inbox";
+      setFolders((current) =>
+        current.map((folder) => {
+          if (!folderMatchesName(folder, folderName)) return folder;
+          if (folder.role === "inbox") isInboxFolder = true;
+          return { ...folder, unread: Math.max(0, folder.unread + delta) };
+        }),
+      );
+      if (isInboxFolder && account) {
+        const prevTracked = previousAccountUnreadRef.current.get(account.id);
+        if (prevTracked !== undefined) {
+          previousAccountUnreadRef.current.set(
+            account.id,
+            Math.max(0, prevTracked + delta),
+          );
+        }
+        setSummary((current) => {
+          if (!current) return current;
+          if (current.accounts?.length) {
+            const nextAccounts = current.accounts.map((item) =>
+              item.id === account.id
+                ? { ...item, unread: Math.max(0, item.unread + delta) }
+                : item,
+            );
+            const nextTotalUnread = nextAccounts.reduce(
+              (sum, item) => sum + (item.enabled ? item.unread : 0),
+              0,
+            );
+            return { ...current, unread: nextTotalUnread, accounts: nextAccounts };
+          }
+          return { ...current, unread: Math.max(0, current.unread + delta) };
+        });
+      }
+    },
+    [account, folderMatchesName],
+  );
+
+  const loadFolders = useCallback(async (forceRefresh = false) => {
     if (!account) return;
     const requestedAccountID = account.id;
+    const startMutationVersion = mailMutationVersionRef.current;
     setLoadingFolders(true);
     try {
-      const res = await api.get<MailFolder[]>("/mail/folders");
+      const endpoint = forceRefresh ? "/mail/folders?refresh=1" : "/mail/folders";
+      const res = await api.get<MailFolder[]>(endpoint);
       if (res.code !== 0 || !res.data)
         throw new Error(res.message || "无法读取邮件文件夹");
-      // The account was switched while this request was in flight: its folder
-      // names belong to the previous mailbox and would be sent to the new one.
-      if (activeAccountIDRef.current !== requestedAccountID) return;
+      // The account was switched or a read/unread mutation happened while this
+      // request was in flight: drop the stale response so it cannot revert UI.
+      if (
+        activeAccountIDRef.current !== requestedAccountID ||
+        mailMutationVersionRef.current !== startMutationVersion
+      )
+        return;
       const values = res.data;
       setFolders(values);
       setFoldersAccountID(requestedAccountID);
       const inbox = values.find((folder) => folder.role === "inbox");
       if (inbox) {
-        setSummary((current) =>
-          current
-            ? { ...current, unread: inbox.unread, total: inbox.total }
-            : current,
-        );
+        previousAccountUnreadRef.current.set(requestedAccountID, inbox.unread);
+        setSummary((current) => {
+          if (!current) return current;
+          if (current.accounts?.length) {
+            const nextAccounts = current.accounts.map((item) =>
+              item.id === requestedAccountID
+                ? { ...item, unread: inbox.unread, total: inbox.total }
+                : item,
+            );
+            const nextTotalUnread = nextAccounts.reduce(
+              (sum, item) => sum + (item.enabled ? item.unread : 0),
+              0,
+            );
+            const nextTotalMsgs = nextAccounts.reduce(
+              (sum, item) => sum + (item.enabled ? item.total : 0),
+              0,
+            );
+            return {
+              ...current,
+              unread: nextTotalUnread,
+              total: nextTotalMsgs,
+              accounts: nextAccounts,
+            };
+          }
+          return { ...current, unread: inbox.unread, total: inbox.total };
+        });
       }
       setSelectedFolder((current) => {
         if (
@@ -1354,57 +1479,123 @@ export default function MailPage() {
     playMailNotificationSound,
   };
 
-  const pollMailSummary = useCallback(async () => {
-    if (!account || mailStatusPollingRef.current) return;
-    mailStatusPollingRef.current = true;
-    try {
-      const response = await api.get<MailSummary>("/mail/summary");
-      if (response.code !== 0 || !response.data) return;
-      const next = response.data;
-      const previous = previousInboxUnreadRef.current;
-      previousInboxUnreadRef.current = next.unread;
-      setSummary((current) =>
-        current &&
-        current.configured === next.configured &&
-        current.enabled === next.enabled &&
-        current.address === next.address &&
-        current.unread === next.unread &&
-        current.total === next.total &&
-        current.last_error === next.last_error
-          ? current
-          : next,
-      );
-      setFolders((current) => {
-        let changed = false;
-        const updated = current.map((folder) => {
-          if (
-            folder.role !== "inbox" ||
-            (folder.unread === next.unread && folder.total === next.total)
-          )
-            return folder;
-          changed = true;
-          return { ...folder, unread: next.unread, total: next.total };
-        });
-        return changed ? updated : current;
-      });
-      if (previous !== null && next.unread > previous) {
-        const added = next.unread - previous;
-        setNotice(`收到 ${added} 封新邮件，收件箱已更新。`);
-        void pollStateRef.current.playMailNotificationSound();
+  const pollMailSummary = useCallback(
+    async (opts?: { silent?: boolean; forceRefresh?: boolean }) => {
+      if (!account || (!opts?.forceRefresh && mailStatusPollingRef.current))
+        return;
+      const requestedAccountID = account.id;
+      const startMutationVersion = mailMutationVersionRef.current;
+      mailStatusPollingRef.current = true;
+      try {
+        const endpoint = opts?.forceRefresh
+          ? "/mail/summary?refresh=1"
+          : "/mail/summary";
+        const response = await api.get<MailSummary>(endpoint);
+        if (response.code !== 0 || !response.data) return;
         if (
-          pollStateRef.current.selectedFolderRole === "inbox" &&
-          pollStateRef.current.page === 1 &&
-          !pollStateRef.current.correspondenceContact
-        ) {
-          void pollStateRef.current.loadMessages(true);
+          activeAccountIDRef.current !== requestedAccountID ||
+          mailMutationVersionRef.current !== startMutationVersion
+        )
+          return;
+        const next = response.data;
+        const accountsList = next.accounts || [];
+        const activeSummary = accountsList.find(
+          (item) => item.id === requestedAccountID,
+        );
+        const activeUnread = activeSummary
+          ? activeSummary.unread
+          : !accountsList.length &&
+              (!next.account_id || next.account_id === requestedAccountID)
+            ? next.unread
+            : null;
+        const activeTotal = activeSummary
+          ? activeSummary.total
+          : !accountsList.length &&
+              (!next.account_id || next.account_id === requestedAccountID)
+            ? next.total
+            : null;
+
+        let activeAdded = 0;
+        let otherAdded = 0;
+        if (accountsList.length > 0) {
+          for (const item of accountsList) {
+            if (!item.enabled) continue;
+            const prev = previousAccountUnreadRef.current.get(item.id);
+            previousAccountUnreadRef.current.set(item.id, item.unread);
+            if (prev !== undefined && item.unread > prev) {
+              if (item.id === requestedAccountID) {
+                activeAdded += item.unread - prev;
+              } else {
+                otherAdded += item.unread - prev;
+              }
+            }
+          }
+        } else if (activeUnread !== null) {
+          const prev = previousAccountUnreadRef.current.get(requestedAccountID);
+          previousAccountUnreadRef.current.set(requestedAccountID, activeUnread);
+          if (prev !== undefined && activeUnread > prev) {
+            activeAdded = activeUnread - prev;
+          }
         }
+
+        setSummary((current) => {
+          if (
+            current &&
+            current.configured === next.configured &&
+            current.enabled === next.enabled &&
+            current.account_id === next.account_id &&
+            current.address === next.address &&
+            current.unread === next.unread &&
+            current.total === next.total &&
+            current.last_error === next.last_error &&
+            JSON.stringify(current.accounts || []) ===
+              JSON.stringify(next.accounts || [])
+          ) {
+            return current;
+          }
+          return next;
+        });
+
+        if (activeUnread !== null && activeTotal !== null) {
+          setFolders((current) => {
+            let changed = false;
+            const updated = current.map((folder) => {
+              if (
+                folder.role !== "inbox" ||
+                (folder.unread === activeUnread && folder.total === activeTotal)
+              )
+                return folder;
+              changed = true;
+              return { ...folder, unread: activeUnread, total: activeTotal };
+            });
+            return changed ? updated : current;
+          });
+        }
+
+        if (!opts?.silent && (activeAdded > 0 || otherAdded > 0)) {
+          if (activeAdded > 0) {
+            setNotice(`收到 ${activeAdded} 封新邮件，收件箱已更新。`);
+            void pollStateRef.current.playMailNotificationSound();
+            if (
+              pollStateRef.current.selectedFolderRole === "inbox" &&
+              pollStateRef.current.page === 1 &&
+              !pollStateRef.current.correspondenceContact
+            ) {
+              void pollStateRef.current.loadMessages(true);
+            }
+          } else if (otherAdded > 0) {
+            setNotice(`其他绑定邮箱收到 ${otherAdded} 封新邮件。`);
+            void pollStateRef.current.playMailNotificationSound();
+          }
+        }
+      } catch {
+        // Polling failures should not interrupt the current mail view.
+      } finally {
+        mailStatusPollingRef.current = false;
       }
-    } catch {
-      // Polling failures should not interrupt the current mail view.
-    } finally {
-      mailStatusPollingRef.current = false;
-    }
-  }, [account]);
+    },
+    [account],
+  );
 
   useEffect(() => {
     setCurrentUser(getStoredUser());
@@ -1840,7 +2031,13 @@ export default function MailPage() {
 
   const refreshMail = async () => {
     messageDetailCacheRef.current.clear();
-    await Promise.all([loadFolders(), loadMessages(true)]);
+    api.invalidateReadCache("/mail/summary");
+    await Promise.all([
+      loadFolders(true),
+      loadMessages(true),
+      pollMailSummary({ silent: true, forceRefresh: true }),
+    ]);
+    notifyShellMailBadges(true);
   };
 
   const startMobileSelection = (message: MailMessageSummary) => {
@@ -1869,8 +2066,12 @@ export default function MailPage() {
     backToMessages();
   };
 
-  const fetchDetail = async (message: MailMessageSummary) => {
+  const fetchDetail = async (
+    message: MailMessageSummary,
+    forceMarkRead = false,
+  ) => {
     const params = new URLSearchParams({ folder: message.folder });
+    if (forceMarkRead) params.set("unread", "1");
     const res = await api.get<MailMessageDetail>(
       `/mail/messages/${message.uid}?${params.toString()}`,
     );
@@ -1893,35 +2094,54 @@ export default function MailPage() {
       setLoadingDetail(false);
       return;
     }
+    const seq = ++openMessageSeqRef.current;
+    const msgKey = messageKey(message);
+    const openedUnread = !message.read;
+    const claimedUnreadTransition =
+      openedUnread && !markingReadKeysRef.current.has(msgKey);
+    if (claimedUnreadTransition) {
+      markingReadKeysRef.current.add(msgKey);
+    }
     setLoadingDetail(true);
     try {
-      const detail = await fetchDetail(message);
+      const detail = await fetchDetail(message, openedUnread);
       if (messageDetailCacheRef.current.size >= 80) {
         const oldestKey = messageDetailCacheRef.current.keys().next().value;
         if (oldestKey) messageDetailCacheRef.current.delete(oldestKey);
       }
       messageDetailCacheRef.current.set(cacheKey, detail);
-      setSelected(detail);
+      if (seq === openMessageSeqRef.current) {
+        setSelected(detail);
+      }
+      const nextRead = Boolean(detail.read);
       setPageData((current) => ({
         ...current,
         messages: current.messages.map((item) =>
-          messageKey(item) === messageKey(message)
-            ? { ...item, read: true }
-            : item,
+          messageKey(item) === msgKey ? { ...item, read: nextRead } : item,
         ),
       }));
-      if (!message.read)
-        setFolders((current) =>
-          current.map((folder) =>
-            folder.name === message.folder
-              ? { ...folder, unread: Math.max(0, folder.unread - 1) }
-              : folder,
-          ),
-        );
+      if (claimedUnreadTransition && nextRead) {
+        mailMutationVersionRef.current += 1;
+        applyLocalUnreadDelta(message.folder, -1);
+        notifyShellMailBadges(true);
+        void Promise.all([
+          loadFolders(true),
+          pollMailSummary({ silent: true, forceRefresh: true }),
+        ]);
+      }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "无法打开邮件");
+      if (seq === openMessageSeqRef.current) {
+        setError(
+          loadError instanceof Error ? loadError.message : "无法打开邮件",
+        );
+      }
     } finally {
-      setLoadingDetail(false);
+      if (claimedUnreadTransition) {
+        markingReadKeysRef.current.delete(msgKey);
+      }
+      if (seq === openMessageSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -2046,7 +2266,8 @@ export default function MailPage() {
     setSearchDraft("");
     setSearchQuery("");
     setCorrespondenceContact(null);
-    previousInboxUnreadRef.current = null;
+    mailMutationVersionRef.current += 1;
+    api.invalidateReadCache("/mail/summary");
     backToMessages();
     await loadAccount();
     setNotice(`已切换到 ${res.data.email_address}`);
@@ -2118,6 +2339,7 @@ export default function MailPage() {
         message.uid,
       ]),
     );
+    mailMutationVersionRef.current += 1;
     try {
       for (const [folder, uids] of groups) {
         const res = await api.post("/mail/messages/batch", {
@@ -2128,19 +2350,76 @@ export default function MailPage() {
         });
         if (res.code !== 0) throw new Error(res.message || "批量邮件操作失败");
       }
+      mailMutationVersionRef.current += 1;
       const affectedKeys = new Set(messages.map(messageKey));
-      if (
-        selected &&
-        affectedKeys.has(messageKey(selected)) &&
-        ["delete", "move"].includes(action)
-      ) {
-        setSelected(null);
-        if (mobilePane === "detail") backToMessages();
+      for (const msg of messages) {
+        const cacheKey = `${account?.id || 0}:${messageKey(msg)}`;
+        if (action === "delete" || action === "move") {
+          messageDetailCacheRef.current.delete(cacheKey);
+        } else {
+          const cached = messageDetailCacheRef.current.get(cacheKey);
+          if (cached) {
+            if (action === "read" || action === "unread") {
+              messageDetailCacheRef.current.set(cacheKey, {
+                ...cached,
+                read: action === "read",
+              });
+            } else if (action === "star" || action === "unstar") {
+              messageDetailCacheRef.current.set(cacheKey, {
+                ...cached,
+                starred: action === "star",
+              });
+            }
+          }
+        }
+      }
+      if (selected && affectedKeys.has(messageKey(selected))) {
+        if (["delete", "move"].includes(action)) {
+          setSelected(null);
+          if (mobilePane === "detail") backToMessages();
+        } else if (action === "read" || action === "unread") {
+          setSelected((current) =>
+            current ? { ...current, read: action === "read" } : current,
+          );
+        } else if (action === "star" || action === "unstar") {
+          setSelected((current) =>
+            current ? { ...current, starred: action === "star" } : current,
+          );
+        }
+      }
+      if (action === "read" || action === "unread") {
+        const targetRead = action === "read";
+        const deltaByFolder = new Map<string, number>();
+        for (const msg of messages) {
+          if (msg.read !== targetRead) {
+            const delta = targetRead ? -1 : 1;
+            deltaByFolder.set(
+              msg.folder,
+              (deltaByFolder.get(msg.folder) || 0) + delta,
+            );
+          }
+        }
+        setPageData((current) => ({
+          ...current,
+          messages: current.messages.map((item) =>
+            affectedKeys.has(messageKey(item))
+              ? { ...item, read: targetRead }
+              : item,
+          ),
+        }));
+        for (const [folderName, delta] of deltaByFolder) {
+          applyLocalUnreadDelta(folderName, delta);
+        }
       }
       setSelectedKeys(new Set());
       setSwipedKey(null);
       setNotice(`已完成 ${messages.length} 封邮件的批量操作。`);
-      await Promise.all([loadMessages(), loadFolders()]);
+      notifyShellMailBadges(true);
+      await Promise.all([
+        loadMessages(true),
+        loadFolders(true),
+        pollMailSummary({ silent: true, forceRefresh: true }),
+      ]);
     } catch (batchError) {
       setError(
         batchError instanceof Error ? batchError.message : "批量邮件操作失败",
@@ -2157,16 +2436,19 @@ export default function MailPage() {
 
   const updateFlag = async (field: "read" | "starred", value: boolean) => {
     if (!selected) return;
-    const res = await api.put(`/mail/messages/${selected.uid}/flags`, {
-      folder: selected.folder,
+    const target = selected;
+    mailMutationVersionRef.current += 1;
+    const res = await api.put(`/mail/messages/${target.uid}/flags`, {
+      folder: target.folder,
       [field]: value,
     });
     if (res.code !== 0) {
       setError(res.message || "更新邮件状态失败");
       return;
     }
-    const previousRead = selected.read;
-    const cacheKey = `${account?.id || 0}:${messageKey(selected)}`;
+    mailMutationVersionRef.current += 1;
+    const previousRead = target.read;
+    const cacheKey = `${account?.id || 0}:${messageKey(target)}`;
     const cachedDetail = messageDetailCacheRef.current.get(cacheKey);
     if (cachedDetail) {
       messageDetailCacheRef.current.set(cacheKey, {
@@ -2175,25 +2457,25 @@ export default function MailPage() {
       });
     }
     setSelected((current) =>
-      current ? { ...current, [field]: value } : current,
+      current && messageKey(current) === messageKey(target)
+        ? { ...current, [field]: value }
+        : current,
     );
     setPageData((current) => ({
       ...current,
       messages: current.messages.map((item) =>
-        messageKey(item) === messageKey(selected)
+        messageKey(item) === messageKey(target)
           ? { ...item, [field]: value }
           : item,
       ),
     }));
     if (field === "read" && previousRead !== value) {
-      const delta = value ? -1 : 1;
-      setFolders((current) =>
-        current.map((folder) =>
-          folder.name === selected.folder
-            ? { ...folder, unread: Math.max(0, folder.unread + delta) }
-            : folder,
-        ),
-      );
+      applyLocalUnreadDelta(target.folder, value ? -1 : 1);
+      notifyShellMailBadges(true);
+      void Promise.all([
+        loadFolders(true),
+        pollMailSummary({ silent: true, forceRefresh: true }),
+      ]);
     }
   };
 
@@ -2303,10 +2585,24 @@ export default function MailPage() {
     mode: "reply" | "replyAll" | "forward" | "edit",
   ) => {
     try {
-      const detail =
-        selected && messageKey(selected) === messageKey(message)
-          ? selected
-          : await fetchDetail(message);
+      const reuseSelected =
+        selected && messageKey(selected) === messageKey(message);
+      const detail = reuseSelected
+        ? selected
+        : await fetchDetail(message, !message.read);
+      if (!reuseSelected && !message.read && detail.read) {
+        mailMutationVersionRef.current += 1;
+        setPageData((current) => ({
+          ...current,
+          messages: current.messages.map((item) =>
+            messageKey(item) === messageKey(message)
+              ? { ...item, read: true }
+              : item,
+          ),
+        }));
+        applyLocalUnreadDelta(message.folder, -1);
+        notifyShellMailBadges(true);
+      }
       await composeFromDetail(detail, mode);
     } catch (composeError) {
       setError(
@@ -3168,16 +3464,26 @@ export default function MailPage() {
                     className="block h-6 w-full truncate rounded-md bg-transparent text-xs font-semibold text-slate-950 outline-none hover:bg-slate-50"
                     title="切换当前邮箱账号"
                   >
-                    {accounts.map((item) => (
-                      <option key={item.id} value={item.id} disabled={!item.enabled}>
-                        {item.display_name || item.email_address}
-                        {!item.enabled ? "（已停用）" : ""}
-                      </option>
-                    ))}
+                    {accounts.map((item) => {
+                      const accUnread =
+                        item.id === account.id
+                          ? activeAccountUnread
+                          : (accountSummaryById.get(item.id)?.unread ?? 0);
+                      return (
+                        <option key={item.id} value={item.id} disabled={!item.enabled}>
+                          {item.display_name || item.email_address}
+                          {accUnread > 0 ? ` (${accUnread} 未读)` : ""}
+                          {!item.enabled ? "（已停用）" : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                   <div className="truncate text-[10px] text-slate-400">
                     {account.email_address}
-                    {summary ? ` · ${summary.unread} 未读` : ""}
+                    {` · ${activeAccountUnread} 未读`}
+                    {otherAccountsUnread > 0
+                      ? `（其他邮箱 ${otherAccountsUnread} 未读）`
+                      : ""}
                   </div>
                 </div>
                 <button
@@ -3249,31 +3555,42 @@ export default function MailPage() {
                 邮箱账号
               </div>
               <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-                {accounts.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void activateAccount(item.id)}
-                    disabled={!item.enabled}
-                    className="flex min-h-14 w-full items-center gap-3 border-b border-slate-100 px-3 py-2 text-left last:border-b-0 active:bg-slate-50 disabled:opacity-50"
-                  >
-                    <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${item.id === account.id ? "bg-sky-600 text-white" : "bg-slate-100 text-slate-600"}`}>
-                      {avatarText(item.display_name || item.email_address)}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold text-slate-900">
-                        {item.display_name || item.email_address}
+                {accounts.map((item) => {
+                  const accUnread =
+                    item.id === account.id
+                      ? activeAccountUnread
+                      : (accountSummaryById.get(item.id)?.unread ?? 0);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void activateAccount(item.id)}
+                      disabled={!item.enabled}
+                      className="flex min-h-14 w-full items-center gap-3 border-b border-slate-100 px-3 py-2 text-left last:border-b-0 active:bg-slate-50 disabled:opacity-50"
+                    >
+                      <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${item.id === account.id ? "bg-sky-600 text-white" : "bg-slate-100 text-slate-600"}`}>
+                        {avatarText(item.display_name || item.email_address)}
                       </span>
-                      <span className="block truncate text-xs text-slate-400">
-                        {item.email_address} · {item.provider_label}
-                        {!item.enabled ? "（已停用）" : ""}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-slate-900">
+                          {item.display_name || item.email_address}
+                        </span>
+                        <span className="block truncate text-xs text-slate-400">
+                          {item.email_address} · {item.provider_label}
+                          {!item.enabled ? "（已停用）" : ""}
+                        </span>
                       </span>
-                    </span>
-                    {item.id === account.id && (
-                      <Check className="h-5 w-5 shrink-0 text-sky-600" />
-                    )}
-                  </button>
-                ))}
+                      {accUnread > 0 && (
+                        <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-700">
+                          {accUnread > 99 ? "99+" : accUnread}
+                        </span>
+                      )}
+                      {item.id === account.id && (
+                        <Check className="h-5 w-5 shrink-0 text-sky-600" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div className="flex h-12 shrink-0 items-center justify-between px-4 pt-2 md:h-14 md:px-3 md:pt-0">
@@ -3691,6 +4008,9 @@ export default function MailPage() {
                       <div className="app-scroll max-h-[55dvh] space-y-1.5 overflow-y-auto">
                         {accounts.map((item) => {
                           const active = item.id === account.id;
+                          const accUnread = active
+                            ? activeAccountUnread
+                            : (accountSummaryById.get(item.id)?.unread ?? 0);
                           return (
                             <button
                               key={item.id}
@@ -3717,6 +4037,11 @@ export default function MailPage() {
                                   {item.email_address}
                                 </div>
                               </div>
+                              {accUnread > 0 && (
+                                <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-700">
+                                  {accUnread > 99 ? "99+" : `${accUnread} 未读`}
+                                </span>
+                              )}
                               {active && <Check className="h-4.5 w-4.5 shrink-0 text-[#2481CC]" />}
                             </button>
                           );

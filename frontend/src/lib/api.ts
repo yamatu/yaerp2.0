@@ -70,6 +70,7 @@ class ApiClient {
   private redirectingToLogin = false
   private rateLimitUntil = 0
   private microCache = new Map<string, { expiresAt: number; payload: unknown }>()
+  private readCacheEpoch = 0
 
   private getToken(): string | null {
     if (typeof window === 'undefined') return null
@@ -95,7 +96,31 @@ class ApiClient {
   }
 
   private clearReadCache() {
+    this.readCacheEpoch += 1
     this.microCache.clear()
+    this.inflightGets.clear()
+  }
+
+  /** Drops cached read-only GET entries (e.g. after a GET with side effects like opening an unread email). */
+  invalidateReadCache(prefix?: string) {
+    this.readCacheEpoch += 1
+    if (!prefix) {
+      this.microCache.clear()
+      this.inflightGets.clear()
+      return
+    }
+    for (const key of Array.from(this.microCache.keys())) {
+      const endpointPart = key.slice(key.indexOf(':') + 1)
+      if (endpointPart === prefix || endpointPart.startsWith(prefix + '?') || endpointPart.startsWith(prefix + '&')) {
+        this.microCache.delete(key)
+      }
+    }
+    for (const key of Array.from(this.inflightGets.keys())) {
+      const endpointPart = key.slice(key.indexOf(':') + 1)
+      if (endpointPart === prefix || endpointPart.startsWith(prefix + '?') || endpointPart.startsWith(prefix + '&')) {
+        this.inflightGets.delete(key)
+      }
+    }
   }
 
   private noteRateLimit(res: Response) {
@@ -291,14 +316,24 @@ class ApiClient {
         return cached.payload as ApiResponse<T>
       }
     }
+    const startEpoch = this.readCacheEpoch
     let pending = this.inflightGets.get(cacheKey)
     if (!pending) {
-      pending = this.requestRaw(endpoint).finally(() => this.inflightGets.delete(cacheKey))
+      pending = this.requestRaw(endpoint).finally(() => {
+        if (this.inflightGets.get(cacheKey) === pending) {
+          this.inflightGets.delete(cacheKey)
+        }
+      })
       this.inflightGets.set(cacheKey, pending)
     }
     const res = (await pending).clone()
     const payload = await this.parseResponse<T>(res)
-    if (res.ok && payload.code === 0 && isMicroCacheableGet(endpoint)) {
+    if (
+      res.ok &&
+      payload.code === 0 &&
+      isMicroCacheableGet(endpoint) &&
+      this.readCacheEpoch === startEpoch
+    ) {
       if (this.microCache.size > 64) {
         this.microCache.clear()
       }

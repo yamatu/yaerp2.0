@@ -328,15 +328,25 @@ type mailDisplayFetch struct {
 	raw     []byte
 	// pruned is set when raw was rebuilt without the large parts.
 	pruned bool
+	// wasUnread records whether the message lacked \Seen before this fetch ran
+	// (so callers know \Seen changed even when the non-peek fetch already updated
+	// message.Flags on the wire).
+	wasUnread bool
 	// leaves is the message structure, nil for a single part message.
 	leaves []*mailStructureLeaf
 }
 
 // selectMailFolder selects folder unless the connection already has it open
 // with enough access, which saves a round trip per request on a pooled
-// connection. UID commands do not depend on a fresh SELECT.
+// connection. When reusing a read-write mailbox, NOOP syncs any flag changes
+// made by other connections (such as marking a read mail unread).
 func selectMailFolder(conn *imapclient.Client, folder string, readOnly bool) error {
 	if mailbox := conn.Mailbox(); mailbox != nil && conn.State() == imap.SelectedState && mailbox.Name == folder && (readOnly || !mailbox.ReadOnly) {
+		if !readOnly {
+			if err := conn.Noop(); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	_, err := conn.Select(folder, readOnly)
@@ -369,6 +379,7 @@ func fetchMailForDisplay(conn *imapclient.Client, uid uint32) (*mailDisplayFetch
 		return nil, err
 	}
 	peek := hasMailFlag(message.Flags, imap.SeenFlag)
+	wasUnread := !peek
 	noteSeen := func(bodies *imap.Message) {
 		if !peek && hasMailFlag(bodies.Flags, imap.SeenFlag) {
 			message.Flags = append(message.Flags, imap.SeenFlag)
@@ -397,7 +408,7 @@ func fetchMailForDisplay(conn *imapclient.Client, uid uint32) (*mailDisplayFetch
 			return nil, fmt.Errorf("邮件内容超过 64MB，无法在线打开")
 		}
 		noteSeen(full)
-		return &mailDisplayFetch{message: message, raw: raw, leaves: leaves}, nil
+		return &mailDisplayFetch{message: message, raw: raw, wasUnread: wasUnread, leaves: leaves}, nil
 	}
 	if message.Size <= mailDisplayFullFetchMax || leaves == nil {
 		return fullFetch()
@@ -495,5 +506,5 @@ func fetchMailForDisplay(conn *imapclient.Client, uid uint32) (*mailDisplayFetch
 	if !writeChildren(nil, structure) {
 		return fullFetch()
 	}
-	return &mailDisplayFetch{message: message, raw: out.Bytes(), pruned: true, leaves: leaves}, nil
+	return &mailDisplayFetch{message: message, raw: out.Bytes(), pruned: true, wasUnread: wasUnread, leaves: leaves}, nil
 }

@@ -73,17 +73,20 @@ type MailService struct {
 	aliContacts   map[int64]aliMailContactCache
 	aliFolderMu   sync.Mutex
 	aliFolders    map[int64]aliMailFolderCache
+	aliFolderGen  map[int64]uint64
 	imapPoolMu    sync.Mutex
 	imapPool      map[int64][]*pooledIMAPConn
 	imapPoolGen   map[int64]uint64
 	imapLeases    map[int64]chan struct{}
 	imapFolderMu  sync.Mutex
 	imapFolders   map[int64]imapFolderCacheEntry
+	imapFolderGen map[int64]uint64
 	detailCacheMu sync.Mutex
 	detailCache   map[mailDetailCacheKey]mailDetailCacheEntry
 	summaryMu     sync.Mutex
 	summaryCache  map[int64]mailSummaryCacheEntry
 	summaryCalls  map[int64]*mailSummaryCall
+	summaryGen    map[int64]uint64
 	statusWriteMu sync.Mutex
 	statusWriteAt map[int64]time.Time
 	harvestMu     sync.Mutex
@@ -166,8 +169,20 @@ func (s *MailService) markAccountHealthy(accountID int64, force bool) {
 	_ = s.repo.UpdateAccountStatus(accountID, false, true, "")
 }
 
+func normalizeMailCacheFolder(folder string) string {
+	trimmed := strings.TrimSpace(folder)
+	if strings.EqualFold(trimmed, imap.InboxName) {
+		return imap.InboxName
+	}
+	return trimmed
+}
+
 func (s *MailService) invalidateIMAPFolders(accountID int64) {
 	s.imapFolderMu.Lock()
+	if s.imapFolderGen == nil {
+		s.imapFolderGen = make(map[int64]uint64)
+	}
+	s.imapFolderGen[accountID]++
 	delete(s.imapFolders, accountID)
 	s.imapFolderMu.Unlock()
 }
@@ -182,8 +197,16 @@ func (s *MailService) cachedSentFolder(accountID int64) string {
 }
 
 func (s *MailService) cacheIMAPFolders(accountID int64, folders []model.MailFolder) {
+	s.cacheIMAPFoldersIfGen(accountID, folders, 0, false)
+}
+
+func (s *MailService) cacheIMAPFoldersIfGen(accountID int64, folders []model.MailFolder, expectedGen uint64, checkGen bool) {
 	sentFolder := folderForRole(folders, "sent")
 	s.imapFolderMu.Lock()
+	if checkGen && s.imapFolderGen != nil && s.imapFolderGen[accountID] != expectedGen {
+		s.imapFolderMu.Unlock()
+		return
+	}
 	if s.imapFolders == nil {
 		s.imapFolders = make(map[int64]imapFolderCacheEntry)
 	}
@@ -201,7 +224,7 @@ func (s *MailService) getCachedMessageDetail(accountID int64, folder string, uid
 	if s.detailCache == nil {
 		return nil, false
 	}
-	key := mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid}
+	key := mailDetailCacheKey{accountID: accountID, folder: normalizeMailCacheFolder(folder), uid: uid}
 	entry, ok := s.detailCache[key]
 	if !ok || time.Now().After(entry.ExpiresAt) || entry.Detail == nil {
 		delete(s.detailCache, key)
@@ -237,7 +260,7 @@ func (s *MailService) putCachedMessageDetail(accountID int64, folder string, uid
 			}
 		}
 	}
-	s.detailCache[mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid}] = mailDetailCacheEntry{
+	s.detailCache[mailDetailCacheKey{accountID: accountID, folder: normalizeMailCacheFolder(folder), uid: uid}] = mailDetailCacheEntry{
 		Detail:    &cloned,
 		ExpiresAt: now.Add(5 * time.Minute),
 	}
@@ -249,15 +272,60 @@ func (s *MailService) invalidateCachedMessageDetail(accountID int64, folder stri
 	if s.detailCache == nil {
 		return
 	}
-	if folder == "" {
+	normalized := normalizeMailCacheFolder(folder)
+	if normalized == "" || uid == 0 {
 		for k := range s.detailCache {
-			if k.accountID == accountID && (uid == 0 || k.uid == uid) {
+			if k.accountID == accountID && (normalized == "" || k.folder == normalized) && (uid == 0 || k.uid == uid) {
 				delete(s.detailCache, k)
 			}
 		}
 		return
 	}
-	delete(s.detailCache, mailDetailCacheKey{accountID: accountID, folder: folder, uid: uid})
+	delete(s.detailCache, mailDetailCacheKey{accountID: accountID, folder: normalized, uid: uid})
+}
+
+// invalidateMailboxState invalidates folder unread caches, summary caches and
+// optionally message-detail caches for the given account AND any sibling ERP
+// bindings pointing at the same mailbox address (e.g. shared team inboxes).
+func (s *MailService) invalidateMailboxState(account *model.MailAccount, invalidateDetail bool, folder string, uids ...uint32) {
+	if account == nil {
+		return
+	}
+	targets := []model.MailAccount{*account}
+	if s.repo != nil && strings.TrimSpace(account.EmailAddress) != "" {
+		if siblings, err := s.repo.ListAccountsByProviderEmail(account.Provider, account.EmailAddress); err == nil {
+			seen := map[int64]struct{}{account.ID: {}}
+			for _, sibling := range siblings {
+				if _, ok := seen[sibling.ID]; !ok {
+					seen[sibling.ID] = struct{}{}
+					targets = append(targets, sibling)
+				}
+			}
+		}
+	}
+	seenUsers := make(map[int64]struct{}, len(targets))
+	for _, target := range targets {
+		if target.Provider == "alimail" {
+			s.invalidateAliMailFolders(target.ID)
+		} else {
+			s.invalidateIMAPFolders(target.ID)
+		}
+		if invalidateDetail {
+			if len(uids) == 0 {
+				s.invalidateCachedMessageDetail(target.ID, folder, 0)
+			} else {
+				for _, uid := range uids {
+					s.invalidateCachedMessageDetail(target.ID, folder, uid)
+				}
+			}
+		}
+		if target.UserID > 0 {
+			if _, ok := seenUsers[target.UserID]; !ok {
+				seenUsers[target.UserID] = struct{}{}
+				s.invalidateSummaryCache(target.UserID)
+			}
+		}
+	}
 }
 
 func (s *MailService) harvestCorrespondentsAsync(userID int64, ownAddress string, entries []model.MailAddress) {
@@ -312,8 +380,11 @@ func NewMailService(mailRepo *repo.MailRepo, permSvc *PermissionService, encrypt
 		aliTokenCalls: make(map[int64]*aliMailTokenCall),
 		aliContacts:   make(map[int64]aliMailContactCache),
 		aliFolders:    make(map[int64]aliMailFolderCache),
+		aliFolderGen:  make(map[int64]uint64),
 		imapFolders:   make(map[int64]imapFolderCacheEntry),
+		imapFolderGen: make(map[int64]uint64),
 		detailCache:   make(map[mailDetailCacheKey]mailDetailCacheEntry),
+		summaryGen:    make(map[int64]uint64),
 		statusWriteAt: make(map[int64]time.Time),
 		harvestSeen:   make(map[string]time.Time),
 		aliHTTPClient: make(map[string]*http.Client),
@@ -704,6 +775,9 @@ func (s *MailService) summarizeSingleAccount(settings *model.MailServerSettings,
 	}
 	var opErr error
 	defer func() { releaseIMAP(opErr) }()
+	if conn.State() == imap.SelectedState {
+		_ = conn.Noop()
+	}
 	status, statusErr := conn.Status(imap.InboxName, []imap.StatusItem{imap.StatusMessages, imap.StatusUnseen})
 	if statusErr != nil {
 		opErr = statusErr
@@ -718,46 +792,39 @@ func (s *MailService) summarizeSingleAccount(settings *model.MailServerSettings,
 
 	if status.Unseen > 0 && status.Messages > 0 {
 		if mbox, selErr := conn.Select(imap.InboxName, true); selErr == nil && mbox.Messages > 0 {
-			seqSet := new(imap.SeqSet)
-			start := uint32(1)
-			if mbox.Messages > 5 {
-				start = mbox.Messages - 4
-			}
-			seqSet.AddRange(start, mbox.Messages)
-			msgs := make(chan *imap.Message, 8)
-			done := make(chan error, 1)
-			go func() {
-				done <- conn.Fetch(seqSet, []imap.FetchItem{imap.FetchUid, imap.FetchFlags, imap.FetchEnvelope}, msgs)
-			}()
-			var newestUnseen *imap.Message
-			var newestAny *imap.Message
-			for m := range msgs {
-				if m == nil || m.Envelope == nil {
-					continue
-				}
-				newestAny = m
-				seen := false
-				for _, f := range m.Flags {
-					if f == imap.SeenFlag {
-						seen = true
-						break
+			criteria := imap.NewSearchCriteria()
+			criteria.WithoutFlags = []string{imap.SeenFlag}
+			if unseenUIDs, searchErr := conn.UidSearch(criteria); searchErr == nil {
+				item.Unread = uint32(len(unseenUIDs))
+				if len(unseenUIDs) > 0 {
+					maxUID := unseenUIDs[0]
+					for _, u := range unseenUIDs[1:] {
+						if u > maxUID {
+							maxUID = u
+						}
 					}
-				}
-				if !seen {
-					newestUnseen = m
-				}
-			}
-			<-done
-			picked := newestUnseen
-			if picked == nil {
-				picked = newestAny
-			}
-			if picked != nil && picked.Envelope != nil {
-				item.LatestUID = fmt.Sprintf("%d", picked.Uid)
-				item.LatestFrom = formatMailSenderBrief(convertIMAPAddresses(picked.Envelope.From))
-				item.LatestSubject = decodeMailHeaderValue(picked.Envelope.Subject)
-				if !picked.Envelope.Date.IsZero() {
-					item.LatestAt = picked.Envelope.Date.Format(time.RFC3339)
+					seqSet := new(imap.SeqSet)
+					seqSet.AddNum(maxUID)
+					msgs := make(chan *imap.Message, 2)
+					done := make(chan error, 1)
+					go func() {
+						done <- conn.UidFetch(seqSet, []imap.FetchItem{imap.FetchUid, imap.FetchFlags, imap.FetchEnvelope}, msgs)
+					}()
+					var picked *imap.Message
+					for m := range msgs {
+						if m != nil && m.Envelope != nil {
+							picked = m
+						}
+					}
+					<-done
+					if picked != nil && picked.Envelope != nil {
+						item.LatestUID = fmt.Sprintf("%d", picked.Uid)
+						item.LatestFrom = formatMailSenderBrief(convertIMAPAddresses(picked.Envelope.From))
+						item.LatestSubject = decodeMailHeaderValue(picked.Envelope.Subject)
+						if !picked.Envelope.Date.IsZero() {
+							item.LatestAt = picked.Envelope.Date.Format(time.RFC3339)
+						}
+					}
 				}
 			}
 		}
@@ -780,13 +847,38 @@ const mailSummaryCacheTTL = 45 * time.Second
 
 func (s *MailService) invalidateSummaryCache(userID int64) {
 	s.summaryMu.Lock()
+	if s.summaryGen == nil {
+		s.summaryGen = make(map[int64]uint64)
+	}
+	s.summaryGen[userID]++
 	if s.summaryCache != nil {
 		delete(s.summaryCache, userID)
+	}
+	if s.summaryCalls != nil {
+		delete(s.summaryCalls, userID)
 	}
 	s.summaryMu.Unlock()
 }
 
 func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
+	return s.SummaryWithRefresh(userID, false)
+}
+
+func (s *MailService) SummaryWithRefresh(userID int64, forceRefresh bool) (*model.MailSummary, error) {
+	if forceRefresh {
+		s.invalidateSummaryCache(userID)
+		if s.repo != nil {
+			if accounts, err := s.repo.ListOwnAccounts(userID); err == nil {
+				for _, acc := range accounts {
+					if acc.Provider == "alimail" {
+						s.invalidateAliMailFolders(acc.ID)
+					} else {
+						s.invalidateIMAPFolders(acc.ID)
+					}
+				}
+			}
+		}
+	}
 	now := time.Now()
 	s.summaryMu.Lock()
 	if s.summaryCache != nil {
@@ -802,6 +894,10 @@ func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
 			return inflight.summary, inflight.err
 		}
 	}
+	if s.summaryGen == nil {
+		s.summaryGen = make(map[int64]uint64)
+	}
+	startGen := s.summaryGen[userID]
 	call := &mailSummaryCall{done: make(chan struct{})}
 	if s.summaryCalls == nil {
 		s.summaryCalls = make(map[int64]*mailSummaryCall)
@@ -815,8 +911,10 @@ func (s *MailService) Summary(userID int64) (*model.MailSummary, error) {
 	call.summary = result
 	call.err = err
 	close(call.done)
-	delete(s.summaryCalls, userID)
-	if err == nil && result != nil {
+	if s.summaryCalls[userID] == call {
+		delete(s.summaryCalls, userID)
+	}
+	if err == nil && result != nil && s.summaryGen[userID] == startGen {
 		if s.summaryCache == nil {
 			s.summaryCache = make(map[int64]mailSummaryCacheEntry)
 		}
@@ -893,6 +991,10 @@ func (s *MailService) computeSummary(userID int64) (*model.MailSummary, error) {
 }
 
 func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
+	return s.ListFoldersWithRefresh(userID, false)
+}
+
+func (s *MailService) ListFoldersWithRefresh(userID int64, forceRefresh bool) ([]model.MailFolder, error) {
 	account, err := s.repo.GetAccount(userID)
 	if repo.IsMailAccountMissing(err) {
 		return nil, ErrMailAccountNotConfigured
@@ -901,7 +1003,13 @@ func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
 		return nil, err
 	}
 	if account.Provider == "alimail" {
+		if forceRefresh {
+			s.invalidateAliMailFolders(account.ID)
+		}
 		return s.aliMailFolders(account)
+	}
+	if forceRefresh {
+		s.invalidateIMAPFolders(account.ID)
 	}
 	s.imapFolderMu.Lock()
 	if cached, ok := s.imapFolders[account.ID]; ok && time.Now().Before(cached.ExpiresAt) && len(cached.Folders) > 0 {
@@ -909,6 +1017,10 @@ func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
 		s.imapFolderMu.Unlock()
 		return folders, nil
 	}
+	if s.imapFolderGen == nil {
+		s.imapFolderGen = make(map[int64]uint64)
+	}
+	startGen := s.imapFolderGen[account.ID]
 	s.imapFolderMu.Unlock()
 	session, err := s.sessionForAccount(account)
 	if err != nil {
@@ -927,7 +1039,7 @@ func (s *MailService) ListFolders(userID int64) ([]model.MailFolder, error) {
 		s.recordFailure(userID, listErr)
 		return nil, listErr
 	}
-	s.cacheIMAPFolders(account.ID, folders)
+	s.cacheIMAPFoldersIfGen(account.ID, folders, startGen, true)
 	s.markAccountHealthy(session.account.ID, account.LastError != "")
 	return folders, nil
 }
@@ -996,8 +1108,7 @@ func (s *MailService) DeleteFolder(userID int64, name string) error {
 	if err := s.withIMAP(userID, func(conn *imapclient.Client) error { return conn.Delete(name) }); err != nil {
 		return err
 	}
-	s.invalidateIMAPFolders(account.ID)
-	s.invalidateCachedMessageDetail(account.ID, name, 0)
+	s.invalidateMailboxState(account, true, name)
 	return nil
 }
 
@@ -1049,9 +1160,10 @@ func (s *MailService) UpdateFlags(userID int64, uid uint32, input *model.MailFla
 	}); err != nil {
 		return err
 	}
-	s.invalidateCachedMessageDetail(account.ID, folder, uid)
 	if input.Read != nil {
-		s.invalidateIMAPFolders(account.ID)
+		s.invalidateMailboxState(account, true, "", uid)
+	} else {
+		s.invalidateCachedMessageDetail(account.ID, folder, uid)
 	}
 	return nil
 }
@@ -1084,8 +1196,7 @@ func (s *MailService) MoveMessage(userID int64, uid uint32, input *model.MailMov
 	}
 	// The message left this folder, so drop any memoized body of it.
 	s.mailAttachmentCache().invalidate(userID, folder, uid)
-	s.invalidateCachedMessageDetail(account.ID, folder, uid)
-	s.invalidateIMAPFolders(account.ID)
+	s.invalidateMailboxState(account, true, "", uid)
 	return nil
 }
 
@@ -1156,21 +1267,14 @@ func (s *MailService) BatchMessages(userID int64, input *model.MailBatchInput) e
 	if action == "move" {
 		for _, uid := range input.UIDs {
 			s.mailAttachmentCache().invalidate(userID, folder, uid)
-			s.invalidateCachedMessageDetail(account.ID, folder, uid)
 		}
 	}
 	if action == "delete" {
 		for _, uid := range input.UIDs {
 			s.mailAttachmentCache().invalidate(userID, "", uid)
-			s.invalidateCachedMessageDetail(account.ID, "", uid)
 		}
 	}
-	if action == "read" || action == "unread" || action == "star" || action == "unstar" {
-		for _, uid := range input.UIDs {
-			s.invalidateCachedMessageDetail(account.ID, folder, uid)
-		}
-	}
-	s.invalidateIMAPFolders(account.ID)
+	s.invalidateMailboxState(account, true, "", input.UIDs...)
 	return nil
 }
 
@@ -1836,10 +1940,24 @@ func listMailFolders(conn *imapclient.Client) ([]model.MailFolder, error) {
 			Role: mailFolderRole(info.Name, info.Attributes), Selectable: !mailAttributePresent(info.Attributes, imap.NoSelectAttr),
 		}
 		if folder.Selectable && folder.Role == "inbox" {
+			if conn.State() == imap.SelectedState {
+				_ = conn.Noop()
+			}
 			status, err := conn.Status(info.Name, []imap.StatusItem{imap.StatusMessages, imap.StatusUnseen})
 			if err == nil {
 				folder.Total = status.Messages
 				folder.Unread = status.Unseen
+				if status.Unseen > 0 {
+					// Cross-check against live UID SEARCH UNSEEN so folder badge
+					// always matches the Unread filter view 1:1.
+					if _, selErr := conn.Select(info.Name, true); selErr == nil {
+						criteria := imap.NewSearchCriteria()
+						criteria.WithoutFlags = []string{imap.SeenFlag}
+						if unseenUIDs, searchErr := conn.UidSearch(criteria); searchErr == nil {
+							folder.Unread = uint32(len(unseenUIDs))
+						}
+					}
+				}
 			}
 		}
 		folders = append(folders, folder)

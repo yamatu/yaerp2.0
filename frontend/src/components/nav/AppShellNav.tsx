@@ -193,7 +193,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     }
   }, [pathname])
 
-  const loadBadges = useCallback(async () => {
+  const loadBadges = useCallback(async (opts?: { silentMail?: boolean }) => {
     const [taskRes, mailRes, chanRes] = await Promise.allSettled([
       api.get<{ pending_approvals?: number; unread_notifications?: number; erp_tasks?: number }>('/tasks/summary'),
       api.get<{ unread?: number; address?: string }>('/mail/summary'),
@@ -210,7 +210,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
         const prevMailUnread = prevMailUnreadRef.current
         prevMailUnreadRef.current = nextMailUnread
         next.mail = nextMailUnread
-        if (prevMailUnread !== null && nextMailUnread > prevMailUnread) {
+        if (!opts?.silentMail && prevMailUnread !== null && nextMailUnread > prevMailUnread) {
           const added = nextMailUnread - prevMailUnread
           const mailbox = (mailRes.value.data.address || '').trim()
           dispatchWebNotification({
@@ -266,7 +266,10 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       void loadBadges()
     }
     const onFocus = () => void loadBadges()
-    const onRefreshBadges = () => void loadBadges()
+    const onRefreshBadges = (event: Event) => {
+      const detail = (event as CustomEvent<{ silentMail?: boolean }>).detail
+      void loadBadges({ silentMail: Boolean(detail?.silentMail) })
+    }
     window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged)
     window.addEventListener('focus', onFocus)
     window.addEventListener('yaerp:refresh-shell-badges', onRefreshBadges)

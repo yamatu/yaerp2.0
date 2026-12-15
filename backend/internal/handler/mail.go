@@ -174,7 +174,9 @@ func (h *MailHandler) DeleteOwnAccount(c *gin.Context) {
 }
 
 func (h *MailHandler) Summary(c *gin.Context) {
-	summary, err := h.service.Summary(c.GetInt64("user_id"))
+	refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "1") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true")
+	summary, err := h.service.SummaryWithRefresh(c.GetInt64("user_id"), refresh)
 	if err != nil {
 		handleMailError(c, err)
 		return
@@ -183,7 +185,9 @@ func (h *MailHandler) Summary(c *gin.Context) {
 }
 
 func (h *MailHandler) ListFolders(c *gin.Context) {
-	folders, err := h.service.ListFolders(c.GetInt64("user_id"))
+	refresh := strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "1") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("refresh")), "true")
+	folders, err := h.service.ListFoldersWithRefresh(c.GetInt64("user_id"), refresh)
 	if err != nil {
 		handleMailError(c, err)
 		return
@@ -277,7 +281,10 @@ func (h *MailHandler) GetMessage(c *gin.Context) {
 	if !ok {
 		return
 	}
-	message, err := h.service.GetMessage(c.GetInt64("user_id"), c.DefaultQuery("folder", "INBOX"), uid)
+	forceMarkRead := strings.EqualFold(strings.TrimSpace(c.Query("unread")), "1") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("unread")), "true") ||
+		strings.EqualFold(strings.TrimSpace(c.Query("mark_read")), "1")
+	message, err := h.service.GetMessageWithOptions(c.GetInt64("user_id"), c.DefaultQuery("folder", "INBOX"), uid, forceMarkRead)
 	if err != nil {
 		handleMailError(c, err)
 		return

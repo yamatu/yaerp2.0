@@ -295,8 +295,12 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 		s.recordFailure(userID, err)
 		return nil, err
 	}
+	wantUnread := options.UnreadOnly || filter == "unread"
 	for _, uid := range selected {
 		if summary, exists := byUID[uid]; exists {
+			if wantUnread && summary.Read {
+				continue
+			}
 			result.Messages = append(result.Messages, summary)
 		}
 	}
@@ -388,6 +392,10 @@ func mailSummaryMatchesContacts(summary model.MailMessageSummary, contacts map[s
 }
 
 func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*model.MailMessageDetail, error) {
+	return s.GetMessageWithOptions(userID, folder, uid, false)
+}
+
+func (s *MailService) GetMessageWithOptions(userID int64, folder string, uid uint32, forceMarkRead bool) (*model.MailMessageDetail, error) {
 	if uid == 0 {
 		return nil, fmt.Errorf("无效的邮件标识")
 	}
@@ -396,14 +404,42 @@ func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*mode
 		return nil, accountErr
 	}
 	if account.Provider == "alimail" {
-		return s.aliMailGetMessage(account, folder, uid)
+		return s.aliMailGetMessage(account, folder, uid, forceMarkRead)
 	}
 	folder, err := validateMailFolderName(folder)
 	if err != nil {
 		return nil, err
 	}
-	if cached, ok := s.getCachedMessageDetail(account.ID, folder, uid); ok && cached.Read {
-		return cached, nil
+	if cached, ok := s.getCachedMessageDetail(account.ID, folder, uid); ok {
+		if !forceMarkRead && cached.Read {
+			return cached, nil
+		}
+		if forceMarkRead {
+			// The message body is already cached, but the caller opened it while
+			// it was marked unread (for example, a read mail re-marked unread).
+			// Set \Seen on IMAP directly and invalidate unread caches without
+			// re-downloading the body.
+			if session, sErr := s.sessionForAccount(account); sErr == nil {
+				if conn, releaseIMAP, cErr := s.acquireIMAP(session); cErr == nil {
+					var opErr error
+					if selErr := selectMailFolder(conn, folder, false); selErr != nil {
+						opErr = selErr
+					} else {
+						seqset := new(imap.SeqSet)
+						seqset.AddNum(uid)
+						opErr = updateMailFlag(conn, seqset, imap.SeenFlag, true)
+					}
+					releaseIMAP(opErr)
+					if opErr == nil {
+						cached.Read = true
+						s.putCachedMessageDetail(account.ID, folder, uid, cached)
+						s.invalidateMailboxState(account, false, folder, uid)
+						s.markAccountHealthy(session.account.ID, account.LastError != "")
+						return cached, nil
+					}
+				}
+			}
+		}
 	}
 	session, err := s.sessionForAccount(account)
 	if err != nil {
@@ -476,13 +512,17 @@ func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*mode
 		item.URL = partURL(item.PartID)
 		detail.Attachments = append(detail.Attachments, item)
 	}
-	if !summary.Read {
+	readChanged := fetched.wasUnread
+	if !summary.Read || (forceMarkRead && !fetched.wasUnread) {
 		seqset := new(imap.SeqSet)
 		seqset.AddNum(uid)
 		if err := updateMailFlag(conn, seqset, imap.SeenFlag, true); err == nil {
 			detail.Read = true
-			s.invalidateIMAPFolders(account.ID)
+			readChanged = true
 		}
+	}
+	if readChanged {
+		s.invalidateMailboxState(account, false, folder, uid)
 	}
 	s.putCachedMessageDetail(account.ID, folder, uid, detail)
 	s.markAccountHealthy(session.account.ID, account.LastError != "")

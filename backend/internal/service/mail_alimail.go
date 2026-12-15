@@ -573,16 +573,29 @@ const aliMailFolderCacheTTL = 60 * time.Second
 func (s *MailService) aliMailFolders(account *model.MailAccount) ([]model.MailFolder, error) {
 	s.aliFolderMu.Lock()
 	if cached, ok := s.aliFolders[account.ID]; ok && time.Now().Before(cached.ExpiresAt) {
+		folders := append([]model.MailFolder(nil), cached.Folders...)
 		s.aliFolderMu.Unlock()
-		return cached.Folders, nil
+		return folders, nil
 	}
+	if s.aliFolderGen == nil {
+		s.aliFolderGen = make(map[int64]uint64)
+	}
+	startGen := s.aliFolderGen[account.ID]
 	s.aliFolderMu.Unlock()
 	folders, err := s.aliMailFetchFolders(account)
 	if err != nil {
 		return nil, err
 	}
 	s.aliFolderMu.Lock()
-	s.aliFolders[account.ID] = aliMailFolderCache{Folders: folders, ExpiresAt: time.Now().Add(aliMailFolderCacheTTL)}
+	if s.aliFolderGen[account.ID] == startGen {
+		if s.aliFolders == nil {
+			s.aliFolders = make(map[int64]aliMailFolderCache)
+		}
+		s.aliFolders[account.ID] = aliMailFolderCache{
+			Folders:   append([]model.MailFolder(nil), folders...),
+			ExpiresAt: time.Now().Add(aliMailFolderCacheTTL),
+		}
+	}
 	s.aliFolderMu.Unlock()
 	return folders, nil
 }
@@ -592,6 +605,10 @@ func (s *MailService) invalidateAliMailFolders(accountID int64) {
 		return
 	}
 	s.aliFolderMu.Lock()
+	if s.aliFolderGen == nil {
+		s.aliFolderGen = make(map[int64]uint64)
+	}
+	s.aliFolderGen[accountID]++
 	delete(s.aliFolders, accountID)
 	s.aliFolderMu.Unlock()
 }
@@ -780,7 +797,7 @@ func (s *MailService) aliMailDeleteFolder(account *model.MailAccount, folderID s
 	if err := s.aliMailDo(account, http.MethodDelete, endpoint, nil, nil, nil); err != nil {
 		return err
 	}
-	s.invalidateAliMailFolders(account.ID)
+	s.invalidateMailboxState(account, true, folderID)
 	return nil
 }
 
@@ -864,7 +881,10 @@ func (s *MailService) aliMailListMessages(account *model.MailAccount, folder str
 		}
 	}
 	result := &model.MailMessagePage{Folder: folder, Page: page, PageSize: pageSize, Total: total, HasMore: hasMore, Messages: make([]model.MailMessageSummary, 0, len(messages))}
-	wantStarred := normalizeMailFilter(options.Filter) == "starred"
+	normalizedFilter := normalizeMailFilter(options.Filter)
+	wantStarred := normalizedFilter == "starred"
+	wantUnread := options.UnreadOnly || normalizedFilter == "unread"
+	droppedStaleRead := 0
 	for _, message := range messages {
 		summary, err := s.aliMailMessageSummary(account, folder, message)
 		if err != nil {
@@ -873,7 +893,90 @@ func (s *MailService) aliMailListMessages(account *model.MailAccount, folder str
 		if wantStarred && !summary.Starred {
 			continue
 		}
+		if wantUnread && summary.Read {
+			droppedStaleRead++
+			continue
+		}
 		result.Messages = append(result.Messages, summary)
+	}
+	if droppedStaleRead > 0 {
+		if result.Total > droppedStaleRead {
+			result.Total -= droppedStaleRead
+		} else {
+			result.Total = len(result.Messages)
+		}
+	}
+	// AliMail's full-text search index (messages/query with isRead:false) can
+	// lag for a few seconds immediately after marking a previously-read email
+	// unread. If page 1 of a pure unread filter returned fewer items than the
+	// folder's live unread count, supplement from the live folder listing.
+	isPureUnreadOnly := wantUnread &&
+		strings.TrimSpace(options.Query) == "" &&
+		strings.TrimSpace(options.Participant) == "" &&
+		options.StartDate.IsZero() &&
+		options.EndDate.IsZero() &&
+		normalizedFilter != "attachment" &&
+		!wantStarred
+	if isPureUnreadOnly && page == 1 && len(result.Messages) < pageSize {
+		folderUnread := uint32(0)
+		if liveFolders, fErr := s.aliMailFolders(account); fErr == nil {
+			for _, candidate := range liveFolders {
+				if candidate.Name == folder {
+					folderUnread = candidate.Unread
+					break
+				}
+			}
+		}
+		if folderUnread > uint32(len(result.Messages)) {
+			var fallbackResp struct {
+				Messages []aliMailMessage `json:"messages"`
+			}
+			fallbackEndpoint := "/v2/users/" + url.PathEscape(account.EmailAddress) + "/mailFolders/" + url.PathEscape(folder) + "/messages"
+			fallbackQuery := url.Values{
+				"size":        {strconv.Itoa(aliMailPageSize)},
+				"isAscending": {strconv.FormatBool(strings.EqualFold(options.SortOrder, "asc"))},
+				"$select":     {aliMailListSelect},
+			}
+			if fbErr := s.aliMailDo(account, http.MethodGet, fallbackEndpoint, fallbackQuery, nil, &fallbackResp); fbErr == nil {
+				existing := make(map[uint32]struct{}, len(result.Messages))
+				for _, m := range result.Messages {
+					existing[m.UID] = struct{}{}
+				}
+				merged := false
+				for _, message := range fallbackResp.Messages {
+					if message.IsRead {
+						continue
+					}
+					summary, sErr := s.aliMailMessageSummary(account, folder, message)
+					if sErr != nil {
+						return nil, sErr
+					}
+					if _, dup := existing[summary.UID]; dup {
+						continue
+					}
+					existing[summary.UID] = struct{}{}
+					result.Messages = append(result.Messages, summary)
+					merged = true
+				}
+				if merged {
+					sortOrder := "desc"
+					if strings.EqualFold(options.SortOrder, "asc") {
+						sortOrder = "asc"
+					}
+					sortMailSummaries(result.Messages, "date", sortOrder)
+					if len(result.Messages) > pageSize {
+						result.Messages = result.Messages[:pageSize]
+					}
+				}
+				if len(result.Messages) > result.Total {
+					result.Total = len(result.Messages)
+				}
+				if int(folderUnread) > result.Total {
+					result.Total = int(folderUnread)
+				}
+				result.HasMore = result.Total > len(result.Messages)
+			}
+		}
 	}
 	if wantStarred {
 		result.Total = len(result.Messages)
@@ -998,7 +1101,7 @@ func aliMailMessageStarred(tags []string) bool {
 	return false
 }
 
-func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder string, uid uint32) (*model.MailMessageDetail, error) {
+func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder string, uid uint32, forceMarkRead bool) (*model.MailMessageDetail, error) {
 	remoteID, storedFolder, err := s.repo.GetRemoteMessageRef(account.ID, uid)
 	if err != nil {
 		return nil, ErrMailMessageNotFound
@@ -1043,9 +1146,10 @@ func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder strin
 	if detail.HTMLBody == "" && detail.TextBody == "" {
 		detail.TextBody = response.Message.Summary
 	}
-	if !detail.Read {
+	if !detail.Read || forceMarkRead {
 		if err := s.aliMailBatchRemote(account, []string{remoteID}, "read", ""); err == nil {
 			detail.Read = true
+			s.invalidateMailboxState(account, false, folder, uid)
 		}
 	}
 	_ = s.repo.UpdateAccountStatus(account.ID, false, true, "")
@@ -1228,10 +1332,16 @@ func (s *MailService) aliMailBatch(account *model.MailAccount, uids []uint32, ac
 		}
 		ids = append(ids, remoteID)
 	}
-	if err := s.aliMailBatchRemote(account, ids, action, destination); err != nil {
-		return err
+	for start := 0; start < len(ids); start += 100 {
+		end := start + 100
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if err := s.aliMailBatchRemote(account, ids[start:end], action, destination); err != nil {
+			return err
+		}
 	}
-	s.invalidateAliMailFolders(account.ID)
+	s.invalidateMailboxState(account, true, "", uids...)
 	return nil
 }
 
