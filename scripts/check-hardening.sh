@@ -62,6 +62,11 @@ check_present "1. 047 migration allows 'ordoro' source" \
   "backend/migrations/047_trade_ai_import.sql" \
   "CHECK \(source IN \(.*'ordoro'.*\)\)"
 
+# 1b. Migration 027 must allow 'forwarder' in trade_orders_stage_check
+check_present "1b. 027 migration allows 'forwarder' stage" \
+  "backend/migrations/027_trade_workflow_expansion.sql" \
+  "CHECK \(stage IN \(.*'forwarder'.*\)\)"
+
 # 2. docker-compose.yml binds postgres/redis/minio to 127.0.0.1 only
 check_present "2a. postgres bound to 127.0.0.1" \
   "docker-compose.yml" \

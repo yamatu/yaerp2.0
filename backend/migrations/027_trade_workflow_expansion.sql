@@ -4,7 +4,7 @@ CREATE SEQUENCE IF NOT EXISTS trade_supplier_code_seq START WITH 1;
 ALTER TABLE trade_orders DROP CONSTRAINT IF EXISTS trade_orders_stage_check;
 ALTER TABLE trade_orders
     ADD CONSTRAINT trade_orders_stage_check
-    CHECK (stage IN ('inquiry', 'supplier_quote', 'quotation', 'purchase', 'receiving', 'inspection', 'packing', 'shipment', 'completed', 'cancelled'));
+    CHECK (stage IN ('inquiry', 'supplier_quote', 'quotation', 'purchase', 'receiving', 'inspection', 'packing', 'forwarder', 'shipment', 'completed', 'cancelled'));
 
 ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(200) NOT NULL DEFAULT '';
 ALTER TABLE trade_orders ADD COLUMN IF NOT EXISTS label_width_mm NUMERIC(8,2) NOT NULL DEFAULT 100;
