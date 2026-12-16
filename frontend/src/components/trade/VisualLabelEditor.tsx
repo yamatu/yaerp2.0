@@ -44,9 +44,12 @@ import { encodeQRCodeVector } from "@/lib/qrcodeSvg";
 import {
   CANVAS_FONT_OPTIONS,
   DYNAMIC_PLACEHOLDERS,
+  adjustAllSceneFonts,
   cellKey,
   computeTableCoverage,
+  fitTableToLabelCanvas,
   normalizeFractions,
+  resizeSceneProportionally,
   resolveCanvasFontCSS,
   resolveTemplateText,
   uid,
@@ -444,6 +447,7 @@ type DragSession =
       startClientX: number;
       startClientY: number;
       orig: { x: number; y: number; w: number; h: number };
+      origEl: CanvasElement;
     }
   | {
       kind: "resize-line";
@@ -476,6 +480,7 @@ type DragSession =
       startClientY: number;
       origW: number;
       origH: number;
+      origScene: LabelSceneDoc;
     }
   | {
       kind: "draw";
@@ -509,8 +514,13 @@ export function VisualLabelEditor({
   plainTextMode = false,
 }: VisualLabelEditorProps) {
   const [tool, setTool] = useState<CanvasTool>("select");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const firstTable = scene.elements.find((el) => el.type === "table");
+    return firstTable?.id ?? scene.elements[0]?.id ?? null;
+  });
   const [selectedCell, setSelectedCell] = useState<{ elId: string; row: number; col: number } | null>(null);
+  // Default "all" so font size / font / bold / align edit the WHOLE table at once instead of cell-by-cell!
+  const [tableStyleScope, setTableStyleScope] = useState<"all" | "cell">("all");
   const [editingTarget, setEditingTarget] = useState<
     | { kind: "text"; elId: string }
     | { kind: "barcode"; elId: string }
@@ -758,19 +768,49 @@ export function VisualLabelEditor({
 
       if (drag.kind === "resize-el") {
         let { x, y, w, h } = drag.orig;
-        if (drag.dir.includes("e")) w = Math.max(6, snapMM(drag.orig.w + dxMM));
-        if (drag.dir.includes("s")) h = Math.max(5, snapMM(drag.orig.h + dyMM));
+        if (drag.dir.includes("e")) w = Math.max(8, snapMM(drag.orig.w + dxMM));
+        if (drag.dir.includes("s")) h = Math.max(6, snapMM(drag.orig.h + dyMM));
         if (drag.dir.includes("w")) {
-          const nx = Math.min(drag.orig.x + drag.orig.w - 6, snapMM(drag.orig.x + dxMM));
+          const nx = Math.min(drag.orig.x + drag.orig.w - 8, snapMM(drag.orig.x + dxMM));
           w = round1(drag.orig.w + (drag.orig.x - nx));
           x = nx;
         }
         if (drag.dir.includes("n")) {
-          const ny = Math.min(drag.orig.y + drag.orig.h - 5, snapMM(drag.orig.y + dyMM));
+          const ny = Math.min(drag.orig.y + drag.orig.h - 6, snapMM(drag.orig.y + dyMM));
           h = round1(drag.orig.h + (drag.orig.y - ny));
           y = ny;
         }
-        updateElement(drag.elId, (el) => (el.type === "line" ? el : { ...el, x, y, w, h }), false);
+        const isCorner = drag.dir.length === 2;
+        const scaleFactor = Math.sqrt((w / Math.max(6, drag.orig.w)) * (h / Math.max(5, drag.orig.h)));
+        updateElement(
+          drag.elId,
+          (el) => {
+            if (el.type === "line") return el;
+            if (el.type === "table" && drag.origEl.type === "table" && isCorner) {
+              const nextCells: Record<string, CanvasTableCell> = {};
+              Object.entries(drag.origEl.cells).forEach(([k, cell]) => {
+                const basePt = cell.fontSizePt || 10;
+                nextCells[k] = {
+                  ...cell,
+                  fontSizePt: clamp(Math.round(basePt * scaleFactor * 2) / 2, 6, 48),
+                };
+              });
+              return { ...el, x, y, w, h, cells: nextCells };
+            }
+            if (el.type === "text" && drag.origEl.type === "text" && isCorner) {
+              return {
+                ...el,
+                x,
+                y,
+                w,
+                h,
+                fontSizePt: clamp(Math.round((drag.origEl.fontSizePt || 10) * scaleFactor * 2) / 2, 6, 48),
+              };
+            }
+            return { ...el, x, y, w, h };
+          },
+          false,
+        );
         return;
       }
 
@@ -834,10 +874,10 @@ export function VisualLabelEditor({
 
       if (drag.kind === "resize-canvas") {
         const nextW =
-          drag.dir === "s" ? drag.origW : clamp(Math.round(drag.origW + dxMM), 25, 297);
+          drag.dir === "s" ? drag.origW : clamp(Math.round((drag.origW + dxMM) * 2) / 2, 25, 297);
         const nextH =
-          drag.dir === "e" ? drag.origH : clamp(Math.round(drag.origH + dyMM), 20, 297);
-        onChange({ ...current, widthMM: nextW, heightMM: nextH }, false);
+          drag.dir === "e" ? drag.origH : clamp(Math.round((drag.origH + dyMM) * 2) / 2, 20, 297);
+        onChange(resizeSceneProportionally(drag.origScene, nextW, nextH, { scaleFonts: true }), false);
       }
     };
 
@@ -1208,7 +1248,43 @@ export function VisualLabelEditor({
     setSelectedId(el.id);
   };
 
-  // Current font / text style target (either selected text element or selected table cell)
+  const updateAllTableCells = useCallback(
+    (updater: (cell: CanvasTableCell) => Partial<CanvasTableCell>) => {
+      if (!activeTable) return;
+      updateElement(
+        activeTable.id,
+        (el) => {
+          if (el.type !== "table") return el;
+          const nextCells: Record<string, CanvasTableCell> = { ...el.cells };
+          const rows = el.rowHeights.length;
+          const cols = el.colWidths.length;
+          for (let r = 0; r < rows; r += 1) {
+            for (let c = 0; c < cols; c += 1) {
+              const k = cellKey(r, c);
+              const existing = el.cells[k];
+              if (!existing) continue;
+              nextCells[k] = { ...existing, ...updater(existing) };
+            }
+          }
+          return { ...el, cells: nextCells };
+        },
+        true,
+      );
+    },
+    [activeTable, updateElement],
+  );
+
+  // Current font / text style target (text element, WHOLE table, or single cell)
+  const sampleTableCell: CanvasTableCell | null = useMemo(() => {
+    if (!activeTable) return null;
+    if (activeCellObj) return activeCellObj;
+    const firstKey = Object.keys(activeTable.cells)[0];
+    return firstKey ? activeTable.cells[firstKey] : { text: "" };
+  }, [activeCellObj, activeTable]);
+
+  const effectiveTableScope: "all" | "cell" =
+    activeTable && tableStyleScope === "cell" && activeCellCoords ? "cell" : "all";
+
   const textStyleSource =
     selectedEl?.type === "text"
       ? {
@@ -1220,16 +1296,42 @@ export function VisualLabelEditor({
           bgColor: selectedEl.bgColor,
           apply: (patch: Partial<CanvasTextElement>) =>
             updateElement(selectedEl.id, (el) => (el.type === "text" ? { ...el, ...patch } : el), true),
+          bumpFont: (delta: number) =>
+            updateElement(
+              selectedEl.id,
+              (el) =>
+                el.type === "text"
+                  ? { ...el, fontSizePt: clamp(round1((el.fontSizePt || 10) + delta), 6, 48) }
+                  : el,
+              true,
+            ),
         }
-      : activeCellObj && activeCellCoords
+      : activeTable && sampleTableCell
         ? {
-            fontFamily: activeCellObj.fontFamily || ("yahei" as CanvasFontKey),
-            fontSizePt: activeCellObj.fontSizePt || 10,
-            bold: Boolean(activeCellObj.bold),
-            align: activeCellObj.align || ("center" as CanvasAlign),
-            color: activeCellObj.color || "#000000",
-            bgColor: activeCellObj.bgColor || "transparent",
-            apply: (patch: Partial<CanvasTableCell>) => updateActiveCell(patch),
+            fontFamily: sampleTableCell.fontFamily || ("yahei" as CanvasFontKey),
+            fontSizePt: sampleTableCell.fontSizePt || 10,
+            bold: Boolean(sampleTableCell.bold),
+            align: sampleTableCell.align || ("center" as CanvasAlign),
+            color: sampleTableCell.color || "#000000",
+            bgColor: sampleTableCell.bgColor || "transparent",
+            apply: (patch: Partial<CanvasTableCell>) => {
+              if (effectiveTableScope === "cell" && activeCellCoords) {
+                updateActiveCell(patch);
+              } else {
+                updateAllTableCells(() => patch);
+              }
+            },
+            bumpFont: (delta: number) => {
+              if (effectiveTableScope === "cell" && activeCellCoords) {
+                updateActiveCell({
+                  fontSizePt: clamp(round1((sampleTableCell.fontSizePt || 10) + delta), 6, 48),
+                });
+              } else {
+                updateAllTableCells((cell) => ({
+                  fontSizePt: clamp(round1((cell.fontSizePt || 10) + delta), 6, 48),
+                }));
+              }
+            },
           }
         : null;
 
@@ -1340,30 +1442,89 @@ export function VisualLabelEditor({
 
         <div className="h-5 w-px shrink-0 bg-slate-200" />
 
-        {/* Label Dimensions Quick Inputs (also resizable directly on canvas!) */}
+        {/* Label Dimensions & Whole-Label Quick Scale (proportionally scales table + text!) */}
         <div className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-600">
-          <span className="text-slate-400">尺寸(mm)</span>
+          <span className="hidden text-slate-400 sm:inline">整张缩放</span>
+          <button
+            type="button"
+            onClick={() =>
+              onChange(
+                resizeSceneProportionally(scene, scene.widthMM * 0.9, scene.heightMM * 0.9, { scaleFonts: true }),
+                true,
+              )
+            }
+            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-200 bg-white px-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            title="整张标签连同表格文字一起缩小 10%"
+          >
+            缩小
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onChange(
+                resizeSceneProportionally(scene, scene.widthMM * 1.1, scene.heightMM * 1.1, { scaleFonts: true }),
+                true,
+              )
+            }
+            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-200 bg-white px-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+            title="整张标签连同表格文字一起放大 10%"
+          >
+            放大
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange(adjustAllSceneFonts(scene, -1), true)}
+            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-200 bg-white px-1.5 font-bold text-slate-700 hover:bg-slate-50"
+            title="整张标签所有文字字号 -1"
+          >
+            A-
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange(adjustAllSceneFonts(scene, 1), true)}
+            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-200 bg-white px-1.5 font-bold text-slate-700 hover:bg-slate-50"
+            title="整张标签所有文字字号 +1"
+          >
+            A+
+          </button>
+          <span className="ml-1 hidden text-slate-400 md:inline">宽×高(mm)</span>
           <input
             type="number"
             min={25}
             max={297}
             value={Math.round(scene.widthMM)}
             onChange={(e) =>
-              onChange({ ...scene, widthMM: clamp(Number(e.target.value) || 70, 25, 297) }, true)
+              onChange(
+                resizeSceneProportionally(
+                  scene,
+                  clamp(Number(e.target.value) || 95, 25, 297),
+                  scene.heightMM,
+                  { scaleFonts: true },
+                ),
+                true,
+              )
             }
-            className="h-7 w-13 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-center font-mono text-xs font-semibold text-slate-900 outline-none focus:border-[#2F567E] focus:bg-white"
+            className="hidden h-7 w-13 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-center font-mono text-xs font-semibold text-slate-900 outline-none focus:border-[#2F567E] focus:bg-white md:block"
             title="标签宽度 (mm)"
           />
-          <span className="text-slate-400">×</span>
+          <span className="hidden text-slate-400 md:inline">×</span>
           <input
             type="number"
             min={20}
             max={297}
             value={Math.round(scene.heightMM)}
             onChange={(e) =>
-              onChange({ ...scene, heightMM: clamp(Number(e.target.value) || 40, 20, 297) }, true)
+              onChange(
+                resizeSceneProportionally(
+                  scene,
+                  scene.widthMM,
+                  clamp(Number(e.target.value) || 53, 20, 297),
+                  { scaleFonts: true },
+                ),
+                true,
+              )
             }
-            className="h-7 w-13 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-center font-mono text-xs font-semibold text-slate-900 outline-none focus:border-[#2F567E] focus:bg-white"
+            className="hidden h-7 w-13 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-center font-mono text-xs font-semibold text-slate-900 outline-none focus:border-[#2F567E] focus:bg-white md:block"
             title="标签高度 (mm)"
           />
         </div>
@@ -1474,12 +1635,39 @@ export function VisualLabelEditor({
           </div>
         ) : (
           <>
-            <span className="shrink-0 rounded bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
-              {selectedEl.type === "table"
-                ? activeCellCoords
-                  ? `表格 · 第${activeCellCoords.row + 1}行第${activeCellCoords.col + 1}列`
-                  : "表格"
-                : selectedEl.type === "line"
+            {activeTable ? (
+              <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#2F567E]/30 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTableStyleScope("all")}
+                  className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                    effectiveTableScope === "all"
+                      ? "bg-[#2F567E] text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                  title="一次修改整张表格所有单元格的字号、字体、加粗与对齐"
+                >
+                  整表统一调
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeCellCoords}
+                  onClick={() => setTableStyleScope("cell")}
+                  className={`rounded-md px-2 py-0.5 font-semibold transition disabled:opacity-40 ${
+                    effectiveTableScope === "cell"
+                      ? "bg-[#2F567E] text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                  title="只修改当前点中的这一个格子"
+                >
+                  {activeCellCoords
+                    ? `仅第${activeCellCoords.row + 1}行${activeCellCoords.col + 1}列`
+                    : "仅当前格"}
+                </button>
+              </div>
+            ) : (
+              <span className="shrink-0 rounded bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                {selectedEl.type === "line"
                   ? "手绘直线"
                   : selectedEl.type === "rect"
                     ? "自定义方框"
@@ -1490,9 +1678,27 @@ export function VisualLabelEditor({
                           ? "加密二维码 · 仅本软件可扫"
                           : "自定义二维码"
                         : "文本框"}
-            </span>
+              </span>
+            )}
 
-            {/* Typography controls for text or table cell */}
+            {activeTable && activeCellCoords && (
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingTarget({
+                    kind: "cell",
+                    elId: activeTable.id,
+                    row: activeCellCoords.row,
+                    col: activeCellCoords.col,
+                  })
+                }
+                className="inline-flex h-7 shrink-0 items-center rounded-md border border-[#2F567E]/35 bg-[#2F567E]/10 px-2 text-[11px] font-semibold text-[#2F567E] hover:bg-[#2F567E]/20"
+              >
+                改此格文字
+              </button>
+            )}
+
+            {/* Typography controls for text, WHOLE table, or single table cell */}
             {textStyleSource && (
               <>
                 <select
@@ -1509,29 +1715,27 @@ export function VisualLabelEditor({
                 <div className="inline-flex items-center rounded-md border border-slate-200 bg-white">
                   <button
                     type="button"
-                    onClick={() =>
-                      textStyleSource.apply({ fontSizePt: clamp(round1(textStyleSource.fontSizePt - 1), 5, 64) })
-                    }
+                    onClick={() => textStyleSource.bumpFont(-1)}
                     className="inline-flex h-7 w-6 items-center justify-center hover:bg-slate-50"
+                    title={effectiveTableScope === "all" && activeTable ? "整表字号一起缩小" : "字号缩小"}
                   >
                     <Minus className="h-3 w-3" />
                   </button>
                   <input
                     type="number"
-                    min={5}
-                    max={64}
+                    min={6}
+                    max={48}
                     value={textStyleSource.fontSizePt}
                     onChange={(e) =>
-                      textStyleSource.apply({ fontSizePt: clamp(Number(e.target.value) || 10, 5, 64) })
+                      textStyleSource.apply({ fontSizePt: clamp(Number(e.target.value) || 10, 6, 48) })
                     }
                     className="h-7 w-10 border-x border-slate-200 text-center font-mono text-xs outline-none"
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      textStyleSource.apply({ fontSizePt: clamp(round1(textStyleSource.fontSizePt + 1), 5, 64) })
-                    }
+                    onClick={() => textStyleSource.bumpFont(1)}
                     className="inline-flex h-7 w-6 items-center justify-center hover:bg-slate-50"
+                    title={effectiveTableScope === "all" && activeTable ? "整表字号一起放大" : "字号放大"}
                   >
                     <Plus className="h-3 w-3" />
                   </button>
@@ -1652,6 +1856,14 @@ export function VisualLabelEditor({
                     )}
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onChange(fitTableToLabelCanvas(scene, activeTable.id), true)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                  title="把表格一键撑满当前标签边界"
+                >
+                  铺满标签
+                </button>
                 <select
                   value={activeTable.borderWidth}
                   onChange={(e) =>
@@ -2065,7 +2277,7 @@ export function VisualLabelEditor({
               </svg>
             )}
 
-            {/* Direct Canvas Sheet Resize Handles (Right / Bottom / Bottom-Right) */}
+            {/* Direct Canvas Sheet Resize Handles (Right / Bottom / Bottom-Right — proportionally scales whole label!) */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -2076,11 +2288,15 @@ export function VisualLabelEditor({
                   startClientY: e.clientY,
                   origW: scene.widthMM,
                   origH: scene.heightMM,
+                  origScene: JSON.parse(JSON.stringify(scene)) as LabelSceneDoc,
                 });
               }}
-              title="拖动调整标签宽度"
-              className="absolute -right-2 top-1/2 z-30 h-9 w-2.5 -translate-y-1/2 cursor-ew-resize rounded-full border border-white bg-[#2F567E]/80 shadow hover:bg-[#2F567E]"
-            />
+              title="拖动调整整张标签宽度（自动同步表格大小）"
+              style={{ touchAction: "none" }}
+              className="absolute -right-3 top-1/2 z-30 flex h-12 w-6 -translate-y-1/2 cursor-ew-resize items-center justify-center"
+            >
+              <span className="h-9 w-2.5 rounded-full border border-white bg-[#2F567E]/85 shadow hover:bg-[#2F567E]" />
+            </div>
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -2091,11 +2307,15 @@ export function VisualLabelEditor({
                   startClientY: e.clientY,
                   origW: scene.widthMM,
                   origH: scene.heightMM,
+                  origScene: JSON.parse(JSON.stringify(scene)) as LabelSceneDoc,
                 });
               }}
-              title="拖动调整标签高度"
-              className="absolute -bottom-2 left-1/2 z-30 h-2.5 w-9 -translate-x-1/2 cursor-ns-resize rounded-full border border-white bg-[#2F567E]/80 shadow hover:bg-[#2F567E]"
-            />
+              title="拖动调整整张标签高度（自动同步表格大小）"
+              style={{ touchAction: "none" }}
+              className="absolute -bottom-3 left-1/2 z-30 flex h-6 w-12 -translate-x-1/2 cursor-ns-resize items-center justify-center"
+            >
+              <span className="h-2.5 w-9 rounded-full border border-white bg-[#2F567E]/85 shadow hover:bg-[#2F567E]" />
+            </div>
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -2106,11 +2326,15 @@ export function VisualLabelEditor({
                   startClientY: e.clientY,
                   origW: scene.widthMM,
                   origH: scene.heightMM,
+                  origScene: JSON.parse(JSON.stringify(scene)) as LabelSceneDoc,
                 });
               }}
-              title="拖动同时调整标签宽×高"
-              className="absolute -bottom-2.5 -right-2.5 z-30 h-4.5 w-4.5 cursor-nwse-resize rounded-full border-2 border-white bg-[#2F567E] shadow-md hover:scale-110"
-            />
+              title="按住拖动同时缩放整张标签、表格与文字大小"
+              style={{ touchAction: "none" }}
+              className="absolute -bottom-4 -right-4 z-30 flex h-9 w-9 cursor-nwse-resize items-center justify-center"
+            >
+              <span className="h-5 w-5 rounded-full border-2 border-white bg-[#2F567E] shadow-md transition hover:scale-110" />
+            </div>
           </div>
         </div>
       </div>
@@ -2125,15 +2349,15 @@ function ResizeHandles({
   el: Exclude<CanvasElement, CanvasLineElement>;
   onStartResize: (dir: HandleDir, e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
-  const handles: Array<{ dir: HandleDir; style: CSSProperties; cursor: string }> = [
-    { dir: "nw", style: { top: -5, left: -5 }, cursor: "nwse-resize" },
-    { dir: "n", style: { top: -5, left: "50%", transform: "translateX(-50%)" }, cursor: "ns-resize" },
-    { dir: "ne", style: { top: -5, right: -5 }, cursor: "nesw-resize" },
-    { dir: "e", style: { top: "50%", right: -5, transform: "translateY(-50%)" }, cursor: "ew-resize" },
-    { dir: "se", style: { bottom: -5, right: -5 }, cursor: "nwse-resize" },
-    { dir: "s", style: { bottom: -5, left: "50%", transform: "translateX(-50%)" }, cursor: "ns-resize" },
-    { dir: "sw", style: { bottom: -5, left: -5 }, cursor: "nesw-resize" },
-    { dir: "w", style: { top: "50%", left: -5, transform: "translateY(-50%)" }, cursor: "ew-resize" },
+  const handles: Array<{ dir: HandleDir; style: CSSProperties; cursor: string; isCorner: boolean }> = [
+    { dir: "nw", style: { top: -12, left: -12 }, cursor: "nwse-resize", isCorner: true },
+    { dir: "n", style: { top: -12, left: "50%", transform: "translateX(-50%)" }, cursor: "ns-resize", isCorner: false },
+    { dir: "ne", style: { top: -12, right: -12 }, cursor: "nesw-resize", isCorner: true },
+    { dir: "e", style: { top: "50%", right: -12, transform: "translateY(-50%)" }, cursor: "ew-resize", isCorner: false },
+    { dir: "se", style: { bottom: -12, right: -12 }, cursor: "nwse-resize", isCorner: true },
+    { dir: "s", style: { bottom: -12, left: "50%", transform: "translateX(-50%)" }, cursor: "ns-resize", isCorner: false },
+    { dir: "sw", style: { bottom: -12, left: -12 }, cursor: "nesw-resize", isCorner: true },
+    { dir: "w", style: { top: "50%", left: -12, transform: "translateY(-50%)" }, cursor: "ew-resize", isCorner: false },
   ];
   return (
     <>
@@ -2144,24 +2368,36 @@ function ResizeHandles({
             e.stopPropagation();
             onStartResize(h.dir, e);
           }}
+          title={h.isCorner ? "拖动四角等比放大/缩小整个元素与字号" : "拖动边线调整宽或高"}
           style={{
             position: "absolute",
-            width: 9,
-            height: 9,
-            borderRadius: 2,
-            backgroundColor: "#ffffff",
-            border: "2px solid #2F567E",
+            width: 24,
+            height: 24,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
             cursor: h.cursor,
             zIndex: 35,
             touchAction: "none",
             ...h.style,
           }}
-        />
+        >
+          <span
+            style={{
+              width: h.isCorner ? 12 : 10,
+              height: h.isCorner ? 12 : 10,
+              borderRadius: h.isCorner ? 999 : 3,
+              backgroundColor: h.isCorner ? "#2F567E" : "#ffffff",
+              border: h.isCorner ? "2px solid #ffffff" : "2px solid #2F567E",
+              boxShadow: "0 1px 4px rgba(15,23,42,0.28)",
+            }}
+          />
+        </div>
       ))}
       <div
-        className="pointer-events-none absolute -top-5 left-0 rounded bg-[#2F567E] px-1.5 py-0.5 font-mono text-[9px] font-medium text-white shadow"
+        className="pointer-events-none absolute -top-6 left-0 rounded bg-[#2F567E] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-white shadow"
       >
-        {round1(el.w)}×{round1(el.h)}mm
+        {(el.w / 10).toFixed(1)}×{(el.h / 10).toFixed(1)}cm
       </div>
     </>
   );
@@ -2339,6 +2575,7 @@ function InteractiveElement({
       startClientX: e.clientX,
       startClientY: e.clientY,
       orig: { x: el.x, y: el.y, w: el.w, h: el.h },
+      origEl: JSON.parse(JSON.stringify(el)) as CanvasElement,
     });
   };
 

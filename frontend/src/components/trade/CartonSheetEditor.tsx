@@ -2,11 +2,16 @@
 
 import { useState, useRef, useEffect } from "react";
 import {
+  A4_GRID_PRESETS,
   CANVAS_FONT_OPTIONS,
+  DEFAULT_A4_LAYOUT,
   DYNAMIC_PLACEHOLDERS,
+  adjustAllSceneFonts,
   cellKey,
+  computeA4SizeForGrid,
   computeTableCoverage,
   normalizeFractions,
+  resizeSceneProportionally,
   resolveCanvasFontCSS,
   expandLabelRows,
   buildPhotoPackingPreset,
@@ -108,14 +113,7 @@ export function CartonSheetEditor({
   const edit = (change: Partial<CanvasTableCell>, k = key) =>
     patch({ cells: { ...table.cells, [k]: { ...(table.cells[k] || { text: "" }), ...change } } });
   const resize = (widthMM: number, heightMM: number) => {
-    const x = Math.min(3, widthMM * 0.04),
-      y = Math.min(2, heightMM * 0.06);
-    onChange({
-      ...scene,
-      widthMM,
-      heightMM,
-      elements: [{ ...table, x, y, w: widthMM - 2 * x, h: heightMM - 2 * y }],
-    });
+    onChange(resizeSceneProportionally(scene, widthMM, heightMM, { scaleFonts: true }));
   };
   const resizeBand = (sizes: number[], i: number, pct: number) => {
     const old = sizes[i];
@@ -159,25 +157,43 @@ export function CartonSheetEditor({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100 text-slate-800">
       <div className="flex flex-wrap items-center gap-2 border-b bg-white p-2">
-        <strong className="text-xs">纸张 mm</strong>
-        <Measure label="宽" value={scene.widthMM} change={(n) => resize(n, scene.heightMM)} />
-        <Measure label="高" value={scene.heightMM} change={(n) => resize(scene.widthMM, n)} />
+        <strong className="text-xs">A4 快捷大小</strong>
         <select
           className={control}
-          aria-label="常用尺寸"
+          aria-label="A4 一页排几张"
           value=""
           onChange={(e) => {
-            const [w, h] = e.target.value.split("x").map(Number);
-            if (w && h) resize(w, h);
+            const found = A4_GRID_PRESETS.find((p) => p.key === e.target.value);
+            if (!found) return;
+            const { widthMM, heightMM } = computeA4SizeForGrid(
+              found.cols,
+              found.rows,
+              scene.a4Layout || DEFAULT_A4_LAYOUT,
+            );
+            resize(widthMM, heightMM);
           }}
         >
-          <option value="">常用尺寸</option>
-          {["100x40", "100x60", "100x100", "150x100", "70x40"].map((v) => (
-            <option key={v} value={v}>
-              {v.replace("x", " × ")}
+          <option value="">按 A4 每页张数选大小...</option>
+          {A4_GRID_PRESETS.map((p) => (
+            <option key={p.key} value={p.key}>
+              A4 {p.label}（{p.sub}）
             </option>
           ))}
         </select>
+        <button className={control} onClick={() => resize(scene.widthMM * 0.9, scene.heightMM * 0.9)}>
+          整体缩小
+        </button>
+        <button className={control} onClick={() => resize(scene.widthMM * 1.1, scene.heightMM * 1.1)}>
+          整体放大
+        </button>
+        <button className={control + " font-bold"} onClick={() => onChange(adjustAllSceneFonts(scene, -1))}>
+          整表 A-
+        </button>
+        <button className={control + " font-bold"} onClick={() => onChange(adjustAllSceneFonts(scene, 1))}>
+          整表 A+
+        </button>
+        <Measure label="宽" value={scene.widthMM} change={(n) => resize(n, scene.heightMM)} />
+        <Measure label="高" value={scene.heightMM} change={(n) => resize(scene.widthMM, n)} />
         <button className={control} disabled={!canUndo} onClick={onUndo}>
           撤销
         </button>

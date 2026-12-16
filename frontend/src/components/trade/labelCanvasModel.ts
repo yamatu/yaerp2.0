@@ -70,6 +70,200 @@ export function computeA4GridMetrics(
   return { pageWMM, pageHMM, usableW, usableH, cols, rows, perPage };
 }
 
+export interface A4GridPreset {
+  key: string;
+  cols: number;
+  rows: number;
+  label: string;
+  sub: string;
+  recommended?: boolean;
+}
+
+/** Intuitive A4 sheet presets ("how many labels per A4 page") — zero mm memorization needed. */
+export const A4_GRID_PRESETS: A4GridPreset[] = [
+  { key: "1x1", cols: 1, rows: 1, label: "1张/页", sub: "整纸超大箱贴" },
+  { key: "1x2", cols: 1, rows: 2, label: "2张/页", sub: "半张A4大贴" },
+  { key: "2x2", cols: 2, rows: 2, label: "4张/页", sub: "大号 2×2" },
+  { key: "2x3", cols: 2, rows: 3, label: "6张/页", sub: "中大号 2×3" },
+  { key: "2x4", cols: 2, rows: 4, label: "8张/页", sub: "常用推荐", recommended: true },
+  { key: "2x5", cols: 2, rows: 5, label: "10张/页", sub: "标准 2×5" },
+  { key: "2x6", cols: 2, rows: 6, label: "12张/页", sub: "紧凑省纸" },
+  { key: "3x5", cols: 3, rows: 5, label: "15张/页", sub: "小号 3×5" },
+  { key: "3x7", cols: 3, rows: 7, label: "21张/页", sub: "迷你贴纸" },
+];
+
+/** Calculates exact label width/height (mm) that fits cols×rows cleanly onto the current A4 sheet. */
+export function computeA4SizeForGrid(
+  cols: number,
+  rows: number,
+  layout: A4LayoutConfig,
+): { widthMM: number; heightMM: number } {
+  const pageWMM = layout.orientation === "landscape" ? 297 : 210;
+  const pageHMM = layout.orientation === "landscape" ? 210 : 297;
+  const usableW = Math.max(20, pageWMM - layout.marginLeftMM - layout.marginRightMM);
+  const usableH = Math.max(20, pageHMM - layout.marginTopMM - layout.marginBottomMM);
+  const safeCols = Math.max(1, Math.round(cols));
+  const safeRows = Math.max(1, Math.round(rows));
+  // Slight 0.2mm safety floor avoids floating-point wrap onto a new page
+  const rawW = (usableW - layout.gapXMM * (safeCols - 1) - 0.2) / safeCols;
+  const rawH = (usableH - layout.gapYMM * (safeRows - 1) - 0.2) / safeRows;
+  const widthMM = Math.max(20, Math.min(pageWMM - 4, Math.floor(rawW * 2) / 2));
+  const heightMM = Math.max(15, Math.min(pageHMM - 4, Math.floor(rawH * 2) / 2));
+  return { widthMM, heightMM };
+}
+
+function roundHalf(v: number): number {
+  return Math.round(v * 2) / 2;
+}
+
+function roundTenth(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/**
+ * Resizes a LabelSceneDoc to (nextWMM × nextHMM) while proportionally scaling
+ * every table, rectangle, text box, line, barcode, QR code, and (by default)
+ * font sizes so the entire label grows/shrinks as one cohesive unit instead of
+ * getting clipped or leaving blank margins.
+ */
+export function resizeSceneProportionally(
+  baseScene: LabelSceneDoc,
+  nextWMM: number,
+  nextHMM: number,
+  options?: { scaleFonts?: boolean },
+): LabelSceneDoc {
+  const safeW = Math.max(20, Math.min(297, roundHalf(nextWMM)));
+  const safeH = Math.max(15, Math.min(297, roundHalf(nextHMM)));
+  const prevW = Math.max(15, baseScene.widthMM || 95);
+  const prevH = Math.max(15, baseScene.heightMM || 45);
+  const sx = safeW / prevW;
+  const sy = safeH / prevH;
+  const scaleFonts = options?.scaleFonts !== false;
+  // Use a balanced scale factor so extreme aspect changes keep text crisp and readable
+  const fontScale = Math.min(Math.max(Math.sqrt(sx * sy), Math.min(sx, sy) * 0.92), Math.max(sx, sy) * 1.08);
+  const scaleFontPt = (pt: number | undefined, fallback: number) => {
+    const base = pt && Number.isFinite(pt) ? pt : fallback;
+    if (!scaleFonts) return base;
+    return Math.max(6, Math.min(48, roundHalf(base * fontScale)));
+  };
+
+  const elements: CanvasElement[] = baseScene.elements.map((el) => {
+    if (el.type === "line") {
+      return {
+        ...el,
+        x1: roundTenth(el.x1 * sx),
+        y1: roundTenth(el.y1 * sy),
+        x2: roundTenth(el.x2 * sx),
+        y2: roundTenth(el.y2 * sy),
+      };
+    }
+    if (el.type === "table") {
+      const nextCells: Record<string, CanvasTableCell> = {};
+      Object.entries(el.cells).forEach(([k, cell]) => {
+        nextCells[k] = {
+          ...cell,
+          fontSizePt: scaleFontPt(cell.fontSizePt, 10),
+        };
+      });
+      return {
+        ...el,
+        x: roundTenth(el.x * sx),
+        y: roundTenth(el.y * sy),
+        w: Math.max(10, roundTenth(el.w * sx)),
+        h: Math.max(8, roundTenth(el.h * sy)),
+        cells: nextCells,
+      };
+    }
+    if (el.type === "text") {
+      return {
+        ...el,
+        x: roundTenth(el.x * sx),
+        y: roundTenth(el.y * sy),
+        w: Math.max(6, roundTenth(el.w * sx)),
+        h: Math.max(5, roundTenth(el.h * sy)),
+        fontSizePt: scaleFontPt(el.fontSizePt, 10),
+      };
+    }
+    if (el.type === "barcode") {
+      return {
+        ...el,
+        x: roundTenth(el.x * sx),
+        y: roundTenth(el.y * sy),
+        w: Math.max(10, roundTenth(el.w * sx)),
+        h: Math.max(6, roundTenth(el.h * sy)),
+        fontSizePt: scaleFontPt(el.fontSizePt, 8),
+      };
+    }
+    // rect / qrcode
+    return {
+      ...el,
+      x: roundTenth(el.x * sx),
+      y: roundTenth(el.y * sy),
+      w: Math.max(6, roundTenth(el.w * sx)),
+      h: Math.max(6, roundTenth(el.h * sy)),
+    };
+  });
+
+  return {
+    ...baseScene,
+    widthMM: safeW,
+    heightMM: safeH,
+    elements,
+  };
+}
+
+/** Uniformly adjusts font sizes across every cell & text box in a label scene. */
+export function adjustAllSceneFonts(scene: LabelSceneDoc, deltaPt: number): LabelSceneDoc {
+  const bump = (pt: number | undefined, fallback: number) =>
+    Math.max(6, Math.min(48, roundHalf((pt && Number.isFinite(pt) ? pt : fallback) + deltaPt)));
+
+  return {
+    ...scene,
+    elements: scene.elements.map((el) => {
+      if (el.type === "text") {
+        return { ...el, fontSizePt: bump(el.fontSizePt, 10) };
+      }
+      if (el.type === "barcode") {
+        return { ...el, fontSizePt: bump(el.fontSizePt, 8) };
+      }
+      if (el.type === "table") {
+        const nextCells: Record<string, CanvasTableCell> = {};
+        const rows = el.rowHeights.length;
+        const cols = el.colWidths.length;
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            const k = cellKey(r, c);
+            if (el.cells[k]) {
+              nextCells[k] = { ...el.cells[k], fontSizePt: bump(el.cells[k].fontSizePt, 10) };
+            }
+          }
+        }
+        return { ...el, cells: nextCells };
+      }
+      return el;
+    }),
+  };
+}
+
+/** Resizes a single table element to cleanly fill the entire label canvas with tidy padding. */
+export function fitTableToLabelCanvas(scene: LabelSceneDoc, tableId: string, padX = 2.5, padY = 2): LabelSceneDoc {
+  const safePadX = Math.min(padX, scene.widthMM * 0.06);
+  const safePadY = Math.min(padY, scene.heightMM * 0.06);
+  return {
+    ...scene,
+    elements: scene.elements.map((el) => {
+      if (el.id !== tableId || el.type !== "table") return el;
+      return {
+        ...el,
+        x: roundTenth(safePadX),
+        y: roundTenth(safePadY),
+        w: Math.max(12, roundTenth(scene.widthMM - safePadX * 2)),
+        h: Math.max(10, roundTenth(scene.heightMM - safePadY * 2)),
+      };
+    }),
+  };
+}
+
 export const CANVAS_FONT_OPTIONS: Array<{ key: CanvasFontKey; label: string; css: string }> = [
   { key: "yahei", label: "微软雅黑 / 黑体", css: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", Arial, sans-serif' },
   { key: "songti", label: "宋体（外贸经典）", css: '"SimSun", "Songti SC", "STSong", "Noto Serif SC", Georgia, serif' },
@@ -663,12 +857,13 @@ export function buildStandardTradeLabelScene(
         ? [{ sku: ctx.sku, productName: ctx.productName, spec: ctx.spec, qty: Number(ctx.qty) || 1, unit: ctx.unit }]
         : [{ sku: "{{sku}}", productName: "", spec: "", qty: 1, unit: "PCS" }];
 
-  const widthMM = options?.widthMM ?? 100;
+  // Default 95mm width cleanly fits 2 columns on standard A4 paper (210mm - 16mm margins - 3mm gap = 191mm / 2 = 95.5mm)
+  const widthMM = options?.widthMM ?? 95;
   const autoHeight = includeMark
-    ? Math.max(50, Math.min(120, 26 + itemsToRender.length * 11))
+    ? Math.max(54, Math.min(135, 28 + itemsToRender.length * 11))
     : itemsToRender.length <= 1
-      ? 40
-      : Math.max(46, Math.min(120, 22 + itemsToRender.length * 10));
+      ? 53
+      : Math.max(54, Math.min(135, 24 + itemsToRender.length * 11));
   const heightMM = options?.heightMM ?? autoHeight;
 
   const countryCustomerText = ctx ? ctx.countryCustomer || "" : "{{country_customer}}";
@@ -779,11 +974,11 @@ export function buildShippingMarkPreset(ctx?: LabelBindContext): LabelSceneDoc {
 export function buildPhotoPackingPreset(_ctx?: LabelBindContext): LabelSceneDoc {
   const cell=(text:string,size=11,bold=true):CanvasTableCell=>({text,fontFamily:"arial",fontSizePt:size,bold,align:"center",vAlign:"middle"});
   return {
-    version:2,category:"packing",widthMM:100,heightMM:40,backgroundColor:"#ffffff",
+    version:2,category:"packing",widthMM:95,heightMM:53,backgroundColor:"#ffffff",
     borderColor:"#000000",borderWidth:0,borderStyle:"none",borderRadiusMM:0,
     elements:[{
-      id:"carton-grid",type:"table",x:3,y:2,w:94,h:36,
-      colWidths:[.18,.66,.16],rowHeights:[.42,.27,.31],
+      id:"carton-grid",type:"table",x:2.5,y:2,w:90,h:49,
+      colWidths:[.18,.66,.16],rowHeights:[.40,.27,.33],
       borderColor:"#000000",borderWidth:1.3,borderStyle:"solid",
       cells:{
         "0:0":{...cell("国家",11,false),fontFamily:"songti"},
@@ -854,29 +1049,48 @@ export function buildBlankCanvasPreset(): LabelSceneDoc {
 
 export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
   {
-    key: "trade-standard-100x40",
-    name: "外贸标准标签 (100×40mm)",
-    description: "国家+客户 / No. / Part number / QTY，自动识别 Ordoro 国家与客户名",
+    key: "trade-standard-a4-10up",
+    name: "A4 常用标准标签（10张/页 · 2×5）",
+    description: "国家+客户 / No. / Part number / QTY，自动适配 A4 两列排版",
     category: "sku",
-    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 40 }),
+    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 53 }),
   },
   {
-    key: "trade-multi-100x60",
-    name: "多型号标签 (100×60mm)",
-    description: "适合同单含 3~8 个产品型号的整张装箱/产品贴纸",
+    key: "trade-standard-a4-8up",
+    name: "A4 中大号标签（8张/页 · 2×4）",
+    description: "字号更清晰，适合多型号或大一点的包装袋/外箱",
     category: "sku",
-    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 100, heightMM: 60 }),
+    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 67.5 }),
+  },
+  {
+    key: "trade-half-a4",
+    name: "半张 A4 大箱贴（2张/页）",
+    description: "一张 A4 纸上下排 2 张大号外箱标签，远距离清晰可见",
+    category: "packing",
+    build: (ctx) =>
+      resizeSceneProportionally(
+        buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 67.5 }),
+        193.5,
+        138.5,
+        { scaleFonts: true },
+      ),
   },
   {
     key: "trade-mark-100x52",
-    name: "带唛头标准标签 (100×52mm)",
+    name: "带唛头标准标签（A4 8张/页）",
     description: "顶部带「唛头：」行（适合俄罗斯/货代专线唛头）+ 国家客户 + 型号数量",
     category: "packing",
-    build: (ctx) => buildShippingMarkPreset(ctx),
+    build: (ctx) =>
+      buildStandardTradeLabelScene(ctx, {
+        widthMM: 95,
+        heightMM: 67.5,
+        includeMarkRow: true,
+        markText: "",
+      }),
   },
   {
     key: "blank-free-100x60",
-    name: "空白自由画板 (100×60mm)",
+    name: "空白自由画板",
     description: "从零手动画直线、画方框、拖表格与文本框",
     category: "custom",
     build: () => buildBlankCanvasPreset(),

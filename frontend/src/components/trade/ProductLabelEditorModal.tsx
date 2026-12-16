@@ -27,14 +27,17 @@ import {
   VisualLabelStaticRenderer,
 } from "./VisualLabelEditor";
 import {
+  A4_GRID_PRESETS,
   BUILTIN_CANVAS_PRESETS,
   DEFAULT_A4_LAYOUT,
   buildOrderBindContext,
   buildStandardTradeLabelScene,
   computeA4GridMetrics,
+  computeA4SizeForGrid,
   expandLabelRows,
   labelItems,
   normalizeA4Layout,
+  resizeSceneProportionally,
   resolveOrderCountryAndCustomer,
   type A4LayoutConfig,
   type LabelSceneDoc,
@@ -44,11 +47,11 @@ import {
 
 const DEFAULT_TEMPLATE_KEY = "yaerp:default-sku-label-template-id";
 const QUICK_SIZES: Array<{ label: string; w: number; h: number }> = [
+  { label: "95×53", w: 95, h: 53 },
+  { label: "95×68", w: 95, h: 68 },
   { label: "100×40", w: 100, h: 40 },
   { label: "100×60", w: 100, h: 60 },
   { label: "70×40", w: 70, h: 40 },
-  { label: "80×50", w: 80, h: 50 },
-  { label: "100×80", w: 100, h: 80 },
 ];
 
 function isValidLabelScene(raw: unknown): raw is LabelSceneDoc {
@@ -131,8 +134,8 @@ export function ProductLabelEditorModal({
   const [activeItemIndex, setActiveItemIndex] = useState(0);
   const [copiesCount, setCopiesCount] = useState(1);
   const [copiesByItem, setCopiesByItem] = useState<Record<number, number>>({});
-  const [paperMode, setPaperMode] = useState<"thermal" | "a4">("thermal");
-  const [workspaceView, setWorkspaceView] = useState<"label" | "a4">("label");
+  const [paperMode, setPaperMode] = useState<"thermal" | "a4">("a4");
+  const [workspaceView, setWorkspaceView] = useState<"label" | "a4">("a4");
   const [a4Layout, setA4Layout] = useState<A4LayoutConfig>(() =>
     normalizeA4Layout(
       isValidLabelScene(order.sku_label_scene)
@@ -691,14 +694,38 @@ export function ProductLabelEditorModal({
       if (mountedRef.current) setPrinting(false);
     };
 
+    const flutterBridge = (
+      window as unknown as {
+        flutter_inappwebview?: {
+          callHandler?: (name: string, payload?: unknown) => Promise<unknown>;
+        };
+      }
+    ).flutter_inappwebview;
+
     window.addEventListener("afterprint", cleanup);
     window.requestAnimationFrame(() => {
       window.setTimeout(() => {
+        if (flutterBridge?.callHandler) {
+          void flutterBridge
+            .callHandler("yaerpPrint", {
+              jobName: `YaERP-${fullOrder.order_no || "Label"}-${paperMode === "a4" ? "A4" : "Thermal"}`,
+              paperMode,
+              orientation: a4Layout.orientation,
+            })
+            .catch(() => {
+              window.print();
+            })
+            .finally(() => {
+              // Give Android PrintManager a moment to snapshot the print DOM before restoring modal UI
+              window.setTimeout(cleanup, 2600);
+            });
+          return;
+        }
         window.print();
-        window.setTimeout(cleanup, 1200);
-      }, 60);
+        window.setTimeout(cleanup, 1500);
+      }, 80);
     });
-  }, [a4Layout.orientation, paperMode, scene.heightMM, scene.widthMM]);
+  }, [a4Layout.orientation, fullOrder.order_no, paperMode, scene.heightMM, scene.widthMM]);
 
   const activeTemplate = useMemo(
     () => templates.find((t) => t.id === activeTemplateId) || null,
@@ -729,11 +756,11 @@ export function ProductLabelEditorModal({
         role="dialog"
         aria-modal="true"
         aria-label="产品标签自由编辑与打印"
-        className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-1.5 backdrop-blur-[2px] sm:p-4 print:hidden"
+        className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-0 backdrop-blur-[2px] sm:p-4 print:hidden"
       >
-        <div className="flex h-[94dvh] max-h-[900px] w-full max-w-[1400px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl shadow-slate-900/25">
+        <div className="flex h-[100dvh] w-full max-w-[1400px] flex-col overflow-hidden bg-white shadow-2xl shadow-slate-900/25 sm:h-[94dvh] sm:max-h-[920px] sm:rounded-2xl sm:border sm:border-slate-200/90">
           {/* Top Executive Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 sm:py-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2F567E]/10 text-[#2F567E]">
                 <Tag className="h-4 w-4" />
@@ -764,7 +791,7 @@ export function ProductLabelEditorModal({
                   ) : null}
                 </div>
                 <p className="hidden text-[11px] text-slate-400 md:block">
-                  自动识别国家与客户名 · 双击任意格子直接改字 · 拖动表格边框自由调整列宽行高 · 切「A4 拼版」可整纸排版
+                  默认 A4 纸直接排版 · 选中标签拖蓝点整体调大小，无需记毫米尺寸 · 切「单张改字」可整表统一调字体或双击改内容
                 </p>
               </div>
             </div>
@@ -1163,8 +1190,38 @@ export function ProductLabelEditorModal({
             </div>
 
             {/* Right: Quick sizes + Copies + Paper mode + View Switch */}
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {workspaceView === "label" && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
+              {workspaceView === "label" && paperMode === "a4" && (
+                <div className="hidden items-center gap-1 xl:flex">
+                  <span className="text-[11px] text-slate-400">A4 快捷大小:</span>
+                  {A4_GRID_PRESETS.filter((p) => ["1x2", "2x2", "2x4", "2x5", "2x6"].includes(p.key)).map((preset) => {
+                    const target = computeA4SizeForGrid(preset.cols, preset.rows, a4Layout);
+                    const active =
+                      Math.abs(scene.widthMM - target.widthMM) <= 3 &&
+                      Math.abs(scene.heightMM - target.heightMM) <= 3;
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() =>
+                          handleSceneChange(
+                            resizeSceneProportionally(scene, target.widthMM, target.heightMM, { scaleFonts: true }),
+                            true,
+                          )
+                        }
+                        className={`h-6 rounded border px-1.5 text-[10.5px] font-medium transition ${
+                          active
+                            ? "border-[#2F567E] bg-[#2F567E]/10 font-semibold text-[#2F567E]"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {workspaceView === "label" && paperMode === "thermal" && (
                 <div className="hidden items-center gap-1 xl:flex">
                   <span className="text-[11px] text-slate-400">快捷尺寸:</span>
                   {QUICK_SIZES.map((preset) => {
@@ -1177,7 +1234,7 @@ export function ProductLabelEditorModal({
                         type="button"
                         onClick={() =>
                           handleSceneChange(
-                            { ...scene, widthMM: preset.w, heightMM: preset.h },
+                            resizeSceneProportionally(scene, preset.w, preset.h, { scaleFonts: true }),
                             true,
                           )
                         }
@@ -1207,8 +1264,20 @@ export function ProductLabelEditorModal({
                 />
               </div>
 
-              {/* Paper Mode */}
+              {/* Paper Mode (A4 FIRST as default!) */}
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleSelectPaperMode("a4")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                    paperMode === "a4"
+                      ? "bg-[#2F567E] text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Grid2X2 className="h-3 w-3" />
+                  A4 纸
+                </button>
                 <button
                   type="button"
                   onClick={() => handleSelectPaperMode("thermal")}
@@ -1220,34 +1289,10 @@ export function ProductLabelEditorModal({
                 >
                   热敏纸
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectPaperMode("a4")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                    paperMode === "a4"
-                      ? "bg-[#2F567E] text-white"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  <Grid2X2 className="h-3 w-3" />
-                  A4 拼版
-                </button>
               </div>
 
               {paperMode === "a4" && (
                 <div className="inline-flex rounded-lg border border-[#2F567E]/30 bg-sky-50/70 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceView("label")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
-                      workspaceView === "label"
-                        ? "bg-white text-[#2F567E] shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <Pencil className="h-3 w-3" />
-                    单张编辑
-                  </button>
                   <button
                     type="button"
                     onClick={() => setWorkspaceView("a4")}
@@ -1258,7 +1303,19 @@ export function ProductLabelEditorModal({
                     }`}
                   >
                     <Grid2X2 className="h-3 w-3" />
-                    A4 纸排版
+                    A4 调大小
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceView("label")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
+                      workspaceView === "label"
+                        ? "bg-white text-[#2F567E] shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Pencil className="h-3 w-3" />
+                    单张改字
                   </button>
                 </div>
               )}
@@ -1277,9 +1334,7 @@ export function ProductLabelEditorModal({
               layout={a4Layout}
               jobs={printJobs}
               onChangeLayout={handleA4LayoutChange}
-              onChangeLabelSize={(w, h) =>
-                handleSceneChange({ ...scene, widthMM: w, heightMM: h }, true)
-              }
+              onChangeScene={handleSceneChange}
               onFillFullPage={(count) => {
                 setCurrentCopies(count);
                 flash("ok", `已将份数设为 ${count} 张，正好铺满当前 A4 纸`);

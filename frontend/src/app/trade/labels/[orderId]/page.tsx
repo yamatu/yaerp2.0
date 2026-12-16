@@ -19,18 +19,23 @@ import {
   X,
 } from "lucide-react";
 import { AuthGuard } from "@/components/auth/AuthGuard";
+import { A4SheetLayoutEditor, type A4PrintJob } from "@/components/trade/A4SheetLayoutEditor";
 import { CartonSheetEditor } from "@/components/trade/CartonSheetEditor";
 import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
 import {
   BUILTIN_CANVAS_PRESETS,
+  DEFAULT_A4_LAYOUT,
   buildOrderBindContext,
   buildPhotoPackingPreset,
+  computeA4GridMetrics,
   labelItems,
   expandLabelRows,
   loadLastScene,
   loadLocalTemplates,
+  normalizeA4Layout,
   saveLastScene,
   saveLocalTemplates,
+  type A4LayoutConfig,
   type LabelBindContext,
   type LabelSceneDoc,
   type LabelTemplateCategory,
@@ -83,11 +88,12 @@ export default function TradeLabelStudioPage() {
   const [saveShared, setSaveShared] = useState(true);
   const [savingTemplate, setSavingTemplate] = useState(false);
 
-  // Batch & print settings
-  const [gridMode,setGridMode]=useState(true);
+  // Batch & print settings — default to A4 paper & visual A4 direct-resize mode!
+  const [editorTab, setEditorTab] = useState<"a4" | "canvas" | "grid">("a4");
   const [batchMode, setBatchMode] = useState<PrintBatchMode>("sku");
-  const [paperMode, setPaperMode] = useState<PrintPaperMode>("thermal");
-  const [sheetGapMM, setSheetGapMM] = useState(4);
+  const [paperMode, setPaperMode] = useState<PrintPaperMode>("a4");
+  const [a4Layout, setA4Layout] = useState<A4LayoutConfig>(() => DEFAULT_A4_LAYOUT);
+  const [sheetGapMM, setSheetGapMM] = useState(3);
   const [sheetMarginMM, setSheetMarginMM] = useState(8);
   const [previewItemId, setPreviewItemId] = useState<number | null>(null);
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
@@ -181,6 +187,9 @@ export default function TradeLabelStudioPage() {
         const initialScene = stored?.elements.some(el=>el.id==="carton-grid") ? stored : buildPhotoPackingPreset();
         setBatchMode(loaded.packing_groups?.length?"packing_groups":"whole_order");
         setScene(initialScene);
+        if (initialScene.a4Layout) {
+          setA4Layout(normalizeA4Layout(initialScene.a4Layout));
+        }
         historyRef.current = [JSON.parse(JSON.stringify(initialScene)) as LabelSceneDoc];
         historyIdxRef.current = 0;
         setHistoryTick((t) => t + 1);
@@ -270,24 +279,25 @@ export default function TradeLabelStudioPage() {
     const found = BUILTIN_CANVAS_PRESETS.find((p) => p.key === presetKey);
     if (!found) return;
     const built = found.build(activeCtx);
-    setGridMode(built.elements.length===1 && built.elements[0]?.type==="table");
     handleSceneChange(built, true);
     setActiveTemplateId(null);
     setActiveTemplateName(found.name);
     if (found.category === "packing") setBatchMode("whole_order");
     else if (found.category === "sku") setBatchMode("sku");
     setTemplateMenuOpen(false);
-    setNotice(`已切换模板「${found.name}」，可直接在画布上拖线改格或双击改字`);
+    setNotice(`已切换模板「${found.name}」，可直接在 A4 纸上拖蓝点调大小或改字`);
   };
 
   const applySavedTemplate = (tpl: RemoteLabelTemplate) => {
     if (!tpl.scene_json || !Array.isArray(tpl.scene_json.elements)) return;
     const loadedScene: LabelSceneDoc = {
       ...tpl.scene_json,
-      widthMM: tpl.width_mm || tpl.scene_json.widthMM || 100,
-      heightMM: tpl.height_mm || tpl.scene_json.heightMM || 60,
+      widthMM: tpl.width_mm || tpl.scene_json.widthMM || 95,
+      heightMM: tpl.height_mm || tpl.scene_json.heightMM || 53,
     };
-    setGridMode(loadedScene.elements.length===1 && loadedScene.elements[0]?.type==="table");
+    if (loadedScene.a4Layout) {
+      setA4Layout(normalizeA4Layout(loadedScene.a4Layout));
+    }
     handleSceneChange(loadedScene, true);
     setActiveTemplateId(tpl.id);
     setActiveTemplateName(tpl.name);
@@ -424,21 +434,72 @@ export default function TradeLabelStudioPage() {
     router.push("/trade");
   };
 
+  const handleA4LayoutChange = useCallback(
+    (nextLayout: A4LayoutConfig) => {
+      setA4Layout(nextLayout);
+      setSheetGapMM(nextLayout.gapXMM);
+      setSheetMarginMM(nextLayout.marginLeftMM);
+      setScene((prev) => {
+        const updated = { ...prev, a4Layout: nextLayout };
+        saveLastScene(updated);
+        return updated;
+      });
+    },
+    [],
+  );
+
   // Multi-up sheet pages layout calculation for A4 / A5 printing
+  const a4Metrics = useMemo(
+    () => computeA4GridMetrics(scene.widthMM, scene.heightMM, a4Layout),
+    [scene.widthMM, scene.heightMM, a4Layout],
+  );
+
+  const a4StudioJobs: A4PrintJob[] = useMemo(
+    () =>
+      printableJobs.map((job) => ({
+        key: job.key,
+        skuLabel: job.title,
+        scene: expandLabelRows(scene, job.ctx),
+        ctx: job.ctx,
+      })),
+    [printableJobs, scene],
+  );
+
+  const a4StudioPages = useMemo(() => {
+    const startSlot = Math.min(a4Layout.startSlot, Math.max(0, a4Metrics.perPage - 1));
+    const totalPages = Math.max(
+      1,
+      Math.ceil((startSlot + Math.max(1, a4StudioJobs.length)) / a4Metrics.perPage),
+    );
+    const result: Array<Array<A4PrintJob | null>> = [];
+    let cursor = 0;
+    for (let p = 0; p < totalPages; p += 1) {
+      const slots: Array<A4PrintJob | null> = new Array(a4Metrics.perPage).fill(null);
+      const startAt = p === 0 ? startSlot : 0;
+      for (let s = startAt; s < a4Metrics.perPage && cursor < a4StudioJobs.length; s += 1) {
+        slots[s] = a4StudioJobs[cursor];
+        cursor += 1;
+      }
+      result.push(slots);
+    }
+    return result;
+  }, [a4Layout.startSlot, a4Metrics.perPage, a4StudioJobs]);
+
   const sheetPageDims = useMemo(() => {
     if (paperMode === "a5") return { w: 148, h: 210 };
-    if (paperMode === "a4") return { w: 210, h: 297 };
+    if (paperMode === "a4") return { w: a4Metrics.pageWMM, h: a4Metrics.pageHMM };
     return { w: scene.widthMM, h: scene.heightMM };
-  }, [paperMode, scene.heightMM, scene.widthMM]);
+  }, [a4Metrics.pageHMM, a4Metrics.pageWMM, paperMode, scene.heightMM, scene.widthMM]);
 
   const multiUpGrid = useMemo(() => {
     if (paperMode === "thermal") return { cols: 1, rows: 1, perPage: 1 };
+    if (paperMode === "a4") return { cols: a4Metrics.cols, rows: a4Metrics.rows, perPage: a4Metrics.perPage };
     const usableW = Math.max(10, sheetPageDims.w - sheetMarginMM * 2);
     const usableH = Math.max(10, sheetPageDims.h - sheetMarginMM * 2);
     const cols = Math.max(1, Math.floor((usableW + sheetGapMM) / (scene.widthMM + sheetGapMM)));
     const rows = Math.max(1, Math.floor((usableH + sheetGapMM) / (scene.heightMM + sheetGapMM)));
     return { cols, rows, perPage: cols * rows };
-  }, [paperMode, scene.heightMM, scene.widthMM, sheetGapMM, sheetMarginMM, sheetPageDims.h, sheetPageDims.w]);
+  }, [a4Metrics.cols, a4Metrics.perPage, a4Metrics.rows, paperMode, scene.heightMM, scene.widthMM, sheetGapMM, sheetMarginMM, sheetPageDims.h, sheetPageDims.w]);
 
   const multiUpPages = useMemo(() => {
     const pages: PrintableJob[][] = [];
@@ -451,7 +512,32 @@ export default function TradeLabelStudioPage() {
   const printPageCSS =
     paperMode === "thermal"
       ? `@page { size: ${scene.widthMM}mm ${scene.heightMM}mm; margin: 0; }`
-      : `@page { size: ${paperMode.toUpperCase()} portrait; margin: 0; }`;
+      : paperMode === "a4"
+        ? `@page { size: A4 ${a4Layout.orientation}; margin: 0; }`
+        : `@page { size: A5 portrait; margin: 0; }`;
+
+  const triggerStudioPrint = useCallback(() => {
+    const flutterBridge = (
+      window as unknown as {
+        flutter_inappwebview?: {
+          callHandler?: (name: string, payload?: unknown) => Promise<unknown>;
+        };
+      }
+    ).flutter_inappwebview;
+    if (flutterBridge?.callHandler) {
+      void flutterBridge
+        .callHandler("yaerpPrint", {
+          jobName: `YaERP-${order?.order_no || orderID}-${paperMode.toUpperCase()}`,
+          paperMode,
+          orientation: paperMode === "a4" ? a4Layout.orientation : "portrait",
+        })
+        .catch(() => {
+          window.print();
+        });
+      return;
+    }
+    window.print();
+  }, [a4Layout.orientation, order?.order_no, orderID, paperMode]);
 
   return (
     <AuthGuard>
@@ -499,12 +585,34 @@ export default function TradeLabelStudioPage() {
 
           {/* Center/Right Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button className="h-8 rounded-lg border px-2 text-xs" onClick={()=>{
-              if(!gridMode && (scene.elements.length!==1||scene.elements[0].type!=="table")){
-                handleSceneChange(buildPhotoPackingPreset());setActiveTemplateId(null);setActiveTemplateName("");
-              }
-              setGridMode(!gridMode);
-            }}>{gridMode?"自由画布":"表格编辑"}</button>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  ["a4", "A4 调大小"],
+                  ["canvas", "改字/画布"],
+                  ["grid", "表格编辑"],
+                ] as const
+              ).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => {
+                    if (tab === "a4") setPaperMode("a4");
+                    if (tab === "grid" && (scene.elements.length !== 1 || scene.elements[0].type !== "table")) {
+                      handleSceneChange(buildPhotoPackingPreset());
+                      setActiveTemplateId(null);
+                      setActiveTemplateName("");
+                    }
+                    setEditorTab(tab);
+                  }}
+                  className={`rounded-md px-2 py-1 transition ${
+                    editorTab === tab ? "bg-white text-[#2F567E] shadow-2xs" : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {/* Template Switcher Dropdown */}
             <div className="relative">
               <button
@@ -647,12 +755,16 @@ export default function TradeLabelStudioPage() {
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={triggerStudioPrint}
               disabled={printableJobs.length === 0}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-xs hover:bg-[#254566] disabled:opacity-50"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>打印 ({printableJobs.length})</span>
+              <span>
+                {paperMode === "a4"
+                  ? `打印 A4 (${a4StudioPages.length}页)`
+                  : `打印 (${printableJobs.length})`}
+              </span>
             </button>
           </div>
         </header>
@@ -691,22 +803,48 @@ export default function TradeLabelStudioPage() {
           ) : (
             <>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {gridMode && scene.elements.length===1 && scene.elements[0]?.type==="table" ?
-                  <CartonSheetEditor scene={scene} table={scene.elements[0]} ctx={printableJobs[shownIndex]?.ctx||activeCtx}
-                    onChange={handleSceneChange} onUndo={handleUndo} onRedo={handleRedo} canUndo={canUndo} canRedo={canRedo}
-                    index={shownIndex} count={printableJobs.length} onIndex={setPreviewIndex} /> :
-                <VisualLabelEditor
-                  scene={scene}
-                  ctx={activeCtx}
-                  onChange={handleSceneChange}
-                  canUndo={canUndo}
-                  canRedo={canRedo}
-                  onUndo={handleUndo}
-                  onRedo={handleRedo}
-                />}
+                {editorTab === "a4" ? (
+                  <A4SheetLayoutEditor
+                    scene={scene}
+                    layout={a4Layout}
+                    jobs={a4StudioJobs}
+                    onChangeLayout={handleA4LayoutChange}
+                    onChangeScene={handleSceneChange}
+                    onFillFullPage={(count) => {
+                      setBatchMode("whole_order");
+                      setWholeCopies(count);
+                      setNotice(`已设为整单打印 ${count} 张，正好铺满当前 A4 纸`);
+                    }}
+                    onEditSingleLabel={() => setEditorTab("canvas")}
+                  />
+                ) : editorTab === "grid" && scene.elements.length === 1 && scene.elements[0]?.type === "table" ? (
+                  <CartonSheetEditor
+                    scene={scene}
+                    table={scene.elements[0]}
+                    ctx={printableJobs[shownIndex]?.ctx || activeCtx}
+                    onChange={handleSceneChange}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
+                    canUndo={canUndo}
+                    canRedo={canRedo}
+                    index={shownIndex}
+                    count={printableJobs.length}
+                    onIndex={setPreviewIndex}
+                  />
+                ) : (
+                  <VisualLabelEditor
+                    scene={scene}
+                    ctx={activeCtx}
+                    onChange={handleSceneChange}
+                    canUndo={canUndo}
+                    canRedo={canRedo}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
+                  />
+                )}
 
                 {/* Bottom SKU / Order Quick Switch Bar */}
-                {!gridMode && activeItems.length > 0 && (
+                {editorTab === "canvas" && activeItems.length > 0 && (
                   <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-t border-slate-200 bg-white px-3 py-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] pr-16 text-xs [&::-webkit-scrollbar]:hidden [scrollbar-width:none] sm:pr-28">
                     <span className="shrink-0 text-[11px] font-semibold text-slate-500">
                       预览绑定 SKU：
@@ -794,15 +932,19 @@ export default function TradeLabelStudioPage() {
                     <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 text-[11px] font-semibold">
                       {(
                         [
-                          ["thermal", "热敏直打"],
                           ["a4", "A4 拼版"],
+                          ["thermal", "热敏直打"],
                           ["a5", "A5 拼版"],
                         ] as const
                       ).map(([p, label]) => (
                         <button
                           key={p}
                           type="button"
-                          onClick={() => setPaperMode(p)}
+                          onClick={() => {
+                            setPaperMode(p);
+                            if (p === "a4") setEditorTab("a4");
+                            else if (editorTab === "a4") setEditorTab("canvas");
+                          }}
                           className={`rounded-md py-1.5 transition ${
                             paperMode === p ? "bg-white text-[#2F567E] shadow-xs" : "text-slate-600"
                           }`}
@@ -1063,7 +1205,7 @@ export default function TradeLabelStudioPage() {
         />
       )}
 
-      {/* DEDICATED PRINT OUTPUT (Thermal 1-per-page OR A4/A5 multi-up) */}
+      {/* DEDICATED PRINT OUTPUT (Thermal 1-per-page OR Exact A4 / A5 multi-up) */}
       <div className="label-studio-print hidden">
         {paperMode === "thermal"
           ? printableJobs.map((job, idx) => (
@@ -1074,33 +1216,74 @@ export default function TradeLabelStudioPage() {
                   breakAfter: idx < printableJobs.length - 1 ? "page" : "auto",
                 }}
               >
-                <VisualLabelStaticRenderer scene={expandLabelRows(scene,job.ctx)} ctx={job.ctx} />
+                <VisualLabelStaticRenderer scene={expandLabelRows(scene, job.ctx)} ctx={job.ctx} />
               </div>
             ))
-          : multiUpPages.map((pageJobs, pIdx) => (
-              <div
-                key={`sheet-${pIdx}`}
-                style={{
-                  width: `${sheetPageDims.w}mm`,
-                  height: `${sheetPageDims.h}mm`,
-                  padding: `${sheetMarginMM}mm`,
-                  boxSizing: "border-box",
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${multiUpGrid.cols}, ${scene.widthMM}mm)`,
-                  gridAutoRows: `${scene.heightMM}mm`,
-                  gap: `${sheetGapMM}mm`,
-                  alignContent: "start",
-                  justifyContent: "start",
-                  pageBreakAfter: pIdx < multiUpPages.length - 1 ? "always" : "auto",
-                  breakAfter: pIdx < multiUpPages.length - 1 ? "page" : "auto",
-                  overflow: "hidden",
-                }}
-              >
-                {pageJobs.map((job) => (
-                  <VisualLabelStaticRenderer key={job.key} scene={expandLabelRows(scene,job.ctx)} ctx={job.ctx} />
-                ))}
-              </div>
-            ))}
+          : paperMode === "a4"
+            ? a4StudioPages.map((slots, pIdx) => (
+                <div
+                  key={`a4-sheet-${pIdx}`}
+                  style={{
+                    width: `${a4Metrics.pageWMM}mm`,
+                    height: `${a4Metrics.pageHMM}mm`,
+                    paddingTop: `${a4Layout.marginTopMM}mm`,
+                    paddingRight: `${a4Layout.marginRightMM}mm`,
+                    paddingBottom: `${a4Layout.marginBottomMM}mm`,
+                    paddingLeft: `${a4Layout.marginLeftMM}mm`,
+                    boxSizing: "border-box",
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${a4Metrics.cols}, ${scene.widthMM}mm)`,
+                    gridTemplateRows: `repeat(${a4Metrics.rows}, ${scene.heightMM}mm)`,
+                    columnGap: `${a4Layout.gapXMM}mm`,
+                    rowGap: `${a4Layout.gapYMM}mm`,
+                    alignContent: "start",
+                    justifyContent: "start",
+                    backgroundColor: "#ffffff",
+                    pageBreakAfter: pIdx < a4StudioPages.length - 1 ? "always" : "auto",
+                    breakAfter: pIdx < a4StudioPages.length - 1 ? "page" : "auto",
+                    overflow: "hidden",
+                  }}
+                >
+                  {slots.map((job, sIdx) => (
+                    <div
+                      key={`a4-p${pIdx}-s${sIdx}`}
+                      style={{
+                        width: `${scene.widthMM}mm`,
+                        height: `${scene.heightMM}mm`,
+                        boxSizing: "border-box",
+                        border: job && a4Layout.showCutLines ? "0.2mm dashed #cbd5e1" : "none",
+                        overflow: "hidden",
+                      }}
+                    >
+                      {job ? <VisualLabelStaticRenderer scene={job.scene} ctx={job.ctx} /> : null}
+                    </div>
+                  ))}
+                </div>
+              ))
+            : multiUpPages.map((pageJobs, pIdx) => (
+                <div
+                  key={`sheet-${pIdx}`}
+                  style={{
+                    width: `${sheetPageDims.w}mm`,
+                    height: `${sheetPageDims.h}mm`,
+                    padding: `${sheetMarginMM}mm`,
+                    boxSizing: "border-box",
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${multiUpGrid.cols}, ${scene.widthMM}mm)`,
+                    gridAutoRows: `${scene.heightMM}mm`,
+                    gap: `${sheetGapMM}mm`,
+                    alignContent: "start",
+                    justifyContent: "start",
+                    pageBreakAfter: pIdx < multiUpPages.length - 1 ? "always" : "auto",
+                    breakAfter: pIdx < multiUpPages.length - 1 ? "page" : "auto",
+                    overflow: "hidden",
+                  }}
+                >
+                  {pageJobs.map((job) => (
+                    <VisualLabelStaticRenderer key={job.key} scene={expandLabelRows(scene, job.ctx)} ctx={job.ctx} />
+                  ))}
+                </div>
+              ))}
       </div>
     </AuthGuard>
   );
