@@ -183,6 +183,7 @@ func main() {
 	// Global XTLS / Mihomo outbound proxy
 	proxyService := service.NewProxyService(cfg, proxyRepo)
 	aiService.SetAIProxyURLProvider(proxyService.AIProxyURL)
+	tradeService.SetTrackingProxyURLProvider(proxyService.AIProxyURL)
 	mailService.SetProxyOverrideProvider(proxyService.MailProxySettings)
 	whatsAppService.SetExternalProxyProvider(proxyService.WhatsAppProxyURL)
 	proxyService.SetWhatsAppHook(func(string) error {
@@ -206,6 +207,7 @@ func main() {
 	if err := mailService.StartBulkWorkers(context.Background()); err != nil {
 		log.Fatalf("failed to start bulk mail workers: %v", err)
 	}
+	mailService.StartSendQueueWorkers(context.Background())
 
 	// WebSocket
 	hub := ws.NewHub()
@@ -335,6 +337,19 @@ func main() {
 		}
 	}
 	tradeService.SetOrderUpdatedHook(broadcastTradeOrderUpdate)
+	mailService.SetSendQueueHook(func(userID int64, item *model.MailSendQueueItem) {
+		if userID <= 0 || item == nil {
+			return
+		}
+		rawVal, err := json.Marshal(item)
+		if err != nil {
+			return
+		}
+		payload, err := json.Marshal(ws.Message{Type: "mail_send_queue_updated", UserID: userID, Value: rawVal})
+		if err == nil {
+			hub.BroadcastToUsers([]int64{userID}, payload)
+		}
+	})
 	recycleBinService.SetTradeOrderChangedHook(func(orderID int64) {
 		tradeService.InvalidateBossCache()
 		broadcastTradeOrderUpdate(orderID)
@@ -496,6 +511,9 @@ func main() {
 		api.GET("/mail/messages/:uid/attachments/:partId", mailHandler.DownloadAttachment)
 		api.GET("/mail/messages/:uid/attachments/:partId/link", mailHandler.AttachmentLink)
 		api.POST("/mail/send", mailHandler.SendMessage)
+		api.GET("/mail/outbox", mailHandler.ListOutbox)
+		api.POST("/mail/outbox/:id/retry", mailHandler.RetryOutboxItem)
+		api.DELETE("/mail/outbox/:id", mailHandler.DeleteOutboxItem)
 		api.POST("/mail/bulk", mailHandler.SendBulkMessage)
 		api.GET("/mail/bulk/jobs", mailHandler.ListBulkJobs)
 		api.GET("/mail/bulk/jobs/:id", mailHandler.GetBulkJob)
@@ -597,6 +615,10 @@ func main() {
 		api.PUT("/trade/orders/:id/parcels", tradeHandler.UpdateParcels)
 		api.PUT("/trade/orders/:id/forwarder", tradeHandler.UpdateOrderForwarder)
 		api.PUT("/trade/orders/:id/delivery-scope", tradeHandler.UpdateOrderDeliveryScope)
+		api.GET("/trade/orders/:id/tracking", tradeHandler.GetOrderTracking)
+		api.POST("/trade/tracking/query", tradeHandler.QueryAdhocTracking)
+		api.GET("/trade/tracking/settings", tradeHandler.GetTrackingSettings)
+		api.PUT("/trade/tracking/settings", tradeHandler.UpdateTrackingSettings)
 		api.POST("/trade/orders/batch-forwarder", tradeHandler.BatchUpdateOrderForwarder)
 		api.PUT("/trade/orders/:id/images/:attachmentId/content", tradeHandler.ReplaceTradeImage)
 		api.PUT("/trade/orders/:id/packing-groups", tradeHandler.UpdatePackingGroups)

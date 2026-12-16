@@ -218,8 +218,41 @@ type MailSendInput struct {
 }
 
 type MailSendResult struct {
-	MessageID string    `json:"message_id"`
-	SentAt    time.Time `json:"sent_at"`
+	MessageID string             `json:"message_id"`
+	SentAt    time.Time          `json:"sent_at"`
+	Queued    bool               `json:"queued,omitempty"`
+	QueueID   int64              `json:"queue_id,omitempty"`
+	Status    string             `json:"status,omitempty"`
+	QueueItem *MailSendQueueItem `json:"queue_item,omitempty"`
+}
+
+type MailSendQueueItem struct {
+	ID              int64      `json:"id"`
+	UserID          int64      `json:"user_id"`
+	AccountID       int64      `json:"account_id"`
+	AccountEmail    string     `json:"account_email"`
+	Status          string     `json:"status"`
+	Subject         string     `json:"subject"`
+	ToSummary       string     `json:"to_summary"`
+	AttachmentCount int        `json:"attachment_count"`
+	Attempts        int        `json:"attempts"`
+	MaxAttempts     int        `json:"max_attempts"`
+	NextRetryAt     time.Time  `json:"next_retry_at"`
+	MessageID       string     `json:"message_id,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	SentAt          *time.Time `json:"sent_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type MailSendQueueAttachment struct {
+	ID          int64  `json:"id"`
+	QueueID     int64  `json:"queue_id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int    `json:"size_bytes"`
+	Data        []byte `json:"-"`
 }
 
 type MailBulkSendInput struct {

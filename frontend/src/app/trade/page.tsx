@@ -104,6 +104,9 @@ import {
 } from "@/components/trade/TradePricingEditor";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
 import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
+import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
+import { TradeOrderTrackingSection } from "@/components/trade/TradeTrackingCard";
+import { TradeTrackingSettingsModal } from "@/components/trade/TradeTrackingSettingsModal";
 import { TradeShortageModal } from "@/components/trade/TradeShortageModal";
 import { TradeCustomerCreditModal } from "@/components/trade/TradeCustomerCreditModal";
 import {
@@ -198,6 +201,9 @@ import type {
   TradePIProfile,
   TradePISellerProfile,
   TradePosition,
+  TradeQuoteSheetBatchMatchResponse,
+  TradeQuoteSheetBatchSummary,
+  TradeQuoteSheetMatch,
   TradeSettings,
   TradeSettlementMonth,
   TradeStage,
@@ -1141,6 +1147,16 @@ export default function TradeWorkspacePage() {
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
   const [quoteSheetBindingsOpen, setQuoteSheetBindingsOpen] = useState(false);
   const [quoteSheetLookupOpen, setQuoteSheetLookupOpen] = useState(false);
+  const [quotePickerTargetItem, setQuotePickerTargetItem] = useState<TradeOrderItem | null>(null);
+  const [orderQuoteMatches, setOrderQuoteMatches] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
+  const [orderQuoteBindingCount, setOrderQuoteBindingCount] = useState(0);
+  const [loadingOrderQuoteMatches, setLoadingOrderQuoteMatches] = useState(false);
+  const [syncingBulkQuotes, setSyncingBulkQuotes] = useState(false);
+  const [trackingSettingsOpen, setTrackingSettingsOpen] = useState(false);
+  const [domesticFreightEditing, setDomesticFreightEditing] = useState(false);
+  const [domesticFreightDraft, setDomesticFreightDraft] = useState("");
+  const [domesticFreightNoteDraft, setDomesticFreightNoteDraft] = useState("");
+  const [savingDomesticFreight, setSavingDomesticFreight] = useState(false);
   const [switchingDeliveryScope, setSwitchingDeliveryScope] = useState(false);
   const [pricingOrder, setPricingOrder] = useState<{
     order: TradeOrder;
@@ -4662,7 +4678,7 @@ export default function TradeWorkspacePage() {
   const blockers = parcelDirty
     ? ["请先保存包裹资料"]
     : forwarderDirty
-      ? ["请先保存发往货代资料"]
+      ? [isDomesticOrder(detailOrder) ? "请先保存国内发货资料" : "请先保存发往货代资料"]
       : detailOrder?.advance_blockers || [];
   const goToTask = (msg: string) => {
     if (!detailOrder) return;
@@ -4691,6 +4707,224 @@ export default function TradeWorkspacePage() {
   const stageColumns = detailOrder ? stageColumnsFor(detailViewStage, detailOrder) : [];
   const canEditPurchaseStage = editableStageFields.some(
     (field) => field.key === "purchase_price",
+  );
+  const canSyncInlineQuotes = Boolean(
+    detailOrder &&
+      detailOrder.stage !== "cancelled" &&
+      detailOrder.access?.can_view_supplier_pricing &&
+      (canEditCost || canEditPurchaseStage),
+  );
+  const detailOrderSkuKey = useMemo(
+    () =>
+      (detailOrder?.items || [])
+        .map((it) => itemSKU(it).trim())
+        .filter(Boolean)
+        .join("|"),
+    [detailOrder?.items],
+  );
+  useEffect(() => {
+    if (!detailOrder?.id || !canSyncInlineQuotes || !detailOrderSkuKey) {
+      setOrderQuoteMatches({});
+      return;
+    }
+    const skus = Array.from(
+      new Set(
+        (detailOrder.items || [])
+          .map((it) => itemSKU(it).trim())
+          .filter(Boolean),
+      ),
+    );
+    if (skus.length === 0) return;
+    let cancelled = false;
+    setLoadingOrderQuoteMatches(true);
+    void api
+      .post<TradeQuoteSheetBatchMatchResponse>("/trade/quote-sheets/batch-match", {
+        skus,
+        per_sku_limit: 5,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.code === 0 && res.data) {
+          setOrderQuoteBindingCount(res.data.binding_count || 0);
+          setOrderQuoteMatches(res.data.results || {});
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingOrderQuoteMatches(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canSyncInlineQuotes, detailOrder?.id, detailOrderSkuKey, quoteSheetBindingsOpen]);
+
+  const applyQuoteMatchToOrderItem = async (
+    item: TradeOrderItem,
+    match: TradeQuoteSheetMatch,
+  ) => {
+    if (!detailOrder) return;
+    const nextPrice = match.supplier_price && match.supplier_price > 0 ? match.supplier_price : item.purchase_price;
+    const nextCurrency = (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase();
+    const nextSupplier = (match.supplier_name || "").trim() || item.supplier_name || "";
+    if (canEditCost) {
+      await savePricingCell(item, {
+        supplier_name: nextSupplier,
+        purchase_currency: nextCurrency,
+        purchase_price: nextPrice,
+      });
+      setNotice(
+        `已从报价表同步第 ${item.line_no} 行：${nextSupplier ? `${nextSupplier} · ` : ""}${nextCurrency} ${nextPrice}`,
+      );
+      return;
+    }
+    if (canEditPurchaseStage) {
+      setSavingStage(true);
+      try {
+        const draft: Record<string, string> = {
+          ...stageDraftForItem(detailOrder.stage, item),
+          supplier_name: nextSupplier,
+          purchase_currency: nextCurrency,
+          purchase_price: nextPrice > 0 ? String(nextPrice) : "",
+        };
+        if (detailOrder.stage === "purchase" && nextPrice > 0 && draft.purchase_status === "待采购") {
+          draft.purchase_status = "已采购";
+        }
+        const response = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/stage-data`, {
+          items: [stagePayloadForItem(detailOrder.stage, item, draft)],
+        });
+        if (response.code !== 0 || !response.data) {
+          throw new Error(response.message || "同步采购单价失败");
+        }
+        await applyEditedOrder(response.data);
+        setNotice(
+          `已从报价表同步第 ${item.line_no} 行：${nextSupplier ? `${nextSupplier} · ` : ""}${nextCurrency} ${nextPrice}`,
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "同步采购单价失败");
+      } finally {
+        setSavingStage(false);
+      }
+    }
+  };
+
+  const matchedQuoteItemCount = useMemo(() => {
+    if (!detailOrder || !canSyncInlineQuotes) return 0;
+    return (detailOrder.items || []).filter((item) => {
+      const summary = orderQuoteMatches[itemSKU(item).trim()];
+      return Boolean(summary && summary.match_count > 0 && (summary.latest_supplier_price || 0) > 0);
+    }).length;
+  }, [canSyncInlineQuotes, detailOrder, orderQuoteMatches]);
+
+  const bulkSyncOrderQuotes = async (mode: "latest_empty" | "lowest_empty" | "latest_all") => {
+    if (!detailOrder || !canSyncInlineQuotes || syncingBulkQuotes) return;
+    const candidates = (detailOrder.items || [])
+      .map((item) => {
+        const summary = orderQuoteMatches[itemSKU(item).trim()];
+        if (!summary || !summary.top_matches?.length) return null;
+        if (mode !== "latest_all" && item.purchase_price > 0) return null;
+        let picked: TradeQuoteSheetMatch | undefined;
+        if (mode === "lowest_empty") {
+          picked = [...summary.top_matches]
+            .filter((m) => (m.supplier_price ?? 0) > 0)
+            .sort((a, b) => (a.supplier_price ?? 9e9) - (b.supplier_price ?? 9e9))[0];
+        } else {
+          picked = summary.top_matches.find((m) => (m.supplier_price ?? 0) > 0) || summary.top_matches[0];
+        }
+        if (!picked || !(picked.supplier_price && picked.supplier_price > 0)) return null;
+        return { item, match: picked };
+      })
+      .filter((entry): entry is { item: TradeOrderItem; match: TradeQuoteSheetMatch } => entry !== null);
+
+    if (candidates.length === 0) {
+      setNotice(
+        mode === "latest_all"
+          ? "当前订单没有可从关联报价表同步的型号。"
+          : "所有已匹配型号都已填写采购单价（如需更新可点「覆盖同步」）。",
+      );
+      return;
+    }
+
+    setSyncingBulkQuotes(true);
+    setError("");
+    try {
+      let response;
+      if (canEditCost) {
+        response = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/pricing`, {
+          items: candidates.map(({ item, match }) => ({
+            order_item_id: item.id,
+            sku: item.sku || item.product_name,
+            product_name: item.product_name,
+            specification: item.specification,
+            quantity: item.quantity,
+            unit: item.unit,
+            sales_price: item.quoted_price,
+            freight_amount: item.freight_amount || 0,
+            supplier_name: (match.supplier_name || "").trim() || item.supplier_name || "",
+            purchase_currency: (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase(),
+            purchase_price: match.supplier_price || item.purchase_price,
+          })),
+        });
+      } else {
+        response = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/stage-data`, {
+          items: candidates.map(({ item, match }) => {
+            const draft: Record<string, string> = {
+              ...stageDraftForItem(detailOrder.stage, item),
+              supplier_name: (match.supplier_name || "").trim() || item.supplier_name || "",
+              purchase_currency: (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase(),
+              purchase_price: String(match.supplier_price || item.purchase_price),
+            };
+            if (detailOrder.stage === "purchase" && draft.purchase_status === "待采购") {
+              draft.purchase_status = "已采购";
+            }
+            return stagePayloadForItem(detailOrder.stage, item, draft);
+          }),
+        });
+      }
+      if (response.code !== 0 || !response.data) {
+        throw new Error(response.message || "批量同步报价表采购单价失败");
+      }
+      await applyEditedOrder(response.data);
+      setNotice(`已从关联报价表一键同步 ${candidates.length} 个型号的供应商与采购单价。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "批量同步失败");
+    } finally {
+      setSyncingBulkQuotes(false);
+    }
+  };
+
+  const saveQuickDomesticFreight = async () => {
+    if (!detailOrder || savingDomesticFreight) return;
+    const parsed = Number(domesticFreightDraft.trim() === "" ? "0" : domesticFreightDraft);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setError("国内物流费必须为不小于 0 的数字");
+      return;
+    }
+    setSavingDomesticFreight(true);
+    setError("");
+    try {
+      const res = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/profit-settings`, {
+        actual_freight_currency: "CNY",
+        actual_freight_amount: parsed,
+        actual_freight_to_cny_rate: 1,
+        actual_freight_notes: domesticFreightNoteDraft.trim() || (parsed === 0 ? "客户到付/免运费" : "国内快递费"),
+      });
+      if (res.code !== 0 || !res.data) {
+        throw new Error(res.message || "保存国内物流费失败");
+      }
+      await applyEditedOrder(res.data);
+      setDomesticFreightEditing(false);
+      setNotice(parsed > 0 ? `已更新国内物流费 CNY ${parsed.toFixed(2)}` : "已标记为国内到付 / 免运费");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存国内物流费失败");
+    } finally {
+      setSavingDomesticFreight(false);
+    }
+  };
+
+  const hasOrderTrackingNumbers = Boolean(
+    detailOrder &&
+      (Boolean((detailOrder.domestic_tracking_no || detailOrder.shipment?.domestic_tracking_no || "").trim()) ||
+        (detailOrder.parcels || []).some((p) => Boolean((p.tracking_no || "").trim()))),
   );
   const showSupplierColumns = Boolean(
     (canHandleMoney || detailViewStage==="supplier_quote") && detailOrder?.access?.can_view_supplier &&
@@ -4886,6 +5120,17 @@ export default function TradeWorkspacePage() {
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5 text-[#2F567E]" />
                   <span className="hidden xl:inline">关联报价表</span>
+                </button>
+              )}
+              {adminMode && (
+                <button
+                  type="button"
+                  onClick={() => setTrackingSettingsOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-2.5"
+                  title="配置免费 DHL 官方 API、快递100、快递鸟或 17TRACK 密钥，实现系统内实时查物流进度"
+                >
+                  <Truck className="h-3.5 w-3.5 text-[#2F567E]" />
+                  <span className="hidden xl:inline">物流接口</span>
                 </button>
               )}
               {adminMode && (
@@ -9040,24 +9285,50 @@ export default function TradeWorkspacePage() {
           />
         )}
 
-        {quoteSheetLookupOpen && (
+        {(quoteSheetLookupOpen || quotePickerTargetItem) && (
           <QuoteSheetPickerModal
+            initialQuery={quotePickerTargetItem ? itemSKU(quotePickerTargetItem) : ""}
+            targetLabel={
+              quotePickerTargetItem
+                ? `第 ${quotePickerTargetItem.line_no} 行 ${itemSKU(quotePickerTargetItem)}（同步供应商与采购单价）`
+                : undefined
+            }
             canManageBindings={Boolean(tradeAccess?.can_view_all_orders)}
+            onSelect={
+              quotePickerTargetItem
+                ? (match) => {
+                    const target = quotePickerTargetItem;
+                    setQuotePickerTargetItem(null);
+                    setQuoteSheetLookupOpen(false);
+                    void applyQuoteMatchToOrderItem(target, match);
+                  }
+                : undefined
+            }
             onOpenBindings={
               tradeAccess?.can_view_all_orders
                 ? () => {
                     setQuoteSheetLookupOpen(false);
+                    setQuotePickerTargetItem(null);
                     setQuoteSheetBindingsOpen(true);
                   }
                 : undefined
             }
-            onClose={() => setQuoteSheetLookupOpen(false)}
+            onClose={() => {
+              setQuoteSheetLookupOpen(false);
+              setQuotePickerTargetItem(null);
+            }}
           />
         )}
 
         {quoteSheetBindingsOpen && (
           <QuoteSheetBindingsModal
             onClose={() => setQuoteSheetBindingsOpen(false)}
+          />
+        )}
+
+        {trackingSettingsOpen && (
+          <TradeTrackingSettingsModal
+            onClose={() => setTrackingSettingsOpen(false)}
           />
         )}
 
@@ -10160,7 +10431,11 @@ export default function TradeWorkspacePage() {
                                 }
                               }}
                               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                              title="统一编辑产品售价、客户付运费、采购单价、国内货代实际运费、汇率与客户挂账抵扣"
+                              title={
+                                isDomesticOrder(detailOrder)
+                                  ? "统一编辑产品售价、采购单价、国内快递物流费、汇率与客户挂账抵扣"
+                                  : "统一编辑产品售价、客户付运费、采购单价、国内货代实际运费、汇率与客户挂账抵扣"
+                              }
                             >
                               <Calculator className="h-3.5 w-3.5" />
                               价格与成本核算
@@ -10597,16 +10872,108 @@ export default function TradeWorkspacePage() {
                                     </div>
                                   </div>
                                   <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2">
-                                    <div className="text-[11px] text-slate-500">货代报给我的运费价格（CNY）</div>
-                                    <div className={`mt-0.5 text-sm font-semibold tabular-nums ${summary.freight_cost_cny > 0 ? "text-slate-900" : "text-amber-600"}`}>
-                                      {summary.freight_cost_cny > 0
-                                        ? formatFinancialMoney("CNY", summary.freight_cost_cny)
-                                        : "待录入"}
-                                    </div>
-                                    {detailOrder.actual_freight_notes && (
-                                      <div className="mt-0.5 truncate text-[10px] text-slate-400">
-                                        {detailOrder.actual_freight_notes}
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <div className="text-[11px] text-slate-500">
+                                        {isDomesticOrder(detailOrder)
+                                          ? "国内快递 / 物流费（CNY）"
+                                          : "货代报给我的运费价格（CNY）"}
                                       </div>
+                                      {isDomesticOrder(detailOrder) && canEditCost && !domesticFreightEditing && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDomesticFreightDraft(
+                                              summary.freight_cost_cny > 0 ? String(summary.freight_cost_cny) : "",
+                                            );
+                                            setDomesticFreightNoteDraft(
+                                              detailOrder.actual_freight_notes ||
+                                                detailOrder.domestic_carrier ||
+                                                detailOrder.shipment?.domestic_carrier ||
+                                                "",
+                                            );
+                                            setDomesticFreightEditing(true);
+                                          }}
+                                          className="text-[10.5px] font-semibold text-[#2F567E] hover:underline"
+                                        >
+                                          {summary.freight_cost_cny > 0 ? "修改" : "填物流费"}
+                                        </button>
+                                      )}
+                                    </div>
+                                    {isDomesticOrder(detailOrder) && domesticFreightEditing ? (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            step="any"
+                                            value={domesticFreightDraft}
+                                            onChange={(e) => setDomesticFreightDraft(e.target.value)}
+                                            placeholder="0=到付/免运"
+                                            className="h-7 w-full rounded border border-slate-300 px-2 font-mono text-xs outline-none focus:border-[#2F567E]"
+                                            autoFocus
+                                            onKeyDown={(e) => {
+                                              if (e.key === "Enter") void saveQuickDomesticFreight();
+                                              if (e.key === "Escape") setDomesticFreightEditing(false);
+                                            }}
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={savingDomesticFreight}
+                                            onClick={() => void saveQuickDomesticFreight()}
+                                            className="inline-flex h-7 shrink-0 items-center rounded bg-[#2F567E] px-2 text-[11px] font-semibold text-white hover:bg-[#254566] disabled:opacity-50"
+                                          >
+                                            {savingDomesticFreight ? "..." : "保存"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setDomesticFreightEditing(false)}
+                                            className="inline-flex h-7 shrink-0 items-center rounded border border-slate-200 px-1.5 text-[11px] text-slate-500 hover:bg-slate-50"
+                                          >
+                                            取消
+                                          </button>
+                                        </div>
+                                        <input
+                                          type="text"
+                                          value={domesticFreightNoteDraft}
+                                          onChange={(e) => setDomesticFreightNoteDraft(e.target.value)}
+                                          placeholder="备注，如：顺丰现付 / 顺丰到付"
+                                          className="h-7 w-full rounded border border-slate-200 px-2 text-[11px] outline-none focus:border-[#2F567E]"
+                                        />
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <div
+                                          className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                                            summary.freight_cost_cny > 0
+                                              ? "text-slate-900"
+                                              : isDomesticOrder(detailOrder) &&
+                                                  (detailOrder.stage === "completed" ||
+                                                    /到付|自提|免运/.test(detailOrder.actual_freight_notes || ""))
+                                                ? "text-slate-600"
+                                                : "text-amber-600"
+                                          }`}
+                                        >
+                                          {summary.freight_cost_cny > 0
+                                            ? formatFinancialMoney("CNY", summary.freight_cost_cny)
+                                            : isDomesticOrder(detailOrder)
+                                              ? detailOrder.stage === "completed" ||
+                                                /到付|自提|免运/.test(detailOrder.actual_freight_notes || "")
+                                                ? "CNY 0.00（到付/免运费）"
+                                                : "待填快递费（到付填0）"
+                                              : "待录入"}
+                                        </div>
+                                        {detailOrder.actual_freight_notes ? (
+                                          <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                            {detailOrder.actual_freight_notes}
+                                          </div>
+                                        ) : isDomesticOrder(detailOrder) ? (
+                                          <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                            {detailOrder.domestic_carrier || detailOrder.shipment?.domestic_carrier
+                                              ? `${detailOrder.domestic_carrier || detailOrder.shipment?.domestic_carrier} 直发 · 无需国外货代报价`
+                                              : "国内快递直发 · 无需国外货代报价"}
+                                          </div>
+                                        ) : null}
+                                      </>
                                     )}
                                   </div>
                                   {addCostCNY > 0 && (
@@ -10635,7 +11002,7 @@ export default function TradeWorkspacePage() {
                                       <>
                                         验算：
                                         {`${fmtNum(summary.revenue)} × ${rate}`}
-                                        {` − 采 ${fmtNum(productCostCNY)} − 货代 ${fmtNum(summary.freight_cost_cny)}`}
+                                        {` − 采 ${fmtNum(productCostCNY)} − ${isDomesticOrder(detailOrder) ? "快递" : "货代"} ${fmtNum(summary.freight_cost_cny)}`}
                                         {addCostCNY > 0 ? ` − 附加 ${fmtNum(addCostCNY)}` : ""}
                                         {" = "}
                                         <strong className={summary.profit_amount_cny < 0 ? "text-rose-700" : "text-emerald-700"}>
@@ -10732,10 +11099,39 @@ export default function TradeWorkspacePage() {
                             {stageDefinition(detailViewStage)?.shortLabel} · 产品明细
                           </h3>
                           <p className="mt-0.5 text-xs text-slate-500">
-                            {({purchase:"填入供应商单价自动标记已采购，按有效数量计算成本。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",forwarder:"选择发往上海/宁波等货代网点，填写国内快递单号并标记发出/签收。",shipment:"填写 DHL/FedEx/UPS 国际物流单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
+                            {detailViewStage === "forwarder" && isDomesticOrder(detailOrder)
+                              ? "国内直发无需国外货代报价：直接填写顺丰/德邦等国内快递单号与物流费，支持系统内查实时物流进度。"
+                              : ({purchase:"填入供应商单价自动标记已采购，支持从关联报价表一键同步历史供应商与采购单价。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",forwarder:"选择发往上海/宁波等货代网点，填写国内快递单号并标记发出/签收。",shipment:"填写 DHL/FedEx/UPS 国际物流单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
                           </p>
                         </div>
-                        <div className="flex flex-wrap justify-end gap-2">
+                        <div className="flex flex-wrap justify-end gap-1.5 sm:gap-2">
+                          {canSyncInlineQuotes && matchedQuoteItemCount > 0 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={syncingBulkQuotes}
+                                onClick={() => void bulkSyncOrderQuotes("latest_empty")}
+                                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/90 px-2.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 disabled:opacity-50"
+                                title="按关联报价表最新报价，一键填充尚未填写的采购单价与供应商"
+                              >
+                                {syncingBulkQuotes ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                                )}
+                                同步报价表采购价 ({matchedQuoteItemCount})
+                              </button>
+                              <button
+                                type="button"
+                                disabled={syncingBulkQuotes}
+                                onClick={() => void bulkSyncOrderQuotes("lowest_empty")}
+                                className="hidden h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 sm:inline-flex"
+                                title="按关联报价表历史最低价填充未填的采购单价"
+                              >
+                                按最低价同步
+                              </button>
+                            </>
+                          )}
                           {canHandleMoney && detailOrder.access?.can_add_items && (
                             <button
                               type="button"
@@ -10909,7 +11305,22 @@ export default function TradeWorkspacePage() {
                                   {stageColumns.map((field) => (
                                     <div key={field.key} className="min-w-0">
                                       <dt className="text-xs text-slate-600">{field.label}{editableStageFields.length>0 && stageFieldMissing(item,field.key) && <span className="ml-1 text-amber-700">{field.key==="purchase_price"?"待补成本":"* 必填"}</span>}</dt>
-                                      <dd className="min-w-0 truncate">{renderStageFieldCell(item, field, true)}</dd>
+                                      <dd className="min-w-0">
+                                        <div className="truncate">{renderStageFieldCell(item, field, true)}</div>
+                                        {field.key === "purchase_price" && canSyncInlineQuotes && (
+                                          <InlineQuotePriceTrigger
+                                            sku={itemSKU(item)}
+                                            currentPrice={item.purchase_price || 0}
+                                            currentSupplier={item.supplier_name || ""}
+                                            summary={orderQuoteMatches[itemSKU(item).trim()]}
+                                            bindingCount={orderQuoteBindingCount}
+                                            loading={loadingOrderQuoteMatches}
+                                            align="left"
+                                            onApplyMatch={(match) => applyQuoteMatchToOrderItem(item, match)}
+                                            onOpenFullPicker={() => setQuotePickerTargetItem(item)}
+                                          />
+                                        )}
+                                      </dd>
                                     </div>
                                   ))}
                                 </dl>
@@ -11216,6 +11627,19 @@ export default function TradeWorkspacePage() {
                                           : `× ${effQty} = ${formatMoney(item.purchase_currency || "CNY", purchaseSubtotal)}`}
                                       </div>
                                     )}
+                                    {canSyncInlineQuotes && !isFullyCancelled && (
+                                      <InlineQuotePriceTrigger
+                                        sku={itemSKU(item)}
+                                        currentPrice={item.purchase_price || 0}
+                                        currentSupplier={item.supplier_name || ""}
+                                        summary={orderQuoteMatches[itemSKU(item).trim()]}
+                                        bindingCount={orderQuoteBindingCount}
+                                        loading={loadingOrderQuoteMatches}
+                                        align="right"
+                                        onApplyMatch={(match) => applyQuoteMatchToOrderItem(item, match)}
+                                        onOpenFullPicker={() => setQuotePickerTargetItem(item)}
+                                      />
+                                    )}
                                   </td>
                                 )}
                                 {stageColumns.map((field) => (
@@ -11224,6 +11648,19 @@ export default function TradeWorkspacePage() {
                                     className={`px-3 py-2 ${field.type === "number" ? "text-right tabular-nums" : ""}`}
                                   >
                                     {renderStageFieldCell(item, field)}
+                                    {field.key === "purchase_price" && canSyncInlineQuotes && !isFullyCancelled && (
+                                      <InlineQuotePriceTrigger
+                                        sku={itemSKU(item)}
+                                        currentPrice={item.purchase_price || 0}
+                                        currentSupplier={item.supplier_name || ""}
+                                        summary={orderQuoteMatches[itemSKU(item).trim()]}
+                                        bindingCount={orderQuoteBindingCount}
+                                        loading={loadingOrderQuoteMatches}
+                                        align="right"
+                                        onApplyMatch={(match) => applyQuoteMatchToOrderItem(item, match)}
+                                        onOpenFullPicker={() => setQuotePickerTargetItem(item)}
+                                      />
+                                    )}
                                   </td>
                                 ))}
                                 {((canHandleMoney && canEditDetailPricing) || canDeleteEarlyItems) && (
@@ -11274,6 +11711,16 @@ export default function TradeWorkspacePage() {
                           </tbody>
                         </table>
                       </div>
+                      {hasOrderTrackingNumbers &&
+                        (detailOrder.access?.can_view_forwarder !== false ||
+                          detailOrder.access?.can_view_shipment) && (
+                          <TradeOrderTrackingSection
+                            orderId={detailOrder.id}
+                            hasTrackingNumbers={hasOrderTrackingNumbers}
+                            isAdmin={Boolean(tradeAccess?.can_view_all_orders)}
+                            onOpenSettings={() => setTrackingSettingsOpen(true)}
+                          />
+                        )}
                       {detailViewStage === "forwarder" &&
                         (detailOrder.access?.can_view_forwarder !== false ||
                           detailOrder.access?.can_view_shipment) && (

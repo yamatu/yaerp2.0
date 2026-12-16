@@ -2752,3 +2752,55 @@ export interface TradeQuoteSheetBatchMatchResponse {
   can_manage_bindings: boolean;
   results: Record<string, TradeQuoteSheetBatchSummary>;
 }
+
+export interface TradeTrackingEvent {
+  time: string;
+  location?: string;
+  status?: string;
+  description: string;
+}
+
+export interface TradeTrackingResult {
+  leg: "domestic" | "forwarder" | "parcel" | "adhoc";
+  parcel_no?: number;
+  carrier: string;
+  carrier_code: string;
+  carrier_name: string;
+  tracking_no: string;
+  phone_tail?: string;
+  needs_phone_tail?: boolean;
+  provider: string;
+  status_code: string;
+  status_label: string;
+  origin?: string;
+  destination?: string;
+  estimated_delivery?: string;
+  last_event_time?: string;
+  last_event_text?: string;
+  events: TradeTrackingEvent[];
+  official_url: string;
+  universal_url: string;
+  from_cache: boolean;
+  fetched_at?: string;
+  error?: string;
+  configured_live_api: boolean;
+}
+
+export interface TradeOrderTrackingResponse {
+  order_id: number;
+  order_no: string;
+  delivery_scope: TradeDeliveryScope;
+  configured_providers: string[];
+  shipments: TradeTrackingResult[];
+}
+
+export interface TradeTrackingSettingsView {
+  dhl_configured: boolean;
+  track17_configured: boolean;
+  kuaidi100_customer: string;
+  kuaidi100_configured: boolean;
+  kdniao_ebusiness_id: string;
+  kdniao_configured: boolean;
+  use_proxy_for_intl: boolean;
+  updated_at: string;
+}

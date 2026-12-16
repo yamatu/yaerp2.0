@@ -67,6 +67,7 @@ type TradeService struct {
 	ordoroSecretKey  [32]byte
 	labelQRKey       [32]byte
 	ordoroBaseURL    string
+	trackingProxyURL func() string
 }
 
 func NewTradeService(

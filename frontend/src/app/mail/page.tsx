@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
   ArrowLeft,
@@ -293,6 +294,26 @@ interface AITranslationResult {
     source: string;
     translation: string;
   }>;
+}
+
+interface MailSendQueueItem {
+  id: number;
+  user_id: number;
+  account_id: number;
+  account_email: string;
+  status: "queued" | "sending" | "sent" | "failed" | "cancelled";
+  subject: string;
+  to_summary: string;
+  attachment_count: number;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string;
+  message_id?: string;
+  last_error?: string;
+  created_at: string;
+  started_at?: string;
+  sent_at?: string;
+  updated_at: string;
 }
 
 interface MailBulkJob {
@@ -813,6 +834,12 @@ export default function MailPage() {
   } | null>(null);
   const [composeFiles, setComposeFiles] = useState<globalThis.File[]>([]);
   const [sending, setSending] = useState(false);
+  const [outboxItems, setOutboxItems] = useState<MailSendQueueItem[]>([]);
+  const [loadingOutbox, setLoadingOutbox] = useState(false);
+  const [queueModalTab, setQueueModalTab] = useState<"outbox" | "bulk">("outbox");
+  const [retryingOutboxID, setRetryingOutboxID] = useState<number | null>(null);
+  const [deletingOutboxID, setDeletingOutboxID] = useState<number | null>(null);
+  const prevActiveOutboxRef = useRef(0);
   const [bulkJobs, setBulkJobs] = useState<MailBulkJob[]>([]);
   const [bulkJobsOpen, setBulkJobsOpen] = useState(false);
   const [loadingBulkJobs, setLoadingBulkJobs] = useState(false);
@@ -1097,6 +1124,18 @@ export default function MailPage() {
   const hasActiveBulkJobs = bulkJobs.some(
     (job) => job.status === "queued" || job.status === "running",
   );
+  const activeOutboxCount = useMemo(
+    () =>
+      outboxItems.filter(
+        (item) => item.status === "queued" || item.status === "sending",
+      ).length,
+    [outboxItems],
+  );
+  const failedOutboxCount = useMemo(
+    () => outboxItems.filter((item) => item.status === "failed").length,
+    [outboxItems],
+  );
+  const hasActiveQueue = hasActiveBulkJobs || activeOutboxCount > 0;
   const displayedMailHTML = useMemo(() => {
     if (translation?.segments?.length) {
       return translation.segments
@@ -1172,6 +1211,51 @@ export default function MailPage() {
       setLoadingBulkJobs(false);
     }
   }, []);
+
+  const loadOutbox = useCallback(async (silent = false) => {
+    if (!silent) setLoadingOutbox(true);
+    try {
+      const res = await api.get<MailSendQueueItem[]>("/mail/outbox");
+      if (res.code === 0) {
+        setOutboxItems(Array.isArray(res.data) ? res.data : []);
+      }
+    } catch {
+      // keep existing queue view during transient network hiccups
+    } finally {
+      if (!silent) setLoadingOutbox(false);
+    }
+  }, []);
+
+  const retryOutboxItem = async (id: number) => {
+    setRetryingOutboxID(id);
+    try {
+      const res = await api.post<MailSendQueueItem>(`/mail/outbox/${id}/retry`);
+      if (res.code !== 0 || !res.data) {
+        throw new Error(res.message || "重试发送失败");
+      }
+      setOutboxItems((prev) =>
+        prev.map((item) => (item.id === id ? res.data! : item)),
+      );
+      setNotice("已重新加入后台发送队列。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重试发送失败");
+    } finally {
+      setRetryingOutboxID(null);
+    }
+  };
+
+  const deleteOutboxItem = async (id: number) => {
+    setDeletingOutboxID(id);
+    try {
+      const res = await api.delete(`/mail/outbox/${id}`);
+      if (res.code !== 0) throw new Error(res.message || "删除队列记录失败");
+      setOutboxItems((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除队列记录失败");
+    } finally {
+      setDeletingOutboxID(null);
+    }
+  };
 
   const notifyShellMailBadges = useCallback((silentMail = true) => {
     api.invalidateReadCache("/mail/summary");
@@ -1613,6 +1697,7 @@ export default function MailPage() {
         loadSignatures(),
         loadAssistants(),
         loadBulkJobs(),
+        loadOutbox(true),
       ]);
   }, [
     account,
@@ -1620,6 +1705,7 @@ export default function MailPage() {
     loadBulkJobs,
     loadContacts,
     loadFolders,
+    loadOutbox,
     loadSignatures,
   ]);
   useEffect(() => {
@@ -1642,6 +1728,25 @@ export default function MailPage() {
     const timer = window.setInterval(() => void loadBulkJobs(), 2000);
     return () => window.clearInterval(timer);
   }, [account, hasActiveBulkJobs, loadBulkJobs]);
+  useEffect(() => {
+    if (!account || activeOutboxCount === 0) return;
+    const timer = window.setInterval(() => void loadOutbox(true), 2500);
+    return () => window.clearInterval(timer);
+  }, [account, activeOutboxCount, loadOutbox]);
+  useEffect(() => {
+    const prev = prevActiveOutboxRef.current;
+    prevActiveOutboxRef.current = activeOutboxCount;
+    if (prev > 0 && activeOutboxCount === 0) {
+      void loadFolders();
+      void loadContacts();
+      if (failedOutboxCount === 0) {
+        setNotice("后台队列邮件已全部发送完成。");
+      }
+      if (selectedFolderMeta?.role === "sent") {
+        window.setTimeout(() => void loadMessages(true), 800);
+      }
+    }
+  }, [activeOutboxCount, failedOutboxCount, loadContacts, loadFolders, loadMessages, selectedFolderMeta?.role]);
   useEffect(() => {
     if (!account) return;
     void pollMailSummary();
@@ -2653,7 +2758,9 @@ export default function MailPage() {
         ),
       );
       composeFiles.forEach((file) => form.append("attachments", file));
-      const res = await api.form<MailBulkJob | { message_id: string }>(
+      const res = await api.form<
+        MailBulkJob | { message_id?: string; queued?: boolean; queue_item?: MailSendQueueItem }
+      >(
         compose.bulk ? "/mail/bulk" : "/mail/send",
         form,
       );
@@ -2662,12 +2769,23 @@ export default function MailPage() {
       setCompose(null);
       setComposeFiles([]);
       setComposeMinimized(false);
-      setNotice(wasBulk ? "群发任务已进入发送队列。" : "邮件已发送。");
       if (wasBulk) {
+        setNotice("群发任务已进入发送队列。");
+        setQueueModalTab("bulk");
         setBulkJobsOpen(true);
         await loadBulkJobs();
         return;
       }
+      const singleData = res.data as { queued?: boolean; queue_item?: MailSendQueueItem } | undefined;
+      if (singleData?.queued && singleData.queue_item) {
+        setOutboxItems((prev) => [
+          singleData.queue_item!,
+          ...prev.filter((it) => it.id !== singleData.queue_item!.id),
+        ]);
+        setNotice("邮件已加入后台发送队列，您可立即继续回复其他邮件。");
+        return;
+      }
+      setNotice("邮件已发送。");
       // Refresh folders/contacts in background so send UX finishes immediately.
       void loadFolders();
       void loadContacts();
@@ -2774,8 +2892,16 @@ export default function MailPage() {
           signature_html: outgoing.signatureHTML,
         }),
       );
-      const res = await api.form<{ message_id: string }>("/mail/send", form);
+      const res = await api.form<{ message_id?: string; queued?: boolean; queue_item?: MailSendQueueItem }>("/mail/send", form);
       if (res.code !== 0) throw new Error(res.message || "快捷回复发送失败");
+      if (res.data?.queued && res.data.queue_item) {
+        setOutboxItems((prev) => [
+          res.data!.queue_item!,
+          ...prev.filter((it) => it.id !== res.data!.queue_item!.id),
+        ]);
+        setNotice("快捷回复已加入后台发送队列，可继续处理其他邮件。");
+        return true;
+      }
       setNotice("快捷回复已发送。");
       void loadFolders();
       void loadContacts();
@@ -3682,17 +3808,24 @@ export default function MailPage() {
               <button
                 type="button"
                 onClick={() => {
+                  setQueueModalTab(activeOutboxCount > 0 || failedOutboxCount > 0 || outboxItems.length > 0 ? "outbox" : "bulk");
                   setBulkJobsOpen(true);
-                  void loadBulkJobs();
+                  void Promise.all([loadOutbox(), loadBulkJobs()]);
                 }}
                 className="relative flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-medium text-slate-600 transition hover:bg-white hover:text-slate-900"
-                title="查看群发发送进度"
+                title="查看后台发件队列与群发进度"
               >
                 <ListChecks className="h-3.5 w-3.5 text-slate-500" />
-                任务
-                {hasActiveBulkJobs && (
-                  <span className="absolute right-2.5 top-1 h-1.5 w-1.5 rounded-full bg-blue-600" />
-                )}
+                发件队列
+                {failedOutboxCount > 0 ? (
+                  <span className="absolute right-1.5 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                    {failedOutboxCount}
+                  </span>
+                ) : hasActiveQueue ? (
+                  <span className="absolute right-1.5 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-blue-600 px-1 text-[9px] font-bold text-white">
+                    {activeOutboxCount || "•"}
+                  </span>
+                ) : null}
               </button>
               <button
                 type="button"
@@ -6346,32 +6479,176 @@ export default function MailPage() {
         </ModalShell>
       )}
 
+      {/* Non-blocking Floating Outbox Queue Status Pill */}
+      {(activeOutboxCount > 0 || failedOutboxCount > 0) && !bulkJobsOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setQueueModalTab("outbox");
+            setBulkJobsOpen(true);
+            void loadOutbox();
+          }}
+          className={`fixed right-4 z-[85] inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-semibold shadow-lg transition hover:scale-[1.02] ${
+            failedOutboxCount > 0 && activeOutboxCount === 0
+              ? "border-rose-300 bg-rose-50 text-rose-700"
+              : "border-[#2F567E]/30 bg-white text-[#2F567E]"
+          } ${
+            isMobile
+              ? "bottom-[calc(var(--mobile-tabbar-offset)+4.2rem)]"
+              : "bottom-5"
+          }`}
+        >
+          {activeOutboxCount > 0 ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2F567E]" />
+              <span>后台发送中 {activeOutboxCount} 封（可继续回信）</span>
+            </>
+          ) : (
+            <>
+              <AlertCircle className="h-3.5 w-3.5 text-rose-600" />
+              <span>{failedOutboxCount} 封发送失败 · 点此重试</span>
+            </>
+          )}
+        </button>
+      )}
+
       {bulkJobsOpen && (
         <ModalShell
-          title="群发任务"
-          subtitle="最近 30 个任务"
+          title="后台发件队列与群发任务"
+          subtitle="所有发出的邮件自动进入后台队列，慢服务器不再阻塞写信与回信"
           onClose={() => setBulkJobsOpen(false)}
           maxWidth="max-w-2xl"
         >
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-100 px-4 sm:px-5">
-              <span className="text-xs text-slate-500">
-                {hasActiveBulkJobs ? "发送队列运行中" : "当前没有运行中的任务"}
-              </span>
+            <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-5">
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueueModalTab("outbox");
+                    void loadOutbox();
+                  }}
+                  className={`rounded-md px-3 py-1 transition ${
+                    queueModalTab === "outbox"
+                      ? "bg-white text-[#2F567E] shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  单封发件队列 ({outboxItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueueModalTab("bulk");
+                    void loadBulkJobs();
+                  }}
+                  className={`rounded-md px-3 py-1 transition ${
+                    queueModalTab === "bulk"
+                      ? "bg-white text-[#2F567E] shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  群发任务 ({bulkJobs.length})
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => void loadBulkJobs()}
-                disabled={loadingBulkJobs}
+                onClick={() =>
+                  void (queueModalTab === "outbox" ? loadOutbox() : loadBulkJobs())
+                }
+                disabled={queueModalTab === "outbox" ? loadingOutbox : loadingBulkJobs}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-50"
-                title="刷新群发任务"
+                title="刷新队列"
               >
                 <RefreshCw
-                  className={`h-4 w-4 ${loadingBulkJobs ? "animate-spin" : ""}`}
+                  className={`h-4 w-4 ${(queueModalTab === "outbox" ? loadingOutbox : loadingBulkJobs) ? "animate-spin" : ""}`}
                 />
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
-              {bulkJobs.length === 0 ? (
+              {queueModalTab === "outbox" ? (
+                outboxItems.length === 0 ? (
+                  <div className="flex min-h-48 flex-col items-center justify-center text-slate-400">
+                    <ListChecks className="mb-3 h-8 w-8" />
+                    <p className="text-sm">近 24 小时暂无后台发件记录</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {outboxItems.map((item) => {
+                      const statusMeta =
+                        item.status === "sent"
+                          ? { label: "已发送", cls: "bg-emerald-50 text-emerald-700" }
+                          : item.status === "sending"
+                            ? { label: "正在发送", cls: "bg-sky-50 text-sky-700" }
+                            : item.status === "queued"
+                              ? { label: item.attempts > 0 ? `等待自动重试 (${item.attempts}/${item.max_attempts})` : "排队中", cls: "bg-amber-50 text-amber-700" }
+                              : { label: "发送失败", cls: "bg-rose-50 text-rose-700" };
+                      return (
+                        <article
+                          key={item.id}
+                          className="rounded-xl border border-slate-200 bg-white p-3 sm:p-3.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="max-w-full truncate text-sm font-semibold text-slate-900">
+                                  {item.subject || "（无主题）"}
+                                </h3>
+                                <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${statusMeta.cls}`}>
+                                  {(item.status === "sending" || item.status === "queued") && (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  )}
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                                <span className="truncate">收件人：{item.to_summary}</span>
+                                {item.attachment_count > 0 && (
+                                  <span>{item.attachment_count} 个附件</span>
+                                )}
+                                <span>{formatDate(item.sent_at || item.created_at, true)}</span>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {item.status === "failed" && (
+                                <button
+                                  type="button"
+                                  disabled={retryingOutboxID === item.id}
+                                  onClick={() => void retryOutboxItem(item.id)}
+                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/5 px-2.5 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/15 disabled:opacity-50"
+                                >
+                                  {retryingOutboxID === item.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="h-3 w-3" />
+                                  )}
+                                  重试
+                                </button>
+                              )}
+                              {item.status !== "sending" && (
+                                <button
+                                  type="button"
+                                  disabled={deletingOutboxID === item.id}
+                                  onClick={() => void deleteOutboxItem(item.id)}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                                  title={item.status === "queued" ? "取消发送" : "删除记录"}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {item.last_error && (
+                            <p className="mt-2 rounded-lg bg-rose-50/75 px-2.5 py-1.5 text-xs text-rose-700">
+                              {item.last_error}
+                            </p>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )
+              ) : bulkJobs.length === 0 ? (
                 <div className="flex min-h-48 flex-col items-center justify-center text-slate-400">
                   <ListChecks className="mb-3 h-8 w-8" />
                   <p className="text-sm">暂无群发任务</p>

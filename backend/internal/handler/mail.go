@@ -549,12 +549,58 @@ func (h *MailHandler) SendMessage(c *gin.Context) {
 		response.BadRequest(c, "invalid mail payload")
 		return
 	}
-	result, err := h.service.SendMessage(c.GetInt64("user_id"), &input, attachments)
+	userID := c.GetInt64("user_id")
+	if strings.EqualFold(strings.TrimSpace(c.Query("sync")), "true") {
+		result, err := h.service.SendMessage(userID, &input, attachments)
+		if err != nil {
+			handleMailError(c, err)
+			return
+		}
+		response.OK(c, result)
+		return
+	}
+	result, err := h.service.EnqueueMessage(userID, &input, attachments)
 	if err != nil {
 		handleMailError(c, err)
 		return
 	}
 	response.OK(c, result)
+}
+
+func (h *MailHandler) ListOutbox(c *gin.Context) {
+	items, err := h.service.ListSendQueue(c.GetInt64("user_id"))
+	if err != nil {
+		handleMailError(c, err)
+		return
+	}
+	response.OK(c, items)
+}
+
+func (h *MailHandler) RetryOutboxItem(c *gin.Context) {
+	queueID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || queueID <= 0 {
+		response.BadRequest(c, "invalid outbox queue id")
+		return
+	}
+	item, err := h.service.RetrySendQueueItem(c.GetInt64("user_id"), queueID)
+	if err != nil {
+		handleMailError(c, err)
+		return
+	}
+	response.OK(c, item)
+}
+
+func (h *MailHandler) DeleteOutboxItem(c *gin.Context) {
+	queueID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || queueID <= 0 {
+		response.BadRequest(c, "invalid outbox queue id")
+		return
+	}
+	if err := h.service.DeleteSendQueueItem(c.GetInt64("user_id"), queueID); err != nil {
+		handleMailError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"deleted": true})
 }
 
 func (h *MailHandler) SendBulkMessage(c *gin.Context) {

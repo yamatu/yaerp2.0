@@ -1045,6 +1045,7 @@ function ProfitSummary({
   additionalCostOrderCur,
   creditApplied,
   showCost,
+  isDomestic = false,
 }: {
   pricingMode: TradePricingMode;
   quotedFreight?: number;
@@ -1057,6 +1058,7 @@ function ProfitSummary({
   additionalCostOrderCur: number;
   creditApplied: number;
   showCost: boolean;
+  isDomestic?: boolean;
 }) {
   const result = useMemo(
     () =>
@@ -1196,7 +1198,9 @@ function ProfitSummary({
               {!result.costKnown && <div className="text-[10px] text-amber-600">请核对采购单价、成本汇率和实际运费</div>}
             </div>
             <div className="rounded-md bg-slate-50 px-2.5 py-2">
-              <div className="text-[11px] text-slate-500">③ 货代实际运费（CNY）</div>
+              <div className="text-[11px] text-slate-500">
+                {isDomestic ? "③ 国内快递 / 物流费（CNY）" : "③ 货代实际运费（CNY）"}
+              </div>
               <div className="mt-0.5 text-sm font-semibold tabular-nums text-slate-900">
                 {money(result.realFreightCNY, "CNY")}
               </div>
@@ -1223,7 +1227,7 @@ function ProfitSummary({
                 <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
                   验算：
                   {`${fmtNum(result.netRevenue)} × ${result.cnyRate}`}
-                  {` − 采 ${fmtNum(result.productCostCNY)} − 货代 ${fmtNum(result.realFreightCNY)}`}
+                  {` − 采 ${fmtNum(result.productCostCNY)} − ${isDomestic ? "快递" : "货代"} ${fmtNum(result.realFreightCNY)}`}
                   {result.realAddCNY > 0 ? ` − 附加 ${fmtNum(result.realAddCNY)}` : ""}
                   {` = ¥${fmtNum(result.profitCNY)}`}
                 </div>
@@ -1942,6 +1946,7 @@ export function ConfirmedOrderModal({
         additionalCostOrderCur={showCost ? amountValue(additionalCostOrderCur) : 0}
         creditApplied={amountValue(creditApplied)}
         showCost={showCost}
+        isDomestic={deliveryScope === "domestic"}
       />
 
       <div className="grid gap-3 sm:grid-cols-[180px_1fr_1fr]">
@@ -2269,6 +2274,7 @@ export function OrderPricingModal({
         additionalCostOrderCur={showCost ? amountValue(additionalCostOrderCur) : 0}
         creditApplied={amountValue(creditApplied)}
         showCost={showCost}
+        isDomestic={order.delivery_scope === "domestic"}
       />
 
       <ErrorBox message={error} />

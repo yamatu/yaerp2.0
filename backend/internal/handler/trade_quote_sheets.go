@@ -14,6 +14,10 @@ import (
 func (h *TradeHandler) ListQuoteSheetCandidates(c *gin.Context) {
 	items, err := h.service.ListQuoteSheetCandidates(c.GetInt64("user_id"), c.Query("search"))
 	if err != nil {
+		if errors.Is(err, service.ErrTradeQuoteSheetDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -41,6 +45,10 @@ func (h *TradeHandler) CreateQuoteSheetBinding(c *gin.Context) {
 	}
 	saved, err := h.service.SaveQuoteSheetBinding(c.GetInt64("user_id"), 0, &req)
 	if err != nil {
+		if errors.Is(err, service.ErrTradeQuoteSheetDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -60,6 +68,10 @@ func (h *TradeHandler) UpdateQuoteSheetBinding(c *gin.Context) {
 	}
 	saved, err := h.service.SaveQuoteSheetBinding(c.GetInt64("user_id"), id, &req)
 	if err != nil {
+		if errors.Is(err, service.ErrTradeQuoteSheetDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -73,6 +85,10 @@ func (h *TradeHandler) DeleteQuoteSheetBinding(c *gin.Context) {
 		return
 	}
 	if err := h.service.DeleteQuoteSheetBinding(c.GetInt64("user_id"), id); err != nil {
+		if errors.Is(err, service.ErrTradeQuoteSheetDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}
@@ -87,6 +103,10 @@ func (h *TradeHandler) PreviewQuoteSheet(c *gin.Context) {
 	}
 	preview, err := h.service.PreviewQuoteSheet(c.GetInt64("user_id"), &req)
 	if err != nil {
+		if errors.Is(err, service.ErrTradeQuoteSheetDenied) {
+			response.Forbidden(c, err.Error())
+			return
+		}
 		response.BadRequest(c, err.Error())
 		return
 	}

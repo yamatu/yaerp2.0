@@ -109,6 +109,13 @@ type MailService struct {
 	messageLocks        map[mailAttachmentCacheKey]*mailMessageLock
 
 	attachmentStore MailAttachmentStore
+
+	sendQueueInitOnce  sync.Once
+	sendQueueCh        chan int64
+	accountSendLocksMu sync.Mutex
+	accountSendLocks   map[int64]*sync.Mutex
+	sendQueueHookMu    sync.RWMutex
+	sendQueueHook      func(userID int64, item *model.MailSendQueueItem)
 }
 
 // SetAttachmentStore wires the object storage used to hand mail attachments to
