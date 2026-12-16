@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Boxes, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
+import { Boxes, Home, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeOrder, TradePackingGroup, TradeParcel } from "@/types";
@@ -74,12 +74,14 @@ export function TradeParcelsPanel({
   onDirtyChange,
   onSaved,
   onEditForwarder,
+  onSwitchToDomestic,
 }: {
   order: TradeOrder;
   editable: boolean;
   onDirtyChange?: (dirty:boolean)=>void;
   onSaved: (order: TradeOrder) => void | Promise<void>;
   onEditForwarder?: () => void;
+  onSwitchToDomestic?: () => void | Promise<void>;
 }) {
   const showFreight = Boolean(order.access?.can_view_profit);
   const groups = useMemo(() => order.packing_groups || [], [order.packing_groups]);
@@ -188,7 +190,18 @@ export function TradeParcelsPanel({
           </p>
         </div>
         {editable && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onSwitchToDomestic && (
+              <button
+                type="button"
+                onClick={() => void onSwitchToDomestic()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                title="该订单直接发国内，不需要配置 DHL 等国外物流"
+              >
+                <Home className="h-3.5 w-3.5" />
+                改发国内（免国外物流）
+              </button>
+            )}
             <button
               type="button"
               onClick={addParcel}

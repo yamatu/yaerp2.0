@@ -3,7 +3,7 @@
 import { labelPartNumber, matchSupplierCosts } from "@/lib/trade/parts";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Calculator, FileSpreadsheet, Link2, Loader2, Plus, Save, Search, Sparkles, Trash2, UserPlus, Wallet, X } from "lucide-react";
+import { Calculator, FileSpreadsheet, Globe2, Home, Link2, Loader2, Plus, Save, Search, Sparkles, Trash2, UserPlus, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
@@ -16,6 +16,7 @@ import { todayInputDate } from "@/lib/tradeSettlement";
 import type {
   TradeCustomer,
   TradeCustomerCreditLedger,
+  TradeDeliveryScope,
   TradeOrder,
   TradePricingMode,
   TradeQuoteSheetBatchMatchResponse,
@@ -1475,6 +1476,7 @@ function OrderMoneyFields({
 function CostAndCreditSection({
   currency,
   showCost,
+  isDomestic = false,
   actualFreightCNY,
   actualFreightNotes,
   additionalCostOrderCur,
@@ -1491,6 +1493,7 @@ function CostAndCreditSection({
 }: {
   currency: string;
   showCost: boolean;
+  isDomestic?: boolean;
   actualFreightCNY: string;
   actualFreightNotes: string;
   additionalCostOrderCur: string;
@@ -1511,7 +1514,11 @@ function CostAndCreditSection({
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs font-semibold text-slate-800">
-          {showCost ? "货代报给我的运费价格（CNY）、附加杂费与客户挂账抵扣" : "客户挂账余额抵扣"}
+          {showCost
+            ? isDomestic
+              ? "国内快递运费（CNY，选填）、附加杂费与客户挂账抵扣"
+              : "货代报给我的运费价格（CNY）、附加杂费与客户挂账抵扣"
+            : "客户挂账余额抵扣"}
         </div>
         {creditLoading ? (
           <span className="inline-flex items-center gap-1 text-xs text-slate-400">
@@ -1540,17 +1547,19 @@ function CostAndCreditSection({
         {showCost && (
           <>
             <NumberField
-              label="货代报给我的运费价格（CNY）"
+              label={isDomestic ? "国内快递运费（CNY，选填）" : "货代报给我的运费价格（CNY）"}
               value={actualFreightCNY}
               onChange={onActualFreightChange}
-              placeholder="货代实报人民币运费"
+              placeholder={isDomestic ? "顺丰/德邦国内运费，包邮/自提可留空" : "货代实报人民币运费"}
             />
             <label className="block text-sm">
-              <span className="mb-1 block text-xs font-medium text-slate-600">货代/渠道备注（选填）</span>
+              <span className="mb-1 block text-xs font-medium text-slate-600">
+                {isDomestic ? "国内快递备注（选填）" : "货代/渠道备注（选填）"}
+              </span>
               <input
                 value={actualFreightNotes}
                 onChange={(e) => onActualFreightNotesChange(e.target.value)}
-                placeholder="如 UPS/DHL 货代与计费重"
+                placeholder={isDomestic ? "如 顺丰包邮 / 到付 / 客户自提" : "如 UPS/DHL 货代与计费重"}
                 className={fieldClass}
               />
             </label>
@@ -1691,6 +1700,7 @@ export function ConfirmedOrderModal({
   onCreateCustomer?: () => void;
 }) {
   const [pricingMode, setPricingMode] = useState<TradePricingMode>("itemized");
+  const [deliveryScope, setDeliveryScope] = useState<TradeDeliveryScope>("international");
   const [customerID, setCustomerID] = useState(0);
   const [title, setTitle] = useState("");
   const [currency, setCurrency] = useState("USD");
@@ -1751,6 +1761,7 @@ export function ConfirmedOrderModal({
         customer_id: customerID,
         title: title.trim(),
         currency,
+        delivery_scope: deliveryScope,
         pricing_mode: pricingMode,
         ordoro_gross_amount: pricingMode === "ordoro_bundled" ? grossNum : 0,
         exchange_rate_cny: currency === "CNY" ? 1 : amountValue(rate),
@@ -1802,6 +1813,41 @@ export function ConfirmedOrderModal({
     >
       <SupplierOptions suppliers={suppliers} />
       <PricingModeSwitcher mode={pricingMode} onChange={handleModeChange} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-semibold text-slate-700">发货方式：</span>
+          <button
+            type="button"
+            onClick={() => setDeliveryScope("international")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition ${
+              deliveryScope === "international"
+                ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Globe2 className="h-3.5 w-3.5" />
+            国际物流发货（货代 + DHL 等）
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeliveryScope("domestic")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition ${
+              deliveryScope === "domestic"
+                ? "border-emerald-600 bg-emerald-600 text-white shadow-2xs"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800"
+            }`}
+          >
+            <Home className="h-3.5 w-3.5" />
+            发国内（免配置国外物流）
+          </button>
+        </div>
+        <span className="text-[11px] text-slate-500">
+          {deliveryScope === "domestic"
+            ? "装箱后直接国内发货即可完成订单，自动跳过国际发货环节"
+            : "标准外贸流程：装箱 → 发往货代 → 国际发货"}
+        </span>
+      </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="block text-sm lg:col-span-2">
@@ -1869,6 +1915,7 @@ export function ConfirmedOrderModal({
       <CostAndCreditSection
         currency={currency}
         showCost={showCost}
+        isDomestic={deliveryScope === "domestic"}
         actualFreightCNY={actualFreightCNY}
         actualFreightNotes={actualFreightNotes}
         additionalCostOrderCur={additionalCostOrderCur}
@@ -2194,6 +2241,7 @@ export function OrderPricingModal({
       <CostAndCreditSection
         currency={currency}
         showCost={showCost}
+        isDomestic={order.delivery_scope === "domestic"}
         actualFreightCNY={actualFreightCNY}
         actualFreightNotes={actualFreightNotes}
         additionalCostOrderCur={additionalCostOrderCur}

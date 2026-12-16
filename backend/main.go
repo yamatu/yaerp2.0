@@ -596,6 +596,7 @@ func main() {
 		api.DELETE("/trade/orders/:id/inspection-photos/:photoId", tradeHandler.DeleteInspectionPhoto)
 		api.PUT("/trade/orders/:id/parcels", tradeHandler.UpdateParcels)
 		api.PUT("/trade/orders/:id/forwarder", tradeHandler.UpdateOrderForwarder)
+		api.PUT("/trade/orders/:id/delivery-scope", tradeHandler.UpdateOrderDeliveryScope)
 		api.POST("/trade/orders/batch-forwarder", tradeHandler.BatchUpdateOrderForwarder)
 		api.PUT("/trade/orders/:id/images/:attachmentId/content", tradeHandler.ReplaceTradeImage)
 		api.PUT("/trade/orders/:id/packing-groups", tradeHandler.UpdatePackingGroups)

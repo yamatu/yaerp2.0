@@ -1425,6 +1425,7 @@ export interface TradeSupplier {
 
 export type TradeShortageSettlement = "" | "refunded" | "credit";
 export type TradePricingMode = "itemized" | "ordoro_bundled";
+export type TradeDeliveryScope = "international" | "domestic";
 
 export interface TradeCustomerCreditBalance {
   currency: string;
@@ -2268,6 +2269,7 @@ export interface TradeOrder {
   credit_applied_amount?: number;
   pricing_mode?: TradePricingMode;
   ordoro_gross_amount?: number;
+  delivery_scope?: TradeDeliveryScope;
   channel_id?: number;
   notes: string;
   source: "manual" | "ai_import" | "excel_import" | "ordoro";

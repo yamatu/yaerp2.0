@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Loader2, MapPin, Truck, X } from "lucide-react";
+import { Check, Globe2, Home, Loader2, MapPin, Truck, X } from "lucide-react";
 import api from "@/lib/api";
+import type { TradeDeliveryScope } from "@/types";
 import {
   DOMESTIC_CARRIER_PRESETS,
+  DOMESTIC_DELIVERY_PRESETS,
   FORWARDER_HUB_PRESETS,
   FORWARDER_STATUS_OPTIONS,
 } from "./TradeForwarderPanel";
@@ -32,6 +34,7 @@ export function TradeBatchForwarderModal({
   onClose: () => void;
   onCompleted: (summary: string) => void | Promise<void>;
 }) {
+  const [deliveryScope, setDeliveryScope] = useState<TradeDeliveryScope>("international");
   const [hub, setHub] = useState("上海货代");
   const [forwarderName, setForwarderName] = useState("");
   const [status, setStatus] = useState<"待发货代" | "已发往货代" | "货代已签收">("已发往货代");
@@ -42,6 +45,14 @@ export function TradeBatchForwarderModal({
   const [advanceToShipment, setAdvanceToShipment] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+
+  const domestic = deliveryScope === "domestic";
+
+  const switchScope = (next: TradeDeliveryScope) => {
+    setDeliveryScope(next);
+    setHub(next === "domestic" ? "国内直发" : "上海货代");
+    setError("");
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -59,7 +70,7 @@ export function TradeBatchForwarderModal({
   if (!open) return null;
 
   const submit = async () => {
-    if (status !== "待发货代" && !hub.trim()) {
+    if (!domestic && status !== "待发货代" && !hub.trim()) {
       setError("请选择发往的货代网点（如上海货代、宁波货代）");
       return;
     }
@@ -68,7 +79,8 @@ export function TradeBatchForwarderModal({
     try {
       const response = await api.post<BatchResult>("/trade/orders/batch-forwarder", {
         order_ids: orderIds,
-        forwarder_hub: hub.trim(),
+        delivery_scope: deliveryScope,
+        forwarder_hub: hub.trim() || (domestic ? "国内直发" : ""),
         forwarder_name: forwarderName.trim(),
         forwarder_status: status,
         domestic_carrier: domesticCarrier.trim(),
@@ -79,18 +91,28 @@ export function TradeBatchForwarderModal({
         advance_to_shipment: advanceToShipment,
       });
       if (response.code !== 0 || !response.data) {
-        throw new Error(response.message || "批量登记发往货代失败");
+        throw new Error(response.message || "批量登记发运失败");
       }
       const res = response.data;
-      const parts = [`已登记 ${res.updated_count} 笔订单发往 ${hub.trim() || "货代"}（${status}）`];
-      if (res.advanced_count > 0) parts.push(`其中 ${res.advanced_count} 笔已自动转入国际发货`);
+      const parts = [
+        domestic
+          ? `已登记 ${res.updated_count} 笔订单发国内（免国外物流）`
+          : `已登记 ${res.updated_count} 笔订单发往 ${hub.trim() || "货代"}（${status}）`,
+      ];
+      if (res.advanced_count > 0) {
+        parts.push(
+          domestic
+            ? `其中 ${res.advanced_count} 笔已直接完成订单`
+            : `其中 ${res.advanced_count} 笔已自动转入国际发货`,
+        );
+      }
       if (res.skipped_count > 0) {
         parts.push(`跳过 ${res.skipped_count} 笔${res.skipped?.length ? `（${res.skipped.slice(0, 2).join("；")}）` : ""}`);
       }
       await onCompleted(parts.join("，"));
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "批量登记发往货代失败");
+      setError(e instanceof Error ? e.message : "批量登记发运失败");
     } finally {
       setSubmitting(false);
     }
@@ -110,9 +132,11 @@ export function TradeBatchForwarderModal({
               <Truck className="h-4 w-4" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">批量登记发往货代</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                {domestic ? "批量登记发国内（免国外物流）" : "批量登记发往货代"}
+              </h3>
               <p className="text-xs text-slate-500">
-                已勾选 {orderIds.length} 笔订单，适合多单合并发往上海货代或宁波货代
+                已勾选 {orderIds.length} 笔订单，{domestic ? "直接发往国内收件方，无需国际快递" : "适合多单合并发往上海货代或宁波货代"}
               </p>
             </div>
           </div>
@@ -132,13 +156,36 @@ export function TradeBatchForwarderModal({
             </div>
           )}
 
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
+            <button
+              type="button"
+              onClick={() => switchScope("international")}
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                !domestic ? "bg-indigo-600 text-white shadow-2xs" : "text-slate-600 hover:bg-white"
+              }`}
+            >
+              <Globe2 className="h-3.5 w-3.5" />
+              发往货代（走国际）
+            </button>
+            <button
+              type="button"
+              onClick={() => switchScope("domestic")}
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition ${
+                domestic ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-600 hover:bg-white"
+              }`}
+            >
+              <Home className="h-3.5 w-3.5" />
+              发国内（免国外物流）
+            </button>
+          </div>
+
           <div>
             <div className="flex items-center gap-1 text-xs font-semibold text-slate-700">
-              <MapPin className="h-3.5 w-3.5 text-indigo-500" />
-              目标货代网点 *
+              <MapPin className={`h-3.5 w-3.5 ${domestic ? "text-emerald-600" : "text-indigo-500"}`} />
+              {domestic ? "国内交付方式" : "目标货代网点 *"}
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {FORWARDER_HUB_PRESETS.map((preset) => {
+              {(domestic ? DOMESTIC_DELIVERY_PRESETS : FORWARDER_HUB_PRESETS).map((preset) => {
                 const active = hub.trim() === preset;
                 return (
                   <button
@@ -147,8 +194,10 @@ export function TradeBatchForwarderModal({
                     onClick={() => setHub(preset)}
                     className={`inline-flex h-8 items-center gap-1 rounded-lg border px-3 text-xs font-semibold transition ${
                       active
-                        ? "border-indigo-500 bg-indigo-600 text-white"
-                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300"
+                        ? domestic
+                          ? "border-emerald-500 bg-emerald-600 text-white"
+                          : "border-indigo-500 bg-indigo-600 text-white"
+                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300"
                     }`}
                   >
                     {active && <Check className="h-3.5 w-3.5" />}
@@ -161,13 +210,13 @@ export function TradeBatchForwarderModal({
               <input
                 value={hub}
                 onChange={(e) => setHub(e.target.value)}
-                placeholder="货代网点名称"
+                placeholder={domestic ? "交付方式或城市" : "货代网点名称"}
                 className="h-9 rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-indigo-400"
               />
               <input
                 value={forwarderName}
                 onChange={(e) => setForwarderName(e.target.value)}
-                placeholder="货代公司/联系人（可选）"
+                placeholder={domestic ? "收件人/联系备注（可选）" : "货代公司/联系人（可选）"}
                 className="h-9 rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-indigo-400"
               />
             </div>
@@ -187,7 +236,7 @@ export function TradeBatchForwarderModal({
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
-                  {opt.label}
+                  {domestic ? opt.domesticLabel : opt.label}
                 </button>
               ))}
             </div>
@@ -246,7 +295,11 @@ export function TradeBatchForwarderModal({
                 onChange={(e) => setAdvanceToShipment(e.target.checked)}
                 className="h-4 w-4 rounded border-indigo-300 accent-indigo-600"
               />
-              <span>将当前处于「发往货代」环节的选中订单同步推进到「国际发货」</span>
+              <span>
+                {domestic
+                  ? "将当前处于「国内发货」环节的选中订单直接标记为「业务完成」"
+                  : "将当前处于「发往货代」环节的选中订单同步推进到「国际发货」"}
+              </span>
             </label>
           )}
         </div>

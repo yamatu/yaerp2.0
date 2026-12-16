@@ -22,6 +22,9 @@ const (
 	TradeForwarderStatusSent     = "已发往货代"
 	TradeForwarderStatusReceived = "货代已签收"
 
+	TradeDeliveryScopeInternational = "international"
+	TradeDeliveryScopeDomestic      = "domestic"
+
 	TradePaymentRecordAccessNone = "none"
 	TradePaymentRecordAccessOwn  = "own"
 	TradePaymentRecordAccessAll  = "all"
@@ -491,18 +494,28 @@ type TradeParcelInput struct {
 }
 
 type UpdateTradeForwarderRequest struct {
-	ForwarderHub        string `json:"forwarder_hub"`
-	ForwarderName       string `json:"forwarder_name"`
-	ForwarderStatus     string `json:"forwarder_status"`
-	DomesticCarrier     string `json:"domestic_carrier"`
-	DomesticTrackingNo  string `json:"domestic_tracking_no"`
-	ForwarderSentAt     string `json:"forwarder_sent_at"`
-	ForwarderReceivedAt string `json:"forwarder_received_at"`
-	ForwarderNotes      string `json:"forwarder_notes"`
+	DeliveryScope       string   `json:"delivery_scope"`
+	ForwarderHub        string   `json:"forwarder_hub"`
+	ForwarderName       string   `json:"forwarder_name"`
+	ForwarderStatus     string   `json:"forwarder_status"`
+	DomesticCarrier     string   `json:"domestic_carrier"`
+	DomesticTrackingNo  string   `json:"domestic_tracking_no"`
+	ForwarderSentAt     string   `json:"forwarder_sent_at"`
+	ForwarderReceivedAt string   `json:"forwarder_received_at"`
+	ForwarderNotes      string   `json:"forwarder_notes"`
+	ActualFreightAmount *float64 `json:"actual_freight_amount,omitempty"`
+	ActualFreightNotes  *string  `json:"actual_freight_notes,omitempty"`
+	AdvanceAfterSave    bool     `json:"advance_after_save,omitempty"`
+}
+
+type UpdateTradeDeliveryScopeRequest struct {
+	DeliveryScope string `json:"delivery_scope" binding:"required"`
+	Note          string `json:"note"`
 }
 
 type BatchUpdateTradeForwarderRequest struct {
 	OrderIDs            []int64 `json:"order_ids" binding:"required,min=1"`
+	DeliveryScope       string  `json:"delivery_scope"`
 	ForwarderHub        string  `json:"forwarder_hub"`
 	ForwarderName       string  `json:"forwarder_name"`
 	ForwarderStatus     string  `json:"forwarder_status"`
@@ -785,6 +798,8 @@ type TradeOrder struct {
 	// "itemized" (per-SKU unit prices + shipping) or "ordoro_bundled" (Ordoro gross order total minus PayPal fee).
 	PricingMode       string  `json:"pricing_mode"`
 	OrdoroGrossAmount float64 `json:"ordoro_gross_amount"`
+	// "international" (export via forwarder + DHL/UPS/FedEx) or "domestic" (China domestic delivery, skips international shipment).
+	DeliveryScope                string                    `json:"delivery_scope"`
 	ChannelID                    *int64                    `json:"channel_id,omitempty"`
 	Notes                        string                    `json:"notes"`
 	Source                       string                    `json:"source"`
@@ -1339,6 +1354,7 @@ type CreateTradeOrderRequest struct {
 	// A confirmed order is one the customer already accepted and paid: it
 	// skips quoting and starts at the first enabled stage after it.
 	Confirmed            bool    `json:"confirmed"`
+	DeliveryScope        string  `json:"delivery_scope"`
 	PricingMode          string  `json:"pricing_mode"`
 	OrdoroGrossAmount    float64 `json:"ordoro_gross_amount"`
 	ExchangeRateCNY      float64 `json:"exchange_rate_cny"`
@@ -1583,4 +1599,20 @@ type SetMonthExchangeRateRequest struct {
 	Currency     string  `json:"currency"`
 	Rate         float64 `json:"rate"`
 	OnlyMissing  bool    `json:"only_missing"`
+}
+
+func NormalizeTradeDeliveryScope(scope string) string {
+	switch scope {
+	case TradeDeliveryScopeDomestic, "国内", "国内直发", "发国内", "domestic_direct":
+		return TradeDeliveryScopeDomestic
+	default:
+		return TradeDeliveryScopeInternational
+	}
+}
+
+func (o *TradeOrder) IsDomestic() bool {
+	if o == nil {
+		return false
+	}
+	return NormalizeTradeDeliveryScope(o.DeliveryScope) == TradeDeliveryScopeDomestic
 }

@@ -29,7 +29,9 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Globe2,
   History,
+  Home,
   ImagePlus,
   Images,
   Loader2,
@@ -114,6 +116,7 @@ import { TradeParcelsPanel } from "@/components/trade/TradeParcelsPanel";
 import {
   TradeForwarderPanel,
   getForwarderBadgeInfo,
+  isDomesticOrder,
   normalizeForwarderStatus,
 } from "@/components/trade/TradeForwarderPanel";
 import { TradeBatchForwarderModal } from "@/components/trade/TradeBatchForwarderModal";
@@ -221,6 +224,7 @@ interface OrderDraft {
   currency: string;
   destination_country: string;
   destination_port: string;
+  delivery_scope: "international" | "domestic";
   payment_method: string;
   notes: string;
 }
@@ -584,6 +588,7 @@ function newOrderDraft(
     currency: "USD",
     destination_country: "",
     destination_port: "",
+    delivery_scope: "international",
     payment_method: paymentMethod,
     notes: "",
   };
@@ -923,9 +928,22 @@ function orderCancelReasonLabel(
   return "客户已取消";
 }
 
-function stageDefinition(stage: TradeStage) {
+function stageDefinition(
+  stage: TradeStage,
+  order?: Pick<TradeOrder, "delivery_scope"> | null,
+) {
   if (stage === "cancelled") return CANCELLED_STAGE_DEF;
-  return STAGES.find((item) => item.key === stage);
+  const found = STAGES.find((item) => item.key === stage);
+  if (found && stage === "forwarder" && isDomesticOrder(order)) {
+    return {
+      ...found,
+      label: "国内发货",
+      shortLabel: "国内发货",
+      color: "text-emerald-700",
+      background: "bg-emerald-50",
+    };
+  }
+  return found;
 }
 
 // The server skips stages whose module is switched off.
@@ -1123,6 +1141,7 @@ export default function TradeWorkspacePage() {
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
   const [quoteSheetBindingsOpen, setQuoteSheetBindingsOpen] = useState(false);
   const [quoteSheetLookupOpen, setQuoteSheetLookupOpen] = useState(false);
+  const [switchingDeliveryScope, setSwitchingDeliveryScope] = useState(false);
   const [pricingOrder, setPricingOrder] = useState<{
     order: TradeOrder;
     convert: boolean;
@@ -4699,18 +4718,62 @@ export default function TradeWorkspacePage() {
             (detailOrder.stage !== "completed" &&
               (tradeAccess?.position_codes?.includes("forwarder") ||
                 tradeAccess?.position_codes?.includes("logistics") ||
+                (isDomesticOrder(detailOrder) && detailOrder.owner_id === profile?.id) ||
                 (detailOrder.stage === "packing" &&
                   tradeAccess?.position_codes?.includes("packing"))))))),
   );
+  const canSwitchDeliveryScope = Boolean(
+    detailOrder &&
+      detailOrder.stage !== "cancelled" &&
+      (tradeAccess?.can_view_all_orders ||
+        detailOrder.owner_id === profile?.id ||
+        tradeAccess?.position_codes?.includes("packing") ||
+        tradeAccess?.position_codes?.includes("forwarder") ||
+        tradeAccess?.position_codes?.includes("logistics")),
+  );
+  const switchOrderDeliveryScope = async (
+    order: TradeOrder,
+    nextScope: "international" | "domestic",
+  ) => {
+    if (switchingDeliveryScope) return;
+    setSwitchingDeliveryScope(true);
+    setError("");
+    try {
+      const response = await api.put<TradeOrder>(
+        `/trade/orders/${order.id}/delivery-scope`,
+        { delivery_scope: nextScope },
+      );
+      if (response.code !== 0 || !response.data) {
+        throw new Error(response.message || "切换发货方式失败");
+      }
+      const updated = response.data;
+      setDetailOrder(updated);
+      patchOrderInList(updated);
+      if (nextScope === "domestic" && detailViewStage === "shipment") {
+        setDetailViewStage(safeDetailViewStage(updated.stage));
+      }
+      setNotice(
+        nextScope === "domestic"
+          ? `${updated.order_no} 已切换为「发国内（免国外物流）」，自动跳过国际发货环节。`
+          : `${updated.order_no} 已切换为「国际物流发货」。`,
+      );
+      void refreshOrdersAndDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "切换发货方式失败");
+    } finally {
+      setSwitchingDeliveryScope(false);
+    }
+  };
   const canDeleteEarlyItems = Boolean(
     detailOrder?.access?.can_add_items &&
       QUOTE_STAGES.includes(detailOrder.stage),
   );
   const detailStages = STAGES.filter(
     (stage) =>
-      tradeStageEnabled(stage.key, modules) ||
-      stage.key === detailOrder?.stage ||
-      stage.key === detailViewStage,
+      !(isDomesticOrder(detailOrder) && stage.key === "shipment" && detailOrder?.stage !== "shipment") &&
+      (tradeStageEnabled(stage.key, modules) ||
+        stage.key === detailOrder?.stage ||
+        stage.key === detailViewStage),
   );
   const workflowSummary = STAGES.filter((stage) =>
     tradeStageEnabled(stage.key, modules),
@@ -5653,7 +5716,7 @@ export default function TradeWorkspacePage() {
                       const isCancelledOrder = isOrderEffectivelyCancelled(order);
                       const stage = isCancelledOrder
                         ? CANCELLED_STAGE_DEF
-                        : stageDefinition(order.stage);
+                        : stageDefinition(order.stage, order);
                       const StageIcon = stage?.icon || BriefcaseBusiness;
                       const items = order.items || [];
                       const totalQty = items.reduce(
@@ -6086,7 +6149,7 @@ export default function TradeWorkspacePage() {
                           const isCancelledOrder = isOrderEffectivelyCancelled(order);
                           const stage = isCancelledOrder
                             ? CANCELLED_STAGE_DEF
-                            : stageDefinition(order.stage);
+                            : stageDefinition(order.stage, order);
                           const StageIcon = stage?.icon || BriefcaseBusiness;
                           const hasOrdoro = Boolean(
                             order.ordoro_order_number || order.source === "ordoro",
@@ -6405,23 +6468,25 @@ export default function TradeWorkspacePage() {
                                       <Tag className="h-3.5 w-3.5 shrink-0" />
                                       <span>产品标签</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setOrdoroLabelOrder(order)}
-                                      className={`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium leading-none transition ${
-                                        hasOrdoro
-                                          ? "border-[#2F567E] bg-[#2F567E] text-white hover:bg-[#254668]"
-                                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
-                                      }`}
-                                      title={
-                                        hasOrdoro
-                                          ? "打印 Ordoro 装箱单"
-                                          : "绑定 Ordoro 单号"
-                                      }
-                                    >
-                                      <Printer className="h-3.5 w-3.5 shrink-0" />
-                                      <span>{hasOrdoro ? "装箱单" : "关联 Ordoro"}</span>
-                                    </button>
+                                    {(!isDomesticOrder(order) || hasOrdoro) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setOrdoroLabelOrder(order)}
+                                        className={`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium leading-none transition ${
+                                          hasOrdoro
+                                            ? "border-[#2F567E] bg-[#2F567E] text-white hover:bg-[#254668]"
+                                            : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+                                        }`}
+                                        title={
+                                          hasOrdoro
+                                            ? "打印 Ordoro 装箱单"
+                                            : "绑定 Ordoro 单号"
+                                        }
+                                      >
+                                        <Printer className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{hasOrdoro ? "装箱单" : "关联 Ordoro"}</span>
+                                      </button>
+                                    )}
                                     {order.channel_id && (
                                       <button
                                         type="button"
@@ -8130,8 +8195,47 @@ export default function TradeWorkspacePage() {
                       className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 outline-none"
                     />
                   </label>
+                  <div className="sm:col-span-2">
+                    <span className="block text-sm font-medium text-slate-700">发货方式</span>
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderDraft((current) => ({
+                            ...current,
+                            delivery_scope: "international",
+                          }))
+                        }
+                        className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition ${
+                          orderDraft.delivery_scope !== "domestic"
+                            ? "border-[#2F567E] bg-[#2F567E] text-white"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Globe2 className="h-3.5 w-3.5" />
+                        国际物流发货（货代 + DHL 等）
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOrderDraft((current) => ({
+                            ...current,
+                            delivery_scope: "domestic",
+                          }))
+                        }
+                        className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition ${
+                          orderDraft.delivery_scope === "domestic"
+                            ? "border-emerald-600 bg-emerald-600 text-white"
+                            : "border-slate-200 bg-white text-slate-600 hover:bg-emerald-50 hover:text-emerald-800"
+                        }`}
+                      >
+                        <Home className="h-3.5 w-3.5" />
+                        发国内（免配置国外物流）
+                      </button>
+                    </div>
+                  </div>
                   <label className="text-sm font-medium text-slate-700 sm:col-span-2">
-                    目的地 / 目的港
+                    {orderDraft.delivery_scope === "domestic" ? "国内收货地址 / 城市" : "目的地 / 目的港"}
                     <input
                       value={orderDraft.destination_country}
                       onChange={(event) =>
@@ -8141,7 +8245,11 @@ export default function TradeWorkspacePage() {
                           destination_port: "",
                         }))
                       }
-                      placeholder="例如 巴西 · Santos，或客户完整收货地址"
+                      placeholder={
+                        orderDraft.delivery_scope === "domestic"
+                          ? "例如 江苏苏州昆山 / 广东深圳客户仓库"
+                          : "例如 巴西 · Santos，或客户完整收货地址"
+                      }
                       className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 outline-none"
                     />
                   </label>
@@ -9638,7 +9746,7 @@ export default function TradeWorkspacePage() {
                       className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                         isOrderEffectivelyCancelled(detailOrder)
                           ? "border border-rose-300 bg-rose-50 text-rose-700"
-                          : `${stageDefinition(detailOrder.stage)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage)?.color || "text-slate-600"}`
+                          : `${stageDefinition(detailOrder.stage, detailOrder)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage, detailOrder)?.color || "text-slate-600"}`
                       }`}
                     >
                       {isOrderEffectivelyCancelled(detailOrder) ? (
@@ -9647,9 +9755,48 @@ export default function TradeWorkspacePage() {
                           取消订单
                         </>
                       ) : (
-                        stageDefinition(detailOrder.stage)?.label || detailOrder.stage
+                        stageDefinition(detailOrder.stage, detailOrder)?.label || detailOrder.stage
                       )}
                     </span>
+                    {!isOrderEffectivelyCancelled(detailOrder) &&
+                      (canSwitchDeliveryScope ? (
+                        <button
+                          type="button"
+                          disabled={switchingDeliveryScope}
+                          onClick={() =>
+                            void switchOrderDeliveryScope(
+                              detailOrder,
+                              isDomesticOrder(detailOrder) ? "international" : "domestic",
+                            )
+                          }
+                          title={
+                            isDomesticOrder(detailOrder)
+                              ? "当前为发国内（免国外物流），点击可改回国际物流发货"
+                              : "点击切换为发国内（免配置国外物流，跳过国际发货环节）"
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold transition disabled:opacity-50 ${
+                            isDomesticOrder(detailOrder)
+                              ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-700"
+                          }`}
+                        >
+                          {switchingDeliveryScope ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : isDomesticOrder(detailOrder) ? (
+                            <Home className="h-2.5 w-2.5" />
+                          ) : (
+                            <Globe2 className="h-2.5 w-2.5" />
+                          )}
+                          {isDomesticOrder(detailOrder)
+                            ? "发国内 · 免国外物流"
+                            : "国际物流 · 切发国内"}
+                        </button>
+                      ) : isDomesticOrder(detailOrder) ? (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                          <Home className="h-2.5 w-2.5" />
+                          发国内 · 免国外物流
+                        </span>
+                      ) : null)}
                     {showFinancial && detailOrder.access?.can_view_customer_pricing !== false && (
                       <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${detailOrder.pricing_mode === "ordoro_bundled" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
                         {detailOrder.pricing_mode === "ordoro_bundled" ? "Ordoro 整单打包模板" : "逐项明细模板"}
@@ -9740,7 +9887,7 @@ export default function TradeWorkspacePage() {
                     <div className={`sticky top-0 z-20 border-b px-4 py-2.5 ${isOrderEffectivelyCancelled(detailOrder) ? "border-rose-200 bg-rose-50/90" : "border-slate-200 bg-white"}`} aria-live="polite">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <strong className={`text-sm ${isOrderEffectivelyCancelled(detailOrder) ? "text-rose-700" : "text-[#21486f]"}`}>
-                          当前 · {isOrderEffectivelyCancelled(detailOrder) ? "取消订单" : stageDefinition(detailOrder.stage)?.label || "已取消"}
+                          当前 · {isOrderEffectivelyCancelled(detailOrder) ? "取消订单" : stageDefinition(detailOrder.stage, detailOrder)?.label || "已取消"}
                         </strong>
                         <span className={isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}>
                           {isOrderEffectivelyCancelled(detailOrder)
@@ -9748,11 +9895,11 @@ export default function TradeWorkspacePage() {
                             : savingStage
                               ? "正在保存…"
                               : nextStage(detailOrder)
-                                ? "下一步 · " + stageDefinition(nextStage(detailOrder)!)?.shortLabel
+                                ? "下一步 · " + stageDefinition(nextStage(detailOrder)!, detailOrder)?.shortLabel
                                 : "流程结束"}
                         </span>
                       </div>
-                      {detailOrder.stage !== "cancelled" && detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(safeDetailViewStage(detailOrder.stage))}>正在查看{stageDefinition(detailViewStage)?.shortLabel} · 回到当前环节</button>}
+                      {detailOrder.stage !== "cancelled" && detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(safeDetailViewStage(detailOrder.stage))}>正在查看{stageDefinition(detailViewStage, detailOrder)?.shortLabel} · 回到当前环节</button>}
                       {error && <div role="alert" className="text-sm text-rose-700">{error}</div>}
                     </div>
                     {isOrderEffectivelyCancelled(detailOrder) && (
@@ -9834,7 +9981,7 @@ export default function TradeWorkspacePage() {
                               }`}
                             >
                               {done && <Check className="h-3 w-3" />}
-                              <span>{stage.shortLabel}</span>
+                              <span>{stageDefinition(stage.key, detailOrder)?.shortLabel || stage.shortLabel}</span>
                             </button>
                           );
                         })}
@@ -9861,7 +10008,7 @@ export default function TradeWorkspacePage() {
                               className={`relative flex flex-1 cursor-pointer flex-col items-center rounded-lg px-1 py-1 transition ${detailViewStage === stage.key ? "bg-sky-50/80" : "hover:bg-slate-50"}`}
                               role="button"
                               tabIndex={0}
-                              title={`查看${stage.label}阶段`}
+                              title={`查看${stageDefinition(stage.key, detailOrder)?.label || stage.label}阶段`}
                               onClick={() => setDetailViewStage(stage.key)}
                               onKeyDown={(event) => {
                                 if (event.key === "Enter" || event.key === " ") {
@@ -9885,7 +10032,7 @@ export default function TradeWorkspacePage() {
                               <div
                                 className={`mt-2 text-xs font-medium ${detailViewStage === stage.key ? "text-sky-700" : active ? "text-slate-900" : done ? "text-emerald-700" : "text-slate-400"}`}
                               >
-                                {stage.shortLabel}
+                                {stageDefinition(stage.key, detailOrder)?.shortLabel || stage.shortLabel}
                               </div>
                             </div>
                           );
@@ -11140,10 +11287,15 @@ export default function TradeWorkspacePage() {
                                   detailOrder.can_operate_stage &&
                                   nextStage(detailOrder),
                               )}
+                              canEditFreight={Boolean(
+                                detailOrder.access?.can_view_profit ||
+                                  tradeAccess?.position_codes?.includes("forwarder") ||
+                                  tradeAccess?.position_codes?.includes("logistics"),
+                              )}
                               onDirtyChange={setForwarderDirty}
                               onSaved={applyEditedOrder}
-                              onAdvanceToShipment={async (note) => {
-                                const target = nextStage(detailOrder);
+                              onAdvanceToShipment={async (note, savedOrder) => {
+                                const target = nextStage(savedOrder || detailOrder);
                                 if (target) await flowOrder(target, note);
                               }}
                             />
@@ -11166,6 +11318,11 @@ export default function TradeWorkspacePage() {
                             onEditForwarder={
                               modules.forwarder !== false || forwarderEditable
                                 ? () => setDetailViewStage("forwarder")
+                                : undefined
+                            }
+                            onSwitchToDomestic={
+                              canSwitchDeliveryScope && !isDomesticOrder(detailOrder)
+                                ? () => switchOrderDeliveryScope(detailOrder, "domestic")
                                 : undefined
                             }
                             onSaved={applyEditedOrder}
@@ -11991,13 +12148,16 @@ export default function TradeWorkspacePage() {
                               previousStage(detailOrder)
                                 ? stageDefinition(
                                     previousStage(detailOrder)!,
+                                    detailOrder,
                                   )?.label
                                 : undefined
                             }
                             advanceLabel={
                               nextStage(detailOrder)
-                                ? stageDefinition(nextStage(detailOrder)!)
-                                    ?.label
+                                ? stageDefinition(
+                                    nextStage(detailOrder)!,
+                                    detailOrder,
+                                  )?.label
                                 : undefined
                             }
                             showRework={[
@@ -12118,14 +12278,14 @@ export default function TradeWorkspacePage() {
               </div>
               {!detailLoading && detailOrder.can_operate_stage && nextStage(detailOrder) && (
                 <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden">
-                  <button className="h-11 rounded-lg border px-3 text-sm" onClick={()=>{setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage)?.shortLabel}</button>
+                  <button className="h-11 rounded-lg border px-3 text-sm" onClick={()=>{setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage, detailOrder)?.shortLabel}</button>
                   <button type="button" disabled={flowing||savingStage||uploadingInspection} className="h-11 flex-1 rounded-lg bg-[#2F567E] px-2 text-sm font-semibold text-white disabled:opacity-50"
                     onClick={()=>{
                       if(detailViewStage!==detailOrder.stage){setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0});return}
                       if(blockers.length){goToTask(blockers[0]);return}
                       void flowOrder(nextStage(detailOrder)!);
                     }}>
-                    {detailViewStage!==detailOrder.stage ? "回到当前环节" : savingStage ? "保存中…" : parcelDirty ? "去保存包裹" : forwarderDirty ? "去保存货代资料" : blockers.length ? `去补充 · 还差 ${blockers.length} 项` : flowing?"交接中…":"推进到"+stageDefinition(nextStage(detailOrder)!)?.shortLabel}
+                    {detailViewStage!==detailOrder.stage ? "回到当前环节" : savingStage ? "保存中…" : parcelDirty ? "去保存包裹" : forwarderDirty ? (isDomesticOrder(detailOrder) ? "去保存国内发货" : "去保存货代资料") : blockers.length ? `去补充 · 还差 ${blockers.length} 项` : flowing?"交接中…":"推进到"+stageDefinition(nextStage(detailOrder)!, detailOrder)?.shortLabel}
                   </button>
                 </div>
               )}

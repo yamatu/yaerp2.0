@@ -64,7 +64,7 @@ func TestForwarderStageFlowAndBlockers(t *testing.T) {
 
 func TestNormalizeAndValidateForwarderInput(t *testing.T) {
 	// Pending status allows empty hub.
-	hub, _, status, _, _, sentAt, recvAt, _, err := normalizeAndValidateForwarderInput("", "", "", "", "", "", "", "")
+	hub, _, status, _, _, sentAt, recvAt, _, err := normalizeAndValidateForwarderInput(false, "", "", "", "", "", "", "", "")
 	if err != nil {
 		t.Fatalf("unexpected error for pending forwarder: %v", err)
 	}
@@ -72,14 +72,23 @@ func TestNormalizeAndValidateForwarderInput(t *testing.T) {
 		t.Fatalf("unexpected pending normalization: hub=%q status=%q sent=%v recv=%v", hub, status, sentAt, recvAt)
 	}
 
-	// Sent status without hub must fail.
-	if _, _, _, _, _, _, _, _, err := normalizeAndValidateForwarderInput("", "", "已发往货代", "顺丰", "SF123", "", "", ""); err == nil {
-		t.Fatal("expected error when marking sent without forwarder hub")
+	// International sent status without hub must fail.
+	if _, _, _, _, _, _, _, _, err := normalizeAndValidateForwarderInput(false, "", "", "已发往货代", "顺丰", "SF123", "", "", ""); err == nil {
+		t.Fatal("expected error when marking international sent without forwarder hub")
+	}
+
+	// Domestic sent status without hub auto-defaults to 国内直发.
+	domHub, _, domStatus, domCarrier, domTracking, domSentAt, _, _, err := normalizeAndValidateForwarderInput(true, "", "客户张三", "已发出", "顺丰", "SF888", "", "", "国内快递")
+	if err != nil {
+		t.Fatalf("unexpected error for domestic delivery without hub: %v", err)
+	}
+	if domHub != "国内直发" || domStatus != model.TradeForwarderStatusSent || domCarrier != "顺丰" || domTracking != "SF888" || domSentAt == nil {
+		t.Fatalf("unexpected domestic normalization: hub=%q status=%q carrier=%q tracking=%q sent=%v", domHub, domStatus, domCarrier, domTracking, domSentAt)
 	}
 
 	// Sent status with hub auto-fills sentAt when omitted.
 	hub, _, status, carrier, tracking, sentAt, recvAt, _, err := normalizeAndValidateForwarderInput(
-		" 上海货代 ", "老王货代", "已发往货代", " 顺丰 ", " SF100200 ", "", "", " 两箱 ",
+		false, " 上海货代 ", "老王货代", "已发往货代", " 顺丰 ", " SF100200 ", "", "", " 两箱 ",
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -90,13 +99,71 @@ func TestNormalizeAndValidateForwarderInput(t *testing.T) {
 
 	// Received status auto-fills both receivedAt and sentAt when omitted.
 	_, _, status, _, _, sentAt, recvAt, _, err = normalizeAndValidateForwarderInput(
-		"宁波货代", "", "货代已签收", "德邦", "DB999", "", "", "",
+		false, "宁波货代", "", "货代已签收", "德邦", "DB999", "", "", "",
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if status != model.TradeForwarderStatusReceived || sentAt == nil || recvAt == nil {
 		t.Fatalf("expected both sentAt and recvAt populated for received status: sent=%v recv=%v", sentAt, recvAt)
+	}
+}
+
+func TestDomesticDeliverySkipsInternationalShipment(t *testing.T) {
+	modules := model.DefaultTradeModules()
+	domOrder := &model.TradeOrder{
+		ID:            20,
+		DeliveryScope: model.TradeDeliveryScopeDomestic,
+		Stage:         model.TradeStagePacking,
+		Items:         []model.TradeOrderItem{{ID: 1, LineNo: 1, SKU: "SKU-DOM", Quantity: 1}},
+	}
+	if got := nextEnabledTradeStageForOrder(domOrder, modules); got != model.TradeStageForwarder {
+		t.Fatalf("domestic next(packing) = %q, want forwarder", got)
+	}
+	domOrder.Stage = model.TradeStageForwarder
+	if got := nextEnabledTradeStageForOrder(domOrder, modules); got != model.TradeStageCompleted {
+		t.Fatalf("domestic next(forwarder) = %q, want completed (skipping shipment)", got)
+	}
+	domOrder.Stage = model.TradeStageCompleted
+	if got := prevEnabledTradeStageForOrder(domOrder, modules); got != model.TradeStageForwarder {
+		t.Fatalf("domestic prev(completed) = %q, want forwarder (skipping shipment)", got)
+	}
+
+	// Domestic order with forwarder stage switched off goes straight from packing -> completed.
+	modulesNoForwarder := modules
+	modulesNoForwarder.Forwarder = false
+	domOrder.Stage = model.TradeStagePacking
+	if got := nextEnabledTradeStageForOrder(domOrder, modulesNoForwarder); got != model.TradeStageCompleted {
+		t.Fatalf("domestic next(packing) with forwarder off = %q, want completed", got)
+	}
+
+	// Domestic blockers at forwarder stage require only dispatched/received status, never Shanghai/Ningbo hub.
+	domOrder.Stage = model.TradeStageForwarder
+	domOrder.ForwarderHub = ""
+	domOrder.ForwarderStatus = model.TradeForwarderStatusPending
+	blockers := tradeOrderAdvanceBlockersWith(domOrder, tradeModulesForOrder(domOrder, modules))
+	if len(blockers) != 1 {
+		t.Fatalf("expected 1 domestic blocker when pending, got %#v", blockers)
+	}
+	domOrder.ForwarderStatus = model.TradeForwarderStatusSent
+	blockers = tradeOrderAdvanceBlockersWith(domOrder, tradeModulesForOrder(domOrder, modules))
+	if len(blockers) != 0 {
+		t.Fatalf("expected 0 domestic blockers once sent without hub, got %#v", blockers)
+	}
+
+	// Domestic profit summary deducts recorded domestic courier freight (CNY) even without international parcels.
+	domOrder.Currency = "CNY"
+	domOrder.QuoteExchangeRateCNY = 1
+	domOrder.FreightMode = "customer_forwarder"
+	domOrder.ActualFreightCurrency = "CNY"
+	domOrder.ActualFreightAmount = 35
+	domOrder.ActualFreightToCNYRate = 1
+	domOrder.Items = []model.TradeOrderItem{{
+		ID: 1, LineNo: 1, SKU: "SKU-DOM", Quantity: 1, QuotedPrice: 1000, PurchaseCurrency: "CNY", PurchasePrice: 700,
+	}}
+	summary := buildTradeProfitSummary(domOrder, domOrder.Items)
+	if summary.FreightCostCNY != 35 || summary.ProfitAmountCNY != 265 {
+		t.Fatalf("expected domestic profit 1000-700-35=265, got freight=%.2f profit=%.2f", summary.FreightCostCNY, summary.ProfitAmountCNY)
 	}
 }
 

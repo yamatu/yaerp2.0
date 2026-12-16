@@ -219,7 +219,7 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 	actualFreightCNY := 0.0
 	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
 	explicitCustomerForwarder := strings.EqualFold(strings.TrimSpace(order.FreightMode), "customer_forwarder")
-	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || len(order.Parcels) > 0 || ordoroBundled || lineFreight > 0)
+	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || len(order.Parcels) > 0 || ordoroBundled || lineFreight > 0 || order.IsDomestic())
 	expectsFreightCost := (ordoroBundled || freightMode == "quoted" || lineFreight > 0) && (activeLineCount > 0 || summary.CancelledQuantity == 0)
 	if hasActualFreight || expectsFreightCost {
 		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
@@ -229,7 +229,9 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 		}
 		if !hasActualFreight {
 			summary.CostComplete = false
-			if tradeStageAtOrAfter(order.Stage, model.TradeStageShipment) {
+			if order.IsDomestic() {
+				addWarning("尚未录入国内快递费（CNY）")
+			} else if tradeStageAtOrAfter(order.Stage, model.TradeStageShipment) {
 				addWarning("尚未录入国内货代/实际快递费（CNY）")
 			} else {
 				addWarning("货代实际运费尚未录入，当前利润为暂估")

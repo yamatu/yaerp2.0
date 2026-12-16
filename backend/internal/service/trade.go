@@ -836,6 +836,7 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	if pricingMode != model.TradePricingModeOrdoroBundled {
 		pricingMode = model.TradePricingModeItemized
 	}
+	deliveryScope := model.NormalizeTradeDeliveryScope(strings.TrimSpace(request.DeliveryScope))
 	order := &model.TradeOrder{
 		CustomerID: customer.ID, CustomerName: customer.Name, CustomerCompany: customer.CompanyName,
 		OwnerID: customer.OwnerID, OwnerName: customer.OwnerName, Title: strings.TrimSpace(request.Title),
@@ -843,6 +844,7 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		Currency: currency, Incoterm: "", DestinationCountry: destination,
 		DestinationPort: "", PaymentTerms: paymentMethod, PaymentMethod: paymentMethod,
 		PricingMode: pricingMode, OrdoroGrossAmount: nonNegativeTradeValue(request.OrdoroGrossAmount),
+		DeliveryScope: deliveryScope,
 		ChannelID: customer.ChannelID, Notes: strings.TrimSpace(request.Notes),
 		Source: "manual", DataStatus: "ready",
 		DealDate: dealDate, SettlementMonth: settlementMonth,
@@ -1289,7 +1291,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	if !validTradeStage(targetStage) {
 		return nil, fmt.Errorf("无效的目标阶段")
 	}
-	modules := s.Modules()
+	modules := tradeModulesForOrder(order, s.Modules())
 	nextStage := ""
 	if order.Stage != model.TradeStageCancelled {
 		nextStage = nextEnabledTradeStage(order.Stage, modules)
@@ -1346,7 +1348,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	isForward := targetStage != "" && targetStage == nextStage
 	isBackward := targetStage != "" && targetStage == prevStage
 	if !isCancelled && !isRestore && !isForward && !isBackward {
-		return nil, fmt.Errorf("当前处于%s阶段，只能进入相邻的上一步或下一步", tradeStageLabel(order.Stage))
+		return nil, fmt.Errorf("当前处于%s阶段，只能进入相邻的上一步或下一步", tradeStageLabelForOrder(order, order.Stage))
 	}
 	if isForward {
 		blockers, blockerErr := s.loadTradeOrderAdvanceBlockers(order)
@@ -1354,7 +1356,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 			return nil, blockerErr
 		}
 		if len(blockers) > 0 {
-			return nil, fmt.Errorf("暂不能推进到%s：%s", tradeStageLabel(targetStage), strings.Join(blockers, "；"))
+			return nil, fmt.Errorf("暂不能推进到%s：%s", tradeStageLabelForOrder(order, targetStage), strings.Join(blockers, "；"))
 		}
 	}
 	note := strings.TrimSpace(request.Note)
@@ -1363,11 +1365,11 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 		case isCancelled:
 			note = "客户取消订单"
 		case isRestore:
-			note = fmt.Sprintf("从已取消恢复到%s", tradeStageLabel(targetStage))
+			note = fmt.Sprintf("从已取消恢复到%s", tradeStageLabelForOrder(order, targetStage))
 		case isBackward:
-			note = fmt.Sprintf("从%s退回到%s", tradeStageLabel(order.Stage), tradeStageLabel(targetStage))
+			note = fmt.Sprintf("从%s退回到%s", tradeStageLabelForOrder(order, order.Stage), tradeStageLabelForOrder(order, targetStage))
 		default:
-			note = fmt.Sprintf("从%s推进到%s", tradeStageLabel(order.Stage), tradeStageLabel(targetStage))
+			note = fmt.Sprintf("从%s推进到%s", tradeStageLabelForOrder(order, order.Stage), tradeStageLabelForOrder(order, targetStage))
 		}
 	}
 	if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, note); err != nil {
@@ -1385,7 +1387,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 		}
 	}
 	if order.ChannelID != nil {
-		content := fmt.Sprintf("业务单 %s 已进入【%s】阶段。%s", order.OrderNo, tradeStageLabel(targetStage), note)
+		content := fmt.Sprintf("业务单 %s 已进入【%s】阶段。%s", order.OrderNo, tradeStageLabelForOrder(order, targetStage), note)
 		_, _ = s.channelSvc.CreateMessage(userID, *order.ChannelID, ChannelMessageInput{
 			Content: content, InternalOnly: true,
 		})
@@ -2946,7 +2948,7 @@ func (s *TradeService) enrichOrderPermissionsWith(lookup *tradeStageLookup, user
 			order.RequiredPositionName = position.Name
 		}
 	}
-	modules := lookup.tradeModules()
+	modules := tradeModulesForOrder(order, lookup.tradeModules())
 	order.NextStage = ""
 	if order.Stage != model.TradeStageCancelled {
 		order.NextStage = nextEnabledTradeStage(order.Stage, modules)
@@ -3045,7 +3047,7 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 			order.CustomerQuotes = quotes
 		}
 	}
-	return tradeOrderAdvanceBlockersWith(order, s.Modules()), nil
+	return tradeOrderAdvanceBlockersWith(order, tradeModulesForOrder(order, s.Modules())), nil
 }
 
 // Direct imports have no accepted ERP quote to attach a proof to.
@@ -3675,6 +3677,13 @@ func tradeStageLabel(stage string) string {
 		return label
 	}
 	return stage
+}
+
+func tradeStageLabelForOrder(order *model.TradeOrder, stage string) string {
+	if order != nil && order.IsDomestic() && stage == model.TradeStageForwarder {
+		return "国内发货"
+	}
+	return tradeStageLabel(stage)
 }
 
 func tradeCustomerQuoteStatusLabel(status string) string {

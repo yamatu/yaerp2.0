@@ -95,6 +95,16 @@ func (s *TradeService) UpdateOwnerVisibility(userID int64, visibility model.Trad
 	return s.GetSettings(userID)
 }
 
+// tradeModulesForOrder adapts global workflow modules to an individual order.
+// Domestic-direct orders skip the international shipment stage (DHL/FedEx/UPS)
+// so goods delivered inside China complete straight after domestic dispatch.
+func tradeModulesForOrder(order *model.TradeOrder, modules model.TradeModules) model.TradeModules {
+	if order != nil && order.IsDomestic() {
+		modules.Shipment = false
+	}
+	return modules
+}
+
 // nextEnabledTradeStage skips switched-off stages; completed is always on.
 func nextEnabledTradeStage(stage string, modules model.TradeModules) string {
 	for next := nextTradeStage(stage); next != ""; next = nextTradeStage(next) {
@@ -103,6 +113,13 @@ func nextEnabledTradeStage(stage string, modules model.TradeModules) string {
 		}
 	}
 	return ""
+}
+
+func nextEnabledTradeStageForOrder(order *model.TradeOrder, modules model.TradeModules) string {
+	if order == nil {
+		return ""
+	}
+	return nextEnabledTradeStage(order.Stage, tradeModulesForOrder(order, modules))
 }
 
 func prevEnabledTradeStage(stage string, modules model.TradeModules) string {
@@ -114,9 +131,20 @@ func prevEnabledTradeStage(stage string, modules model.TradeModules) string {
 	return ""
 }
 
+func prevEnabledTradeStageForOrder(order *model.TradeOrder, modules model.TradeModules) string {
+	if order == nil {
+		return ""
+	}
+	return prevEnabledTradeStage(order.Stage, tradeModulesForOrder(order, modules))
+}
+
 // confirmedOrderStartStage is where an order the customer already accepted
 // and paid begins: the first enabled stage after quoting.
 func confirmedOrderStartStage(modules model.TradeModules) string {
 	modules.Quotation = false
 	return nextEnabledTradeStage(model.TradeStageQuotation, modules)
+}
+
+func confirmedOrderStartStageForOrder(order *model.TradeOrder, modules model.TradeModules) string {
+	return confirmedOrderStartStage(tradeModulesForOrder(order, modules))
 }

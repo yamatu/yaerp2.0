@@ -109,7 +109,7 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 	if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
 		return nil, err
 	}
-	start := confirmedOrderStartStage(s.Modules())
+	start := confirmedOrderStartStageForOrder(order, s.Modules())
 	note := "录入成交订单：客户已确认并付款"
 	imported := request.ImportKey != ""
 	if imported {
