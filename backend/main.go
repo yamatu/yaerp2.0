@@ -573,6 +573,7 @@ func main() {
 		api.PUT("/trade/orders/:id/ordoro-link", tradeHandler.LinkOrderOrdoro)
 		api.POST("/trade/orders/:id/ai-import/complete", tradeHandler.CompleteAIImport)
 		api.PUT("/trade/orders/:id/profit-settings", tradeHandler.UpdateProfitSettings)
+		api.PUT("/trade/orders/:id/profit-supplement", tradeHandler.SupplementOrderProfit)
 		api.PUT("/trade/orders/:id/pricing", tradeHandler.UpdateOrderPricing)
 		api.DELETE("/trade/orders/:id", tradeHandler.DeleteOrder)
 		api.POST("/trade/orders/:id/items", tradeHandler.AddOrderItems)

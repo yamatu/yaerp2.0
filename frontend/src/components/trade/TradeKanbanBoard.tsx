@@ -12,6 +12,10 @@ import {
 } from "lucide-react";
 import type { TradeOrder, TradeStage } from "@/types";
 import { getForwarderBadgeInfo } from "./TradeForwarderPanel";
+import {
+  getOrderProfitMissingFields,
+  getOrderReceivingProgress,
+} from "@/lib/trade/completeness";
 
 export interface KanbanStageColumn {
   key: Exclude<TradeStage, "cancelled">;
@@ -125,6 +129,12 @@ export default function TradeKanbanBoard({
                       order.ordoro_order_number || order.source === "ordoro",
                     );
                     const forwarderBadge = getForwarderBadgeInfo(order);
+                    const receivingProgress =
+                      order.stage === "receiving" && order.access?.can_view_receiving !== false
+                        ? getOrderReceivingProgress(order)
+                        : null;
+                    const profitMissing =
+                      order.stage === "completed" ? getOrderProfitMissingFields(order) : [];
                     return (
                       <div
                         key={order.id}
@@ -184,6 +194,37 @@ export default function TradeKanbanBoard({
                               {order.customer_name || "未填客户"}
                             </span>
                           </div>
+                          {receivingProgress && receivingProgress.state !== "empty" && (
+                            <div className="pt-0.5">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                  receivingProgress.state === "complete"
+                                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                    : receivingProgress.state === "partial"
+                                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                                      : "border-rose-200 bg-rose-50 text-rose-700"
+                                }`}
+                              >
+                                {receivingProgress.state === "complete"
+                                  ? `✓ 已到齐 · ${receivingProgress.receivedQty}/${receivingProgress.totalQty} 件`
+                                  : receivingProgress.state === "partial"
+                                    ? `部分到货 · 已到 ${receivingProgress.receivedQty}/${receivingProgress.totalQty} · 缺 ${receivingProgress.missingItemCount} 型号`
+                                    : `未到货 · 缺 ${receivingProgress.missingItemCount} 型号 (${receivingProgress.totalQty} 件)`}
+                              </span>
+                            </div>
+                          )}
+                          {order.stage === "completed" && profitMissing.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {profitMissing.map((m) => (
+                                <span
+                                  key={m.code}
+                                  className="inline-flex items-center rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800"
+                                >
+                                  {m.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           {forwarderBadge && (
                             <div className="flex flex-wrap items-center gap-1 pt-0.5">
                               <span

@@ -1,0 +1,350 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AlertCircle, Calculator, Check, Loader2, Truck, X } from "lucide-react";
+import api from "@/lib/api";
+import type { TradeOrder } from "@/types";
+import { getOrderProfitMissingFields } from "@/lib/trade/completeness";
+
+interface TradeProfitSupplementModalProps {
+  order: TradeOrder | null;
+  onClose: () => void;
+  onSaved: (updated: TradeOrder) => void | Promise<void>;
+  onOpenFullPricing?: (order: TradeOrder) => void;
+}
+
+export function TradeProfitSupplementModal({
+  order,
+  onClose,
+  onSaved,
+  onOpenFullPricing,
+}: TradeProfitSupplementModalProps) {
+  const [freightAmount, setFreightAmount] = useState("");
+  const [freightNotes, setFreightNotes] = useState("");
+  const [freightMode, setFreightMode] = useState<"quoted" | "customer_forwarder">("quoted");
+  const [quotedFreight, setQuotedFreight] = useState("");
+  const [exchangeRate, setExchangeRate] = useState("");
+  const [paymentFee, setPaymentFee] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!order) return;
+    setFreightAmount(order.actual_freight_amount > 0 ? String(order.actual_freight_amount) : "");
+    setFreightNotes(order.actual_freight_notes || "");
+    setFreightMode(order.freight_mode === "customer_forwarder" ? "customer_forwarder" : "quoted");
+    setQuotedFreight(order.quoted_freight_amount > 0 ? String(order.quoted_freight_amount) : "");
+    setExchangeRate(order.quote_exchange_rate_cny > 0 ? String(order.quote_exchange_rate_cny) : "");
+    setPaymentFee((order.payment_fee_amount ?? 0) > 0 ? String(order.payment_fee_amount) : "");
+    setError("");
+  }, [order]);
+
+  if (!order) return null;
+
+  const isDomestic = order.delivery_scope === "domestic";
+  const isOrdoroBundled = order.pricing_mode === "ordoro_bundled" && (order.ordoro_gross_amount ?? 0) > 0;
+  const currency = (order.currency || "USD").toUpperCase();
+  const isForeignCurrency = currency !== "CNY";
+  const missingFields = getOrderProfitMissingFields(order);
+  const canEditFreight = Boolean(order.access?.can_view_profit || order.access?.can_edit_freight_cost);
+  const canEditCustomerSide = Boolean(order.access?.can_view_profit || order.access?.can_view_customer_pricing);
+  const canOpenFullPricing = Boolean(order.access?.can_view_profit && onOpenFullPricing);
+
+  const handleSave = async (overrides?: {
+    actual_freight_amount?: number;
+    actual_freight_notes?: string;
+    freight_mode?: "quoted" | "customer_forwarder";
+  }) => {
+    setSaving(true);
+    setError("");
+    try {
+      const payload: Record<string, unknown> = {};
+      if (canEditFreight) {
+        const amt =
+          overrides?.actual_freight_amount !== undefined
+            ? overrides.actual_freight_amount
+            : freightAmount.trim() === ""
+              ? 0
+              : Number(freightAmount);
+        if (!Number.isFinite(amt) || amt < 0) {
+          throw new Error("请输入有效的运费金额（≥ 0）");
+        }
+        payload.actual_freight_currency = "CNY";
+        payload.actual_freight_amount = amt;
+        payload.actual_freight_to_cny_rate = 1;
+        payload.actual_freight_notes =
+          overrides?.actual_freight_notes !== undefined
+            ? overrides.actual_freight_notes
+            : freightNotes.trim();
+      }
+      if (canEditCustomerSide) {
+        const nextMode = overrides?.freight_mode || freightMode;
+        if (!isDomestic && !isOrdoroBundled) {
+          payload.freight_mode = nextMode;
+          if (nextMode === "quoted") {
+            const qf = quotedFreight.trim() === "" ? 0 : Number(quotedFreight);
+            if (!Number.isFinite(qf) || qf < 0) {
+              throw new Error("请输入有效的对客报价运费");
+            }
+            payload.quoted_freight_amount = qf;
+          }
+        }
+        if (isForeignCurrency && exchangeRate.trim() !== "") {
+          const fx = Number(exchangeRate);
+          if (!Number.isFinite(fx) || fx < 0) {
+            throw new Error("请输入有效的结汇汇率");
+          }
+          payload.quote_exchange_rate_cny = fx;
+        }
+        if (paymentFee.trim() !== "") {
+          const fee = Number(paymentFee);
+          if (!Number.isFinite(fee) || fee < 0) {
+            throw new Error("请输入有效的手续费金额");
+          }
+          payload.payment_fee_amount = fee;
+        }
+      }
+      const res = await api.put<TradeOrder>(`/trade/orders/${order.id}/profit-supplement`, payload);
+      if (res.code !== 0 || !res.data) {
+        throw new Error(res.message || "保存补全配置失败");
+      }
+      await onSaved(res.data);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存补全配置失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Truck className="h-4 w-4 text-[#2F567E]" />
+              <h3 className="text-sm font-bold text-slate-900">补全运费与利润配置</h3>
+              <span className="rounded bg-[#2F567E]/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#2F567E]">
+                {order.order_no}
+              </span>
+            </div>
+            <p className="mt-1 truncate text-xs text-slate-500">
+              {order.customer_name} · {order.title}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            aria-label="关闭"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 px-5 py-4">
+          {missingFields.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                当前待补全项：
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {missingFields.map((item) => (
+                  <span
+                    key={item.code}
+                    className="inline-flex items-center rounded-md border border-amber-300/80 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                  >
+                    {item.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+
+          {canEditFreight && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/50 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-800">
+                  {isDomestic ? "国内快递 / 物流费（CNY）" : "货代报给我的实际运费（CNY）"}
+                </label>
+                {isDomestic ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      void handleSave({
+                        actual_freight_amount: 0,
+                        actual_freight_notes: freightNotes.trim() || "顺丰到付 / 免运费",
+                      })
+                    }
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <Check className="h-3 w-3" />
+                    客户到付 / 免运费
+                  </button>
+                ) : (
+                  !isOrdoroBundled &&
+                  canEditCustomerSide && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() =>
+                        void handleSave({
+                          actual_freight_amount: 0,
+                          actual_freight_notes: "客户自有货代，无我方运费",
+                          freight_mode: "customer_forwarder",
+                        })
+                      }
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      客户自提 / 客户货代（无我方运费）
+                    </button>
+                  )
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 text-[11px] text-slate-500">实付运费金额（人民币）</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={freightAmount}
+                    onChange={(e) => setFreightAmount(e.target.value)}
+                    placeholder={isDomestic ? "如 23，到付可点右上按钮" : "如 480"}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 text-[11px] text-slate-500">运费备注</div>
+                  <input
+                    type="text"
+                    value={freightNotes}
+                    onChange={(e) => setFreightNotes(e.target.value)}
+                    placeholder={isDomestic ? "如 顺丰现付 / 顺丰到付" : "如 上海货代 DHL 实收"}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs outline-none focus:border-[#2F567E]"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {canEditCustomerSide && (isForeignCurrency || (!isDomestic && !isOrdoroBundled)) && (
+            <div className="space-y-3 rounded-xl border border-slate-200/90 bg-white p-3.5">
+              <div className="text-xs font-semibold text-slate-800">收款汇率与对客运费</div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {isForeignCurrency && (
+                  <div>
+                    <div className="mb-1 text-[11px] text-slate-500">
+                      结汇汇率（1 {currency} = ? CNY）
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={exchangeRate}
+                      onChange={(e) => setExchangeRate(e.target.value)}
+                      placeholder="如 7.20"
+                      className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                    />
+                  </div>
+                )}
+                {!isDomestic && !isOrdoroBundled && (
+                  <div>
+                    <div className="mb-1 text-[11px] text-slate-500">运费承担方式</div>
+                    <select
+                      value={freightMode}
+                      onChange={(e) =>
+                        setFreightMode(e.target.value === "customer_forwarder" ? "customer_forwarder" : "quoted")
+                      }
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
+                    >
+                      <option value="quoted">我方报价运费（走我方货代）</option>
+                      <option value="customer_forwarder">客户自有货代 / 自提</option>
+                    </select>
+                  </div>
+                )}
+                {!isDomestic && !isOrdoroBundled && freightMode === "quoted" && (
+                  <div>
+                    <div className="mb-1 text-[11px] text-slate-500">对客报价运费（{currency}）</div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={quotedFreight}
+                      onChange={(e) => setQuotedFreight(e.target.value)}
+                      placeholder="0.00"
+                      className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                    />
+                  </div>
+                )}
+                <div>
+                  <div className="mb-1 text-[11px] text-slate-500">客户代付手续费（{currency}）</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={paymentFee}
+                    onChange={(e) => setPaymentFee(e.target.value)}
+                    placeholder="0.00"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+          {canOpenFullPricing ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenFullPricing?.(order);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-white px-3 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/5"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              完整价格与采购核算
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400">补全后自动刷新本单利润统计</span>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#254668] disabled:opacity-50"
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              保存补全
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

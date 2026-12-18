@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   ArrowLeft,
   Ban,
   BarChart3,
@@ -107,6 +108,13 @@ import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal"
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { TradeOrderTrackingSection } from "@/components/trade/TradeTrackingCard";
 import { TradeTrackingSettingsModal } from "@/components/trade/TradeTrackingSettingsModal";
+import { TradeProfitSupplementModal } from "@/components/trade/TradeProfitSupplementModal";
+import {
+  getItemReceivingGap,
+  getOrderProfitMissingFields,
+  getOrderReceivingProgress,
+  isCompletedOrderIncomplete,
+} from "@/lib/trade/completeness";
 import { TradeShortageModal } from "@/components/trade/TradeShortageModal";
 import { TradeCustomerCreditModal } from "@/components/trade/TradeCustomerCreditModal";
 import {
@@ -791,10 +799,43 @@ function stageFieldMissing(item: TradeOrderItem, key: string) {
   }
 }
 
-function stageColumnsFor(stage: TradeStage, order: TradeOrder): StageDataField[] {
+// Formal sea-freight / customs-declaration packing columns are unused in daily
+// DHL/Ordoro/domestic courier fulfillment (carton dimensions & actual/volumetric
+// weight already live in "装箱组合与抛重"). Hidden by default unless toggled on.
+const PACKING_CUSTOMS_EXTRA_KEYS = new Set([
+  "carton_no",
+  "carton_size",
+  "gross_weight",
+  "net_weight",
+  "hs_code",
+  "marks",
+]);
+
+function orderHasLegacyPackingCustomsData(order: TradeOrder | null | undefined): boolean {
+  if (!order?.items?.length) return false;
+  return order.items.some((it) => {
+    const wf = it.workflow_data || {};
+    return Boolean(
+      (it.hs_code || "").trim() ||
+        (Number(it.net_weight) || 0) > 0 ||
+        String(wf.marks || "").trim() ||
+        String(wf.carton_size || "").trim() ||
+        String(wf.carton_no || "").trim(),
+    );
+  });
+}
+
+function stageColumnsFor(
+  stage: TradeStage,
+  order: TradeOrder,
+  showPackingCustoms = false,
+): StageDataField[] {
   const access = order.access;
   return (STAGE_DATA_FIELDS[stage] || []).filter((field) => {
     if (INLINE_HIDDEN_FIELDS.includes(field.key)) return false;
+    if (stage === "packing" && !showPackingCustoms && PACKING_CUSTOMS_EXTRA_KEYS.has(field.key)) {
+      return false;
+    }
     if (field.key === "supplier_name") return Boolean(access?.can_view_supplier);
     if (field.key === "purchase_price") return Boolean(access?.can_view_supplier_pricing);
     if (field.key === "target_price") return Boolean(access?.can_view_customer_pricing);
@@ -1196,6 +1237,10 @@ export default function TradeWorkspacePage() {
   }, []);
   const [search, setSearch] = useState("");
   const [stageFilter, setStageFilter] = useState<TradeStage | "all">("all");
+  const [receivingSubFilter, setReceivingSubFilter] = useState<"all" | "incomplete" | "complete">("all");
+  const [completedSubFilter, setCompletedSubFilter] = useState<"all" | "incomplete" | "complete">("all");
+  const [supplementModalOrder, setSupplementModalOrder] = useState<TradeOrder | null>(null);
+  const [showPackingCustomsFields, setShowPackingCustomsFields] = useState(false);
   const [showOnlyMine, setShowOnlyMine] = useState(false);
   const [ownerFilter, setOwnerFilter] = useState<number | "all">("all");
   const [customerFilter, setCustomerFilter] = useState<number | "all">("all");
@@ -1958,6 +2003,16 @@ export default function TradeWorkspacePage() {
       const effectivelyCancelled = isOrderEffectivelyCancelled(order);
       const effectiveStage: TradeStage = effectivelyCancelled ? "cancelled" : order.stage;
       if (stageFilter !== "all" && effectiveStage !== stageFilter) return false;
+      if (stageFilter === "receiving" && receivingSubFilter !== "all") {
+        const prog = getOrderReceivingProgress(order);
+        if (receivingSubFilter === "incomplete" && prog.state === "complete") return false;
+        if (receivingSubFilter === "complete" && prog.state !== "complete") return false;
+      }
+      if (stageFilter === "completed" && completedSubFilter !== "all") {
+        const incomplete = isCompletedOrderIncomplete(order);
+        if (completedSubFilter === "incomplete" && !incomplete) return false;
+        if (completedSubFilter === "complete" && incomplete) return false;
+      }
       const hasOrdoro = Boolean(
         order.ordoro_order_number || order.source === "ordoro",
       );
@@ -2023,15 +2078,56 @@ export default function TradeWorkspacePage() {
       );
     });
   }, [
+    completedSubFilter,
     customerFilter,
     orderQuickFilter,
     orders,
     ownerFilter,
     profile?.id,
+    receivingSubFilter,
     search,
     showOnlyMine,
     stageFilter,
   ]);
+
+  const receivingStageStats = useMemo(() => {
+    let total = 0;
+    let incomplete = 0;
+    let complete = 0;
+    for (const order of orders) {
+      if (isOrderEffectivelyCancelled(order) || order.stage !== "receiving") continue;
+      total += 1;
+      const prog = getOrderReceivingProgress(order);
+      if (prog.state === "complete") complete += 1;
+      else incomplete += 1;
+    }
+    return { total, incomplete, complete };
+  }, [orders]);
+
+  const completedProfitStats = useMemo(() => {
+    let total = 0;
+    let incomplete = 0;
+    let complete = 0;
+    let missingFreight = 0;
+    let missingPurchase = 0;
+    let missingRate = 0;
+    let missingSales = 0;
+    for (const order of orders) {
+      if (isOrderEffectivelyCancelled(order) || order.stage !== "completed") continue;
+      total += 1;
+      const missing = getOrderProfitMissingFields(order);
+      if (missing.length === 0) {
+        complete += 1;
+        continue;
+      }
+      incomplete += 1;
+      if (missing.some((m) => m.code === "actual_freight" || m.code === "actual_freight_rate")) missingFreight += 1;
+      if (missing.some((m) => m.code === "purchase_price" || m.code === "cost_rate")) missingPurchase += 1;
+      if (missing.some((m) => m.code === "exchange_rate")) missingRate += 1;
+      if (missing.some((m) => m.code === "sales_price" || m.code === "quoted_freight")) missingSales += 1;
+    }
+    return { total, incomplete, complete, missingFreight, missingPurchase, missingRate, missingSales };
+  }, [orders]);
 
   const quickFilterCounts = useMemo(() => {
     let actionable = 0;
@@ -3139,6 +3235,7 @@ export default function TradeWorkspacePage() {
     captureListScrollY();
     setDetailOrder(order);
     setDetailViewStage(safeDetailViewStage(order.stage));
+    setShowPackingCustomsFields(orderHasLegacyPackingCustomsData(order));
     detailOrderIDRef.current = order.id;
     setAdvanceNote("");
     setInspectionItemID(null);
@@ -3151,6 +3248,27 @@ export default function TradeWorkspacePage() {
       }
     });
     await loadOrderDetail(order.id);
+  };
+
+  const openOrderSupplement = async (order: TradeOrder, preferFull = false) => {
+    const missing = getOrderProfitMissingFields(order);
+    const needsItemPricing =
+      preferFull ||
+      missing.some((m) => m.code === "purchase_price" || m.code === "sales_price" || m.code === "cost_rate");
+    if (order.access?.can_view_profit && needsItemPricing) {
+      try {
+        const res = await api.get<TradeOrder>(`/trade/orders/${order.id}`);
+        if (res.code === 0 && res.data) {
+          setPricingOrder({ order: res.data, convert: false });
+          return;
+        }
+      } catch {
+        // Fallback to list order snapshot
+      }
+      setPricingOrder({ order, convert: false });
+      return;
+    }
+    setSupplementModalOrder(order);
   };
 
   const openOrderByID = async (orderID: number) => {
@@ -4704,7 +4822,9 @@ export default function TradeWorkspacePage() {
     );
   };
 
-  const stageColumns = detailOrder ? stageColumnsFor(detailViewStage, detailOrder) : [];
+  const stageColumns = detailOrder
+    ? stageColumnsFor(detailViewStage, detailOrder, showPackingCustomsFields)
+    : [];
   const canEditPurchaseStage = editableStageFields.some(
     (field) => field.key === "purchase_price",
   );
@@ -4814,6 +4934,21 @@ export default function TradeWorkspacePage() {
       return Boolean(summary && summary.match_count > 0 && (summary.latest_supplier_price || 0) > 0);
     }).length;
   }, [canSyncInlineQuotes, detailOrder, orderQuoteMatches]);
+
+  const showHeaderQuoteBulkSync = Boolean(
+    canSyncInlineQuotes &&
+      matchedQuoteItemCount > 0 &&
+      (detailViewStage === "purchase" ||
+        detailViewStage === "supplier_quote" ||
+        detailViewStage === "quotation" ||
+        (detailViewStage === "completed" &&
+          (detailOrder?.items || []).some(
+            (it) =>
+              !tradeItemExcluded(it) &&
+              Math.max(0, (it.quantity || 0) - (it.cancelled_quantity || 0)) > 0 &&
+              !(it.purchase_price > 0),
+          ))),
+  );
 
   const bulkSyncOrderQuotes = async (mode: "latest_empty" | "lowest_empty" | "latest_all") => {
     if (!detailOrder || !canSyncInlineQuotes || syncingBulkQuotes) return;
@@ -5729,6 +5864,12 @@ export default function TradeWorkspacePage() {
                     {visibleStages.map((stage) => {
                       const Icon = stage.icon;
                       const count = orderStageCounts[stage.key] || 0;
+                      const subWarn =
+                        stage.key === "receiving" && receivingStageStats.incomplete > 0
+                          ? `未齐 ${receivingStageStats.incomplete}`
+                          : stage.key === "completed" && completedProfitStats.incomplete > 0
+                            ? `缺配 ${completedProfitStats.incomplete}`
+                            : "";
                       return (
                         <button
                           key={stage.key}
@@ -5739,6 +5880,11 @@ export default function TradeWorkspacePage() {
                           <Icon className={`h-3.5 w-3.5 ${stageFilter === stage.key ? "" : stage.color}`} />
                           <span>{stage.shortLabel}</span>
                           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-black/5 px-1 text-[10px] font-bold tabular-nums leading-none">{count}</span>
+                          {subWarn && (
+                            <span className="inline-flex h-4 items-center rounded-full bg-amber-100 px-1.5 text-[10px] font-bold leading-none text-amber-800">
+                              {subWarn}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -5765,6 +5911,8 @@ export default function TradeWorkspacePage() {
                     Boolean(search.trim()) ||
                     stageFilter !== "all" ||
                     orderQuickFilter !== "all" ||
+                    receivingSubFilter !== "all" ||
+                    completedSubFilter !== "all" ||
                     showOnlyMine ||
                     ownerFilter !== "all" ||
                     customerFilter !== "all"
@@ -5773,6 +5921,8 @@ export default function TradeWorkspacePage() {
                     setSearch("");
                     setStageFilter("all");
                     setOrderQuickFilter("all");
+                    setReceivingSubFilter("all");
+                    setCompletedSubFilter("all");
                     setShowOnlyMine(false);
                     setOwnerFilter("all");
                     setCustomerFilter("all");
@@ -5870,6 +6020,124 @@ export default function TradeWorkspacePage() {
                         设置本月结汇汇率
                       </button>
                     )}
+                    {stageFilter !== "completed" && completedProfitStats.incomplete > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStageFilter("completed");
+                          setCompletedSubFilter("incomplete");
+                        }}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 font-semibold text-amber-800 transition hover:bg-amber-100"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                        已完成待补全价格/运费 {completedProfitStats.incomplete} 单
+                      </button>
+                    )}
+                  </div>
+                )}
+                {/* Receiving Stage Completeness Sub-Filter Strip */}
+                {stageFilter === "receiving" && receivingStageStats.total > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200/70 bg-sky-50/60 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-700">
+                      <span className="font-semibold text-slate-900">仓库到货齐套进度：</span>
+                      <span className="rounded-md bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 ring-1 ring-rose-200/80">
+                        未到齐 {receivingStageStats.incomplete} 单
+                      </span>
+                      <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                        已到齐 {receivingStageStats.complete} 单
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ["all", `全部 (${receivingStageStats.total})`],
+                          ["incomplete", `只看未到齐 (${receivingStageStats.incomplete})`],
+                          ["complete", `只看已到齐 (${receivingStageStats.complete})`],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setReceivingSubFilter(key)}
+                          className={`inline-flex h-7 items-center rounded-lg border px-2.5 text-xs font-semibold transition ${
+                            receivingSubFilter === key
+                              ? "border-[#2F567E] bg-[#2F567E] text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {/* Completed Stage Missing-Profit Sub-Filter Strip */}
+                {stageFilter === "completed" && completedProfitStats.total > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs ${
+                      completedProfitStats.incomplete > 0
+                        ? "border-amber-200/80 bg-amber-50/70"
+                        : "border-emerald-200/70 bg-emerald-50/50"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                      {completedProfitStats.incomplete > 0 ? (
+                        <>
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span className="font-semibold text-amber-950">
+                            已完成订单有 <strong>{completedProfitStats.incomplete}</strong> 单尚未填完利润/运费配置：
+                          </span>
+                          {completedProfitStats.missingFreight > 0 && (
+                            <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                              缺运费 {completedProfitStats.missingFreight}
+                            </span>
+                          )}
+                          {completedProfitStats.missingPurchase > 0 && (
+                            <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200">
+                              缺采购价 {completedProfitStats.missingPurchase}
+                            </span>
+                          )}
+                          {completedProfitStats.missingRate > 0 && (
+                            <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                              缺结汇汇率 {completedProfitStats.missingRate}
+                            </span>
+                          )}
+                          {completedProfitStats.missingSales > 0 && (
+                            <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200">
+                              缺售价/运费 {completedProfitStats.missingSales}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="font-semibold text-emerald-800">
+                          ✓ 当前全部 {completedProfitStats.total} 笔已完成订单利润与运费配置均已齐全
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ["all", `全部 (${completedProfitStats.total})`],
+                          ["incomplete", `待补全 (${completedProfitStats.incomplete})`],
+                          ["complete", `已齐全 (${completedProfitStats.complete})`],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setCompletedSubFilter(key)}
+                          className={`inline-flex h-7 items-center rounded-lg border px-2.5 text-xs font-semibold transition ${
+                            completedSubFilter === key
+                              ? key === "incomplete"
+                                ? "border-amber-600 bg-amber-600 text-white"
+                                : "border-[#2F567E] bg-[#2F567E] text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {/* Mobile / App Always-Visible Order Toolbar (Expand All Models) */}
@@ -5882,6 +6150,8 @@ export default function TradeWorkspacePage() {
                       {(Boolean(search.trim()) ||
                         stageFilter !== "all" ||
                         orderQuickFilter !== "all" ||
+                        receivingSubFilter !== "all" ||
+                        completedSubFilter !== "all" ||
                         showOnlyMine ||
                         ownerFilter !== "all" ||
                         customerFilter !== "all") && (
@@ -5891,6 +6161,8 @@ export default function TradeWorkspacePage() {
                             setSearch("");
                             setStageFilter("all");
                             setOrderQuickFilter("all");
+                            setReceivingSubFilter("all");
+                            setCompletedSubFilter("all");
                             setShowOnlyMine(false);
                             setOwnerFilter("all");
                             setCustomerFilter("all");
@@ -6023,6 +6295,45 @@ export default function TradeWorkspacePage() {
                                     )}
                                   </div>
                                 )}
+                                {!isCancelledOrder && order.stage === "receiving" && order.access?.can_view_receiving !== false && (() => {
+                                  const prog = getOrderReceivingProgress(order);
+                                  if (prog.state === "empty") return null;
+                                  return (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                          prog.state === "complete"
+                                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                            : prog.state === "partial"
+                                              ? "border-amber-200 bg-amber-50 text-amber-800"
+                                              : "border-rose-200 bg-rose-50 text-rose-700"
+                                        }`}
+                                      >
+                                        {prog.state === "complete"
+                                          ? `✓ 已到齐 · ${prog.receivedQty}/${prog.totalQty} 件`
+                                          : prog.state === "partial"
+                                            ? `部分到货 · 已到 ${prog.receivedQty}/${prog.totalQty} · 缺 ${prog.missingItemCount} 型号`
+                                            : `未到货 · 缺 ${prog.missingItemCount} 型号 (${prog.totalQty} 件)`}
+                                      </span>
+                                    </div>
+                                  );
+                                })()}
+                                {!isCancelledOrder && order.stage === "completed" && (() => {
+                                  const missing = getOrderProfitMissingFields(order);
+                                  if (missing.length === 0) return null;
+                                  return (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {missing.map((m) => (
+                                        <span
+                                          key={m.code}
+                                          className="inline-flex items-center rounded border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800"
+                                        >
+                                          {m.label}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  );
+                                })()}
                                 {!isCancelledOrder && (() => {
                                   const fwBadge = getForwarderBadgeInfo(order);
                                   if (!fwBadge) return null;
@@ -6064,6 +6375,12 @@ export default function TradeWorkspacePage() {
                               {items.map((item, idx) => {
                                 const skuLabel = item.sku || item.product_name || "未填型号";
                                 const qtyVal = Number(item.quantity) || 0;
+                                const recGap =
+                                  !isCancelledOrder &&
+                                  order.stage === "receiving" &&
+                                  order.access?.can_view_receiving !== false
+                                    ? getItemReceivingGap(item)
+                                    : null;
                                 return (
                                   <button
                                     key={item.id || idx}
@@ -6072,16 +6389,42 @@ export default function TradeWorkspacePage() {
                                       if (item.sku) void copyOrderModel(item.sku);
                                       else toggleOrderExpanded(order.id);
                                     }}
-                                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-slate-200/90 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-800 active:bg-slate-100"
+                                    className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] active:bg-slate-100 ${
+                                      recGap
+                                        ? recGap.isArrived
+                                          ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+                                          : recGap.isPartial
+                                            ? "border-amber-300 bg-amber-50/90 text-amber-900"
+                                            : "border-rose-200 bg-rose-50/80 text-rose-800"
+                                        : "border-slate-200/90 bg-slate-50 text-slate-800"
+                                    }`}
                                     title={item.sku ? `点按复制型号 ${item.sku}` : "展开型号详情"}
                                   >
                                     <span className="truncate font-mono font-semibold">
                                       {skuLabel}
                                     </span>
-                                    {qtyVal > 0 && (
-                                      <span className="shrink-0 font-mono text-[10px] font-bold text-[#2F567E]">
-                                        ×{qtyVal}
+                                    {recGap ? (
+                                      <span
+                                        className={`shrink-0 font-mono text-[10px] font-bold ${
+                                          recGap.isArrived
+                                            ? "text-emerald-700"
+                                            : recGap.isPartial
+                                              ? "text-amber-700"
+                                              : "text-rose-700"
+                                        }`}
+                                      >
+                                        {recGap.isArrived
+                                          ? `✓${recGap.received}/${recGap.expected}`
+                                          : recGap.isPartial
+                                            ? `${recGap.received}/${recGap.expected} 缺${recGap.missingQty}`
+                                            : `缺${recGap.missingQty}`}
                                       </span>
+                                    ) : (
+                                      qtyVal > 0 && (
+                                        <span className="shrink-0 font-mono text-[10px] font-bold text-[#2F567E]">
+                                          ×{qtyVal}
+                                        </span>
+                                      )
                                     )}
                                   </button>
                                 );
@@ -6109,6 +6452,19 @@ export default function TradeWorkspacePage() {
                               />
                             </button>
                             <div className="flex flex-wrap items-center gap-1.5">
+                              {!isCancelledOrder &&
+                                order.stage === "completed" &&
+                                getOrderProfitMissingFields(order).length > 0 &&
+                                order.profit_check?.can_supplement && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void openOrderSupplement(order)}
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 active:bg-amber-100"
+                                  >
+                                    <Calculator className="h-3.5 w-3.5 shrink-0" />
+                                    补全价格
+                                  </button>
+                                )}
                               <button
                                 type="button"
                                 onClick={() => setProductLabelOrder(order)}
@@ -6417,10 +6773,24 @@ export default function TradeWorkspacePage() {
                                 ].some((v) => v?.toLowerCase().includes(kw)),
                               )
                             : [];
-                          const previewItems =
-                            matchedItems.length > 0
-                              ? matchedItems.slice(0, 2)
-                              : items.slice(0, 2);
+                          const previewItems = (() => {
+                            if (matchedItems.length > 0) return matchedItems.slice(0, 2);
+                            if (
+                              !isCancelledOrder &&
+                              order.stage === "receiving" &&
+                              order.access?.can_view_receiving !== false
+                            ) {
+                              const sorted = [...items].sort((a, b) => {
+                                const ga = getItemReceivingGap(a);
+                                const gb = getItemReceivingGap(b);
+                                const sa = ga ? (ga.isArrived ? 2 : ga.isPartial ? 1 : 0) : 3;
+                                const sb = gb ? (gb.isArrived ? 2 : gb.isPartial ? 1 : 0) : 3;
+                                return sa - sb;
+                              });
+                              return sorted.slice(0, 3);
+                            }
+                            return items.slice(0, 2);
+                          })();
                           const showCustomerPricing =
                             order.access?.can_view_customer_pricing !== false;
                           const showSupplierInfo = Boolean(
@@ -6532,7 +6902,17 @@ export default function TradeWorkspacePage() {
                                     </div>
                                   ) : (() => {
                                     const idx = visibleStages.findIndex((s) => s.key === order.stage);
-                                    const pct = order.stage === "completed" ? 100 : idx >= 0 ? Math.round(((idx + 1) / Math.max(visibleStages.length, 1)) * 100) : 12;
+                                    const stagePct = order.stage === "completed" ? 100 : idx >= 0 ? Math.round(((idx + 1) / Math.max(visibleStages.length, 1)) * 100) : 12;
+                                    const recProgress =
+                                      order.stage === "receiving" && order.access?.can_view_receiving !== false
+                                        ? getOrderReceivingProgress(order)
+                                        : null;
+                                    const profitMissing =
+                                      order.stage === "completed" ? getOrderProfitMissingFields(order) : [];
+                                    const pct =
+                                      recProgress && recProgress.state !== "empty"
+                                        ? recProgress.pct
+                                        : stagePct;
                                     return (
                                       <div className="space-y-1">
                                         <span
@@ -6541,6 +6921,59 @@ export default function TradeWorkspacePage() {
                                           <StageIcon className="h-3.5 w-3.5 shrink-0" />
                                           <span>{stage?.label || order.stage}</span>
                                         </span>
+                                        {recProgress && recProgress.state !== "empty" && (
+                                          <div className="flex flex-wrap items-center gap-1">
+                                            <span
+                                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                                recProgress.state === "complete"
+                                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                                  : recProgress.state === "partial"
+                                                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                                                    : "border-rose-200 bg-rose-50 text-rose-700"
+                                              }`}
+                                              title={
+                                                recProgress.missingItems.length > 0
+                                                  ? `未到齐型号：${recProgress.missingItems
+                                                      .map((m) => `${m.sku}(已到${m.received}/${m.expected})`)
+                                                      .join("、")}`
+                                                  : `全部 ${recProgress.totalItems} 个型号已到齐`
+                                              }
+                                            >
+                                              {recProgress.state === "complete"
+                                                ? `✓ 已到齐 · ${recProgress.receivedQty}/${recProgress.totalQty} 件`
+                                                : recProgress.state === "partial"
+                                                  ? `部分到货 · 缺 ${recProgress.missingItemCount} 型号 (缺${recProgress.missingQty}件)`
+                                                  : `未到货 · 缺 ${recProgress.missingItemCount} 型号 (${recProgress.totalQty}件)`}
+                                            </span>
+                                          </div>
+                                        )}
+                                        {order.stage === "completed" && order.profit_check && (
+                                          <div className="flex flex-wrap items-center gap-1">
+                                            {profitMissing.length === 0 ? (
+                                              <span className="inline-flex items-center rounded border border-emerald-200/80 bg-emerald-50/80 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700">
+                                                ✓ 价格配置齐全
+                                              </span>
+                                            ) : (
+                                              profitMissing.map((m) => (
+                                                <button
+                                                  key={m.code}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (order.profit_check?.can_supplement) {
+                                                      void openOrderSupplement(order);
+                                                    } else {
+                                                      void openOrderDetail(order);
+                                                    }
+                                                  }}
+                                                  className="inline-flex items-center rounded border border-amber-300/90 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 transition hover:bg-amber-100"
+                                                  title={`点击立即补全：${m.label}`}
+                                                >
+                                                  {m.label}
+                                                </button>
+                                              ))
+                                            )}
+                                          </div>
+                                        )}
                                         {(() => {
                                           const fwBadge = getForwarderBadgeInfo(order);
                                           if (!fwBadge) return null;
@@ -6559,11 +6992,29 @@ export default function TradeWorkspacePage() {
                                         <div className="flex items-center gap-1.5">
                                           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-100">
                                             <div
-                                              className={`h-full rounded-full ${order.stage === "completed" ? "bg-emerald-400" : order.rework_required ? "bg-rose-400" : "bg-[#5B80A8]"}`}
+                                              className={`h-full rounded-full ${
+                                                recProgress && recProgress.state !== "empty"
+                                                  ? recProgress.state === "complete"
+                                                    ? "bg-emerald-500"
+                                                    : recProgress.state === "partial"
+                                                      ? "bg-amber-500"
+                                                      : "bg-rose-400"
+                                                  : order.stage === "completed"
+                                                    ? profitMissing.length > 0
+                                                      ? "bg-amber-400"
+                                                      : "bg-emerald-400"
+                                                    : order.rework_required
+                                                      ? "bg-rose-400"
+                                                      : "bg-[#5B80A8]"
+                                              }`}
                                               style={{ width: `${pct}%` }}
                                             />
                                           </div>
-                                          <span className="text-[10px] font-semibold tabular-nums text-slate-400">{pct}%</span>
+                                          <span className="text-[10px] font-semibold tabular-nums text-slate-400">
+                                            {recProgress && recProgress.state !== "empty"
+                                              ? `${recProgress.receivedQty}/${recProgress.totalQty}`
+                                              : `${pct}%`}
+                                          </span>
                                           {order.can_operate_stage && (
                                             <span className="text-[10px] font-bold text-emerald-600 2xl:hidden">可处理</span>
                                           )}
@@ -6619,24 +7070,60 @@ export default function TradeWorkspacePage() {
                                     </div>
                                     {previewItems.length > 0 ? (
                                       <div className="mt-1 flex flex-wrap gap-1">
-                                        {previewItems.map((item, idx) => (
-                                          <span
-                                            key={item.id || idx}
-                                            className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                              matchedItems.length > 0
-                                                ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
-                                                : "bg-slate-100 text-slate-700"
-                                            }`}
-                                            title={`${item.sku || item.product_name} × ${item.quantity}`}
-                                          >
-                                            <span className="max-w-[96px] truncate">
-                                              {item.sku || item.product_name || "未填型号"}
+                                        {previewItems.map((item, idx) => {
+                                          const recGap =
+                                            !isCancelledOrder &&
+                                            order.stage === "receiving" &&
+                                            order.access?.can_view_receiving !== false
+                                              ? getItemReceivingGap(item)
+                                              : null;
+                                          return (
+                                            <span
+                                              key={item.id || idx}
+                                              className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                                matchedItems.length > 0
+                                                  ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
+                                                  : recGap
+                                                    ? recGap.isArrived
+                                                      ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/80"
+                                                      : recGap.isPartial
+                                                        ? "bg-amber-50 text-amber-900 ring-1 ring-amber-300"
+                                                        : "bg-rose-50 text-rose-800 ring-1 ring-rose-200"
+                                                    : "bg-slate-100 text-slate-700"
+                                              }`}
+                                              title={
+                                                recGap
+                                                  ? `${item.sku || item.product_name}：已到 ${recGap.received}/${recGap.expected}${recGap.missingQty > 0 ? `（缺 ${recGap.missingQty}）` : "（已到齐）"}`
+                                                  : `${item.sku || item.product_name} × ${item.quantity}`
+                                              }
+                                            >
+                                              <span className="max-w-[96px] truncate">
+                                                {item.sku || item.product_name || "未填型号"}
+                                              </span>
+                                              {recGap ? (
+                                                <span
+                                                  className={`shrink-0 font-bold ${
+                                                    recGap.isArrived
+                                                      ? "text-emerald-700"
+                                                      : recGap.isPartial
+                                                        ? "text-amber-700"
+                                                        : "text-rose-700"
+                                                  }`}
+                                                >
+                                                  {recGap.isArrived
+                                                    ? `✓${recGap.received}/${recGap.expected}`
+                                                    : recGap.isPartial
+                                                      ? `${recGap.received}/${recGap.expected}`
+                                                      : `缺${recGap.missingQty}`}
+                                                </span>
+                                              ) : (
+                                                <span className="shrink-0 text-slate-400">
+                                                  ×{item.quantity}
+                                                </span>
+                                              )}
                                             </span>
-                                            <span className="shrink-0 text-slate-400">
-                                              ×{item.quantity}
-                                            </span>
-                                          </span>
-                                        ))}
+                                          );
+                                        })}
                                         {items.length > previewItems.length && (
                                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                                             +{items.length - previewItems.length}
@@ -6704,6 +7191,20 @@ export default function TradeWorkspacePage() {
                                 <td className="max-w-[72px] truncate px-2 py-2.5 text-xs font-medium text-slate-700">{order.owner_name}</td>
                                 <td className="sticky right-0 z-10 whitespace-nowrap bg-white px-2.5 py-2.5 shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.16)] group-hover:bg-slate-50">
                                   <div className="flex justify-end gap-1">
+                                    {!isCancelledOrder &&
+                                      order.stage === "completed" &&
+                                      getOrderProfitMissingFields(order).length > 0 &&
+                                      order.profit_check?.can_supplement && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void openOrderSupplement(order)}
+                                          className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 text-xs font-semibold leading-none text-amber-800 transition hover:bg-amber-100"
+                                          title="补全本单缺失的运费、采购价或汇率配置"
+                                        >
+                                          <Calculator className="h-3.5 w-3.5 shrink-0" />
+                                          <span>补全价格</span>
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       onClick={() => setProductLabelOrder(order)}
@@ -7004,6 +7505,30 @@ export default function TradeWorkspacePage() {
                                                           <span className="rounded bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700">
                                                             已取消
                                                           </span>
+                                                        ) : order.stage === "receiving" && order.access?.can_view_receiving !== false ? (
+                                                          (() => {
+                                                            const gap = getItemReceivingGap(item);
+                                                            if (!gap) return null;
+                                                            if (gap.isArrived) {
+                                                              return (
+                                                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                                                                  ✓ 已到齐 ({gap.received}/{gap.expected})
+                                                                </span>
+                                                              );
+                                                            }
+                                                            if (gap.isPartial) {
+                                                              return (
+                                                                <span className="rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-300/80">
+                                                                  部分到货 {gap.received}/{gap.expected} · 缺 {gap.missingQty}
+                                                                </span>
+                                                              );
+                                                            }
+                                                            return (
+                                                              <span className="rounded bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700 ring-1 ring-rose-200/80">
+                                                                未到货 0/{gap.expected} · 缺 {gap.missingQty}
+                                                              </span>
+                                                            );
+                                                          })()
                                                         ) : (
                                                           <>
                                                             {item.received_quantity > 0 && (
@@ -9285,6 +9810,25 @@ export default function TradeWorkspacePage() {
           />
         )}
 
+        {supplementModalOrder && (
+          <TradeProfitSupplementModal
+            order={supplementModalOrder}
+            onClose={() => setSupplementModalOrder(null)}
+            onSaved={async (updated) => {
+              patchOrderInList(updated);
+              if (detailOrder?.id === updated.id) {
+                setDetailOrder(updated);
+              }
+              setNotice(`已补全 ${updated.order_no} 的运费与配置。`);
+            }}
+            onOpenFullPricing={
+              supplementModalOrder.access?.can_view_profit
+                ? (targetOrder) => void openOrderSupplement(targetOrder, true)
+                : undefined
+            }
+          />
+        )}
+
         {(quoteSheetLookupOpen || quotePickerTargetItem) && (
           <QuoteSheetPickerModal
             initialQuery={quotePickerTargetItem ? itemSKU(quotePickerTargetItem) : ""}
@@ -10441,6 +10985,23 @@ export default function TradeWorkspacePage() {
                               价格与成本核算
                             </button>
                           )}
+                          {!detailOrder.access?.can_view_profit &&
+                            detailOrder.stage !== "cancelled" &&
+                            (detailOrder.access?.can_edit_freight_cost ||
+                              detailOrder.access?.can_supplement_profit) &&
+                            (detailOrder.stage === "completed" ||
+                              detailOrder.stage === "shipment" ||
+                              detailOrder.stage === "forwarder") && (
+                              <button
+                                type="button"
+                                onClick={() => setSupplementModalOrder(detailOrder)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 shadow-2xs transition hover:bg-amber-100"
+                                title="补全本单运费成本、结汇汇率或对客运费"
+                              >
+                                <Calculator className="h-3.5 w-3.5 text-amber-700" />
+                                补全运费 / 汇率
+                              </button>
+                            )}
                           {showPacking && detailOrder.access?.can_view_packing && modules.packing && (
                             <button
                               type="button"
@@ -10606,6 +11167,39 @@ export default function TradeWorkspacePage() {
                           )}
                         </div>
                       </div>
+                      {detailOrder.stage === "completed" &&
+                        (() => {
+                          const missing = getOrderProfitMissingFields(detailOrder);
+                          if (missing.length === 0) return null;
+                          return (
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/80 px-3.5 py-2.5 text-xs">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                                <span className="font-semibold text-amber-950">
+                                  本已完成订单尚有待补全的利润/费用项：
+                                </span>
+                                {missing.map((m) => (
+                                  <span
+                                    key={m.code}
+                                    className="rounded border border-amber-300/80 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-amber-800"
+                                  >
+                                    {m.label}
+                                  </span>
+                                ))}
+                              </div>
+                              {detailOrder.profit_check?.can_supplement && (
+                                <button
+                                  type="button"
+                                  onClick={() => void openOrderSupplement(detailOrder)}
+                                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-xs font-semibold text-white transition hover:bg-amber-700"
+                                >
+                                  <Calculator className="h-3.5 w-3.5" />
+                                  立即补全
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       {showFinancial && detailOrder.access?.can_view_profit &&
                         detailOrder.profit_summary && (() => {
                           const summary = detailOrder.profit_summary!;
@@ -11105,7 +11699,21 @@ export default function TradeWorkspacePage() {
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-end gap-1.5 sm:gap-2">
-                          {canSyncInlineQuotes && matchedQuoteItemCount > 0 && (
+                          {detailViewStage === "packing" && detailOrder.access?.can_view_packing && (
+                            <button
+                              type="button"
+                              onClick={() => setShowPackingCustomsFields((v) => !v)}
+                              className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
+                                showPackingCustomsFields
+                                  ? "border-[#2F567E]/40 bg-[#2F567E]/10 text-[#2F567E]"
+                                  : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                              }`}
+                              title="快递/货代拼箱无需逐行填写箱规、净重、HS Code 或唛头；仅正式海运报关需要时展开"
+                            >
+                              {showPackingCustomsFields ? "隐藏报关扩展项" : "报关扩展项"}
+                            </button>
+                          )}
+                          {showHeaderQuoteBulkSync && (
                             <>
                               <button
                                 type="button"
@@ -11364,6 +11972,9 @@ export default function TradeWorkspacePage() {
                                   {field.label}
                                 </th>
                               ))}
+                              {detailViewStage === "packing" && detailOrder.access?.can_view_packing && (
+                                <th className="whitespace-nowrap px-3 py-2">已配箱组（实重 / 抛重）</th>
+                              )}
                               {((canHandleMoney && canEditDetailPricing) || canDeleteEarlyItems) && (
                                 <th className="px-2 py-2 text-right">操作</th>
                               )}
@@ -11663,6 +12274,37 @@ export default function TradeWorkspacePage() {
                                     )}
                                   </td>
                                 ))}
+                                {detailViewStage === "packing" && detailOrder.access?.can_view_packing && (
+                                  <td className="px-3 py-2 text-xs">
+                                    {(() => {
+                                      const matchedGroups = (detailOrder.packing_groups || []).filter((g) =>
+                                        (g.items || []).some((gi) => gi.order_item_id === item.id),
+                                      );
+                                      if (matchedGroups.length === 0) {
+                                        return <span className="text-slate-400">未配箱组</span>;
+                                      }
+                                      return (
+                                        <div className="flex flex-wrap gap-1">
+                                          {matchedGroups.map((g) => {
+                                            const chargeable = Math.max(g.weight_kg || 0, g.volumetric_weight_kg || 0);
+                                            return (
+                                              <span
+                                                key={g.id}
+                                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                                                title={`尺寸 ${g.length_cm}×${g.width_cm}×${g.height_cm} cm · 计费重 ${chargeable.toFixed(2)} kg`}
+                                              >
+                                                <span className="font-semibold text-[#2F567E]">箱组 {g.group_no}</span>
+                                                <span className="text-slate-400">·</span>
+                                                <span>实重 {g.weight_kg}kg</span>
+                                                <span className="text-orange-600">抛重 {g.volumetric_weight_kg.toFixed(2)}kg</span>
+                                              </span>
+                                            );
+                                          })}
+                                        </div>
+                                      );
+                                    })()}
+                                  </td>
+                                )}
                                 {((canHandleMoney && canEditDetailPricing) || canDeleteEarlyItems) && (
                                   <td className="px-2 py-2 text-right">
                                     <div className="inline-flex items-center justify-end gap-1">
@@ -12471,20 +13113,41 @@ export default function TradeWorkspacePage() {
                                   装箱组合与抛重
                                 </h3>
                                 <p className="mt-0.5 text-xs text-slate-400">
-                                  同一箱组内可混装多个 SKU；每种装法分别记录尺寸、实重和箱数。
+                                  同一箱组内可混装多个 SKU；在此统一记录尺寸、实重、抛重与计费重，无需在上方逐行重复填写。
                                 </p>
                               </div>
-                              {detailOrder.can_operate_stage &&
-                                detailOrder.stage === "packing" && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPackingGroupsOpen(true)}
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                                  >
-                                    <Boxes className="h-3.5 w-3.5" />
-                                    编辑装箱组合
-                                  </button>
-                                )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {(detailOrder.packing_groups || []).length > 0 && (() => {
+                                  const groups = detailOrder.packing_groups || [];
+                                  const totalBoxes = groups.reduce((s, g) => s + (g.copies || 1), 0);
+                                  const totalActual = groups.reduce((s, g) => s + (g.weight_kg || 0) * (g.copies || 1), 0);
+                                  const totalVol = groups.reduce((s, g) => s + (g.volumetric_weight_kg || 0) * (g.copies || 1), 0);
+                                  const totalChargeable = groups.reduce(
+                                    (s, g) => s + Math.max(g.weight_kg || 0, g.volumetric_weight_kg || 0) * (g.copies || 1),
+                                    0,
+                                  );
+                                  return (
+                                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 py-1 text-[11px] tabular-nums">
+                                      <span className="font-semibold text-slate-700">共 {totalBoxes} 箱</span>
+                                      <span className="text-slate-300">|</span>
+                                      <span className="text-slate-600">实重 {totalActual.toFixed(2)} kg</span>
+                                      <span className="text-orange-600">抛重 {totalVol.toFixed(2)} kg</span>
+                                      <span className="font-bold text-[#2F567E]">计费重 {totalChargeable.toFixed(2)} kg</span>
+                                    </div>
+                                  );
+                                })()}
+                                {detailOrder.can_operate_stage &&
+                                  detailOrder.stage === "packing" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPackingGroupsOpen(true)}
+                                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
+                                    >
+                                      <Boxes className="h-3.5 w-3.5" />
+                                      编辑装箱组合
+                                    </button>
+                                  )}
+                              </div>
                             </div>
                             {(detailOrder.packing_groups || []).length === 0 ? (
                               <div className="mt-3 rounded-lg border border-dashed border-slate-200 py-10 text-center text-sm text-slate-400">
@@ -12493,7 +13156,9 @@ export default function TradeWorkspacePage() {
                             ) : (
                               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                                 {(detailOrder.packing_groups || []).map(
-                                  (group) => (
+                                  (group) => {
+                                    const chargeableKg = Math.max(group.weight_kg || 0, group.volumetric_weight_kg || 0);
+                                    return (
                                     <article
                                       key={group.id}
                                       className="rounded-lg border border-slate-200 bg-white p-3"
@@ -12507,12 +13172,15 @@ export default function TradeWorkspacePage() {
                                             {group.length_cm} × {group.width_cm} × {group.height_cm} cm
                                           </div>
                                         </div>
-                                        <div className="text-right text-xs">
+                                        <div className="text-right text-xs tabular-nums">
                                           <div className="font-semibold text-slate-700">
                                             实重 {group.weight_kg} kg
                                           </div>
-                                          <div className="mt-1 text-orange-600">
+                                          <div className="mt-0.5 text-orange-600">
                                             抛重 {group.volumetric_weight_kg.toFixed(2)} kg
+                                          </div>
+                                          <div className="mt-0.5 font-bold text-[#2F567E]">
+                                            计费重 {chargeableKg.toFixed(2)} kg
                                           </div>
                                         </div>
                                       </div>
@@ -12537,7 +13205,8 @@ export default function TradeWorkspacePage() {
                                         </div>
                                       )}
                                     </article>
-                                  ),
+                                    );
+                                  },
                                 )}
                               </div>
                             )}

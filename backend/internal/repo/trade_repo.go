@@ -2588,6 +2588,25 @@ func (r *TradeRepo) UpdateOrderPricingHeader(orderID int64, currency string, rat
 	return nil
 }
 
+// UpdateOrderFreightBilling updates freight_mode and quoted_freight_amount on a trade order.
+func (r *TradeRepo) UpdateOrderFreightBilling(orderID int64, freightMode *string, quotedFreight *float64) error {
+	result, err := r.db.Exec(
+		`UPDATE trade_orders SET
+		 freight_mode = COALESCE($2, freight_mode),
+		 quoted_freight_amount = COALESCE($3, quoted_freight_amount),
+		 updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		orderID, freightMode, quotedFreight,
+	)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (r *TradeRepo) UpdateSettings(userID int64, settings *model.TradeSettings) error {
 	paymentValue, err := json.Marshal(settings.PaymentMethods)
 	if err != nil {

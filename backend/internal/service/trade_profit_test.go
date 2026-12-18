@@ -105,3 +105,82 @@ func TestBuildTradeProfitSummaryShortageFullCancelZeroesOrder(t *testing.T) {
 			got.Revenue, got.ProductCostCNY, got.ProfitAmountCNY, got.GrossPayment)
 	}
 }
+
+func TestBuildTradeOrderProfitCheckRBACScoping(t *testing.T) {
+	order := &model.TradeOrder{
+		Stage:                model.TradeStageCompleted,
+		DeliveryScope:        model.TradeDeliveryScopeInternational,
+		PricingMode:          model.TradePricingModeOrdoroBundled,
+		OrdoroGrossAmount:    500,
+		Currency:             "USD",
+		QuoteExchangeRateCNY: 0, // missing FX
+		ActualFreightAmount:  0, // missing forwarder freight
+	}
+	items := []model.TradeOrderItem{
+		{ID: 1, LineNo: 1, SKU: "A01", Quantity: 2, PurchasePrice: 0}, // missing purchase price
+	}
+
+	// 1. Admin/Manager sees all three missing items: purchase_price, actual_freight, exchange_rate.
+	adminAccess := &model.TradeOrderAccess{
+		CanViewProfit:          true,
+		CanViewSupplierPricing: true,
+		CanViewCustomerPricing: true,
+		CanEditFreightCost:     true,
+		CanSupplementProfit:    true,
+	}
+	adminCheck := buildTradeOrderProfitCheck(order, items, nil, adminAccess, false)
+	if adminCheck == nil || adminCheck.Complete || len(adminCheck.MissingFields) != 3 {
+		t.Fatalf("expected 3 missing fields for admin, got %#v", adminCheck)
+	}
+
+	// 2. Salesperson (owner + logistics, NO supplier/profit access) must NOT see purchase_price.
+	salesAccess := &model.TradeOrderAccess{
+		CanViewProfit:          false,
+		CanViewSupplierPricing: false,
+		CanViewCustomerPricing: true,
+		CanEditFreightCost:     true,
+		CanSupplementProfit:    true,
+	}
+	salesCheck := buildTradeOrderProfitCheck(order, items, nil, salesAccess, true)
+	if salesCheck == nil || salesCheck.Complete || len(salesCheck.MissingFields) != 2 {
+		t.Fatalf("expected 2 missing fields (freight + fx) for salesperson, got %#v", salesCheck)
+	}
+	for _, f := range salesCheck.MissingFields {
+		if f.Code == "purchase_price" || f.Code == "cost_rate" {
+			t.Fatalf("salesperson must NOT see supplier cost gap: %#v", f)
+		}
+	}
+
+	// 3. Procurement buyer sees ONLY purchase_price — never customer FX or freight.
+	buyerAccess := &model.TradeOrderAccess{
+		CanViewProfit:          false,
+		CanViewSupplierPricing: true,
+		CanViewCustomerPricing: false,
+		CanEditFreightCost:     false,
+		CanSupplementProfit:    false,
+	}
+	buyerCheck := buildTradeOrderProfitCheck(order, items, nil, buyerAccess, false)
+	if buyerCheck == nil || buyerCheck.Complete || len(buyerCheck.MissingFields) != 1 || buyerCheck.MissingFields[0].Code != "purchase_price" {
+		t.Fatalf("expected only purchase_price missing for buyer, got %#v", buyerCheck)
+	}
+
+	// 4. Domestic completed order with 0 freight is flagged unless marked 到付/自提/免运.
+	domestic := &model.TradeOrder{
+		Stage:         model.TradeStageCompleted,
+		DeliveryScope: model.TradeDeliveryScopeDomestic,
+		Currency:      "CNY",
+		PricingMode:   model.TradePricingModeItemized,
+	}
+	domItems := []model.TradeOrderItem{
+		{ID: 2, LineNo: 1, SKU: "B02", Quantity: 1, QuotedPrice: 1500, PurchasePrice: 1100, PurchaseCurrency: "CNY"},
+	}
+	domCheck := buildTradeOrderProfitCheck(domestic, domItems, nil, adminAccess, false)
+	if domCheck == nil || domCheck.Complete || len(domCheck.MissingFields) != 1 || domCheck.MissingFields[0].Code != "actual_freight" {
+		t.Fatalf("domestic order with 0 freight and no waiver should flag actual_freight, got %#v", domCheck)
+	}
+	domestic.ActualFreightNotes = "顺丰到付"
+	domWaived := buildTradeOrderProfitCheck(domestic, domItems, nil, adminAccess, false)
+	if domWaived == nil || !domWaived.Complete {
+		t.Fatalf("domestic order marked 到付 should be complete, got %#v", domWaived)
+	}
+}

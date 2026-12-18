@@ -292,6 +292,8 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	// salesperson, the current stage's position or a full user.
 	result.CanManageItemImages = activeStage && (full || owner || canOperate)
 	result.CanManageInspectionPhotos = full
+	result.CanEditFreightCost = order.Stage != model.TradeStageCancelled && (full || owner || codes["forwarder"] || codes["logistics"])
+	result.CanSupplementProfit = order.Stage != model.TradeStageCancelled && (full || codes["forwarder"] || codes["logistics"] || (owner && canViewCustomerPricing))
 	if !full && (result.CanViewInspection || result.CanViewPacking) {
 		lookup := access.stageLookup
 		if lookup == nil {
@@ -463,6 +465,9 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.AISourceText = ""
 	}
 	order.Access = orderAccess
+	// Compute RBAC-scoped missing-profit check BEFORE redacting fields so each
+	// role sees only the missing items they are permitted to know/supplement.
+	order.ProfitCheck = buildTradeOrderProfitCheck(order, order.Items, order.ProfitSummary, orderAccess, order.OwnerID == userID)
 	if !orderAccess.CanViewCustomer {
 		order.CustomerID = 0
 		order.CustomerName = "受限客户"
@@ -488,16 +493,18 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		for index := range order.CustomerQuotes {
 			order.CustomerQuotes[index].ProfitMarginPercent = 0
 		}
-		if order.Shipment != nil {
-			order.Shipment.ActualFreightCurrency = ""
-			order.Shipment.ActualFreightAmount = 0
-			order.Shipment.ActualFreightToCNYRate = 0
-			order.Shipment.ActualFreightNotes = ""
-		}
-		for index := range order.Parcels {
-			order.Parcels[index].ActualFreightCurrency = ""
-			order.Parcels[index].ActualFreightAmount = 0
-			order.Parcels[index].ActualFreightToCNYRate = 0
+		if !orderAccess.CanEditFreightCost {
+			if order.Shipment != nil {
+				order.Shipment.ActualFreightCurrency = ""
+				order.Shipment.ActualFreightAmount = 0
+				order.Shipment.ActualFreightToCNYRate = 0
+				order.Shipment.ActualFreightNotes = ""
+			}
+			for index := range order.Parcels {
+				order.Parcels[index].ActualFreightCurrency = ""
+				order.Parcels[index].ActualFreightAmount = 0
+				order.Parcels[index].ActualFreightToCNYRate = 0
+			}
 		}
 	}
 	if !orderAccess.CanViewCustomerPricing {
@@ -521,10 +528,12 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.PaymentGalleryDirectoryID = nil
 	}
 	if !orderAccess.CanViewProfit {
-		order.ActualFreightCurrency = ""
-		order.ActualFreightAmount = 0
-		order.ActualFreightToCNYRate = 0
-		order.ActualFreightNotes = ""
+		if !orderAccess.CanEditFreightCost {
+			order.ActualFreightCurrency = ""
+			order.ActualFreightAmount = 0
+			order.ActualFreightToCNYRate = 0
+			order.ActualFreightNotes = ""
+		}
 		order.AdditionalCostAmount = 0
 		order.AdditionalCostNotes = ""
 		order.ProfitSummary = nil

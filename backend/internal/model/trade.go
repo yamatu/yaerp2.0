@@ -740,6 +740,10 @@ type TradeOrderAccess struct {
 	CanManageItemImages      bool   `json:"can_manage_item_images"`
 	// Delete, rotate or flip inspection photos (their uploader may as well).
 	CanManageInspectionPhotos bool `json:"can_manage_inspection_photos"`
+	// Edit actual freight cost (forwarder / domestic courier fee) even after completion.
+	CanEditFreightCost bool `json:"can_edit_freight_cost"`
+	// Supplement profit-related fields (freight / FX rate / quoted freight / pricing) after completion.
+	CanSupplementProfit bool `json:"can_supplement_profit"`
 }
 
 type TradeOrder struct {
@@ -854,6 +858,38 @@ type TradeOrder struct {
 	Shipment                     *TradeShipment            `json:"shipment,omitempty"`
 	Parcels                      []TradeParcel             `json:"parcels,omitempty"`
 	ProfitSummary                *TradeProfitSummary       `json:"profit_summary,omitempty"`
+	ProfitCheck                  *TradeOrderProfitCheck    `json:"profit_check,omitempty"`
+}
+
+// TradeOrderMissingField describes one profit/cost configuration field that
+// still needs to be filled in, strictly scoped to the caller's RBAC permissions.
+type TradeOrderMissingField struct {
+	Code  string `json:"code"`
+	Label string `json:"label"`
+	Count int    `json:"count,omitempty"`
+}
+
+// TradeOrderProfitCheck summarizes whether profit-related pricing/freight/FX
+// configuration is complete for an order (used on list & detail views).
+type TradeOrderProfitCheck struct {
+	Complete      bool                     `json:"complete"`
+	MissingFields []TradeOrderMissingField `json:"missing_fields,omitempty"`
+	CanSupplement bool                     `json:"can_supplement"`
+}
+
+// UpdateTradeProfitSupplementRequest allows authorized staff (admin/manager,
+// order salesperson, or logistics/forwarder) to supplement missing freight,
+// exchange rate, or quoted shipping fields on shipped/completed orders without
+// leaking supplier costs or margins to unauthorized roles.
+type UpdateTradeProfitSupplementRequest struct {
+	ActualFreightCurrency  string   `json:"actual_freight_currency"`
+	ActualFreightAmount    *float64 `json:"actual_freight_amount,omitempty"`
+	ActualFreightToCNYRate *float64 `json:"actual_freight_to_cny_rate,omitempty"`
+	ActualFreightNotes     *string  `json:"actual_freight_notes,omitempty"`
+	FreightMode            *string  `json:"freight_mode,omitempty"`
+	QuotedFreightAmount    *float64 `json:"quoted_freight_amount,omitempty"`
+	QuoteExchangeRateCNY   *float64 `json:"quote_exchange_rate_cny,omitempty"`
+	PaymentFeeAmount       *float64 `json:"payment_fee_amount,omitempty"`
 }
 
 type TradeProfitLine struct {

@@ -280,3 +280,166 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 	summary.Finalized = order.Stage == model.TradeStageCompleted && summary.CostComplete && summary.CNYComplete && summary.Revenue > 0
 	return summary
 }
+
+// buildTradeOrderProfitCheck computes the RBAC-scoped list of missing
+// profit-related fields (freight, purchase price, exchange rate, selling price)
+// BEFORE redactTradeOrder strips restricted fields. Each missing item is only
+// disclosed if the caller has permission to view/supplement that domain so
+// salespeople never infer supplier prices and buyers never infer customer prices.
+func buildTradeOrderProfitCheck(
+	order *model.TradeOrder,
+	items []model.TradeOrderItem,
+	summary *model.TradeProfitSummary,
+	orderAccess *model.TradeOrderAccess,
+	isOwner bool,
+) *model.TradeOrderProfitCheck {
+	if order == nil || orderAccess == nil || order.Stage == model.TradeStageCancelled {
+		return nil
+	}
+	if summary == nil {
+		summary = buildTradeProfitSummary(order, items)
+	}
+	activeLineCount := 0
+	missingPurchaseCount := 0
+	missingCostRateCount := 0
+	missingSalesCount := 0
+	lineFreight := 0.0
+	currency := strings.ToUpper(firstNonEmptyTrade(order.Currency, "USD"))
+	pricingMode := strings.TrimSpace(order.PricingMode)
+	ordoroBundled := pricingMode == model.TradePricingModeOrdoroBundled && order.OrdoroGrossAmount > 0
+	quoteRateCNY := nonNegativeTradeValue(order.QuoteExchangeRateCNY)
+	if strings.EqualFold(currency, "CNY") {
+		quoteRateCNY = 1
+	}
+
+	for _, item := range items {
+		if (tradeItemUnavailable(&item) || tradeItemDeclined(&item)) && item.CancelledQuantity <= 0 {
+			continue
+		}
+		origQty := nonNegativeTradeValue(item.Quantity)
+		cancelQty := math.Min(origQty, nonNegativeTradeValue(item.CancelledQuantity))
+		effQty := origQty - cancelQty
+		if effQty <= 0 && cancelQty > 0 {
+			continue
+		}
+		activeLineCount++
+		effFreight := nonNegativeTradeValue(item.FreightAmount) - math.Min(nonNegativeTradeValue(item.FreightAmount), nonNegativeTradeValue(item.CancelFreightRefund))
+		if effFreight > 0 {
+			lineFreight += effFreight
+		}
+		if item.PurchasePrice <= 0 {
+			missingPurchaseCount++
+		}
+		purchaseCurrency := tradePurchaseCurrency(&item)
+		if purchaseCurrency != "" && !strings.EqualFold(purchaseCurrency, "CNY") && tradeProfitExchangeRate(currency, quoteRateCNY, &item) <= 0 {
+			missingCostRateCount++
+		}
+		if !ordoroBundled && item.QuotedPrice <= 0 {
+			missingSalesCount++
+		}
+	}
+
+	// Fully cancelled orders (all items out-of-stock/cancelled) need no profit supplement.
+	if activeLineCount == 0 && summary.CancelledQuantity > 0 {
+		return &model.TradeOrderProfitCheck{Complete: true, CanSupplement: false}
+	}
+
+	missing := make([]model.TradeOrderMissingField, 0, 5)
+	canCheckCost := orderAccess.CanViewProfit || orderAccess.CanViewSupplierPricing
+	canCheckFreight := orderAccess.CanViewProfit || orderAccess.CanEditFreightCost
+	canCheckCustomer := orderAccess.CanViewProfit || orderAccess.CanViewCustomerPricing
+
+	// 1. Purchase unit price (admin/manager or procurement only — never leaked to sales)
+	if canCheckCost && missingPurchaseCount > 0 {
+		label := "缺采购价"
+		if missingPurchaseCount > 1 {
+			label = fmt.Sprintf("缺采购价(%d项)", missingPurchaseCount)
+		}
+		missing = append(missing, model.TradeOrderMissingField{
+			Code:  "purchase_price",
+			Label: label,
+			Count: missingPurchaseCount,
+		})
+	}
+	if canCheckCost && missingCostRateCount > 0 {
+		missing = append(missing, model.TradeOrderMissingField{
+			Code:  "cost_rate",
+			Label: "缺采购汇率",
+			Count: missingCostRateCount,
+		})
+	}
+
+	// 2. Actual freight cost (forwarder fee or domestic courier fee)
+	if canCheckFreight {
+		freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
+		domestic := order.IsDomestic()
+		domesticFreightWaived := domestic && (strings.Contains(order.ActualFreightNotes, "到付") ||
+			strings.Contains(order.ActualFreightNotes, "自提") ||
+			strings.Contains(order.ActualFreightNotes, "免运"))
+		// For domestic orders, expect a courier fee unless explicitly marked 到付/自提/免运.
+		// For international orders, expect forwarder freight when Ordoro bundled, quoted freight,
+		// line freight > 0, or parcels exist (customer_forwarder without parcels/Ordoro has no our freight).
+		expectsFreight := false
+		if domestic {
+			expectsFreight = !domesticFreightWaived
+		} else {
+			expectsFreight = ordoroBundled || freightMode == "quoted" || lineFreight > 0 || len(order.Parcels) > 0
+		}
+		if expectsFreight && order.ActualFreightAmount <= 0 {
+			label := "缺货代运费"
+			if domestic {
+				label = "缺国内快递费"
+			}
+			missing = append(missing, model.TradeOrderMissingField{
+				Code:  "actual_freight",
+				Label: label,
+			})
+		} else if order.ActualFreightAmount > 0 && !strings.EqualFold(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"), "CNY") && order.ActualFreightToCNYRate <= 0 {
+			missing = append(missing, model.TradeOrderMissingField{
+				Code:  "actual_freight_rate",
+				Label: "缺运费汇率",
+			})
+		}
+	}
+
+	// 3. Settlement FX rate (for foreign currency orders)
+	if canCheckCustomer && !strings.EqualFold(currency, "CNY") && quoteRateCNY <= 0 {
+		missing = append(missing, model.TradeOrderMissingField{
+			Code:  "exchange_rate",
+			Label: "缺结汇汇率",
+		})
+	}
+
+	// 4. Selling price / revenue
+	if canCheckCustomer {
+		if missingSalesCount > 0 {
+			label := "缺对客售价"
+			if missingSalesCount > 1 {
+				label = fmt.Sprintf("缺对客售价(%d项)", missingSalesCount)
+			}
+			missing = append(missing, model.TradeOrderMissingField{
+				Code:  "sales_price",
+				Label: label,
+				Count: missingSalesCount,
+			})
+		} else if summary.Revenue <= 0 {
+			missing = append(missing, model.TradeOrderMissingField{
+				Code:  "sales_price",
+				Label: "缺成交金额",
+			})
+		}
+		freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
+		if !ordoroBundled && freightMode == "quoted" && nonNegativeTradeValue(order.QuotedFreightAmount) <= 0 && lineFreight <= 0 {
+			missing = append(missing, model.TradeOrderMissingField{
+				Code:  "quoted_freight",
+				Label: "缺对客运费",
+			})
+		}
+	}
+
+	return &model.TradeOrderProfitCheck{
+		Complete:      len(missing) == 0,
+		MissingFields: missing,
+		CanSupplement: orderAccess.CanSupplementProfit || (isOwner && orderAccess.CanViewCustomerPricing),
+	}
+}

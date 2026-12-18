@@ -1917,6 +1917,20 @@ export interface TradeOrderAccess {
   can_generate_pi: boolean;
   can_manage_item_images: boolean;
   can_manage_inspection_photos?: boolean;
+  can_edit_freight_cost?: boolean;
+  can_supplement_profit?: boolean;
+}
+
+export interface TradeOrderMissingField {
+  code: string;
+  label: string;
+  count?: number;
+}
+
+export interface TradeOrderProfitCheck {
+  complete: boolean;
+  missing_fields?: TradeOrderMissingField[];
+  can_supplement: boolean;
 }
 
 export interface TradeProfitLine {
@@ -2327,6 +2341,7 @@ export interface TradeOrder {
   shipment?: TradeShipment;
   parcels?: TradeParcel[];
   profit_summary?: TradeProfitSummary;
+  profit_check?: TradeOrderProfitCheck;
 }
 
 export interface TradeDashboard {

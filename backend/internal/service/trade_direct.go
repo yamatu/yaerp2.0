@@ -349,3 +349,131 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
+
+// SupplementOrderProfit allows authorized staff (admin/manager, order owner
+// salesperson, or logistics/forwarder) to supplement missing freight costs,
+// settlement exchange rates, or quoted freight on shipped/completed orders
+// without unlocking supplier costs or margins for unauthorized roles.
+func (s *TradeService) SupplementOrderProfit(
+	userID, orderID int64,
+	request *model.UpdateTradeProfitSupplementRequest,
+) (*model.TradeOrder, error) {
+	if request == nil {
+		return nil, fmt.Errorf("补全内容不能为空")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	order, err := s.repo.GetOrder(orderID, userID, true)
+	if err != nil {
+		return nil, err
+	}
+	if !s.canViewTradeOrder(userID, order, access) {
+		return nil, sql.ErrNoRows
+	}
+	if order.Stage == model.TradeStageCancelled {
+		return nil, fmt.Errorf("已取消的业务单不能补全费用配置")
+	}
+	orderAccess, err := s.orderAccessForUser(userID, order, access)
+	if err != nil {
+		return nil, err
+	}
+	if !orderAccess.CanSupplementProfit && !orderAccess.CanEditFreightCost {
+		return nil, fmt.Errorf("您没有权限补全该订单的费用与利润配置")
+	}
+
+	wantsFreight := request.ActualFreightAmount != nil || request.ActualFreightNotes != nil
+	wantsCustomerSide := request.FreightMode != nil || request.QuotedFreightAmount != nil ||
+		request.QuoteExchangeRateCNY != nil || request.PaymentFeeAmount != nil
+	if !wantsFreight && !wantsCustomerSide {
+		return nil, fmt.Errorf("请至少填写一项需要补全的费用或汇率")
+	}
+
+	canEditCustomerSide := orderAccess.CanViewProfit || (order.OwnerID == userID && orderAccess.CanViewCustomerPricing)
+	if wantsCustomerSide && !canEditCustomerSide {
+		return nil, fmt.Errorf("只有订单负责人、业务负责人或管理员可以补全对客运费与结汇汇率")
+	}
+	if wantsFreight && !orderAccess.CanViewProfit && !orderAccess.CanEditFreightCost {
+		return nil, fmt.Errorf("只有货代发运员、物流员、订单负责人或管理员可以补全运费成本")
+	}
+
+	if wantsFreight {
+		cur := strings.ToUpper(strings.TrimSpace(request.ActualFreightCurrency))
+		if cur == "" {
+			cur = strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
+		}
+		amt := order.ActualFreightAmount
+		if request.ActualFreightAmount != nil {
+			if *request.ActualFreightAmount < 0 {
+				return nil, fmt.Errorf("实际运费不能小于零")
+			}
+			amt = *request.ActualFreightAmount
+		}
+		rate := order.ActualFreightToCNYRate
+		if request.ActualFreightToCNYRate != nil {
+			rate = *request.ActualFreightToCNYRate
+		}
+		if cur == "CNY" {
+			rate = 1
+		} else if amt > 0 && rate <= 0 {
+			return nil, fmt.Errorf("实际运费为外币时必须填写兑人民币汇率")
+		}
+		notes := order.ActualFreightNotes
+		if request.ActualFreightNotes != nil {
+			notes = strings.TrimSpace(*request.ActualFreightNotes)
+		}
+		if err := s.repo.UpsertOrderActualFreight(orderID, cur, amt, rate, notes); err != nil {
+			return nil, err
+		}
+	}
+
+	if request.FreightMode != nil || request.QuotedFreightAmount != nil {
+		var modePtr *string
+		if request.FreightMode != nil {
+			m := strings.ToLower(strings.TrimSpace(*request.FreightMode))
+			if m != "quoted" && m != "customer_forwarder" {
+				return nil, fmt.Errorf("运费模式仅支持 quoted 或 customer_forwarder")
+			}
+			modePtr = &m
+		}
+		var quotedPtr *float64
+		if request.QuotedFreightAmount != nil {
+			if *request.QuotedFreightAmount < 0 {
+				return nil, fmt.Errorf("对客运费不能小于零")
+			}
+			val := *request.QuotedFreightAmount
+			quotedPtr = &val
+		}
+		if err := s.repo.UpdateOrderFreightBilling(orderID, modePtr, quotedPtr); err != nil {
+			return nil, err
+		}
+	}
+
+	if request.QuoteExchangeRateCNY != nil || request.PaymentFeeAmount != nil {
+		rate := order.QuoteExchangeRateCNY
+		if request.QuoteExchangeRateCNY != nil {
+			if *request.QuoteExchangeRateCNY < 0 {
+				return nil, fmt.Errorf("结汇汇率不能小于零")
+			}
+			rate = *request.QuoteExchangeRateCNY
+		}
+		fee := order.PaymentFeeAmount
+		if request.PaymentFeeAmount != nil {
+			if *request.PaymentFeeAmount < 0 {
+				return nil, fmt.Errorf("手续费不能小于零")
+			}
+			fee = *request.PaymentFeeAmount
+		}
+		cur := strings.ToUpper(firstNonEmptyTrade(order.Currency, "USD"))
+		if err := s.repo.UpdateOrderPricingHeader(orderID, cur, normalizeTradeOrderRate(cur, rate), nonNegativeTradeValue(fee), nil); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.repo.RecalculateOrderTotal(orderID); err != nil {
+		return nil, err
+	}
+	s.notifyOrderUpdated(orderID)
+	return s.GetOrder(userID, orderID)
+}
