@@ -36,8 +36,9 @@ func (h *AppReleaseHandler) CheckLatest(c *gin.Context) {
 	platform := c.DefaultQuery("platform", "android")
 	channel := c.DefaultQuery("channel", "stable")
 	currentCode, _ := strconv.Atoi(c.DefaultQuery("current_code", "0"))
+	currentName := strings.TrimSpace(c.Query("current_name"))
 
-	res, err := h.svc.CheckUpdate(platform, channel, currentCode)
+	res, err := h.svc.CheckUpdate(platform, channel, currentCode, currentName)
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return

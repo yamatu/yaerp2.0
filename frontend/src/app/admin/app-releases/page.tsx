@@ -93,7 +93,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
-function parseVersionFromFilename(filename: string): { versionName: string; versionCode: number } | null {
+function parseVersionFromFilename(filename: string): { versionName: string; versionCode: number | null } | null {
   const match = filename.match(/(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?/)
   if (!match) return null
   const major = Number(match[1])
@@ -101,7 +101,9 @@ function parseVersionFromFilename(filename: string): { versionName: string; vers
   const patch = Number(match[3])
   const explicitCode = match[4] ? Number(match[4]) : null
   const versionName = `${major}.${minor}.${patch}`
-  const versionCode = explicitCode && explicitCode > 0 ? explicitCode : major * 100 + minor * 10 + patch
+  // Only trust an explicit +versionCode suffix from the filename; otherwise let the
+  // backend extract the authoritative android:versionCode directly from AndroidManifest.xml.
+  const versionCode = explicitCode && explicitCode > 0 ? explicitCode : null
   return { versionName, versionCode }
 }
 
@@ -201,10 +203,9 @@ export default function AdminAppReleasesPage() {
   /* ---------------- Publish / Chunked Upload ---------------- */
 
   const openPublishModal = () => {
-    const nextCode = latestActive ? latestActive.version_code + 10 : 220
     setSelectedFile(null)
     setVersionName('')
-    setVersionCode(String(nextCode))
+    setVersionCode('')
     setMinVersionCode('0')
     setTitle('')
     setReleaseNotes('')
@@ -228,7 +229,7 @@ export default function AdminAppReleasesPage() {
     const parsed = parseVersionFromFilename(file.name)
     if (parsed) {
       setVersionName(parsed.versionName)
-      setVersionCode(String(parsed.versionCode))
+      setVersionCode(parsed.versionCode ? String(parsed.versionCode) : '')
       if (!title.trim()) {
         setTitle(`YaERP ${parsed.versionName} 移动端更新`)
       }
@@ -253,14 +254,11 @@ export default function AdminAppReleasesPage() {
       return
     }
     const cleanVersion = versionName.trim()
-    const codeNum = Number.parseInt(versionCode.trim(), 10)
+    const codeRaw = versionCode.trim()
+    const codeNum = codeRaw ? Number.parseInt(codeRaw, 10) : 0
     const minCodeNum = Number.parseInt(minVersionCode.trim() || '0', 10) || 0
-    if (!cleanVersion) {
-      setPublishError('请填写版本号（例如 2.2.0）')
-      return
-    }
-    if (!Number.isFinite(codeNum) || codeNum <= 0) {
-      setPublishError('内部版本码必须为正整数（例如 220）')
+    if (codeRaw && (!Number.isFinite(codeNum) || codeNum <= 0)) {
+      setPublishError('内部版本码必须为正整数，或直接留空由服务端从 APK 清单自动识别')
       return
     }
 
@@ -412,10 +410,16 @@ export default function AdminAppReleasesPage() {
       activeUploadIdRef.current = null
       setUploadPercent(100)
       setPublishOpen(false)
+      const savedVersion = completeRes.data?.version_name || cleanVersion
+      const savedCode = completeRes.data?.version_code || codeNum
+      const calibratedNote =
+        codeNum > 0 && savedCode > 0 && savedCode !== codeNum
+          ? `（已自动按 APK 清单校准版本码为 ${savedCode}）`
+          : ''
       toast.success(
         pushNotify
-          ? `版本 v${cleanVersion}（${codeNum}）已发布，并已向所有在线手机推送更新通知`
-          : `版本 v${cleanVersion}（${codeNum}）已上传发布`,
+          ? `版本 v${savedVersion}（${savedCode}）已发布${calibratedNote}，并已向所有在线手机推送更新通知`
+          : `版本 v${savedVersion}（${savedCode}）已上传发布${calibratedNote}`,
       )
       await loadReleases()
     } catch (err) {
@@ -830,23 +834,23 @@ export default function AdminAppReleasesPage() {
           )}
 
           <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="版本号 (versionName)" required hint="如 2.2.0">
+            <Field label="版本号 (versionName)" hint="留空自动从 APK 读取，如 2.13.1">
               <TextInput
                 value={versionName}
                 disabled={uploading}
                 onChange={(e) => setVersionName(e.target.value)}
-                placeholder="2.2.0"
+                placeholder="自动识别"
                 className="font-mono"
               />
             </Field>
-            <Field label="版本码 (versionCode)" required hint="需大于旧版本码，如 220">
+            <Field label="版本码 (versionCode)" hint="留空自动从 APK 清单读取（防强更循环）">
               <TextInput
                 type="number"
                 min={1}
                 value={versionCode}
                 disabled={uploading}
                 onChange={(e) => setVersionCode(e.target.value)}
-                placeholder="220"
+                placeholder="自动识别"
                 className="font-mono"
               />
             </Field>

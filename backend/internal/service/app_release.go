@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,11 +359,8 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		return nil, errors.New("invalid complete request")
 	}
 	versionName := strings.TrimSpace(req.VersionName)
-	if versionName == "" || len(versionName) > 64 {
-		return nil, errors.New("版本号不能为空且不超过 64 个字符")
-	}
-	if req.VersionCode <= 0 {
-		return nil, errors.New("内部版本码（version_code）必须为正整数")
+	if len(versionName) > 64 {
+		return nil, errors.New("版本号不能超过 64 个字符")
 	}
 
 	s.mu.Lock()
@@ -422,10 +420,32 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		return nil, err
 	}
 
+	// Authoritative version extraction from the actual APK's binary AndroidManifest.xml.
+	// This prevents forced-update loops caused by filename-guessed version_code differing
+	// from Android PackageManager's longVersionCode (e.g. 2.13.0 guessed as 330 vs real 321).
+	versionCode := req.VersionCode
+	if manifest, mErr := ExtractReleaseManifestInfo(assembledPath, sess.FileName); mErr == nil && manifest != nil {
+		if manifest.VersionCode > 0 {
+			if versionCode > 0 && versionCode != manifest.VersionCode {
+				log.Printf("app_release: %s", FormatManifestOverrideNote(versionCode, manifest.VersionCode))
+			}
+			versionCode = manifest.VersionCode
+		}
+		if manifest.VersionName != "" {
+			versionName = manifest.VersionName
+		}
+	}
+	if versionName == "" {
+		return nil, errors.New("版本号不能为空且无法从 APK 自动识别")
+	}
+	if versionCode <= 0 {
+		return nil, errors.New("内部版本码（version_code）必须为正整数")
+	}
+
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	platform := normalizePlatform(req.Platform)
 	channel := normalizeChannel(req.Channel)
-	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d%s", platform, channel, req.VersionCode, time.Now().Unix(), pkgExt)
+	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d%s", platform, channel, versionCode, time.Now().Unix(), pkgExt)
 
 	f, err := os.Open(assembledPath)
 	if err != nil {
@@ -456,7 +476,7 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		Platform:       platform,
 		Channel:        channel,
 		VersionName:    versionName,
-		VersionCode:    req.VersionCode,
+		VersionCode:    versionCode,
 		MinVersionCode: req.MinVersionCode,
 		ForceUpdate:    req.ForceUpdate,
 		Title:          title,
@@ -486,7 +506,7 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 	return rel, nil
 }
 
-func (s *AppReleaseService) CheckUpdate(platform, channel string, currentCode int) (*model.AppUpdateCheckResponse, error) {
+func (s *AppReleaseService) CheckUpdate(platform, channel string, currentCode int, currentNames ...string) (*model.AppUpdateCheckResponse, error) {
 	latest, err := s.repo.GetLatestActive(normalizePlatform(platform), normalizeChannel(channel))
 	if err != nil {
 		return nil, err
@@ -495,11 +515,34 @@ func (s *AppReleaseService) CheckUpdate(platform, channel string, currentCode in
 		CurrentVersionCode: currentCode,
 		Latest:             latest,
 	}
-	if latest != nil && latest.VersionCode > currentCode {
+	currentName := ""
+	if len(currentNames) > 0 {
+		currentName = strings.TrimSpace(currentNames[0])
+	}
+	if latest != nil && isReleaseNewerThanClient(latest, currentCode, currentName) {
 		res.HasUpdate = true
 		res.ForceUpdate = latest.ForceUpdate || (latest.MinVersionCode > 0 && currentCode > 0 && currentCode < latest.MinVersionCode)
 	}
 	return res, nil
+}
+
+// isReleaseNewerThanClient ensures we never trap an already-updated client in a
+// forced-update loop: the server release must have a strictly higher versionCode,
+// AND if the client reports its semantic versionName (e.g. "2.13.0"), the server
+// release must not have an equal-or-older semantic versionName.
+func isReleaseNewerThanClient(latest *model.AppRelease, currentCode int, currentName string) bool {
+	if latest == nil {
+		return false
+	}
+	if currentCode > 0 && latest.VersionCode <= currentCode {
+		return false
+	}
+	if currentName != "" {
+		if cmp, ok := compareAppSemver(currentName, latest.VersionName); ok && cmp >= 0 {
+			return false
+		}
+	}
+	return latest.VersionCode > currentCode
 }
 
 func (s *AppReleaseService) List(platform string, limit int) ([]model.AppRelease, error) {
