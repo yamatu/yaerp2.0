@@ -26,13 +26,4 @@ export function useSheetWebSocket(sheetId: number, onReload?: () => Promise<void
       wsClient.leaveSheet(sheetId)
     }
   }, [sheetId])
-
-  useEffect(() => {
-    // Only close the shared WebSocket when leaving the workbook screen entirely;
-    // switching tabs inside a workbook reuses the existing connection instead of
-    // tearing down TCP and re-handshaking on every sheet click.
-    return () => {
-      wsClient.disconnect()
-    }
-  }, [])
 }

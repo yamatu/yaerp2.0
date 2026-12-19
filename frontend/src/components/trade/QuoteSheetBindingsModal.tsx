@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -78,28 +78,43 @@ export function QuoteSheetBindingsModal({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const candSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const didMountSearchRef = useRef(false);
 
   const loadBindings = useCallback(async () => {
-    const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
-    if (res.code === 0 && Array.isArray(res.data)) {
-      setBindings(res.data);
-    } else {
-      setError(res.message || "加载已关联报价表失败");
+    try {
+      const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setBindings(res.data);
+      } else {
+        setError(res.message || "加载已关联报价表失败");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载已关联报价表失败");
     }
   }, []);
 
   const loadCandidates = useCallback(async (q: string) => {
+    const seq = ++candSeqRef.current;
     setCandLoading(true);
     try {
       const qs = q.trim() ? `?search=${encodeURIComponent(q.trim())}` : "";
       const res = await api.get<TradeQuoteSheetCandidateWorkbook[]>(
         `/trade/quote-sheets/candidates${qs}`,
       );
+      if (seq !== candSeqRef.current) return;
       if (res.code === 0 && Array.isArray(res.data)) {
         setCandidates(res.data);
       }
+    } catch (err) {
+      if (seq === candSeqRef.current) {
+        setError(err instanceof Error ? err.message : "加载在线表格列表失败");
+      }
     } finally {
-      setCandLoading(false);
+      if (seq === candSeqRef.current) {
+        setCandLoading(false);
+      }
     }
   }, []);
 
@@ -116,6 +131,10 @@ export function QuoteSheetBindingsModal({
   }, [loadBindings, loadCandidates]);
 
   useEffect(() => {
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
     const timer = window.setTimeout(() => {
       void loadCandidates(search);
     }, 240);
@@ -142,6 +161,7 @@ export function QuoteSheetBindingsModal({
       supCur: string,
       saleCur: string,
     ) => {
+      const seq = ++previewSeqRef.current;
       if (!sheetId) {
         setPreview(null);
         return;
@@ -156,6 +176,7 @@ export function QuoteSheetBindingsModal({
           supplier_currency: supCur,
           sales_currency: saleCur,
         });
+        if (seq !== previewSeqRef.current) return;
         if (res.code !== 0 || !res.data) {
           setError(res.message || "预览工作表失败");
           setPreview(null);
@@ -169,8 +190,15 @@ export function QuoteSheetBindingsModal({
         ) {
           setShowColumnConfig(true);
         }
+      } catch (err) {
+        if (seq === previewSeqRef.current) {
+          setError(err instanceof Error ? err.message : "预览工作表失败");
+          setPreview(null);
+        }
       } finally {
-        setPreviewLoading(false);
+        if (seq === previewSeqRef.current) {
+          setPreviewLoading(false);
+        }
       }
     },
     [],

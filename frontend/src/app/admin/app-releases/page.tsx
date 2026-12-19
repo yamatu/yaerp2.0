@@ -224,17 +224,38 @@ export default function AdminAppReleasesPage() {
       setPublishError('仅支持上传 .zip 压缩包（内含 .apk，客户端自动解压安装）或 .apk 安装包')
       return
     }
+    if (file.size <= 0) {
+      setPublishError('所选安装包为空文件（0 字节），请重新选择有效的安装包')
+      return
+    }
+    if (file.size > 300 * 1024 * 1024) {
+      setPublishError('安装包超过 300 MB 大小上限，请检查文件后再上传')
+      return
+    }
     setPublishError('')
     setSelectedFile(file)
     const parsed = parseVersionFromFilename(file.name)
     if (parsed) {
       setVersionName(parsed.versionName)
       setVersionCode(parsed.versionCode ? String(parsed.versionCode) : '')
-      if (!title.trim()) {
-        setTitle(`YaERP ${parsed.versionName} 移动端更新`)
-      }
+      setTitle((prev) =>
+        !prev.trim() || /^YaERP\s+[\w.+-]+\s+移动端更新$/.test(prev.trim())
+          ? `YaERP ${parsed.versionName} 移动端更新`
+          : prev,
+      )
     }
   }
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      const uid = activeUploadIdRef.current
+      if (uid) {
+        activeUploadIdRef.current = null
+        void api.delete(`/admin/app-releases/uploads/${uid}`).catch(() => {})
+      }
+    }
+  }, [])
 
   const cancelUpload = async () => {
     abortRef.current?.abort()
@@ -400,12 +421,13 @@ export default function AdminAppReleasesPage() {
           version_code: codeNum,
           min_version_code: minCodeNum,
           force_update: forceUpdate,
-          title: title.trim() || `YaERP ${cleanVersion} 移动端更新`,
+          title: title.trim() || (cleanVersion ? `YaERP ${cleanVersion} 移动端更新` : ''),
           release_notes: releaseNotes.trim(),
           is_active: true,
           push_notify: pushNotify,
         },
       )
+      if (controller.signal.aborted) return
       ensureOk(completeRes, '发布客户端版本失败')
       activeUploadIdRef.current = null
       setUploadPercent(100)
@@ -431,9 +453,11 @@ export default function AdminAppReleasesPage() {
         setPublishError(errorText(err, '上传发布失败'))
       }
     } finally {
-      abortRef.current = null
-      setUploading(false)
-      setUploadStage('')
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setUploading(false)
+        setUploadStage('')
+      }
     }
   }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowRight,
@@ -43,7 +44,9 @@ const PRIORITY_ACCENT: Record<string, string> = {
   low: "bg-slate-200",
 };
 
-export default function TradeKanbanBoard({
+const KANBAN_COMPLETED_INITIAL_LIMIT = 40;
+
+const TradeKanbanBoard = memo(function TradeKanbanBoard({
   stages,
   orders,
   formatMoney,
@@ -52,39 +55,54 @@ export default function TradeKanbanBoard({
   onOpenOrder,
   onOpenOrdoroLabel,
 }: TradeKanbanBoardProps) {
-  const grouped = new Map<string, TradeOrder[]>();
-  for (const stage of stages) grouped.set(stage.key, []);
-  for (const order of orders) {
-    if (order.stage === "cancelled") continue;
-    const items = order.items || [];
-    const allItemsCancelled =
-      order.stage !== "completed" &&
-      items.length > 0 &&
-      items.every(
-        (it) =>
-          ((Number(it.quantity) || 0) > 0 && (Number(it.cancelled_quantity) || 0) >= (Number(it.quantity) || 0)) ||
-          (it.status || "").trim() === "没买到" ||
-          Boolean(it.workflow_data?.supplier_unavailable) ||
-          Boolean(it.workflow_data?.customer_declined),
-      );
-    if (allItemsCancelled) continue;
-    const bucket = grouped.get(order.stage);
-    if (bucket) bucket.push(order);
-  }
+  const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
+
+  const { grouped, stageTotals } = useMemo(() => {
+    const map = new Map<string, TradeOrder[]>();
+    const totals = new Map<string, Map<string, number>>();
+    for (const stage of stages) {
+      map.set(stage.key, []);
+      totals.set(stage.key, new Map<string, number>());
+    }
+    for (const order of orders) {
+      if (order.stage === "cancelled") continue;
+      const items = order.items || [];
+      const allItemsCancelled =
+        order.stage !== "completed" &&
+        items.length > 0 &&
+        items.every(
+          (it) =>
+            ((Number(it.quantity) || 0) > 0 && (Number(it.cancelled_quantity) || 0) >= (Number(it.quantity) || 0)) ||
+            (it.status || "").trim() === "没买到" ||
+            Boolean(it.workflow_data?.supplier_unavailable) ||
+            Boolean(it.workflow_data?.customer_declined),
+        );
+      if (allItemsCancelled) continue;
+      const bucket = map.get(order.stage);
+      if (bucket) {
+        bucket.push(order);
+        if (order.total_amount > 0) {
+          const cur = order.currency || "USD";
+          const cMap = totals.get(order.stage)!;
+          cMap.set(cur, (cMap.get(cur) || 0) + order.total_amount);
+        }
+      }
+    }
+    return { grouped: map, stageTotals: totals };
+  }, [orders, stages]);
 
   return (
     <div className="app-scroll overflow-x-auto bg-slate-50/70 p-3">
       <div className="flex min-w-max items-start gap-3">
         {stages.map((stage) => {
           const StageIcon = stage.icon;
-          const items = grouped.get(stage.key) || [];
-          const currencyTotals = new Map<string, number>();
-          for (const item of items) {
-            if (item.total_amount > 0) {
-              const cur = item.currency || "USD";
-              currencyTotals.set(cur, (currencyTotals.get(cur) || 0) + item.total_amount);
-            }
-          }
+          const allItems = grouped.get(stage.key) || [];
+          const isCapped =
+            stage.key === "completed" &&
+            !expandedStages[stage.key] &&
+            allItems.length > KANBAN_COMPLETED_INITIAL_LIMIT;
+          const items = isCapped ? allItems.slice(0, KANBAN_COMPLETED_INITIAL_LIMIT) : allItems;
+          const currencyTotals = stageTotals.get(stage.key) || new Map<string, number>();
 
           return (
             <div
@@ -113,7 +131,7 @@ export default function TradeKanbanBoard({
                   </div>
                 </div>
                 <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-full bg-indigo-50 px-2 text-[11px] font-bold tabular-nums leading-none text-indigo-700">
-                  {items.length}
+                  {allItems.length}
                 </span>
               </div>
 
@@ -294,6 +312,17 @@ export default function TradeKanbanBoard({
                     );
                   })
                 )}
+                {isCapped && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedStages((prev) => ({ ...prev, [stage.key]: true }))
+                    }
+                    className="w-full rounded-lg border border-dashed border-slate-300 bg-white/80 py-2 text-[11px] font-semibold text-[#2F567E] hover:bg-sky-50"
+                  >
+                    显示剩余 {allItems.length - items.length} 笔订单
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -301,4 +330,6 @@ export default function TradeKanbanBoard({
       </div>
     </div>
   );
-}
+});
+
+export default TradeKanbanBoard;

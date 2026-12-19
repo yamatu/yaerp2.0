@@ -275,8 +275,15 @@ export default function BackupPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const prevActiveJobIdRef = useRef<string | null>(null)
+  const overviewLoadingRef = useRef(false)
+
+  useEffect(() => () => {
+    uploadAbortRef.current?.abort()
+  }, [])
 
   const loadOverview = useCallback(async (silent = false) => {
+    if (silent && overviewLoadingRef.current) return
+    overviewLoadingRef.current = true
     if (!silent) setLoading(true)
     setLoadError('')
     try {
@@ -301,6 +308,7 @@ export default function BackupPage() {
     } catch (err) {
       setLoadError(errorText(err, '读取备份系统概览失败'))
     } finally {
+      overviewLoadingRef.current = false
       if (!silent) setLoading(false)
     }
   }, [toast])
@@ -310,15 +318,24 @@ export default function BackupPage() {
   }, [loadOverview])
 
   const activeJob = overview?.active_job ?? null
+  const hasActiveJob = Boolean(activeJob?.id)
 
-  // Poll live job progress every 1s while a backup/restore job is active
+  // Poll live job progress every 1s while a backup/restore job is active (paused in hidden tabs)
   useEffect(() => {
-    if (!activeJob) return
+    if (!hasActiveJob) return
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
       void loadOverview(true)
     }, 1000)
-    return () => window.clearInterval(timer)
-  }, [activeJob, loadOverview])
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadOverview(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [hasActiveJob, loadOverview])
 
   const startBackup = async (type: 'database' | 'full') => {
     setStartingType(type)

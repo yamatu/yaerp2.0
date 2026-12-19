@@ -8,6 +8,7 @@ import { getOrderProfitMissingFields } from "@/lib/trade/completeness";
 
 interface TradeProfitSupplementModalProps {
   order: TradeOrder | null;
+  currentUserId?: number | null;
   onClose: () => void;
   onSaved: (updated: TradeOrder) => void | Promise<void>;
   onOpenFullPricing?: (order: TradeOrder) => void;
@@ -15,11 +16,14 @@ interface TradeProfitSupplementModalProps {
 
 export function TradeProfitSupplementModal({
   order,
+  currentUserId,
   onClose,
   onSaved,
   onOpenFullPricing,
 }: TradeProfitSupplementModalProps) {
+  const [freightCurrency, setFreightCurrency] = useState("CNY");
   const [freightAmount, setFreightAmount] = useState("");
+  const [freightRate, setFreightRate] = useState("1");
   const [freightNotes, setFreightNotes] = useState("");
   const [freightMode, setFreightMode] = useState<"quoted" | "customer_forwarder">("quoted");
   const [quotedFreight, setQuotedFreight] = useState("");
@@ -28,16 +32,38 @@ export function TradeProfitSupplementModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const orderId = order?.id ?? null;
+
   useEffect(() => {
     if (!order) return;
+    const fCur = (order.actual_freight_currency || "CNY").toUpperCase();
+    setFreightCurrency(fCur);
     setFreightAmount(order.actual_freight_amount > 0 ? String(order.actual_freight_amount) : "");
+    setFreightRate(
+      fCur === "CNY"
+        ? "1"
+        : (order.actual_freight_to_cny_rate ?? 0) > 0
+          ? String(order.actual_freight_to_cny_rate)
+          : "",
+    );
     setFreightNotes(order.actual_freight_notes || "");
     setFreightMode(order.freight_mode === "customer_forwarder" ? "customer_forwarder" : "quoted");
     setQuotedFreight(order.quoted_freight_amount > 0 ? String(order.quoted_freight_amount) : "");
     setExchangeRate(order.quote_exchange_rate_cny > 0 ? String(order.quote_exchange_rate_cny) : "");
     setPaymentFee((order.payment_fee_amount ?? 0) > 0 ? String(order.payment_fee_amount) : "");
     setError("");
-  }, [order]);
+    // Reset only when switching to a different order so background WS updates never wipe user edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId]);
+
+  useEffect(() => {
+    if (!orderId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [orderId, saving, onClose]);
 
   if (!order) return null;
 
@@ -47,8 +73,18 @@ export function TradeProfitSupplementModal({
   const isForeignCurrency = currency !== "CNY";
   const missingFields = getOrderProfitMissingFields(order);
   const canEditFreight = Boolean(order.access?.can_view_profit || order.access?.can_edit_freight_cost);
-  const canEditCustomerSide = Boolean(order.access?.can_view_profit || order.access?.can_view_customer_pricing);
-  const canOpenFullPricing = Boolean(order.access?.can_view_profit && onOpenFullPricing);
+  // Mirror backend SupplementOrderProfit RBAC strictly: only profit viewers OR the order's owner
+  // with customer-pricing visibility may submit customer-side fields (prevents 400/403 rejection
+  // for non-owner logistics/forwarder staff who only want to enter actual freight).
+  const isOrderOwner = Boolean(currentUserId && order.owner_id === currentUserId);
+  const canEditCustomerSide = Boolean(
+    order.access?.can_view_profit || (isOrderOwner && order.access?.can_view_customer_pricing),
+  );
+  const canOpenFullPricing = Boolean(
+    onOpenFullPricing &&
+      (order.access?.can_view_profit ||
+        (isOrderOwner && order.access?.can_view_customer_pricing && missingFields.some((m) => m.code === "sales_price"))),
+  );
 
   const handleSave = async (overrides?: {
     actual_freight_amount?: number;
@@ -60,6 +96,12 @@ export function TradeProfitSupplementModal({
     try {
       const payload: Record<string, unknown> = {};
       if (canEditFreight) {
+        const origCur = (order.actual_freight_currency || "CNY").toUpperCase();
+        const origAmt = order.actual_freight_amount > 0 ? order.actual_freight_amount : 0;
+        const origRate = origCur === "CNY" ? 1 : order.actual_freight_to_cny_rate || 0;
+        const origNotes = (order.actual_freight_notes || "").trim();
+
+        const nextCur = overrides?.actual_freight_amount !== undefined ? "CNY" : (freightCurrency || "CNY").toUpperCase();
         const amt =
           overrides?.actual_freight_amount !== undefined
             ? overrides.actual_freight_amount
@@ -69,40 +111,70 @@ export function TradeProfitSupplementModal({
         if (!Number.isFinite(amt) || amt < 0) {
           throw new Error("请输入有效的运费金额（≥ 0）");
         }
-        payload.actual_freight_currency = "CNY";
-        payload.actual_freight_amount = amt;
-        payload.actual_freight_to_cny_rate = 1;
-        payload.actual_freight_notes =
+        const nextRate = nextCur === "CNY" ? 1 : freightRate.trim() === "" ? 0 : Number(freightRate);
+        if (!Number.isFinite(nextRate) || nextRate < 0 || (nextCur !== "CNY" && amt > 0 && nextRate <= 0)) {
+          throw new Error(`实际运费为 ${nextCur} 时必须填写有效的兑人民币汇率`);
+        }
+        const nextNotes =
           overrides?.actual_freight_notes !== undefined
             ? overrides.actual_freight_notes
             : freightNotes.trim();
+
+        const freightChanged =
+          overrides?.actual_freight_amount !== undefined ||
+          overrides?.actual_freight_notes !== undefined ||
+          nextCur !== origCur ||
+          Math.abs(amt - origAmt) > 1e-6 ||
+          Math.abs(nextRate - origRate) > 1e-6 ||
+          nextNotes !== origNotes;
+
+        if (freightChanged || !canEditCustomerSide) {
+          payload.actual_freight_currency = nextCur;
+          payload.actual_freight_amount = amt;
+          payload.actual_freight_to_cny_rate = nextRate;
+          payload.actual_freight_notes = nextNotes;
+        }
       }
       if (canEditCustomerSide) {
+        const origMode = order.freight_mode === "customer_forwarder" ? "customer_forwarder" : "quoted";
         const nextMode = overrides?.freight_mode || freightMode;
         if (!isDomestic && !isOrdoroBundled) {
-          payload.freight_mode = nextMode;
-          if (nextMode === "quoted") {
-            const qf = quotedFreight.trim() === "" ? 0 : Number(quotedFreight);
-            if (!Number.isFinite(qf) || qf < 0) {
-              throw new Error("请输入有效的对客报价运费");
+          const origQuoted = order.quoted_freight_amount > 0 ? order.quoted_freight_amount : 0;
+          const qf = quotedFreight.trim() === "" ? 0 : Number(quotedFreight);
+          if (nextMode === "quoted" && (!Number.isFinite(qf) || qf < 0)) {
+            throw new Error("请输入有效的对客报价运费");
+          }
+          if (
+            overrides?.freight_mode !== undefined ||
+            nextMode !== origMode ||
+            (nextMode === "quoted" && Math.abs(qf - origQuoted) > 1e-6)
+          ) {
+            payload.freight_mode = nextMode;
+            if (nextMode === "quoted") {
+              payload.quoted_freight_amount = qf;
             }
-            payload.quoted_freight_amount = qf;
           }
         }
         if (isForeignCurrency && exchangeRate.trim() !== "") {
           const fx = Number(exchangeRate);
-          if (!Number.isFinite(fx) || fx < 0) {
-            throw new Error("请输入有效的结汇汇率");
+          if (!Number.isFinite(fx) || fx <= 0) {
+            throw new Error("请输入有效的结汇汇率（> 0）");
           }
-          payload.quote_exchange_rate_cny = fx;
-        }
-        if (paymentFee.trim() !== "") {
-          const fee = Number(paymentFee);
-          if (!Number.isFinite(fee) || fee < 0) {
-            throw new Error("请输入有效的手续费金额");
+          if (Math.abs(fx - (order.quote_exchange_rate_cny || 0)) > 1e-6) {
+            payload.quote_exchange_rate_cny = fx;
           }
-          payload.payment_fee_amount = fee;
         }
+        const origFee = order.payment_fee_amount ?? 0;
+        const nextFee = paymentFee.trim() === "" ? 0 : Number(paymentFee);
+        if (!Number.isFinite(nextFee) || nextFee < 0) {
+          throw new Error("请输入有效的手续费金额");
+        }
+        if (Math.abs(nextFee - origFee) > 1e-6) {
+          payload.payment_fee_amount = nextFee;
+        }
+      }
+      if (Object.keys(payload).length === 0) {
+        throw new Error("尚未修改任何费用或汇率项");
       }
       const res = await api.put<TradeOrder>(`/trade/orders/${order.id}/profit-supplement`, payload);
       if (res.code !== 0 || !res.data) {
@@ -120,7 +192,9 @@ export function TradeProfitSupplementModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
-      onClick={onClose}
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
       <div
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
@@ -218,18 +292,55 @@ export function TradeProfitSupplementModal({
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div>
-                  <div className="mb-1 text-[11px] text-slate-500">实付运费金额（人民币）</div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={freightAmount}
-                    onChange={(e) => setFreightAmount(e.target.value)}
-                    placeholder={isDomestic ? "如 23，到付可点右上按钮" : "如 480"}
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
-                  />
+                  <div className="mb-1 text-[11px] text-slate-500">
+                    实付运费金额（{freightCurrency === "CNY" ? "人民币" : freightCurrency}）
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {!isDomestic && (
+                      <select
+                        value={freightCurrency}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setFreightCurrency(next);
+                          if (next === "CNY") setFreightRate("1");
+                          else if (freightRate === "1") setFreightRate("");
+                        }}
+                        className="h-9 w-20 shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold outline-none focus:border-[#2F567E]"
+                      >
+                        <option value="CNY">CNY</option>
+                        <option value="USD">USD</option>
+                        <option value="EUR">EUR</option>
+                        <option value="GBP">GBP</option>
+                      </select>
+                    )}
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={freightAmount}
+                      onChange={(e) => setFreightAmount(e.target.value)}
+                      placeholder={isDomestic ? "如 23，到付可点右上按钮" : "如 480"}
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                    />
+                  </div>
                 </div>
-                <div>
+                {freightCurrency !== "CNY" && (
+                  <div>
+                    <div className="mb-1 text-[11px] text-slate-500">
+                      运费汇率（1 {freightCurrency} = ? CNY）
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={freightRate}
+                      onChange={(e) => setFreightRate(e.target.value)}
+                      placeholder="如 7.20"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                    />
+                  </div>
+                )}
+                <div className={freightCurrency !== "CNY" ? "sm:col-span-2" : ""}>
                   <div className="mb-1 text-[11px] text-slate-500">运费备注</div>
                   <input
                     type="text"

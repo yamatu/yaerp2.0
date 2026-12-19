@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,11 +29,24 @@ type ordoroClient struct {
 	http     *http.Client
 }
 
+var ordoroSharedTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	MaxIdleConns:          32,
+	MaxIdleConnsPerHost:   16,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
 func newOrdoroClient(baseURL, key, secret string) *ordoroClient {
 	return &ordoroClient{
 		baseURL: strings.TrimRight(firstNonEmptyTrade(strings.TrimSpace(baseURL), ordoroDefaultBaseURL), "/"),
 		key:     strings.TrimSpace(key), secret: strings.TrimSpace(secret), pageSize: ordoroPageSize,
-		http: &http.Client{Timeout: 45 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}},
+		http: &http.Client{Timeout: 45 * time.Second, Transport: ordoroSharedTransport},
 	}
 }
 

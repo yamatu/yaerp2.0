@@ -240,20 +240,20 @@ func (s *TradeService) UpdateOrderForwarder(userID, orderID int64, request *mode
 	if order.Stage == model.TradeStageCancelled {
 		return nil, fmt.Errorf("已取消的业务单不能修改发运信息")
 	}
-	targetScope := model.NormalizeTradeDeliveryScope(order.DeliveryScope)
+	currentScope := model.NormalizeTradeDeliveryScope(order.DeliveryScope)
+	targetScope := currentScope
+	scopeChanged := false
 	if strings.TrimSpace(request.DeliveryScope) != "" {
 		requestedScope := model.NormalizeTradeDeliveryScope(strings.TrimSpace(request.DeliveryScope))
-		if requestedScope != targetScope {
+		if requestedScope != currentScope {
 			if !s.canChangeOrderDeliveryScope(userID, order, access) {
 				return nil, fmt.Errorf("您没有切换国内/国际发货方式的权限")
 			}
-			if err := s.repo.UpdateOrderDeliveryScope(orderID, requestedScope); err != nil {
-				return nil, err
-			}
 			targetScope = requestedScope
-			order.DeliveryScope = requestedScope
+			scopeChanged = true
 		}
 	}
+	// Validate forwarder permission and inputs BEFORE persisting any scope change to DB.
 	allowed, err := s.canEditOrderForwarder(userID, order, access)
 	if err != nil {
 		return nil, err
@@ -276,6 +276,12 @@ func (s *TradeService) UpdateOrderForwarder(userID, orderID int64, request *mode
 	if err != nil {
 		return nil, err
 	}
+	if scopeChanged {
+		if err := s.repo.UpdateOrderDeliveryScope(orderID, targetScope); err != nil {
+			return nil, err
+		}
+		order.DeliveryScope = targetScope
+	}
 	if err := s.repo.UpsertOrderForwarder(orderID, hub, name, status, carrier, tracking, sentAt, receivedAt, notes); err != nil {
 		return nil, err
 	}
@@ -290,12 +296,20 @@ func (s *TradeService) UpdateOrderForwarder(userID, orderID int64, request *mode
 			return nil, err
 		}
 	}
-	// If switching to domestic while sitting in shipment, rescue stage to forwarder first.
-	if domestic && order.Stage == model.TradeStageShipment && s.Modules().Forwarder {
-		if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, model.TradeStageForwarder, "切换为国内发货（免国外物流）"); err != nil {
+	// If switching to domestic while sitting in shipment, rescue stage so order is never stranded.
+	if domestic && order.Stage == model.TradeStageShipment {
+		modules := s.Modules()
+		targetStage := model.TradeStageForwarder
+		if !modules.Forwarder {
+			targetStage = prevEnabledTradeStage(model.TradeStageShipment, modules)
+			if targetStage == "" {
+				targetStage = model.TradeStagePacking
+			}
+		}
+		if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, "切换为国内发货（免国外物流）"); err != nil {
 			return nil, err
 		}
-		order.Stage = model.TradeStageForwarder
+		order.Stage = targetStage
 	}
 	s.notifyOrderUpdated(orderID)
 
@@ -339,21 +353,6 @@ func (s *TradeService) BatchUpdateOrderForwarder(userID int64, request *model.Ba
 		return nil, fmt.Errorf("单次最多批量更新 200 笔订单")
 	}
 	explicitScope := strings.TrimSpace(request.DeliveryScope)
-	batchDomestic := explicitScope != "" && model.NormalizeTradeDeliveryScope(explicitScope) == model.TradeDeliveryScopeDomestic
-	hub, name, status, carrier, tracking, sentAt, receivedAt, notes, err := normalizeAndValidateForwarderInput(
-		batchDomestic,
-		request.ForwarderHub,
-		request.ForwarderName,
-		request.ForwarderStatus,
-		request.DomesticCarrier,
-		request.DomesticTrackingNo,
-		request.ForwarderSentAt,
-		request.ForwarderReceivedAt,
-		request.ForwarderNotes,
-	)
-	if err != nil {
-		return nil, err
-	}
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
 		return nil, err
@@ -373,11 +372,14 @@ func (s *TradeService) BatchUpdateOrderForwarder(userID int64, request *model.Ba
 			result.Skipped = append(result.Skipped, fmt.Sprintf("#%d 无权访问", orderID))
 			continue
 		}
+		currentScope := model.NormalizeTradeDeliveryScope(order.DeliveryScope)
+		effectiveScope := currentScope
+		scopeChanged := false
 		if explicitScope != "" {
 			nextScope := model.NormalizeTradeDeliveryScope(explicitScope)
-			if model.NormalizeTradeDeliveryScope(order.DeliveryScope) != nextScope && s.canChangeOrderDeliveryScope(userID, order, access) {
-				_ = s.repo.UpdateOrderDeliveryScope(orderID, nextScope)
-				order.DeliveryScope = nextScope
+			if currentScope != nextScope && s.canChangeOrderDeliveryScope(userID, order, access) {
+				effectiveScope = nextScope
+				scopeChanged = true
 			}
 		}
 		allowed, permErr := s.canEditOrderForwarder(userID, order, access)
@@ -386,9 +388,30 @@ func (s *TradeService) BatchUpdateOrderForwarder(userID int64, request *model.Ba
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s 当前阶段（%s）不可登记国内发运", order.OrderNo, tradeStageLabelForOrder(order, order.Stage)))
 			continue
 		}
-		orderHub := hub
-		if order.IsDomestic() && orderHub == "" && status != model.TradeForwarderStatusPending {
-			orderHub = "国内直发"
+		effectiveDomestic := effectiveScope == model.TradeDeliveryScopeDomestic
+		orderHub, name, status, carrier, tracking, sentAt, receivedAt, notes, valErr := normalizeAndValidateForwarderInput(
+			effectiveDomestic,
+			request.ForwarderHub,
+			request.ForwarderName,
+			request.ForwarderStatus,
+			request.DomesticCarrier,
+			request.DomesticTrackingNo,
+			request.ForwarderSentAt,
+			request.ForwarderReceivedAt,
+			request.ForwarderNotes,
+		)
+		if valErr != nil {
+			result.SkippedCount++
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s %v", order.OrderNo, valErr))
+			continue
+		}
+		if scopeChanged {
+			if scopeErr := s.repo.UpdateOrderDeliveryScope(orderID, effectiveScope); scopeErr != nil {
+				result.SkippedCount++
+				result.Skipped = append(result.Skipped, fmt.Sprintf("%s 切换发货方式失败：%v", order.OrderNo, scopeErr))
+				continue
+			}
+			order.DeliveryScope = effectiveScope
 		}
 		if saveErr := s.repo.UpsertOrderForwarder(orderID, orderHub, name, status, carrier, tracking, sentAt, receivedAt, notes); saveErr != nil {
 			result.SkippedCount++

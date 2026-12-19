@@ -327,61 +327,76 @@ func (h *Hub) UpdatePresence(client *Client, state string, row *int, col string)
 }
 
 func (h *Hub) publishPresence(sheetID int64) {
-	h.mu.RLock()
-	clients := h.sheets[sheetID]
-	if len(clients) == 0 {
+	queue := []int64{sheetID}
+	queued := map[int64]bool{sheetID: true}
+	for len(queue) > 0 {
+		currentSheetID := queue[0]
+		queue = queue[1:]
+		delete(queued, currentSheetID)
+
+		// Snapshot presence entries under a brief RLock; sort, marshal, and
+		// dedupe outside Hub.mu so writers (Join/Leave/Register) are never stalled.
+		h.mu.RLock()
+		clients := h.sheets[currentSheetID]
+		if len(clients) == 0 {
+			h.mu.RUnlock()
+			h.presenceMu.Lock()
+			delete(h.presenceCache, currentSheetID)
+			h.presenceMu.Unlock()
+			continue
+		}
+		entries := make([]PresenceEntry, 0, len(clients))
+		for client := range clients {
+			entry := PresenceEntry{
+				UserID:   client.UserID,
+				Username: client.Username,
+				ClientID: client.ClientID,
+				State:    client.State,
+				Col:      client.Col,
+			}
+			if client.Row != nil {
+				row := *client.Row
+				entry.Row = &row
+			}
+			entries = append(entries, entry)
+		}
 		h.mu.RUnlock()
+
+		sort.Slice(entries, func(i, j int) bool { return entries[i].ClientID < entries[j].ClientID })
+		data, err := json.Marshal(Message{Type: "sheet_presence", SheetID: currentSheetID, Presence: entries})
+		if err != nil {
+			continue
+		}
+		signature := string(data)
 		h.presenceMu.Lock()
-		delete(h.presenceCache, sheetID)
+		if h.presenceCache == nil {
+			h.presenceCache = make(map[int64]string)
+		}
+		if h.presenceCache[currentSheetID] == signature {
+			h.presenceMu.Unlock()
+			continue
+		}
+		h.presenceCache[currentSheetID] = signature
 		h.presenceMu.Unlock()
-		return
-	}
-	entries := make([]PresenceEntry, 0, len(clients))
-	for client := range clients {
-		entry := PresenceEntry{
-			UserID:   client.UserID,
-			Username: client.Username,
-			ClientID: client.ClientID,
-			State:    client.State,
-			Col:      client.Col,
+
+		h.mu.RLock()
+		slow := make([]*Client, 0)
+		for client := range h.sheets[currentSheetID] {
+			if !trySendLocked(client, data) {
+				slow = append(slow, client)
+			}
 		}
-		if client.Row != nil {
-			row := *client.Row
-			entry.Row = &row
-		}
-		entries = append(entries, entry)
-	}
-	// Map iteration order is random; sort so identical presence sets always
-	// produce the same signature for the dedupe check below.
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ClientID < entries[j].ClientID })
-	data, err := json.Marshal(Message{Type: "sheet_presence", SheetID: sheetID, Presence: entries})
-	if err != nil {
 		h.mu.RUnlock()
-		return
-	}
-	// Skip broadcasting identical presence snapshots. Cell selection broadcasts
-	// fire very frequently; without this dedupe every client re-renders on each
-	// duplicate update.
-	signature := string(data)
-	h.presenceMu.Lock()
-	if h.presenceCache == nil {
-		h.presenceCache = make(map[int64]string)
-	}
-	if h.presenceCache[sheetID] == signature {
-		h.presenceMu.Unlock()
-		h.mu.RUnlock()
-		return
-	}
-	h.presenceCache[sheetID] = signature
-	h.presenceMu.Unlock()
-	slow := make([]*Client, 0)
-	for client := range clients {
-		if !trySendLocked(client, data) {
-			slow = append(slow, client)
+
+		// Batch-evict slow clients without recursive publishPresence calls.
+		affected := h.removeSlowClientsBatch(slow)
+		for _, sid := range affected {
+			if sid > 0 && !queued[sid] {
+				queued[sid] = true
+				queue = append(queue, sid)
+			}
 		}
 	}
-	h.mu.RUnlock()
-	h.removeSlowClients(slow)
 }
 
 // BroadcastToSheet never blocks a request goroutine when the hub queue is
@@ -521,10 +536,64 @@ func trySendLocked(client *Client, data []byte) bool {
 	}
 }
 
-func (h *Hub) removeSlowClients(clients []*Client) {
+func (h *Hub) removeSlowClientsBatch(clients []*Client) []int64 {
+	if len(clients) == 0 {
+		return nil
+	}
+	affectedMap := make(map[int64]struct{})
+	h.mu.Lock()
 	for _, client := range clients {
+		if client == nil {
+			continue
+		}
+		if _, ok := h.clients[client]; !ok {
+			continue
+		}
 		h.slowClients.Add(1)
-		h.removeClient(client)
+		oldSheetID := client.SheetID
+		delete(h.clients, client)
+		if client.ClientID != "" {
+			slotKey := fmt.Sprintf("%d:%s", client.UserID, client.ClientID)
+			if h.byClientID[slotKey] == client {
+				delete(h.byClientID, slotKey)
+			}
+		}
+		if client.UserID > 0 {
+			if userClients, ok := h.byUserID[client.UserID]; ok {
+				delete(userClients, client)
+				if len(userClients) == 0 {
+					delete(h.byUserID, client.UserID)
+				}
+			}
+		}
+		client.closed = true
+		if oldSheetID > 0 {
+			if room, ok := h.sheets[oldSheetID]; ok {
+				delete(room, client)
+				if len(room) == 0 {
+					delete(h.sheets, oldSheetID)
+				}
+			}
+			affectedMap[oldSheetID] = struct{}{}
+		}
+		client.SheetID = 0
+		client.closeSend()
+	}
+	h.mu.Unlock()
+	if len(affectedMap) == 0 {
+		return nil
+	}
+	affected := make([]int64, 0, len(affectedMap))
+	for sid := range affectedMap {
+		affected = append(affected, sid)
+	}
+	return affected
+}
+
+func (h *Hub) removeSlowClients(clients []*Client) {
+	affected := h.removeSlowClientsBatch(clients)
+	for _, sid := range affected {
+		h.publishPresence(sid)
 	}
 }
 

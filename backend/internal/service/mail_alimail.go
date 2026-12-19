@@ -516,9 +516,7 @@ func aliMailHTTPError(status int, body []byte) error {
 	}
 	_ = json.Unmarshal(body, &payload)
 	message := firstNonEmptyMail(payload.Message, payload.ErrorDesc, payload.Error, strings.TrimSpace(string(body)))
-	if len(message) > 600 {
-		message = message[:600]
-	}
+	message = truncateUTF8Runes(message, 600)
 	if payload.DetailErrorCode != "" {
 		message = payload.DetailErrorCode + ": " + message
 	}
@@ -812,6 +810,10 @@ func (s *MailService) aliMailListMessages(account *model.MailAccount, folder str
 	}
 	if page < 1 {
 		page = 1
+	}
+	const maxAliMailPage = 50
+	if page > maxAliMailPage {
+		page = maxAliMailPage
 	}
 	if pageSize < 1 {
 		pageSize = 30

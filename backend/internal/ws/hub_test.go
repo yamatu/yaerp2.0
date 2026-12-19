@@ -77,3 +77,34 @@ func TestRegisterEvictsDuplicateClientIDAndCleansPresence(t *testing.T) {
 		t.Fatalf("expected fresh client to join sheet 42, got %d", hub.CurrentSheetID(fresh))
 	}
 }
+
+func TestPublishPresenceEvictsMultipleSlowClientsWithoutRecursionOrDeadlock(t *testing.T) {
+	hub := NewHub()
+	healthy := &Client{UserID: 1, Username: "healthy", ClientID: "c-healthy", Send: make(chan []byte, 32)}
+	hub.Register(healthy)
+	hub.JoinSheet(healthy, 99)
+
+	// Add 8 slow clients with zero-buffer Send channels so publishPresence evicts
+	// all of them iteratively without cascading recursion or lock re-entry.
+	slowClients := make([]*Client, 0, 8)
+	for i := 0; i < 8; i++ {
+		slow := &Client{
+			UserID:   int64(i + 2),
+			Username: fmt.Sprintf("slow-%d", i),
+			ClientID: fmt.Sprintf("c-slow-%d", i),
+			Send:     make(chan []byte), // always full when no reader
+		}
+		hub.Register(slow)
+		hub.JoinSheet(slow, 99)
+		slowClients = append(slowClients, slow)
+	}
+
+	if hub.ClientCount() != 1 {
+		t.Fatalf("expected only healthy client to survive slow-client eviction, got %d", hub.ClientCount())
+	}
+	for i, slow := range slowClients {
+		if _, open := <-slow.Send; open {
+			t.Fatalf("expected slow client %d Send channel to be closed", i)
+		}
+	}
+}

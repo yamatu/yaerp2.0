@@ -11,36 +11,79 @@ import (
 
 const tradeModulesCacheTTL = 30 * time.Second
 
-// tradeModulesCache keeps the workflow switches every order listing needs.
+// tradeModulesCache keeps the workflow switches & payment record permissions
+// every order listing and access check needs without hitting PostgreSQL on every request.
 type tradeModulesCache struct {
-	mu         sync.Mutex
-	modules    model.TradeModules
-	visibility model.TradeOwnerVisibility
-	loadedAt   time.Time
+	mu                       sync.RWMutex
+	refreshMu                sync.Mutex
+	modules                  model.TradeModules
+	visibility               model.TradeOwnerVisibility
+	paymentRecordPermissions []model.TradePaymentRecordPermission
+	loadedAt                 time.Time
 }
 
-func (s *TradeService) cachedSwitches() (model.TradeModules, model.TradeOwnerVisibility) {
+func (s *TradeService) invalidateSettingsCache() {
+	s.modulesCache.mu.Lock()
+	s.modulesCache.loadedAt = time.Time{}
+	s.modulesCache.mu.Unlock()
+}
+
+func (s *TradeService) cachedSettingsSnapshot() (model.TradeModules, model.TradeOwnerVisibility, []model.TradePaymentRecordPermission) {
 	cache := &s.modulesCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	cache.mu.RLock()
 	if !cache.loadedAt.IsZero() && time.Since(cache.loadedAt) < tradeModulesCacheTTL {
-		return cache.modules, cache.visibility
+		m, v, p := cache.modules, cache.visibility, cache.paymentRecordPermissions
+		cache.mu.RUnlock()
+		return m, v, p
 	}
+	cache.mu.RUnlock()
+
 	if s.repo == nil {
-		return model.DefaultTradeModules(), model.DefaultTradeOwnerVisibility()
+		return model.DefaultTradeModules(), model.DefaultTradeOwnerVisibility(), nil
 	}
+
+	// Single-flight refresh outside the read lock so concurrent readers never stall on DB I/O.
+	cache.refreshMu.Lock()
+	defer cache.refreshMu.Unlock()
+
+	cache.mu.RLock()
+	if !cache.loadedAt.IsZero() && time.Since(cache.loadedAt) < tradeModulesCacheTTL {
+		m, v, p := cache.modules, cache.visibility, cache.paymentRecordPermissions
+		cache.mu.RUnlock()
+		return m, v, p
+	}
+	cache.mu.RUnlock()
+
 	settings, err := s.repo.GetSettings()
 	if err != nil {
 		log.Printf("load trade modules: %v", err)
+		cache.mu.RLock()
+		defer cache.mu.RUnlock()
 		if cache.loadedAt.IsZero() {
-			return model.DefaultTradeModules(), model.DefaultTradeOwnerVisibility()
+			return model.DefaultTradeModules(), model.DefaultTradeOwnerVisibility(), nil
 		}
-		return cache.modules, cache.visibility
+		return cache.modules, cache.visibility, cache.paymentRecordPermissions
 	}
+	permsCopy := make([]model.TradePaymentRecordPermission, len(settings.PaymentRecordPermissions))
+	copy(permsCopy, settings.PaymentRecordPermissions)
+
+	cache.mu.Lock()
 	cache.modules = settings.Modules
 	cache.visibility = settings.OwnerVisibility
+	cache.paymentRecordPermissions = permsCopy
 	cache.loadedAt = time.Now()
-	return cache.modules, cache.visibility
+	cache.mu.Unlock()
+	return settings.Modules, settings.OwnerVisibility, permsCopy
+}
+
+func (s *TradeService) cachedSwitches() (model.TradeModules, model.TradeOwnerVisibility) {
+	m, v, _ := s.cachedSettingsSnapshot()
+	return m, v
+}
+
+func (s *TradeService) cachedPaymentRecordPermissions() []model.TradePaymentRecordPermission {
+	_, _, perms := s.cachedSettingsSnapshot()
+	return perms
 }
 
 // Modules returns the enabled workflow modules.

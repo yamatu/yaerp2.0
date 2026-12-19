@@ -4,6 +4,7 @@ import api from './api'
 const CURRENT_USER_KEY = 'current_user'
 const ACT_AS_USER_KEY = 'yaerp:act_as_user'
 export const ACT_AS_CHANGED_EVENT = 'yaerp:act-as-changed'
+export const AUTH_CLEARED_EVENT = 'yaerp:auth-cleared'
 
 interface TokenClaims {
   user_id: number
@@ -81,16 +82,26 @@ export function clearActAsUser() {
 }
 
 export function clearTokens() {
+  if (typeof window === 'undefined') return
   localStorage.removeItem('access_token')
   localStorage.removeItem('refresh_token')
   localStorage.removeItem(CURRENT_USER_KEY)
   localStorage.removeItem(ACT_AS_USER_KEY)
+  window.dispatchEvent(new CustomEvent(AUTH_CLEARED_EVENT))
 }
 
 export function parseJWT(token: string): TokenClaims | null {
   try {
     const payload = token.split('.')[1]
-    return JSON.parse(atob(payload)) as TokenClaims
+    if (!payload) return null
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const binary = atob(padded)
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    const decoded = typeof TextDecoder !== 'undefined'
+      ? new TextDecoder().decode(bytes)
+      : binary
+    return JSON.parse(decoded) as TokenClaims
   } catch {
     return null
   }

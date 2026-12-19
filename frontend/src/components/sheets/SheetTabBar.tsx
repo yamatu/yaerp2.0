@@ -225,17 +225,19 @@ export default function SheetTabBar(props: Props) {
 
   // Renaming ends on Enter, Escape or a click elsewhere, not on blur: opening
   // the tab mounts its editor, which takes focus right after the double-click.
+  const commitOutsideRef = useRef<(event: PointerEvent) => void>(() => {});
+  commitOutsideRef.current = (event: PointerEvent) => {
+    userPointerAtRef.current = Date.now();
+    if (renameInputRef.current?.contains(event.target as Node)) return;
+    const sheet = sheets.find((item) => item.id === renamingId);
+    if (sheet) void finishRename(sheet, true);
+  };
   useEffect(() => {
     if (renamingId === null) return;
-    const commitOnOutsidePress = (event: PointerEvent) => {
-      userPointerAtRef.current = Date.now();
-      if (renameInputRef.current?.contains(event.target as Node)) return;
-      const sheet = sheets.find((item) => item.id === renamingId);
-      if (sheet) void finishRename(sheet, true);
-    };
+    const commitOnOutsidePress = (event: PointerEvent) => commitOutsideRef.current(event);
     document.addEventListener("pointerdown", commitOnOutsidePress, true);
     return () => document.removeEventListener("pointerdown", commitOnOutsidePress, true);
-  });
+  }, [renamingId]);
 
   const finishRename = async (sheet: Sheet, commit: boolean) => {
     if (renameDoneRef.current) return;

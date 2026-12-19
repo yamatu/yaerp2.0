@@ -87,11 +87,14 @@ func openExcelImportFileWithPassword(data []byte, filename, password string) (*e
 
 func openOOXMLExcelImportFile(data []byte, password string) (*excelize.File, error) {
 	encrypted := isEncryptedOOXMLPayload(data)
-	var opts []excelize.Options
-	if password != "" {
-		opts = append(opts, excelize.Options{Password: password})
+	opts := excelize.Options{
+		UnzipSizeLimit:    128 << 20, // 128 MB hard zip-bomb ceiling
+		UnzipXMLSizeLimit: 32 << 20,  // 32 MB per XML stream
 	}
-	file, err := excelize.OpenReader(bytes.NewReader(data), opts...)
+	if password != "" {
+		opts.Password = password
+	}
+	file, err := excelize.OpenReader(bytes.NewReader(data), opts)
 	if err != nil {
 		if encrypted || errors.Is(err, excelize.ErrWorkbookPassword) {
 			if password == "" {

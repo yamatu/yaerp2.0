@@ -168,6 +168,7 @@ type backupUploadSession struct {
 	ChunkSize   int64
 	TempDir     string
 	StagedPath  string
+	Completing  bool
 	Completed   bool
 	Received    map[int]int64
 	CreatedAt   time.Time
@@ -1590,30 +1591,45 @@ func (s *BackupService) InitRestoreUpload(filename string, totalSize int64) (map
 func (s *BackupService) WriteRestoreChunk(uploadID string, index int, reader io.Reader) (int64, error) {
 	s.uploadsMu.Lock()
 	sess, ok := s.uploads[uploadID]
-	s.uploadsMu.Unlock()
 	if !ok {
+		s.uploadsMu.Unlock()
 		return 0, fmt.Errorf("上传会话不存在或已过期")
 	}
-	if index < 0 || index >= sess.TotalChunks {
+	if sess.Completing || sess.Completed {
+		s.uploadsMu.Unlock()
+		return 0, fmt.Errorf("上传会话已进入合并阶段，禁止重复写入分片")
+	}
+	totalChunks := sess.TotalChunks
+	tempDir := sess.TempDir
+	s.uploadsMu.Unlock()
+	if index < 0 || index >= totalChunks {
 		return 0, fmt.Errorf("分片序号越界")
 	}
-	partPath := filepath.Join(sess.TempDir, fmt.Sprintf("part-%06d", index))
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
+	partPath := filepath.Join(tempDir, fmt.Sprintf("part-%06d", index))
+	tmpFile, err := os.CreateTemp(tempDir, fmt.Sprintf("part-%06d-*.tmp", index))
 	if err != nil {
 		return 0, err
 	}
+	tmpPath := tmpFile.Name()
 	buf := make([]byte, 256<<10)
-	n, cErr := io.CopyBuffer(f, reader, buf)
-	closeErr := f.Close()
+	n, cErr := io.CopyBuffer(tmpFile, reader, buf)
+	closeErr := tmpFile.Close()
 	if cErr != nil {
-		_ = os.Remove(partPath)
+		_ = os.Remove(tmpPath)
 		return 0, cErr
 	}
 	if closeErr != nil {
+		_ = os.Remove(tmpPath)
 		return 0, closeErr
 	}
+	if err := os.Rename(tmpPath, partPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, err
+	}
 	s.uploadsMu.Lock()
-	sess.Received[index] = n
+	if cur, exists := s.uploads[uploadID]; exists && !cur.Completing && !cur.Completed {
+		cur.Received[index] = n
+	}
 	s.uploadsMu.Unlock()
 	return n, nil
 }
@@ -1621,24 +1637,46 @@ func (s *BackupService) WriteRestoreChunk(uploadID string, index int, reader io.
 func (s *BackupService) CompleteRestoreUpload(ctx context.Context, uploadID string) (*BackupInspectResult, error) {
 	s.uploadsMu.Lock()
 	sess, ok := s.uploads[uploadID]
-	s.uploadsMu.Unlock()
 	if !ok {
+		s.uploadsMu.Unlock()
 		return nil, fmt.Errorf("上传会话不存在或已过期")
+	}
+	if sess.Completing {
+		s.uploadsMu.Unlock()
+		return nil, fmt.Errorf("上传会话正在合并分片，请勿重复提交")
 	}
 	for i := 0; i < sess.TotalChunks; i++ {
 		if _, exists := sess.Received[i]; !exists {
+			s.uploadsMu.Unlock()
 			return nil, fmt.Errorf("分片 %d 缺失，请重试上传", i)
 		}
 	}
-	stagedPath := filepath.Join(sess.TempDir, sess.Filename)
+	sess.Completing = true
+	totalChunks := sess.TotalChunks
+	tempDir := sess.TempDir
+	filename := sess.Filename
+	s.uploadsMu.Unlock()
+
+	completeOK := false
+	defer func() {
+		if !completeOK {
+			s.uploadsMu.Lock()
+			if cur, exists := s.uploads[uploadID]; exists {
+				cur.Completing = false
+			}
+			s.uploadsMu.Unlock()
+		}
+	}()
+
+	stagedPath := filepath.Join(tempDir, filename)
 	out, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
 		return nil, err
 	}
 	bufWriter := bufio.NewWriterSize(out, backupStreamBufSize)
 	copyBuf := make([]byte, 512<<10)
-	for i := 0; i < sess.TotalChunks; i++ {
-		partPath := filepath.Join(sess.TempDir, fmt.Sprintf("part-%06d", i))
+	for i := 0; i < totalChunks; i++ {
+		partPath := filepath.Join(tempDir, fmt.Sprintf("part-%06d", i))
 		pf, oErr := os.Open(partPath)
 		if oErr != nil {
 			_ = out.Close()
@@ -1659,9 +1697,11 @@ func (s *BackupService) CompleteRestoreUpload(ctx context.Context, uploadID stri
 	if err := out.Close(); err != nil {
 		return nil, err
 	}
+	completeOK = true
 	s.uploadsMu.Lock()
 	sess.StagedPath = stagedPath
 	sess.Completed = true
+	sess.Completing = false
 	s.uploadsMu.Unlock()
 
 	return s.InspectBackup(ctx, "", uploadID)

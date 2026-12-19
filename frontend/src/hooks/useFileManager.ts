@@ -16,47 +16,53 @@ function folderFromUrl(): number | null {
  * syncUrl keeps the open folder in the page address (?folder=) and as the
  * return target, so leaving a workbook or pressing back lands in that folder.
  */
-export function useFileManager({ syncUrl = false }: { syncUrl?: boolean } = {}) {
+export function useFileManager({ syncUrl = false, enabled = true }: { syncUrl?: boolean; enabled?: boolean } = {}) {
   const [currentFolderId, setCurrentFolderId] = useState<number | null>(null)
   const [contents, setContents] = useState<FolderContents>({ folders: [], workbooks: [] })
   const [breadcrumb, setBreadcrumb] = useState<Folder[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
   const [error, setError] = useState('')
+  const navSeqRef = useRef(0)
 
-  const loadContents = useCallback(async (folderId: number | null, silent = false) => {
+  const loadContents = useCallback(async (folderId: number | null, silent = false, seq?: number) => {
+    const activeSeq = seq ?? ++navSeqRef.current
     if (!silent) setLoading(true)
     setError('')
     try {
       const params = folderId !== null ? `?parent_id=${folderId}` : ''
       const res = await api.get<FolderContents>(`/folders${params}`)
+      if (activeSeq !== navSeqRef.current) return
       setContents(res.data ?? { folders: [], workbooks: [] })
     } catch (err) {
+      if (activeSeq !== navSeqRef.current) return
       console.error('Failed to load folder contents:', err)
       setContents({ folders: [], workbooks: [] })
       setError('加载文件夹内容失败')
     } finally {
-      if (!silent) setLoading(false)
+      if (!silent && activeSeq === navSeqRef.current) setLoading(false)
     }
   }, [])
 
   // Resolves to false when the folder does not exist or is not visible.
-  const loadBreadcrumb = useCallback(async (folderId: number | null) => {
+  const loadBreadcrumb = useCallback(async (folderId: number | null, seq: number) => {
     if (folderId === null) {
-      setBreadcrumb([])
+      if (seq === navSeqRef.current) setBreadcrumb([])
       return true
     }
     try {
       const res = await api.get<Folder[]>(`/folders/${folderId}/breadcrumb`)
+      if (seq !== navSeqRef.current) return true
       setBreadcrumb(res.data ?? [])
       return res.code === 0
     } catch {
-      setBreadcrumb([])
+      if (seq === navSeqRef.current) setBreadcrumb([])
       return true
     }
   }, [])
 
   const navigateTo = useCallback(
     async (folderId: number | null) => {
+      const seq = ++navSeqRef.current
       setCurrentFolderId(folderId)
       if (syncUrl) {
         const url = new URL(window.location.href)
@@ -66,9 +72,11 @@ export function useFileManager({ syncUrl = false }: { syncUrl?: boolean } = {}) 
         window.history.replaceState(window.history.state, '', target + url.hash)
         setReturnTarget(target)
       }
-      const [, opened] = await Promise.all([loadContents(folderId), loadBreadcrumb(folderId)])
+      const [, opened] = await Promise.all([loadContents(folderId, false, seq), loadBreadcrumb(folderId, seq)])
       // A remembered folder that was deleted or is no longer shared.
-      if (!opened && syncUrl && folderId !== null) await navigateToRef.current(null)
+      if (seq === navSeqRef.current && !opened && syncUrl && folderId !== null) {
+        await navigateToRef.current(null)
+      }
     },
     [loadContents, loadBreadcrumb, syncUrl]
   )
@@ -81,13 +89,17 @@ export function useFileManager({ syncUrl = false }: { syncUrl?: boolean } = {}) 
   }, [currentFolderId, navigateTo])
 
   useEffect(() => {
+    if (!enabled) return
     void navigateTo(syncUrl ? folderFromUrl() : null)
-  }, [navigateTo, syncUrl])
+  }, [enabled, navigateTo, syncUrl])
 
-  useEffect(() => subscribeDataChanged((detail) => {
-    if (!detail.resourcesChanged) return
-    void loadContents(currentFolderId, true)
-  }), [currentFolderId, loadContents])
+  useEffect(() => {
+    if (!enabled) return
+    return subscribeDataChanged((detail) => {
+      if (!detail.resourcesChanged) return
+      void loadContents(currentFolderId, true)
+    })
+  }, [currentFolderId, enabled, loadContents])
 
   const createFolder = useCallback(
     async (name: string) => {

@@ -55,18 +55,30 @@ const MICRO_CACHE_PREFIXES = [
   '/auth/me',
   '/tasks/summary',
   '/mail/summary',
+  '/channels/unread-summary',
   '/trade/dashboard',
   '/users?page=1&size=1000',
   '/users/shareable',
   '/workbooks',
 ]
 
+const READ_ONLY_POST_PREFIXES = [
+  '/auth/ws-ticket',
+  '/trade/quote-sheets/batch-match',
+  '/trade/quote-sheets/preview',
+  '/trade/tracking/query',
+]
+
+function isReadOnlyPostEndpoint(endpoint: string): boolean {
+  return READ_ONLY_POST_PREFIXES.some((prefix) => endpoint === prefix || endpoint.startsWith(prefix + '?'))
+}
+
 function isMicroCacheableGet(endpoint: string): boolean {
   return MICRO_CACHE_PREFIXES.some((prefix) => endpoint === prefix || endpoint.startsWith(prefix + '?') || endpoint.startsWith(prefix + '&'))
 }
 
 class ApiClient {
-  private refreshInFlight: Promise<boolean> | null = null
+  private refreshInFlight: Promise<'ok' | 'rate_limited' | 'failed'> | null = null
   private redirectingToLogin = false
   private rateLimitUntil = 0
   private microCache = new Map<string, { expiresAt: number; payload: unknown }>()
@@ -132,7 +144,7 @@ class ApiClient {
 
   private async requestRaw(endpoint: string, options: RequestInit = {}): Promise<Response> {
     const method = (options.method || 'GET').toUpperCase()
-    if (method !== 'GET' && method !== 'HEAD') {
+    if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && isReadOnlyPostEndpoint(endpoint))) {
       this.clearReadCache()
     }
 
@@ -170,8 +182,8 @@ class ApiClient {
     }
 
     if (res.status === 401) {
-      const refreshed = await this.refreshToken()
-      if (refreshed) {
+      const refreshStatus = await this.refreshToken()
+      if (refreshStatus === 'ok') {
         const retryHeaders = this.buildHeaders(options)
         const nextToken = this.getToken()
         if (nextToken) {
@@ -185,6 +197,12 @@ class ApiClient {
           this.noteRateLimit(retried)
         }
         return retried
+      }
+      if (refreshStatus === 'rate_limited') {
+        return new Response(
+          JSON.stringify({ code: 429, message: '请求过于频繁，请稍候自动恢复' }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
+        )
       }
 
       if (typeof window !== 'undefined' && !this.redirectingToLogin) {
@@ -215,7 +233,29 @@ class ApiClient {
         return { code: 429, message: '请求过于频繁，请稍后再试' } as ApiResponse<T>
       }
     }
-    return res.json()
+    if (res.status === 204) {
+      return { code: 0, message: '' } as ApiResponse<T>
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase()
+    if (!contentType.includes('json')) {
+      const text = await res.text().catch(() => '')
+      try {
+        return JSON.parse(text) as ApiResponse<T>
+      } catch {
+        return {
+          code: res.status || -1,
+          message: res.status >= 500 ? `服务暂时不可用 (${res.status})，请稍后重试` : `请求失败 (${res.status})`,
+        } as ApiResponse<T>
+      }
+    }
+    try {
+      return (await res.json()) as ApiResponse<T>
+    } catch {
+      return {
+        code: res.status || -1,
+        message: `响应解析失败 (${res.status})`,
+      } as ApiResponse<T>
+    }
   }
 
   private async request<T>(
@@ -254,7 +294,7 @@ class ApiClient {
   // Single-flight refreshToken: when a page loads with an expired access token,
   // 6+ concurrent 401s share ONE /auth/refresh request instead of racing token
   // rotation and wiping localStorage into an infinite /login reload loop.
-  private refreshToken(): Promise<boolean> {
+  private refreshToken(): Promise<'ok' | 'rate_limited' | 'failed'> {
     if (this.refreshInFlight) {
       return this.refreshInFlight
     }
@@ -264,11 +304,11 @@ class ApiClient {
     return this.refreshInFlight
   }
 
-  private async doRefreshToken(): Promise<boolean> {
+  private async doRefreshToken(): Promise<'ok' | 'rate_limited' | 'failed'> {
     const refreshToken = typeof window !== 'undefined'
       ? localStorage.getItem('refresh_token')
       : null
-    if (!refreshToken) return false
+    if (!refreshToken) return 'failed'
 
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
@@ -279,19 +319,19 @@ class ApiClient {
       if (res.status === 429) {
         this.noteRateLimit(res)
         // Transient rate limit is NOT an expired session; do not kick user out.
-        return false
+        return 'rate_limited'
       }
-      if (!res.ok) return false
+      if (!res.ok) return 'failed'
       const data: ApiResponse<TokenResponse> = await res.json()
       if (data.code === 0 && data.data) {
         localStorage.setItem('access_token', data.data.access_token)
         localStorage.setItem('refresh_token', data.data.refresh_token)
         this.redirectingToLogin = false
-        return true
+        return 'ok'
       }
-      return false
+      return 'failed'
     } catch {
-      return false
+      return 'failed'
     }
   }
 
@@ -308,7 +348,7 @@ class ApiClient {
     }
   }
 
-  async get<T>(endpoint: string): Promise<ApiResponse<T>> {
+  async get<T>(endpoint: string, options?: { signal?: AbortSignal }): Promise<ApiResponse<T>> {
     const cacheKey = `${readActAsUserId() || 'self'}:${endpoint}`
     if (isMicroCacheableGet(endpoint)) {
       const cached = this.microCache.get(cacheKey)
@@ -317,16 +357,21 @@ class ApiClient {
       }
     }
     const startEpoch = this.readCacheEpoch
-    let pending = this.inflightGets.get(cacheKey)
-    if (!pending) {
-      pending = this.requestRaw(endpoint).finally(() => {
-        if (this.inflightGets.get(cacheKey) === pending) {
-          this.inflightGets.delete(cacheKey)
-        }
-      })
-      this.inflightGets.set(cacheKey, pending)
+    let res: Response
+    if (options?.signal) {
+      res = await this.requestRaw(endpoint, { signal: options.signal })
+    } else {
+      let pending = this.inflightGets.get(cacheKey)
+      if (!pending) {
+        pending = this.requestRaw(endpoint).finally(() => {
+          if (this.inflightGets.get(cacheKey) === pending) {
+            this.inflightGets.delete(cacheKey)
+          }
+        })
+        this.inflightGets.set(cacheKey, pending)
+      }
+      res = (await pending).clone()
     }
-    const res = (await pending).clone()
     const payload = await this.parseResponse<T>(res)
     if (
       res.ok &&
@@ -440,21 +485,9 @@ class ApiClient {
   }
 
   async upload(file: File): Promise<ApiResponse<{ id: number; url: string }>> {
-    const token = this.getToken()
-    const actAsId = readActAsUserId()
     const formData = new FormData()
     formData.append('file', file)
-
-    const headers: Record<string, string> = {}
-    if (token) headers['Authorization'] = `Bearer ${token}`
-    if (actAsId) headers['X-Act-As-User-Id'] = actAsId
-
-    const res = await fetch(`${API_BASE}/upload`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    })
-    return res.json()
+    return this.form<{ id: number; url: string }>('/upload', formData, 'POST')
   }
 }
 

@@ -64,3 +64,38 @@ func TestPathToFileURLPercentEncodesSpecialCharacters(t *testing.T) {
 		t.Fatalf("expected percent-encoded path in file URL, got %q", got)
 	}
 }
+
+func TestRenderSheetPDFHTMLSanitizesFontInjectionAndAddsCSP(t *testing.T) {
+	maliciousFont := `Arial'; background-image:url(file:///etc/passwd); "x`
+	grid := &sheetPDFGrid{
+		SheetName:       `"><script>alert(1)</script>`,
+		Rows:            []int{0},
+		Columns:         []int{0},
+		RowHeights:      map[int]float64{0: 8},
+		ColumnWidths:    map[int]float64{0: 30},
+		MergeStarts:     map[string]univerExportRange{},
+		MergeCovered:    map[string]bool{},
+		DefaultFontSize: 12,
+		ShowGridlines:   true,
+		Cells: map[string]sheetPDFCell{
+			"0:0": {
+				Text: "<img src=x onerror=alert(1)>",
+				Style: &univerStyleData{
+					FF: &maliciousFont,
+				},
+			},
+		},
+	}
+	layout := buildSheetPDFLayoutWithOptions(grid, PDFExportOptions{PaperSize: "a4", Orientation: "portrait", FitToWidth: true})
+	htmlDoc := renderSheetPDFHTML(grid, layout)
+
+	if strings.Contains(htmlDoc, "file:///") {
+		t.Fatalf("expected no file:// URL in rendered PDF HTML")
+	}
+	if strings.Contains(htmlDoc, "background-image") || strings.Contains(htmlDoc, "<script>") || strings.Contains(htmlDoc, "<img src=x") {
+		t.Fatalf("expected injected font/HTML payload to be stripped or escaped")
+	}
+	if !strings.Contains(htmlDoc, "Content-Security-Policy") || !strings.Contains(htmlDoc, "default-src 'none'") {
+		t.Fatalf("expected strict CSP meta tag in rendered PDF HTML")
+	}
+}

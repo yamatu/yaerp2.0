@@ -199,38 +199,51 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       api.get<{ unread?: number; address?: string }>('/mail/summary'),
       api.get<{ total_unread?: number }>('/channels/unread-summary'),
     ])
-    setBadges((prev) => {
-      const next = { ...prev }
-      if (taskRes.status === 'fulfilled' && taskRes.value.code === 0 && taskRes.value.data) {
-        const d = taskRes.value.data
-        next.tasks = Number(d.pending_approvals || 0) + Number(d.unread_notifications || 0) + Number(d.erp_tasks || 0)
-      }
-      if (mailRes.status === 'fulfilled' && mailRes.value.code === 0 && mailRes.value.data) {
-        const nextMailUnread = Number(mailRes.value.data.unread || 0)
-        const prevMailUnread = prevMailUnreadRef.current
-        prevMailUnreadRef.current = nextMailUnread
-        next.mail = nextMailUnread
-        if (!opts?.silentMail && prevMailUnread !== null && nextMailUnread > prevMailUnread) {
-          const added = nextMailUnread - prevMailUnread
-          const mailbox = (mailRes.value.data.address || '').trim()
-          dispatchWebNotification({
-            id: `mail-${nextMailUnread}-${Math.floor(Date.now() / 5000)}`,
-            dedupeKey: `mail:${mailbox}:${nextMailUnread}`,
-            kind: 'mail',
-            title: mailbox ? `新邮件 · ${mailbox}` : '收到新邮件',
-            body: `有 ${added} 封新未读邮件（当前共 ${nextMailUnread} 封未读），点击进入企业邮箱查看。`,
-            href: '/mail',
-            senderInitial: '邮',
-            timestamp: Date.now(),
-            tag: `yaerp-mail-${mailbox || 'inbox'}`,
-          })
+    let nextTasks: number | undefined
+    let nextMail: number | undefined
+    let nextChannels: number | undefined
+    let mailDeltaNotification: { added: number; total: number; mailbox: string } | null = null
+
+    if (taskRes.status === 'fulfilled' && taskRes.value.code === 0 && taskRes.value.data) {
+      const d = taskRes.value.data
+      nextTasks = Number(d.pending_approvals || 0) + Number(d.unread_notifications || 0) + Number(d.erp_tasks || 0)
+    }
+    if (mailRes.status === 'fulfilled' && mailRes.value.code === 0 && mailRes.value.data) {
+      const nextMailUnread = Number(mailRes.value.data.unread || 0)
+      const prevMailUnread = prevMailUnreadRef.current
+      prevMailUnreadRef.current = nextMailUnread
+      nextMail = nextMailUnread
+      if (!opts?.silentMail && prevMailUnread !== null && nextMailUnread > prevMailUnread) {
+        mailDeltaNotification = {
+          added: nextMailUnread - prevMailUnread,
+          total: nextMailUnread,
+          mailbox: (mailRes.value.data.address || '').trim(),
         }
       }
-      if (chanRes.status === 'fulfilled' && chanRes.value.code === 0 && chanRes.value.data) {
-        next.channels = Number(chanRes.value.data.total_unread || 0)
-      }
-      return next
-    })
+    }
+    if (chanRes.status === 'fulfilled' && chanRes.value.code === 0 && chanRes.value.data) {
+      nextChannels = Number(chanRes.value.data.total_unread || 0)
+    }
+
+    setBadges((prev) => ({
+      tasks: nextTasks ?? prev.tasks,
+      mail: nextMail ?? prev.mail,
+      channels: nextChannels ?? prev.channels,
+    }))
+
+    if (mailDeltaNotification) {
+      dispatchWebNotification({
+        id: `mail-${mailDeltaNotification.total}-${Math.floor(Date.now() / 5000)}`,
+        dedupeKey: `mail:${mailDeltaNotification.mailbox}:${mailDeltaNotification.total}`,
+        kind: 'mail',
+        title: mailDeltaNotification.mailbox ? `新邮件 · ${mailDeltaNotification.mailbox}` : '收到新邮件',
+        body: `有 ${mailDeltaNotification.added} 封新未读邮件（当前共 ${mailDeltaNotification.total} 封未读），点击进入企业邮箱查看。`,
+        href: '/mail',
+        senderInitial: '邮',
+        timestamp: Date.now(),
+        tag: `yaerp-mail-${mailDeltaNotification.mailbox || 'inbox'}`,
+      })
+    }
   }, [])
 
   const incrementBadge = useCallback((kind: 'channels' | 'tasks' | 'mail') => {

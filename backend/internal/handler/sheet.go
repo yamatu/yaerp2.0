@@ -528,18 +528,12 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 		return
 	}
 
-	existing, err := h.sheetService.GetSheet(id)
-	if err != nil {
-		response.NotFound(c, err.Error())
-		return
-	}
-
 	// Fast path: incremental raw cell patches avoid uploading and re-diffing
 	// the entire multi-megabyte worksheet snapshot on ordinary cell edits.
-	// Any request attempting to alter columns/structure falls through to the
-	// full validated path.
+	// Detect this BEFORE reading GetSheet(id) because ApplySheetCellPatchesForUser
+	// already performs a locked GetSheet(id) read inside the write mutex.
 	if len(req.CellPatches) > 0 && req.Config == nil && req.Columns == nil && !req.StructureChanged && len(req.StructureOps) == 0 {
-		_, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, existing, &req)
+		_, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, &model.Sheet{ID: id}, &req)
 		if err != nil {
 			if errors.Is(err, service.ErrSheetStructureConflict) {
 				response.ErrorCode(c, http.StatusConflict, "sheet_structure_conflict", "表格的行列结构已被其他协作者修改，已为你同步最新内容，请重新操作。")
@@ -552,6 +546,10 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 			}
 			if errors.Is(err, service.ErrAutomationInvalid) {
 				response.BadRequest(c, err.Error())
+				return
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "not found") {
+				response.NotFound(c, err.Error())
 				return
 			}
 			response.ServerError(c, err.Error())
@@ -573,6 +571,22 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 			h.broadcastSheetCellChanges(c, []int64{id}, outcome.ComputedFormulas)
 		}
 		response.OK(c, cellResult)
+		return
+	}
+
+	unlockSheet := h.sheetService.LockSheetWrite(id)
+	sheetLockHeld := true
+	releaseSheetLock := func() {
+		if sheetLockHeld {
+			sheetLockHeld = false
+			unlockSheet()
+		}
+	}
+	defer releaseSheetLock()
+
+	existing, err := h.sheetService.GetSheet(id)
+	if err != nil {
+		response.NotFound(c, err.Error())
 		return
 	}
 
@@ -654,7 +668,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 		response.OK(c, cellResult)
 		return
 	}
-	outcome, err := h.sheetService.UpdateSheetForUserWithOps(userID, existing, sheet, req.StructureOps)
+	outcome, err := h.sheetService.UpdateSheetForUserWithOpsLocked(userID, existing, sheet, req.StructureOps)
 	if err != nil {
 		if errors.Is(err, service.ErrProtectionDenied) || errors.Is(err, service.ErrSheetPermissionDenied) ||
 			errors.Is(err, service.ErrSheetLocked) || errors.Is(err, service.ErrSheetArchived) {
@@ -664,6 +678,9 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 		response.ServerError(c, err.Error())
 		return
 	}
+	// Release the per-sheet write lock before syncing sibling assigned sheets
+	// or dispatching hooks/broadcasts so only one sheet shard lock is ever held.
+	releaseSheetLock()
 	affectedSheetIDs := []int64{id}
 	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
 	if syncErr != nil {

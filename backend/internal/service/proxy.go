@@ -116,11 +116,48 @@ func newCoreTransport() *http.Transport {
 }
 
 func NewProxyService(cfg *config.Config, proxyRepo *repo.ProxyRepo) *ProxyService {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	fetchTransport := &http.Transport{
 		Proxy:               nil,
 		MaxIdleConns:        10,
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 15 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if cfg != nil && cfg.Proxy.AllowPrivateSubscription {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if err := rejectPrivateHost(host); err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("无法解析订阅主机地址")
+			}
+			for _, ipAddr := range ips {
+				if isRestrictedSubscriptionIP(ipAddr.IP) {
+					return nil, fmt.Errorf("出于安全考虑，默认禁止导入解析到内网或本机的订阅地址；如确需使用请设置 MIHOMO_ALLOW_PRIVATE_SUBSCRIPTION=true")
+				}
+			}
+			var lastErr error
+			for _, ipAddr := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
 	}
 	svc := &ProxyService{
 		cfg:         cfg,
@@ -1496,19 +1533,35 @@ func summarizeErrorBody(body string) string {
 	return summary
 }
 
+func isRestrictedSubscriptionIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// Block RFC 6598 CGNAT (100.64.0.0/10) as well.
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return true
+	}
+	return false
+}
+
 func rejectPrivateHost(host string) error {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return fmt.Errorf("订阅链接缺少主机名")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		if isRestrictedSubscriptionIP(ip) {
 			return fmt.Errorf("出于安全考虑，默认禁止导入内网订阅地址；如确需使用请设置 MIHOMO_ALLOW_PRIVATE_SUBSCRIPTION=true")
 		}
 		return nil
 	}
-	if strings.EqualFold(host, "localhost") {
-		return fmt.Errorf("出于安全考虑，默认禁止导入本机订阅地址")
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".internal") {
+		return fmt.Errorf("出于安全考虑，默认禁止导入本机或内网订阅地址")
 	}
 	return nil
 }

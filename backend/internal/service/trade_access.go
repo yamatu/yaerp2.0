@@ -61,11 +61,7 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 			// totals and profit margins.
 			paymentRecordAccess = model.TradePaymentRecordAccessOwn
 		}
-		settings, settingsErr := s.repo.GetSettings()
-		if settingsErr != nil {
-			return nil, settingsErr
-		}
-		for _, permission := range settings.PaymentRecordPermissions {
+		for _, permission := range s.cachedPaymentRecordPermissions() {
 			if permission.UserID == userID {
 				paymentRecordAccess = normalizeTradePaymentRecordAccess(permission.Access)
 				hasExplicitPaymentPerm = true
@@ -189,7 +185,7 @@ func tradeSupplierAccessScope(full bool, stage string, codes map[string]bool) (b
 	canView := false
 	canViewPricing := false
 	switch stage {
-	case model.TradeStageSupplierQuote:
+	case model.TradeStageInquiry, model.TradeStageSupplierQuote:
 		canView = codes["sourcing"] || codes["purchasing"]
 		canViewPricing = canView
 	case model.TradeStageQuotation:
@@ -294,6 +290,8 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	result.CanManageInspectionPhotos = full
 	result.CanEditFreightCost = order.Stage != model.TradeStageCancelled && (full || owner || codes["forwarder"] || codes["logistics"])
 	result.CanSupplementProfit = order.Stage != model.TradeStageCancelled && (full || codes["forwarder"] || codes["logistics"] || (owner && canViewCustomerPricing))
+	result.CanManageFollowups = order.Stage != model.TradeStageCancelled && (full || (owner && canViewCustomer) || (canViewCustomer && codes["quotation"]))
+	result.CanEditSupplierQuotes = earlyStage && (full || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"]))
 	if !full && (result.CanViewInspection || result.CanViewPacking) {
 		lookup := access.stageLookup
 		if lookup == nil {
@@ -477,6 +475,13 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		// Order titles frequently embed the customer name ("美国Dustie · ..."),
 		// so fall back to the neutral OrderNo for non-customer roles.
 		order.Title = order.OrderNo
+		order.FollowupStatus = ""
+		order.NextFollowupAt = nil
+		order.LastFollowupAt = nil
+		order.LastFollowupNote = ""
+		order.FollowupCount = 0
+		order.LostReason = ""
+		order.Followups = nil
 	} else if order.Customer != nil && !orderAccess.CanViewCustomerContact {
 		redactTradeCustomerContact(order.Customer)
 	}
@@ -523,6 +528,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		} else {
 			order.CustomerQuotes = nil
 		}
+		order.CustomerQuoteCount = 0
 		order.PaymentGalleryDirectoryID = nil
 	} else if !orderAccess.CanViewAllPaymentRecords {
 		order.PaymentGalleryDirectoryID = nil
@@ -569,6 +575,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 	}
 	if !orderAccess.CanViewSupplier {
 		order.SupplierQuotes = nil
+		order.SupplierQuoteCount = 0
 		// Also scrub supplier-stage timeline snapshots/notes so order owners
 		// (salespersons) cannot infer supplier names from workflow history.
 		for index := range order.Events {

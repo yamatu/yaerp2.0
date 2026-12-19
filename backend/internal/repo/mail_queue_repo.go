@@ -116,19 +116,26 @@ func (r *MailRepo) GetSendQueueItem(userID, id int64) (*model.MailSendQueueItem,
 	return item, err
 }
 
-// ClaimSendQueueItem atomically claims a due queued row for sending.
+// ClaimSendQueueItem atomically claims a due queued row for sending, ensuring at
+// most one row per mailbox account is concurrently in 'sending' state so workers
+// never block each other or starve other users behind a slow SMTP/AliMail account.
 func (r *MailRepo) ClaimSendQueueItem(id int64) (*model.MailSendQueueItem, []byte, bool, error) {
 	item := &model.MailSendQueueItem{}
 	var payload []byte
 	err := r.db.QueryRow(
-		`UPDATE mail_send_queue
+		`UPDATE mail_send_queue q
 		    SET status = 'sending',
 		        attempts = attempts + 1,
 		        started_at = COALESCE(started_at, NOW()),
 		        updated_at = NOW()
-		  WHERE id = $1
-		    AND status = 'queued'
-		    AND next_retry_at <= NOW()
+		  WHERE q.id = $1
+		    AND q.status = 'queued'
+		    AND q.next_retry_at <= NOW()
+		    AND NOT EXISTS (
+		        SELECT 1 FROM mail_send_queue busy
+		         WHERE busy.account_id = q.account_id
+		           AND busy.status = 'sending'
+		    )
 		RETURNING `+mailSendQueueSelectCols+`, payload_json`,
 		id,
 	).Scan(
@@ -146,6 +153,36 @@ func (r *MailRepo) ClaimSendQueueItem(id int64) (*model.MailSendQueueItem, []byt
 		return nil, nil, false, err
 	}
 	return item, payload, true, nil
+}
+
+// TouchSendQueueHeartbeat refreshes updated_at while a large attachment is actively
+// uploading over SMTP/AliMail so stale-item recovery never double-sends an active job.
+func (r *MailRepo) TouchSendQueueHeartbeat(id int64) error {
+	_, err := r.db.Exec(
+		`UPDATE mail_send_queue SET updated_at = NOW() WHERE id = $1 AND status = 'sending'`,
+		id,
+	)
+	return err
+}
+
+// NextDueSendQueueIDForAccount returns the next queued due item for an account so
+// a worker can immediately chain-drain consecutive sends for the same mailbox.
+func (r *MailRepo) NextDueSendQueueIDForAccount(accountID int64) (int64, error) {
+	var id int64
+	err := r.db.QueryRow(
+		`SELECT id
+		   FROM mail_send_queue
+		  WHERE account_id = $1
+		    AND status = 'queued'
+		    AND next_retry_at <= NOW()
+		  ORDER BY next_retry_at ASC, id ASC
+		  LIMIT 1`,
+		accountID,
+	).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 func (r *MailRepo) ListSendQueueAttachments(queueID int64) ([]model.MailSendQueueAttachment, error) {
@@ -186,7 +223,7 @@ func (r *MailRepo) MarkSendQueueSent(id int64, messageID string, sentAt time.Tim
 		        last_error = '',
 		        sent_at = $3,
 		        updated_at = NOW()
-		  WHERE id = $1
+		  WHERE id = $1 AND status = 'sending'
 		RETURNING `+mailSendQueueSelectCols,
 		id, messageID, sentAt,
 	))
@@ -210,7 +247,7 @@ func (r *MailRepo) MarkSendQueueFailure(id int64, errMsg string, retryDelay time
 			    SET status = 'failed',
 			        last_error = $2,
 			        updated_at = NOW()
-			  WHERE id = $1
+			  WHERE id = $1 AND status = 'sending'
 			RETURNING `+mailSendQueueSelectCols,
 			id, errMsg,
 		))
@@ -222,7 +259,7 @@ func (r *MailRepo) MarkSendQueueFailure(id int64, errMsg string, retryDelay time
 		        last_error = $2,
 		        next_retry_at = CASE WHEN attempts < max_attempts THEN $3 ELSE next_retry_at END,
 		        updated_at = NOW()
-		  WHERE id = $1
+		  WHERE id = $1 AND status = 'sending'
 		RETURNING `+mailSendQueueSelectCols,
 		id, errMsg, nextAt,
 	))
@@ -250,8 +287,18 @@ func (r *MailRepo) RetrySendQueueItem(userID, id int64) (*model.MailSendQueueIte
 }
 
 func (r *MailRepo) DeleteSendQueueItem(userID, id int64) error {
+	res, err := r.db.Exec(
+		`DELETE FROM mail_send_queue WHERE id = $1 AND user_id = $2 AND status <> 'sending'`,
+		id, userID,
+	)
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		return nil
+	}
 	var status string
-	err := r.db.QueryRow(
+	err = r.db.QueryRow(
 		`SELECT status FROM mail_send_queue WHERE id = $1 AND user_id = $2`,
 		id, userID,
 	).Scan(&status)
@@ -264,8 +311,7 @@ func (r *MailRepo) DeleteSendQueueItem(userID, id int64) error {
 	if status == "sending" {
 		return fmt.Errorf("该邮件正在发送中，请稍候片刻")
 	}
-	_, err = r.db.Exec(`DELETE FROM mail_send_queue WHERE id = $1 AND user_id = $2 AND status <> 'sending'`, id, userID)
-	return err
+	return fmt.Errorf("发件队列记录不存在")
 }
 
 func (r *MailRepo) RecoverStaleSendQueueItems(staleBefore time.Time) (int64, error) {
@@ -289,13 +335,23 @@ func (r *MailRepo) ListDueSendQueueIDs(limit int) ([]int64, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	// Pick at most one due item per idle mailbox account so workers never
+	// pile up behind a single slow account.
 	rows, err := r.db.Query(
-		`SELECT id
-		   FROM mail_send_queue
-		  WHERE status = 'queued'
-		    AND next_retry_at <= NOW()
-		  ORDER BY next_retry_at ASC, id ASC
-		  LIMIT $1`,
+		`SELECT id FROM (
+		    SELECT DISTINCT ON (q.account_id) q.id, q.next_retry_at
+		      FROM mail_send_queue q
+		     WHERE q.status = 'queued'
+		       AND q.next_retry_at <= NOW()
+		       AND NOT EXISTS (
+		           SELECT 1 FROM mail_send_queue busy
+		            WHERE busy.account_id = q.account_id
+		              AND busy.status = 'sending'
+		       )
+		     ORDER BY q.account_id, q.next_retry_at ASC, q.id ASC
+		 ) due
+		 ORDER BY next_retry_at ASC, id ASC
+		 LIMIT $1`,
 		limit,
 	)
 	if err != nil {
@@ -313,11 +369,20 @@ func (r *MailRepo) ListDueSendQueueIDs(limit int) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-// CleanupOldSendQueueItems trims completed/cancelled outbox metadata older than 14 days.
+// CleanupOldSendQueueItems trims completed/cancelled outbox rows (>14 days) and
+// permanently failed attachment payloads (>14 days) / rows (>30 days) so BYTEA
+// blobs never accumulate indefinitely in PostgreSQL.
 func (r *MailRepo) CleanupOldSendQueueItems() {
 	_, _ = r.db.Exec(
 		`DELETE FROM mail_send_queue
-		  WHERE status IN ('sent', 'cancelled')
-		    AND updated_at < NOW() - INTERVAL '14 days'`,
+		  WHERE (status IN ('sent', 'cancelled') AND updated_at < NOW() - INTERVAL '14 days')
+		     OR (status = 'failed' AND updated_at < NOW() - INTERVAL '30 days')`,
+	)
+	_, _ = r.db.Exec(
+		`DELETE FROM mail_send_queue_attachments a
+		  USING mail_send_queue q
+		  WHERE a.queue_id = q.id
+		    AND q.status = 'failed'
+		    AND q.updated_at < NOW() - INTERVAL '14 days'`,
 	)
 }

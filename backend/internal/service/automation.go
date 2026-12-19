@@ -941,19 +941,23 @@ func (s *AutomationService) ListCellApprovalStates(userID, sheetID int64) ([]mod
 		return nil, err
 	}
 	defaultLabels := automationSheetColumnLabels(sheet)
+	cellFilter, err := s.sheetService.NewUserCellFilter(sheetID, userID, sheet)
+	if err != nil {
+		return nil, err
+	}
 	for index := range states {
-		filtered, err := s.sheetService.RealtimeCellChangesForUser(sheetID, userID, []model.CellUpdate{
+		filtered := cellFilter.Filter([]model.CellUpdate{
 			{SheetID: sheetID, Row: states[index].Row, Col: states[index].Col, Value: states[index].ProposedValue},
 			{SheetID: sheetID, Row: states[index].Row, Col: states[index].Col, Value: states[index].OriginalValue},
 		})
-		if err != nil || len(filtered) < 2 {
+		if len(filtered) < 2 {
 			states[index].ProposedValue = nil
 			states[index].OriginalValue = nil
 			continue
 		}
 		states[index].ProposedValue = filtered[0].Value
 		states[index].OriginalValue = filtered[1].Value
-		visibleRelated, err := s.filterAutomationValuesForUser(sheetID, userID, states[index].Row, states[index].RelatedData)
+		visibleRelated, err := filterAutomationValuesWithFilter(cellFilter, sheetID, states[index].Row, states[index].RelatedData)
 		if err != nil {
 			states[index].RelatedData = nil
 		} else {
@@ -1100,8 +1104,8 @@ func automationSheetColumnLabels(sheet *model.Sheet) map[string]string {
 	return labels
 }
 
-func (s *AutomationService) filterAutomationValuesForUser(sheetID, userID int64, row int, values map[string]any) (map[string]any, error) {
-	if len(values) == 0 {
+func filterAutomationValuesWithFilter(cellFilter *SheetUserCellFilter, sheetID int64, row int, values map[string]any) (map[string]any, error) {
+	if len(values) == 0 || cellFilter == nil {
 		return nil, nil
 	}
 	changes := make([]model.CellUpdate, 0, len(values))
@@ -1115,10 +1119,7 @@ func (s *AutomationService) filterAutomationValuesForUser(sheetID, userID int64,
 		}
 		changes = append(changes, model.CellUpdate{SheetID: sheetID, Row: row, Col: column, Value: raw})
 	}
-	filtered, err := s.sheetService.RealtimeCellChangesForUser(sheetID, userID, changes)
-	if err != nil {
-		return nil, err
-	}
+	filtered := cellFilter.Filter(changes)
 	visible := make(map[string]any, len(filtered))
 	for _, change := range filtered {
 		var value any
@@ -1238,8 +1239,9 @@ func (s *AutomationService) ListRuns(userID int64, status string, page, size int
 		return nil, 0, err
 	}
 	sheetLabels := make(map[int64]map[string]string)
+	sheetFilters := make(map[int64]*SheetUserCellFilter)
 	for index := range runs {
-		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, &runs[index], sheetLabels); err != nil {
+		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, &runs[index], sheetLabels, sheetFilters); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1257,11 +1259,12 @@ func (s *AutomationService) ListPendingApprovals(userID int64, page, size int) (
 		return nil, 0, err
 	}
 	sheetLabels := make(map[int64]map[string]string)
+	sheetFilters := make(map[int64]*SheetUserCellFilter)
 	for index := range items {
 		if items[index].Run == nil {
 			continue
 		}
-		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, items[index].Run, sheetLabels); err != nil {
+		if _, err := s.maskRunForUserWithAdminCached(userID, isAdmin, items[index].Run, sheetLabels, sheetFilters); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1343,10 +1346,10 @@ func (s *AutomationService) maskRunForUser(userID int64, run *model.AutomationRu
 }
 
 func (s *AutomationService) maskRunForUserWithAdmin(userID int64, isAdmin bool, run *model.AutomationRun) (bool, error) {
-	return s.maskRunForUserWithAdminCached(userID, isAdmin, run, nil)
+	return s.maskRunForUserWithAdminCached(userID, isAdmin, run, nil, nil)
 }
 
-func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin bool, run *model.AutomationRun, sheetLabels map[int64]map[string]string) (bool, error) {
+func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin bool, run *model.AutomationRun, sheetLabels map[int64]map[string]string, sheetFilters map[int64]*SheetUserCellFilter) (bool, error) {
 	if run == nil {
 		return false, nil
 	}
@@ -1413,12 +1416,31 @@ func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin 
 		}
 		changes = append(changes, model.CellUpdate{SheetID: *run.SheetID, Row: *run.RowIndex, Col: column, Value: raw})
 	}
-	filtered, err := s.sheetService.RealtimeCellChangesForUser(*run.SheetID, userID, changes)
-	if err != nil {
+	var cellFilter *SheetUserCellFilter
+	if sheetFilters != nil {
+		var exists bool
+		cellFilter, exists = sheetFilters[*run.SheetID]
+		if !exists {
+			loadedFilter, filterErr := s.sheetService.NewUserCellFilter(*run.SheetID, userID, nil)
+			if filterErr == nil {
+				cellFilter = loadedFilter
+			}
+			sheetFilters[*run.SheetID] = cellFilter
+		}
+	} else {
+		if loadedFilter, filterErr := s.sheetService.NewUserCellFilter(*run.SheetID, userID, nil); filterErr == nil {
+			cellFilter = loadedFilter
+		}
+	}
+	if cellFilter == nil {
 		run.TriggerContext.RowData = nil
 		run.TriggerContext.ChangedValues = nil
+		run.TriggerContext.ChangedCols = nil
+		run.TriggerContext.PendingChanges = nil
+		run.TriggerContext.FieldLabels = nil
 		return false, nil
 	}
+	filtered := cellFilter.Filter(changes)
 	visible := make(map[string]any, len(filtered))
 	for _, change := range filtered {
 		var value any
@@ -1447,11 +1469,11 @@ func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin 
 
 	visiblePending := make([]model.PendingCellChange, 0, len(run.TriggerContext.PendingChanges))
 	for _, pending := range run.TriggerContext.PendingChanges {
-		filteredValues, err := s.sheetService.RealtimeCellChangesForUser(*run.SheetID, userID, []model.CellUpdate{
+		filteredValues := cellFilter.Filter([]model.CellUpdate{
 			{SheetID: *run.SheetID, Row: pending.Row, Col: pending.Col, Value: pending.ProposedValue},
 			{SheetID: *run.SheetID, Row: pending.Row, Col: pending.Col, Value: pending.OriginalValue},
 		})
-		if err != nil || len(filteredValues) < 2 {
+		if len(filteredValues) < 2 {
 			continue
 		}
 		pending.ProposedValue = filteredValues[0].Value

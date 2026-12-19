@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { MessageSquare } from 'lucide-react'
@@ -7,7 +8,8 @@ import api from '@/lib/api'
 import { isAuthenticated } from '@/lib/auth'
 import { wsClient } from '@/lib/ws'
 import { useFloatingDrag, type FloatingDragPosition } from '@/hooks/useFloatingDrag'
-import FloatingChannelWindow from './FloatingChannelWindow'
+
+const FloatingChannelWindow = dynamic(() => import('./FloatingChannelWindow'), { ssr: false })
 
 export const OPEN_FLOATING_CHANNEL_EVENT = 'yaerp:open-floating-channel'
 
@@ -39,6 +41,7 @@ export default function FloatingChannelWrapper() {
   const pathname = usePathname() || '/'
   const [mounted, setMounted] = useState(false)
   const [open, setOpen] = useState(false)
+  const [hasOpened, setHasOpened] = useState(false)
   const [minimized, setMinimized] = useState(false)
   const [requestedChannelId, setRequestedChannelId] = useState<number | null>(null)
   const [unreadCount, setUnreadCount] = useState(0)
@@ -53,6 +56,10 @@ export default function FloatingChannelWrapper() {
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  useEffect(() => {
+    if (open) setHasOpened(true)
+  }, [open])
 
   // Hide FAB when full-screen modals set body.fab-hidden
   useEffect(() => {
@@ -215,17 +222,19 @@ export default function FloatingChannelWrapper() {
         </button>
       )}
 
-      <FloatingChannelWindow
-        open={open}
-        minimized={minimized}
-        requestedChannelId={requestedChannelId}
-        onClose={() => {
-          setOpen(false)
-          setMinimized(false)
-        }}
-        onMinimizedChange={setMinimized}
-        onTotalUnreadChange={setUnreadCount}
-      />
+      {(hasOpened || open) && (
+        <FloatingChannelWindow
+          open={open}
+          minimized={minimized}
+          requestedChannelId={requestedChannelId}
+          onClose={() => {
+            setOpen(false)
+            setMinimized(false)
+          }}
+          onMinimizedChange={setMinimized}
+          onTotalUnreadChange={setUnreadCount}
+        />
+      )}
     </>
   )
 }

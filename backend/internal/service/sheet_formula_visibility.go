@@ -696,3 +696,113 @@ func (s *SheetService) DropHiddenFormulaChanges(userID int64, sheet *model.Sheet
 	}
 	return kept, nil
 }
+
+// SheetUserCellFilter caches the sheet protections, permission matrix, user
+// departments, and (when needed) stored formula result cells for a single
+// (sheetID, userID) pair so batch masking (e.g. ListCellApprovalStates or
+// ListRuns) performs one DB lookup instead of O(N) lookups and JSON parses.
+type SheetUserCellFilter struct {
+	sheetID       int64
+	userID        int64
+	isAdmin       bool
+	canView       bool
+	protections   protectionMaps
+	matrix        *model.PermissionMatrix
+	departmentSet map[int64]struct{}
+	hidesFormulas bool
+	columnIndexes map[string]int
+	cells         map[string]map[string]json.RawMessage
+}
+
+// NewUserCellFilter builds a reusable cell visibility filter for (sheetID, userID).
+// Callers that already loaded the sheet can pass preloadedSheet to avoid a redundant DB read.
+func (s *SheetService) NewUserCellFilter(sheetID, userID int64, preloadedSheet *model.Sheet) (*SheetUserCellFilter, error) {
+	f := &SheetUserCellFilter{sheetID: sheetID, userID: userID}
+	isAdmin, err := s.permService.IsAdmin(userID)
+	if err != nil {
+		return nil, err
+	}
+	f.isAdmin = isAdmin
+	if isAdmin {
+		f.canView = true
+		return f, nil
+	}
+	matrix, err := s.permService.GetPermissionMatrix(sheetID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if matrix == nil || !matrix.Sheet.CanView {
+		return f, nil
+	}
+	f.canView = true
+	f.matrix = matrix
+
+	departmentIDs, err := s.permService.GetUserDepartmentIDs(userID)
+	if err != nil {
+		return nil, err
+	}
+	f.departmentSet = int64Set(departmentIDs)
+
+	sheet := preloadedSheet
+	if sheet == nil {
+		sheet, err = s.sheetRepo.GetSheet(sheetID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	f.protections, _, err = readSheetProtections(sheet.Config)
+	if err != nil {
+		return nil, err
+	}
+	if hidesFormulaFromUser(f.protections, userID, f.departmentSet) {
+		columnKeys, err := parseColumnKeys(sheet.Columns)
+		if err != nil {
+			return nil, err
+		}
+		columnIndexes := make(map[string]int, len(columnKeys))
+		for index, key := range columnKeys {
+			columnIndexes[key] = index
+		}
+		cells, err := decodeRawCellData(sheet.Config)
+		if err != nil {
+			return nil, err
+		}
+		f.hidesFormulas = true
+		f.columnIndexes = columnIndexes
+		f.cells = cells
+	}
+	return f, nil
+}
+
+// Filter masks a batch of cell changes using cached sheet/user visibility rules.
+func (f *SheetUserCellFilter) Filter(changes []model.CellUpdate) []model.CellUpdate {
+	if f == nil || len(changes) == 0 || !f.canView {
+		return nil
+	}
+	if f.isAdmin {
+		return filterRealtimeCellChanges(f.sheetID, f.userID, changes, true, protectionMaps{}, nil, nil)
+	}
+	filtered := filterRealtimeCellChanges(f.sheetID, f.userID, changes, false, f.protections, f.matrix, f.departmentSet)
+	if !f.hidesFormulas {
+		return filtered
+	}
+	for index := range filtered {
+		change := &filtered[index]
+		if isHiddenPlaceholderValue(change.Value) || !protectionHidesFormula(f.protections, change.Row, change.Col, f.userID, false, f.departmentSet) {
+			continue
+		}
+		column, ok := f.columnIndexes[change.Col]
+		if !ok || f.cells == nil {
+			change.Value = json.RawMessage(`""`)
+			continue
+		}
+		raw := f.cells[strconv.Itoa(change.Row+1)][strconv.Itoa(column)]
+		fields, ok := decodeCellValueFields(raw)
+		if !ok || len(fields.V) == 0 || bytes.Equal(fields.V, []byte("null")) {
+			change.Value = json.RawMessage(`""`)
+			continue
+		}
+		change.Value = fields.V
+	}
+	return filtered
+}

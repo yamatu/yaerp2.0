@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,8 +37,27 @@ func (h *WhatsAppHandler) ServeAvatar(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 	c.Header("Cache-Control", "private, max-age=3600")
+	if !isSafeInlineAttachment(mimeType, "avatar.jpg") {
+		c.Status(http.StatusUnsupportedMediaType)
+		return
+	}
 	c.Data(http.StatusOK, mimeType, data)
+}
+
+func sanitizeWhatsAppFilename(raw string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if clean == "" {
+		return "whatsapp-attachment"
+	}
+	return clean
 }
 
 func (h *WhatsAppHandler) ServeMedia(c *gin.Context) {
@@ -56,9 +76,20 @@ func (h *WhatsAppHandler) ServeMedia(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "private, max-age=3600")
-	if filename != "" && c.Query("download") == "1" {
-		c.Header("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(filename, `"`, "")+`"`)
+	safeInline := isSafeInlineAttachment(mimeType, filename)
+	cleanName := sanitizeWhatsAppFilename(filename)
+	if !safeInline || c.Query("download") == "1" {
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+		if cd := mime.FormatMediaType("attachment", map[string]string{"filename": cleanName}); cd != "" {
+			c.Header("Content-Disposition", cd)
+		} else {
+			c.Header("Content-Disposition", "attachment")
+		}
+		if !safeInline {
+			mimeType = "application/octet-stream"
+		}
 	}
 	c.Data(http.StatusOK, mimeType, data)
 }

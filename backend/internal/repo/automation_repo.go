@@ -1153,6 +1153,46 @@ func (r *AutomationRepo) LatestUnreadNotification(userID int64) (*model.UserNoti
 	return &n, nil
 }
 
+// LatestUnreadNotificationsByUsers fetches the newest unread notification for
+// each requested user in a single DISTINCT ON query, avoiding N+1 loops on
+// group notification broadcasts.
+func (r *AutomationRepo) LatestUnreadNotificationsByUsers(userIDs []int64) (map[int64]*model.UserNotification, error) {
+	result := make(map[int64]*model.UserNotification, len(userIDs))
+	if len(userIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT DISTINCT ON (user_id)
+		        id, user_id, notification_type, title, content, link_url, entity_type, entity_id, COALESCE(metadata, '{}'::jsonb), created_at
+		 FROM user_notifications
+		 WHERE user_id = ANY($1) AND read_at IS NULL
+		 ORDER BY user_id, id DESC`,
+		pq.Array(userIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n model.UserNotification
+		var entityID sql.NullInt64
+		var metaRaw []byte
+		if err := rows.Scan(&n.ID, &n.UserID, &n.NotificationType, &n.Title, &n.Content, &n.LinkURL, &n.EntityType, &entityID, &metaRaw, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		if entityID.Valid {
+			v := entityID.Int64
+			n.EntityID = &v
+		}
+		if len(metaRaw) > 0 {
+			_ = json.Unmarshal(metaRaw, &n.Metadata)
+		}
+		copyNotif := n
+		result[n.UserID] = &copyNotif
+	}
+	return result, rows.Err()
+}
+
 func (r *AutomationRepo) IsRunAssignee(runID, userID int64) (bool, error) {
 	var allowed bool
 	err := r.db.QueryRow(

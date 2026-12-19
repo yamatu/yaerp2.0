@@ -1,13 +1,23 @@
 'use strict'
 
+const crypto = require('crypto')
 const express = require('express')
 const fs = require('fs/promises')
 const http = require('http')
 const https = require('https')
+const net = require('net')
 const path = require('path')
+const tls = require('tls')
 const QRCode = require('qrcode')
 const proxyChain = require('proxy-chain')
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js')
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[whatsapp] Unhandled promise rejection (contained):', reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('[whatsapp] Uncaught exception (contained):', error)
+})
 
 const PORT = Number(process.env.PORT || 3010)
 const INTERNAL_SECRET = process.env.WHATSAPP_INTERNAL_SECRET || ''
@@ -26,6 +36,36 @@ const CHAT_CONTACT_NAMES_CACHE_MS = Number(process.env.WHATSAPP_CHAT_CONTACT_NAM
 const CHAT_METADATA_LIMIT = Number(process.env.WHATSAPP_CHAT_METADATA_LIMIT || 30)
 const CHAT_METADATA_TIMEOUT_MS = Number(process.env.WHATSAPP_CHAT_METADATA_TIMEOUT_MS || 8000)
 const AVATAR_MAX_BYTES = Number(process.env.WHATSAPP_AVATAR_MAX_BYTES || 5 * 1024 * 1024)
+const MAX_CACHE_ENTRIES = Number(process.env.WHATSAPP_MAX_CACHE_ENTRIES || 1000)
+const MAX_MESSAGES_WITH_MEDIA = Number(process.env.WHATSAPP_MAX_MESSAGES_WITH_MEDIA || 20)
+const MAX_MEDIA_RESPONSE_BYTES = Number(process.env.WHATSAPP_MAX_MEDIA_RESPONSE_BYTES || 30 * 1024 * 1024)
+const PUPPETEER_ACTION_TIMEOUT_MS = Number(process.env.WHATSAPP_ACTION_TIMEOUT_MS || 20000)
+
+function setBoundedMap(map, key, value, maxEntries = MAX_CACHE_ENTRIES) {
+  if (!map || !key) return
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+const ALLOWED_MEDIA_HOST_SUFFIXES = [
+  '.whatsapp.net',
+  '.whatsapp.com',
+  '.fbcdn.net',
+  '.fbsbx.com',
+  '.cdninstagram.com',
+]
+
+function isAllowedWhatsAppMediaUrl(parsedUrl) {
+  if (!parsedUrl || parsedUrl.protocol !== 'https:') return false
+  const host = String(parsedUrl.hostname || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!host || host === 'localhost' || net.isIP(host) !== 0) return false
+  return ALLOWED_MEDIA_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))
+}
 
 const app = express()
 app.use(express.json({ limit: '40mb' }))
@@ -55,7 +95,7 @@ async function saveConfiguration() {
   }
 }
 
-void loadConfiguration()
+// Configuration is awaited inside main() before app.listen().
 
 function createState() {
   return {
@@ -85,6 +125,7 @@ function getSession(value) {
       initialization: null,
       localProxyUrl: '',
       operation: Promise.resolve(),
+      lifecycleBusy: false,
       startupTimer: null,
       chatListPromise: null,
       chatMetadataPromise: null,
@@ -110,14 +151,20 @@ function withTimeout(promise, timeoutMs, label) {
 }
 
 function queueOperation(session, label, task) {
+  if (session.lifecycleBusy) {
+    const conflict = new Error('当前账号正在连接或退出，请稍候几秒再试')
+    conflict.statusCode = 409
+    return Promise.reject(conflict)
+  }
+  session.lifecycleBusy = true
   const previous = session.operation
   const current = (async () => {
     try {
-      await withTimeout(previous, OPERATION_WAIT_TIMEOUT_MS, `${label} queue wait`)
-    } catch (error) {
-      console.error(`Previous operation did not finish (${session.id}):`, error.message)
+      await previous.catch(() => undefined)
+      return await withTimeout(Promise.resolve().then(task), OPERATION_TIMEOUT_MS, `${label} operation`)
+    } finally {
+      session.lifecycleBusy = false
     }
-    return withTimeout(Promise.resolve().then(task), OPERATION_TIMEOUT_MS, `${label} operation`)
   })()
   session.operation = current.catch(() => undefined)
   return current
@@ -141,7 +188,8 @@ async function killProfileProcesses(session) {
     if (!pid || pid === process.pid) return
     try {
       const commandLine = await fs.readFile(`/proc/${entry}/cmdline`, 'utf8')
-      if (!commandLine.includes(`--user-data-dir=${profileDir}`)) return
+      const args = commandLine.split('\0')
+      if (!args.includes(`--user-data-dir=${profileDir}`)) return
       process.kill(pid, 'SIGKILL')
     } catch { /* Processes can exit while /proc is being scanned. */ }
   }))
@@ -170,7 +218,13 @@ function invalidateChatList(session) {
 }
 
 function requireInternalSecret(req, res, next) {
-  if (!INTERNAL_SECRET || req.header('x-whatsapp-secret') !== INTERNAL_SECRET) {
+  const provided = String(req.header('x-whatsapp-secret') || '')
+  if (!INTERNAL_SECRET || !provided) {
+    return res.status(401).json({ error: 'unauthorized' })
+  }
+  const expectedBuf = Buffer.from(INTERNAL_SECRET, 'utf8')
+  const providedBuf = Buffer.from(provided, 'utf8')
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
     return res.status(401).json({ error: 'unauthorized' })
   }
   next()
@@ -282,13 +336,21 @@ function downloadBinaryViaHttpProxy(targetUrl, proxyUrl, maxBytes, timeoutMs, re
     } catch (error) {
       return reject(error)
     }
+    if (!isAllowedWhatsAppMediaUrl(target)) {
+      return reject(new Error('blocked disallowed avatar URL'))
+    }
     const useHttps = target.protocol === 'https:'
     const targetPort = Number(target.port || (useHttps ? 443 : 80))
 
     const handleResponse = (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
         res.resume()
-        const nextUrl = new URL(res.headers.location, targetUrl).toString()
+        let nextUrl
+        try {
+          nextUrl = new URL(res.headers.location, targetUrl).toString()
+        } catch (error) {
+          return reject(error)
+        }
         downloadBinaryViaHttpProxy(nextUrl, proxyUrl, maxBytes, timeoutMs, redirectsLeft - 1).then(resolve, reject)
         return
       }
@@ -331,9 +393,10 @@ function downloadBinaryViaHttpProxy(targetUrl, proxyUrl, maxBytes, timeoutMs, re
           const auth = Buffer.from(`${decodeURIComponent(proxyParsed.username)}:${decodeURIComponent(proxyParsed.password)}`).toString('base64')
           proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`
         }
-        const connectReq = http.request({
+        const proxyMod = proxyParsed.protocol === 'https:' ? https : http
+        const connectReq = proxyMod.request({
           host: proxyParsed.hostname,
-          port: Number(proxyParsed.port || 80),
+          port: Number(proxyParsed.port || (proxyParsed.protocol === 'https:' ? 443 : 80)),
           method: 'CONNECT',
           path: `${target.hostname}:${targetPort}`,
           headers: proxyHeaders,
@@ -354,17 +417,22 @@ function downloadBinaryViaHttpProxy(targetUrl, proxyUrl, maxBytes, timeoutMs, re
             port: targetPort,
             path: `${target.pathname}${target.search}`,
             method: 'GET',
-            socket,
             agent: false,
-            servername: useHttps ? target.hostname : undefined,
+            createConnection: () => (useHttps ? tls.connect({ socket, servername: target.hostname }) : socket),
             headers: {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
               Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
             },
             timeout: timeoutMs,
           }, handleResponse)
-          req.on('timeout', () => req.destroy(new Error('avatar download timeout')))
-          req.on('error', reject)
+          req.on('timeout', () => {
+            socket.destroy()
+            req.destroy(new Error('avatar download timeout'))
+          })
+          req.on('error', (err) => {
+            socket.destroy()
+            reject(err)
+          })
           req.end()
         })
         connectReq.end()
@@ -400,7 +468,7 @@ async function fetchProfilePicData(session, contactId) {
     sourceUrl = await safeProfilePic(session.client, contactId)
   }
   if (!sourceUrl) return null
-  session.avatarUrlCache?.set(contactId, sourceUrl)
+  setBoundedMap(session.avatarUrlCache, contactId, sourceUrl)
 
   const attemptDownload = async (urlToFetch) => {
     // Primary path: Node download through local proxy-chain / HTTP proxy (bypasses browser CORS/CSP and respects proxy)
@@ -480,7 +548,7 @@ async function serializeMessage(session, message, includeMedia = false, includeC
   }
   if (includeMedia && message.hasMedia) {
     try {
-      const media = await message.downloadMedia()
+      const media = await withTimeout(message.downloadMedia(), PUPPETEER_ACTION_TIMEOUT_MS, 'download media')
       if (media?.data && Buffer.byteLength(media.data, 'base64') <= MAX_WEBHOOK_MEDIA_BYTES) {
         payload.media = {
           data: media.data,
@@ -629,12 +697,16 @@ function bindClientEvents(session, client) {
     void postWebhook(session, 'status', { ...session.state, qr: undefined, qrDataUrl: undefined })
   })
   client.on('qr', async (qr) => {
-    if (!active()) return
-    const qrDataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 360 })
-    if (!active()) return
-    clearStartupTimer(session)
-    updateState(session, { status: 'qr', qr, qrDataUrl, lastError: '' })
-    void postWebhook(session, 'status', { ...session.state, qr: undefined })
+    try {
+      if (!active()) return
+      const qrDataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 360 })
+      if (!active()) return
+      clearStartupTimer(session)
+      updateState(session, { status: 'qr', qr, qrDataUrl, lastError: '' })
+      void postWebhook(session, 'status', { ...session.state, qr: undefined })
+    } catch (error) {
+      console.error(`QR event failed (${session.id}):`, readableError(error))
+    }
   })
   client.on('authenticated', () => {
     if (!active()) return
@@ -646,37 +718,42 @@ function bindClientEvents(session, client) {
     clearStartupTimer(session)
     updateState(session, { status: 'auth_failure', lastError: String(message || 'authentication failed') })
     void postWebhook(session, 'status', { ...session.state })
+    void destroyClient(session)
   })
   client.on('ready', async () => {
-    if (!active()) return
-    const account = await accountSnapshot(session, client)
-    if (!active()) return
-    clearStartupTimer(session)
-    resetChatCache(session)
-    // Defensively guard window.WWebJS.sendSeen against WhatsApp Web markedUnread crashes
-    if (client.pupPage) {
-      await client.pupPage.evaluate(() => {
-        if (window.WWebJS && typeof window.WWebJS.sendSeen === 'function' && !window.WWebJS.__yaerpSendSeenPatched) {
-          const originalSendSeen = window.WWebJS.sendSeen
-          window.WWebJS.sendSeen = async function patchedSendSeen(chatId) {
-            try {
-              return await originalSendSeen.call(this, chatId)
-            } catch (err) {
-              if (/markedUnread|Cannot read properties of undefined/i.test(String(err?.message || err))) {
-                return true
+    try {
+      if (!active()) return
+      const account = await accountSnapshot(session, client)
+      if (!active()) return
+      clearStartupTimer(session)
+      resetChatCache(session)
+      // Defensively guard window.WWebJS.sendSeen against WhatsApp Web markedUnread crashes
+      if (client.pupPage) {
+        await client.pupPage.evaluate(() => {
+          if (window.WWebJS && typeof window.WWebJS.sendSeen === 'function' && !window.WWebJS.__yaerpSendSeenPatched) {
+            const originalSendSeen = window.WWebJS.sendSeen
+            window.WWebJS.sendSeen = async function patchedSendSeen(chatId) {
+              try {
+                return await originalSendSeen.call(this, chatId)
+              } catch (err) {
+                if (/markedUnread|Cannot read properties of undefined/i.test(String(err?.message || err))) {
+                  return true
+                }
+                throw err
               }
-              throw err
             }
+            window.WWebJS.__yaerpSendSeenPatched = true
           }
-          window.WWebJS.__yaerpSendSeenPatched = true
-        }
-      }).catch(() => undefined)
+        }).catch(() => undefined)
+      }
+      updateState(session, {
+        status: 'ready', qr: '', qrDataUrl: '', loadingPercent: 100, loadingMessage: '', lastError: '',
+        account,
+      })
+      void postWebhook(session, 'status', { ...session.state })
+    } catch (error) {
+      console.error(`Ready event failed (${session.id}):`, readableError(error))
     }
-    updateState(session, {
-      status: 'ready', qr: '', qrDataUrl: '', loadingPercent: 100, loadingMessage: '', lastError: '',
-      account,
-    })
-    void postWebhook(session, 'status', { ...session.state })
   })
   client.on('change_state', (state) => active() && void postWebhook(session, 'session_state', { state }))
   client.on('disconnected', (reason) => {
@@ -684,16 +761,25 @@ function bindClientEvents(session, client) {
     clearStartupTimer(session)
     updateState(session, { status: 'disconnected', account: null, lastError: String(reason || '') })
     void postWebhook(session, 'status', { ...session.state })
+    void destroyClient(session)
   })
   client.on('message', async (message) => {
-    if (!active()) return
-    invalidateChatList(session)
-    void postWebhook(session, 'message', await serializeMessage(session, message, true))
+    try {
+      if (!active()) return
+      invalidateChatList(session)
+      void postWebhook(session, 'message', await serializeMessage(session, message, true))
+    } catch (error) {
+      console.error(`Message event failed (${session.id}):`, readableError(error))
+    }
   })
   client.on('message_create', async (message) => {
-    if (active() && message.fromMe) {
-      invalidateChatList(session)
-      void postWebhook(session, 'message_create', await serializeMessage(session, message, false))
+    try {
+      if (active() && message.fromMe) {
+        invalidateChatList(session)
+        void postWebhook(session, 'message_create', await serializeMessage(session, message, false))
+      }
+    } catch (error) {
+      console.error(`Message create event failed (${session.id}):`, readableError(error))
     }
   })
   client.on('message_ack', (message, ack) => active() && void postWebhook(session, 'message_ack', {
@@ -703,9 +789,11 @@ function bindClientEvents(session, client) {
   }))
   client.on('message_edit', (message, newBody, previousBody) => {
     if (!active()) return
-    void serializeMessage(session, message, false).then((payload) => postWebhook(session, 'message_edit', {
-      ...payload, body: String(newBody || ''), previousBody: String(previousBody || ''),
-    }))
+    void serializeMessage(session, message, false)
+      .then((payload) => postWebhook(session, 'message_edit', {
+        ...payload, body: String(newBody || ''), previousBody: String(previousBody || ''),
+      }))
+      .catch((error) => console.error(`Message edit event failed (${session.id}):`, readableError(error)))
   })
   client.on('message_revoke_everyone', (after, before) => active() && void postWebhook(session, 'message_revoke', {
     id: serializeId(after?.id), beforeId: serializeId(before?.id), chatId: after?.from || before?.from || '',
@@ -717,7 +805,16 @@ async function startSession(session) {
   await clearStaleProfileLocks(session)
   updateState(session, { status: 'initializing', qr: '', qrDataUrl: '', loadingPercent: 0, loadingMessage: '', lastError: '' })
   const proxyUrl = await prepareProxy(session)
-  const args = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', '--no-default-browser-check']
+  const args = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disk-cache-size=52428800',
+    '--media-cache-size=52428800',
+  ]
   if (proxyUrl) args.push(`--proxy-server=${proxyUrl}`)
 
   const client = new Client({
@@ -888,7 +985,7 @@ async function resolveChat(session, chatId) {
 async function enrichChat(session, chat) {
   const basic = serializeChatBasic(chat)
   basic.profilePicUrl = await safeProfilePic(session.client, basic.id)
-  if (basic.profilePicUrl) session.avatarUrlCache?.set(basic.id, basic.profilePicUrl)
+  if (basic.profilePicUrl) setBoundedMap(session.avatarUrlCache, basic.id, basic.profilePicUrl)
   basic.about = ''
   basic.description = ''
   basic.participantCount = 0
@@ -918,7 +1015,7 @@ function refreshChatMetadata(session, chats) {
     try {
       const enriched = await withTimeout(enrichChat(session, chat), CHAT_METADATA_TIMEOUT_MS, `chat metadata ${serializeId(chat.id)}`)
       const { id, name, isGroup, unreadCount, timestamp, pinned, archived, isMuted, lastMessage, ...metadata } = enriched
-      session.chatCache.metadata.set(id, { ...metadata, name })
+      setBoundedMap(session.chatCache.metadata, id, { ...metadata, name })
     } catch (error) {
       console.error(`Chat metadata refresh failed (${session.id}/${serializeId(chat.id)}):`, error.message)
     }
@@ -1011,8 +1108,17 @@ app.post('/configure', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 app.get('/sessions', (_req, res) => res.json(Array.from(sessions.values()).map((session) => ({ sessionId: session.id, ...session.state, qr: undefined }))))
-app.get('/sessions/:sessionId/status', requireSession, (req, res) => {
-  const session = req.whatsappSession
+app.get('/sessions/:sessionId/status', (req, res) => {
+  let id
+  try {
+    id = normalizeSessionId(req.params.sessionId)
+  } catch (error) {
+    return res.status(400).json({ error: error.message })
+  }
+  const session = sessions.get(id)
+  if (!session) {
+    return res.json({ ...createState(), qr: undefined })
+  }
   if (!session.client && ['initializing', 'loading', 'authenticated', 'ready', 'qr'].includes(session.state.status)) {
     updateState(session, { status: 'disconnected', qr: '', qrDataUrl: '', account: null, lastError: '' })
   }
@@ -1079,11 +1185,13 @@ app.get('/sessions/:sessionId/contacts', requireSession, requireReady, async (re
   try {
     const basic = req.query.basic === '1' || req.query.basic === 'true'
     const limit = Math.min(2000, Math.max(1, Number(req.query.limit || 1000)))
-    const contacts = (await req.whatsappSession.client.getContacts()).filter((contact) => contact.isWAContact).slice(0, limit)
+    const contacts = (await withTimeout(req.whatsappSession.client.getContacts(), PUPPETEER_ACTION_TIMEOUT_MS, 'get contacts'))
+      .filter((contact) => contact.isWAContact)
+      .slice(0, limit)
     res.json(await mapWithConcurrency(contacts, 8, async (contact) => {
       const id = serializeId(contact.id)
       const profilePicUrl = basic ? '' : await safeProfilePic(req.whatsappSession.client, id)
-      if (profilePicUrl) req.whatsappSession.avatarUrlCache?.set(id, profilePicUrl)
+      if (profilePicUrl) setBoundedMap(req.whatsappSession.avatarUrlCache, id, profilePicUrl)
       return {
         id, number: contact.number || '',
         name: contact.name || contact.pushname || contact.shortName || contact.number || '',
@@ -1106,15 +1214,24 @@ app.get('/sessions/:sessionId/chats/:chatId/messages', requireSession, requireRe
   try {
     const chat = await resolveChat(req.whatsappSession, req.params.chatId)
     if (!chat) return res.json([])
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit || 50)))
     const includeMedia = req.query.includeMedia === '1' || req.query.includeMedia === 'true'
-    const messages = await chat.fetchMessages({ limit })
+    const maxLimit = includeMedia ? MAX_MESSAGES_WITH_MEDIA : 500
+    const limit = Math.min(maxLimit, Math.max(1, Number(req.query.limit || 50)))
+    const messages = await withTimeout(chat.fetchMessages({ limit }), PUPPETEER_ACTION_TIMEOUT_MS, 'fetch messages')
     if (!includeMedia) {
-      return res.json(await Promise.all(messages.map((message) => serializeMessage(req.whatsappSession, message, false, false))))
+      return res.json(await mapWithConcurrency(messages, 6, (message) => serializeMessage(req.whatsappSession, message, false, false)))
     }
     const serialized = []
+    let mediaBudgetUsed = 0
     for (const message of messages) {
-      serialized.push(await serializeMessage(req.whatsappSession, message, true, false))
+      const allowMedia = mediaBudgetUsed < MAX_MEDIA_RESPONSE_BYTES
+      const item = await serializeMessage(req.whatsappSession, message, allowMedia, false)
+      if (item.media?.data) {
+        mediaBudgetUsed += Buffer.byteLength(item.media.data, 'base64')
+      } else if (!allowMedia && message.hasMedia) {
+        item.mediaSkipped = 'response_budget_exceeded'
+      }
+      serialized.push(item)
     }
     res.json(serialized)
   } catch (error) { next(error) }
@@ -1262,17 +1379,17 @@ app.post('/sessions/:sessionId/messages/send', requireSession, requireReady, asy
 
 app.post('/sessions/:sessionId/messages/:messageId/delete', requireSession, requireReady, async (req, res, next) => {
   try {
-    const message = await req.whatsappSession.client.getMessageById(req.params.messageId)
+    const message = await withTimeout(req.whatsappSession.client.getMessageById(req.params.messageId), PUPPETEER_ACTION_TIMEOUT_MS, 'get message')
     if (!message) return res.status(404).json({ error: 'message not found' })
     const everyone = req.body?.everyone !== false
-    await message.delete(everyone)
+    await withTimeout(message.delete(everyone), PUPPETEER_ACTION_TIMEOUT_MS, 'delete message')
     invalidateChatList(req.whatsappSession)
     res.json({ ok: true })
   } catch (error) { next(error) }
 })
 app.post('/sessions/:sessionId/messages/:messageId/reaction', requireSession, requireReady, async (req, res, next) => {
   try {
-    await req.whatsappSession.client.sendReaction(req.params.messageId, String(req.body.reaction || ''))
+    await withTimeout(req.whatsappSession.client.sendReaction(req.params.messageId, String(req.body.reaction || '')), PUPPETEER_ACTION_TIMEOUT_MS, 'send reaction')
     res.json({ ok: true })
   } catch (error) { next(error) }
 })
@@ -1280,9 +1397,9 @@ app.put('/sessions/:sessionId/messages/:messageId', requireSession, requireReady
   try {
     const content = String(req.body.content || '').trim()
     if (!content) return res.status(400).json({ error: 'content is required' })
-    const message = await req.whatsappSession.client.getMessageById(req.params.messageId)
+    const message = await withTimeout(req.whatsappSession.client.getMessageById(req.params.messageId), PUPPETEER_ACTION_TIMEOUT_MS, 'get message')
     if (!message) return res.status(404).json({ error: 'message not found' })
-    const edited = await message.edit(content)
+    const edited = await withTimeout(message.edit(content), PUPPETEER_ACTION_TIMEOUT_MS, 'edit message')
     if (!edited) return res.status(409).json({ error: 'message can no longer be edited' })
     res.json(await serializeMessage(req.whatsappSession, edited, false))
   } catch (error) { next(error) }
@@ -1294,7 +1411,7 @@ app.post('/sessions/:sessionId/chats/:chatId/action', requireSession, requireRea
     switch (req.body.action) {
       case 'seen':
         try {
-          await chat.sendSeen()
+          await withTimeout(chat.sendSeen(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat seen')
         } catch (seenError) {
           console.warn(`chat.sendSeen failed (${req.whatsappSession.id}/${req.params.chatId}), using fallback:`, readableError(seenError))
           const page = req.whatsappSession.client?.pupPage
@@ -1312,15 +1429,15 @@ app.post('/sessions/:sessionId/chats/:chatId/action', requireSession, requireRea
         }
         invalidateChatList(req.whatsappSession)
         break
-      case 'typing': await chat.sendStateTyping(); break
-      case 'recording': await chat.sendStateRecording(); break
-      case 'clear_state': await chat.clearState(); break
-      case 'archive': await chat.archive(); invalidateChatList(req.whatsappSession); break
-      case 'unarchive': await chat.unarchive(); invalidateChatList(req.whatsappSession); break
-      case 'pin': await chat.pin(); invalidateChatList(req.whatsappSession); break
-      case 'unpin': await chat.unpin(); invalidateChatList(req.whatsappSession); break
-      case 'mute': await chat.mute(Number(req.body.until || -1)); invalidateChatList(req.whatsappSession); break
-      case 'unmute': await chat.unmute(); invalidateChatList(req.whatsappSession); break
+      case 'typing': await withTimeout(chat.sendStateTyping(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat typing'); break
+      case 'recording': await withTimeout(chat.sendStateRecording(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat recording'); break
+      case 'clear_state': await withTimeout(chat.clearState(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat clear_state'); break
+      case 'archive': await withTimeout(chat.archive(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat archive'); invalidateChatList(req.whatsappSession); break
+      case 'unarchive': await withTimeout(chat.unarchive(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat unarchive'); invalidateChatList(req.whatsappSession); break
+      case 'pin': await withTimeout(chat.pin(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat pin'); invalidateChatList(req.whatsappSession); break
+      case 'unpin': await withTimeout(chat.unpin(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat unpin'); invalidateChatList(req.whatsappSession); break
+      case 'mute': await withTimeout(chat.mute(Number(req.body.until || -1)), PUPPETEER_ACTION_TIMEOUT_MS, 'chat mute'); invalidateChatList(req.whatsappSession); break
+      case 'unmute': await withTimeout(chat.unmute(), PUPPETEER_ACTION_TIMEOUT_MS, 'chat unmute'); invalidateChatList(req.whatsappSession); break
       default: return res.status(400).json({ error: 'unsupported chat action' })
     }
     res.json({ ok: true })
@@ -1389,10 +1506,11 @@ app.post('/sessions/:sessionId/messages/:messageId/forward', requireSession, req
 })
 app.patch('/sessions/:sessionId/groups/:chatId', requireSession, requireReady, async (req, res, next) => {
   try {
-    const chat = await req.whatsappSession.client.getChatById(req.params.chatId)
+    const chat = await withTimeout(req.whatsappSession.client.getChatById(req.params.chatId), PUPPETEER_ACTION_TIMEOUT_MS, 'get group chat')
+    if (!chat) return res.status(404).json({ error: 'chat not found' })
     if (!chat.isGroup) return res.status(400).json({ error: 'chat is not a group' })
-    if (req.body.subject) await chat.setSubject(String(req.body.subject))
-    if (req.body.description !== undefined) await chat.setDescription(String(req.body.description))
+    if (req.body.subject) await withTimeout(chat.setSubject(String(req.body.subject)), PUPPETEER_ACTION_TIMEOUT_MS, 'set group subject')
+    if (req.body.description !== undefined) await withTimeout(chat.setDescription(String(req.body.description)), PUPPETEER_ACTION_TIMEOUT_MS, 'set group description')
     res.json(await enrichChat(req.whatsappSession, chat))
   } catch (error) { next(error) }
 })
@@ -1401,20 +1519,21 @@ app.post('/sessions/:sessionId/groups', requireSession, requireReady, async (req
     const title = String(req.body.title || '').trim()
     const participants = Array.isArray(req.body.participants) ? req.body.participants.map(String) : []
     if (!title || participants.length === 0) return res.status(400).json({ error: 'title and participants are required' })
-    res.json(await req.whatsappSession.client.createGroup(title, participants))
+    res.json(await withTimeout(req.whatsappSession.client.createGroup(title, participants), PUPPETEER_ACTION_TIMEOUT_MS, 'create group'))
   } catch (error) { next(error) }
 })
 app.post('/sessions/:sessionId/groups/:chatId/participants', requireSession, requireReady, async (req, res, next) => {
   try {
-    const chat = await req.whatsappSession.client.getChatById(req.params.chatId)
+    const chat = await withTimeout(req.whatsappSession.client.getChatById(req.params.chatId), PUPPETEER_ACTION_TIMEOUT_MS, 'get group chat')
+    if (!chat) return res.status(404).json({ error: 'chat not found' })
     if (!chat.isGroup) return res.status(400).json({ error: 'chat is not a group' })
     const participants = Array.isArray(req.body.participants) ? req.body.participants.map(String) : []
     let result
     switch (req.body.action) {
-      case 'add': result = await chat.addParticipants(participants); break
-      case 'remove': result = await chat.removeParticipants(participants); break
-      case 'promote': result = await chat.promoteParticipants(participants); break
-      case 'demote': result = await chat.demoteParticipants(participants); break
+      case 'add': result = await withTimeout(chat.addParticipants(participants), PUPPETEER_ACTION_TIMEOUT_MS, 'add participants'); break
+      case 'remove': result = await withTimeout(chat.removeParticipants(participants), PUPPETEER_ACTION_TIMEOUT_MS, 'remove participants'); break
+      case 'promote': result = await withTimeout(chat.promoteParticipants(participants), PUPPETEER_ACTION_TIMEOUT_MS, 'promote participants'); break
+      case 'demote': result = await withTimeout(chat.demoteParticipants(participants), PUPPETEER_ACTION_TIMEOUT_MS, 'demote participants'); break
       default: return res.status(400).json({ error: 'unsupported participant action' })
     }
     res.json(result)
@@ -1423,12 +1542,34 @@ app.post('/sessions/:sessionId/groups/:chatId/participants', requireSession, req
 
 app.use((error, _req, res, _next) => {
   console.error(error)
-  res.status(500).json({ error: readableError(error, 'WhatsApp Web 操作失败，请重新连接后重试') })
+  const status = Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 600 ? Number(error.statusCode) : 500
+  res.status(status).json({ error: readableError(error, 'WhatsApp Web 操作失败，请重新连接后重试') })
 })
 
-process.on('SIGTERM', async () => {
-  await Promise.all(Array.from(sessions.values()).map((session) => destroyClient(session)))
+let server = null
+let shuttingDown = false
+
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return
+  shuttingDown = true
+  console.log(`Received ${signal}, shutting down WhatsApp service...`)
+  if (server) {
+    try { server.close() } catch { /* ignore */ }
+  }
+  const teardown = Promise.allSettled(Array.from(sessions.values()).map((session) => destroyClient(session)))
+  await Promise.race([teardown, delay(18000)])
   process.exit(0)
-})
+}
 
-app.listen(PORT, () => console.log(`WhatsApp multi-account service listening on ${PORT}`))
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'))
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'))
+
+async function main() {
+  await loadConfiguration()
+  server = app.listen(PORT, () => console.log(`WhatsApp multi-account service listening on ${PORT}`))
+}
+
+main().catch((error) => {
+  console.error('Failed to start WhatsApp service:', error)
+  process.exit(1)
+})

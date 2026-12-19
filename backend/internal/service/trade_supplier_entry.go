@@ -96,15 +96,8 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, true); err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, fmt.Errorf("只有供应商询价岗位或业务负责人可以录入供应商报价")
-	}
-	if order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前业务单不在供应商询价阶段")
 	}
 	if request == nil || (len(request.Quotes) == 0 && len(request.Availability) == 0) {
 		return nil, fmt.Errorf("请至少填写一条供应商报价或标记一项无法报价")
@@ -265,6 +258,7 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		if err := s.repo.CreateSupplierQuotes(orderID, userID, requests, validUntils); err != nil {
 			return nil, err
 		}
+		s.autoSelectMissingSupplierQuotes(orderID, userID)
 	}
 	for _, item := range changed {
 		if err := s.repo.SaveOrderItem(item); err != nil {

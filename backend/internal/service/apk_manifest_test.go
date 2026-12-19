@@ -18,6 +18,8 @@ func TestCompareAppSemverAndUpdateGuard(t *testing.T) {
 		{"2.12.0", "2.13.0", -1, true},
 		{"v2.13.0+321", "2.13.0", 0, true},
 		{"2.9.0", "2.13.0", -1, true},
+		{"2.14.0-rc1", "2.14.0", -1, true},
+		{"2.14.0", "2.14.0-beta.1", 1, true},
 		{"invalid", "2.13.0", 0, false},
 	}
 	for _, tc := range cases {

@@ -71,7 +71,7 @@ func (h *AppReleaseHandler) Download(c *gin.Context) {
 		response.BadRequest(c, "invalid release id")
 		return
 	}
-	rel, obj, err := h.svc.OpenReleaseFile(id, false)
+	rel, obj, err := h.svc.OpenReleaseFile(c.Request.Context(), id, false)
 	if err != nil {
 		if errors.Is(err, service.ErrReleaseNotFound) {
 			response.NotFound(c, "安装包版本不存在或已下线")
@@ -87,7 +87,7 @@ func (h *AppReleaseHandler) Download(c *gin.Context) {
 func (h *AppReleaseHandler) DownloadLatest(c *gin.Context) {
 	platform := c.DefaultQuery("platform", "android")
 	channel := c.DefaultQuery("channel", "stable")
-	rel, obj, err := h.svc.OpenLatestReleaseFile(platform, channel)
+	rel, obj, err := h.svc.OpenLatestReleaseFile(c.Request.Context(), platform, channel)
 	if err != nil {
 		if errors.Is(err, service.ErrReleaseNotFound) {
 			response.NotFound(c, "尚未发布可用的客户端安装包")

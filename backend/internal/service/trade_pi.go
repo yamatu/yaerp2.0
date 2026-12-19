@@ -64,9 +64,9 @@ func (s *TradeService) BuildTradePIFile(userID, orderID int64, request *model.Tr
 		if imageErr != nil {
 			return nil, fmt.Errorf("读取 PI 银行信息图片失败: %w", imageErr)
 		}
-		mimeType := strings.ToLower(strings.TrimSpace(attachment.MimeType))
-		if !strings.HasPrefix(mimeType, "image/") {
-			return nil, fmt.Errorf("PI 银行信息附件不是图片")
+		mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+		if !isSafeRasterImageMime(mimeType) {
+			return nil, fmt.Errorf("PI 银行信息附件仅支持 PNG/JPEG/WebP/GIF 图片")
 		}
 		bankDetailsImageDataURI = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
@@ -304,15 +304,15 @@ func renderTradePIHTML(document *tradePIDocument) string {
 
 	bankContent := ""
 	if document.BankDetailsImageDataURI != "" {
-		bankContent = `<div class="bank-image"><img src="` + document.BankDetailsImageDataURI + `" alt="Bank account details"></div>`
+		bankContent = `<div class="bank-image"><img src="` + html.EscapeString(document.BankDetailsImageDataURI) + `" alt="Bank account details"></div>`
 	} else {
 		bankContent = `<div class="bank-grid"><span>Account Name</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.AccountName, profile.CompanyName, "-")) + `</strong><span>Bank Name</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.BankName, "-")) + `</strong><span>Account No.</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.AccountNumber, "-")) + `</strong><span>SWIFT / BIC</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.SwiftCode, "-")) + `</strong><span>Bank Address</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.BankAddress, "-")) + `</strong><span>Beneficiary Address</span><strong>` + html.EscapeString(firstNonEmptyTrade(profile.BeneficiaryAddress, "-")) + `</strong></div>`
 	}
 
 	var builder strings.Builder
 	builder.Grow(28 * 1024)
-	builder.WriteString(`<!doctype html><html><head><meta charset="utf-8"><style>`)
-	builder.WriteString(`@font-face{font-family:'` + sheetPDFBaseFontFamily + `';src:url(data:font/ttf;base64,` + sheetPDFFontBase64 + `) format('truetype');font-weight:100 900}`)
+	builder.WriteString(`<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>`)
+	builder.WriteString(`@font-face{font-family:'` + sheetPDFBaseFontFamily + `';src:` + getSheetPDFFontSourceCSS() + ` format('truetype');font-weight:100 900}`)
 	builder.WriteString(`@page{size:A4 portrait;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#111;font-family:'` + sheetPDFBaseFontFamily + `',Arial,sans-serif;font-size:8.5px;line-height:1.25}.page{width:210mm;min-height:297mm;padding:7mm 7mm 6mm}.title{height:15mm;display:flex;align-items:center;justify-content:center;border-bottom:.3mm solid #159447;font-size:21px;font-weight:800}.pi{width:100%;border-collapse:collapse;table-layout:fixed}.pi th,.pi td{border:.25mm solid #222;padding:1.25mm 1.5mm;vertical-align:middle;overflow-wrap:anywhere}.pi .section{background:#fffed2;text-align:center;font-weight:800}.pi .label{width:26mm;text-align:center;font-weight:700;background:#fffed2}.pi .field-label{display:inline-block;min-width:20mm;font-weight:700}.pi .party td{height:7.5mm}.pi .party-value{font-weight:700}.items{width:100%;border-collapse:collapse;table-layout:fixed}.items th,.items td{border:.25mm solid #222;padding:1.4mm 1.2mm;vertical-align:middle}.items th{background:#fffed2;text-align:center;font-weight:800}.items tbody tr{height:7mm;break-inside:avoid}.items .blank-row{height:7mm}.center{text-align:center}.number{text-align:right;font-variant-numeric:tabular-nums}.strong{font-weight:800}.subtle{margin-top:.5mm;font-size:7.5px;color:#444}.terms{width:100%;border-collapse:collapse;table-layout:fixed}.terms td{border:.25mm solid #222;padding:1.5mm;vertical-align:middle}.terms .term-label{width:27mm;background:#fffed2;text-align:center;font-weight:800}.preline{white-space:pre-line}.bank-cell{height:48mm;padding:2mm 3mm!important}.bank-image{height:43mm;display:flex;align-items:center;justify-content:flex-start;overflow:hidden}.bank-image img{display:block;max-width:100%;max-height:43mm;object-fit:contain;object-position:left center}.bank-grid{display:grid;grid-template-columns:28mm minmax(0,1fr);gap:1.2mm 3mm;align-items:start}.bank-grid span{color:#555}.signature-cell{height:15mm;text-align:center;vertical-align:bottom!important}.footer{margin-top:2mm;text-align:right;font-size:7.5px;color:#555}`)
 	builder.WriteString(`</style></head><body><main class="page"><div class="title">PROFORMA INVOICE</div>`)
 	builder.WriteString(`<table class="pi"><colgroup><col style="width:50%"><col style="width:50%"></colgroup><tbody>`)

@@ -164,6 +164,13 @@ export function ProductLabelEditorModal({
   const saveTplRef = useRef<HTMLDivElement>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const sceneRef = useRef(scene);
+  sceneRef.current = scene;
+  const pastRef = useRef(past);
+  pastRef.current = past;
+  const futureRef = useRef(future);
+  futureRef.current = future;
+  const dragBaseSceneRef = useRef<LabelSceneDoc | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -290,13 +297,19 @@ export function ProductLabelEditorModal({
 
   const handleSceneChange = useCallback(
     (next: LabelSceneDoc, pushHistory = true) => {
-      setScene((prev) => {
-        if (pushHistory) {
-          setPast((p) => [...p.slice(-49), prev]);
-          setFuture([]);
-        }
-        return next;
-      });
+      if (pushHistory) {
+        const base = dragBaseSceneRef.current ?? sceneRef.current;
+        dragBaseSceneRef.current = null;
+        const nextPast = [...pastRef.current.slice(-49), base];
+        pastRef.current = nextPast;
+        futureRef.current = [];
+        setPast(nextPast);
+        setFuture([]);
+      } else if (dragBaseSceneRef.current === null) {
+        dragBaseSceneRef.current = sceneRef.current;
+      }
+      sceneRef.current = next;
+      setScene(next);
       setDirty(true);
     },
     [],
@@ -304,34 +317,44 @@ export function ProductLabelEditorModal({
 
   const handleA4LayoutChange = useCallback((nextLayout: A4LayoutConfig) => {
     setA4Layout(nextLayout);
-    setScene((prev) => ({ ...prev, a4Layout: nextLayout }));
+    setScene((prev) => {
+      const updated = { ...prev, a4Layout: nextLayout };
+      sceneRef.current = updated;
+      return updated;
+    });
     setDirty(true);
   }, []);
 
   const handleUndo = useCallback(() => {
-    setPast((prevPast) => {
-      if (prevPast.length === 0) return prevPast;
-      const previous = prevPast[prevPast.length - 1];
-      setScene((curr) => {
-        setFuture((f) => [curr, ...f.slice(0, 49)]);
-        return previous;
-      });
-      setDirty(true);
-      return prevPast.slice(0, -1);
-    });
+    const prevPast = pastRef.current;
+    if (prevPast.length === 0) return;
+    dragBaseSceneRef.current = null;
+    const previous = prevPast[prevPast.length - 1];
+    const nextPast = prevPast.slice(0, -1);
+    const nextFuture = [sceneRef.current, ...futureRef.current.slice(0, 49)];
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+    sceneRef.current = previous;
+    setPast(nextPast);
+    setFuture(nextFuture);
+    setScene(previous);
+    setDirty(true);
   }, []);
 
   const handleRedo = useCallback(() => {
-    setFuture((prevFuture) => {
-      if (prevFuture.length === 0) return prevFuture;
-      const next = prevFuture[0];
-      setScene((curr) => {
-        setPast((p) => [...p.slice(-49), curr]);
-        return next;
-      });
-      setDirty(true);
-      return prevFuture.slice(1);
-    });
+    const prevFuture = futureRef.current;
+    if (prevFuture.length === 0) return;
+    dragBaseSceneRef.current = null;
+    const next = prevFuture[0];
+    const nextFuture = prevFuture.slice(1);
+    const nextPast = [...pastRef.current.slice(-49), sceneRef.current];
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+    sceneRef.current = next;
+    setPast(nextPast);
+    setFuture(nextFuture);
+    setScene(next);
+    setDirty(true);
   }, []);
 
   const handleSwitchLabelMode = useCallback(
@@ -424,13 +447,14 @@ export function ProductLabelEditorModal({
         void handleSaveOrderScene();
         return;
       }
-      if (!isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      // VisualLabelEditor handles Ctrl+Z/Ctrl+Y itself when active; avoid double undo/redo.
+      if (workspaceView !== "label" && !isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
-      if (!isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      if (workspaceView !== "label" && !isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         handleRedo();
         return;
@@ -447,7 +471,7 @@ export function ProductLabelEditorModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleRedo, handleSaveOrderScene, handleUndo, onClose, saveTplOpen, templateMenuOpen]);
+  }, [handleRedo, handleSaveOrderScene, handleUndo, onClose, saveTplOpen, templateMenuOpen, workspaceView]);
 
   const applyScenePreset = useCallback(
     (nextScene: LabelSceneDoc, templateId: number | null, toastMsg: string) => {
@@ -627,6 +651,7 @@ export function ProductLabelEditorModal({
   );
 
   const a4PrintPages = useMemo(() => {
+    if (!printing) return [];
     const startSlot = Math.min(a4Layout.startSlot, Math.max(0, a4Metrics.perPage - 1));
     const totalPages = Math.max(
       1,
@@ -644,7 +669,7 @@ export function ProductLabelEditorModal({
       result.push(slots);
     }
     return result;
-  }, [a4Layout.startSlot, a4Metrics.perPage, printJobs]);
+  }, [a4Layout.startSlot, a4Metrics.perPage, printJobs, printing]);
 
   const handlePrint = useCallback(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -1356,8 +1381,9 @@ export function ProductLabelEditorModal({
         </div>
       </div>
 
-      {/* Dedicated Portal for Unclipped Thermal / Exact-Grid A4 Printing */}
-      {typeof document !== "undefined" &&
+      {/* Dedicated Portal for Unclipped Thermal / Exact-Grid A4 Printing (mounted only during active print) */}
+      {printing &&
+        typeof document !== "undefined" &&
         createPortal(
           <div id="yaerp-product-label-print-root" className="hidden print:block">
             {paperMode === "thermal" ? (

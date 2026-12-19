@@ -1882,6 +1882,73 @@ func (r *ChannelRepo) CountManageableGalleryImages(attachmentIDs []int64, userID
 	return count, err
 }
 
+func (r *ChannelRepo) ListManageableGalleryImageIDs(attachmentIDs []int64, userID int64) (map[int64]bool, error) {
+	result := make(map[int64]bool, len(attachmentIDs))
+	if len(attachmentIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT DISTINCT a.id
+		   FROM attachments a
+		  WHERE a.id = ANY($1)
+		    AND EXISTS (SELECT 1 FROM gallery_images source_gi WHERE source_gi.attachment_id = a.id)
+		    AND (
+		        a.uploader_id = $2
+		        OR EXISTS (
+		            SELECT 1
+		              FROM user_roles ur
+		              JOIN roles role ON role.id = ur.role_id
+		             WHERE ur.user_id = $2 AND role.code = 'admin'
+		               AND EXISTS (
+		                   SELECT 1
+		                     FROM gallery_images admin_gi
+		                     LEFT JOIN gallery_directories admin_gd ON admin_gd.id = admin_gi.directory_id
+		                    WHERE admin_gi.attachment_id = a.id
+		                      AND (
+		                          COALESCE(admin_gi.channel_id, admin_gd.channel_id) IS NULL
+		                          OR EXISTS (
+		                              SELECT 1 FROM channel_members admin_cm
+		                               WHERE admin_cm.channel_id = COALESCE(admin_gi.channel_id, admin_gd.channel_id)
+		                                 AND admin_cm.user_id = $2
+		                          )
+		                      )
+		               )
+		        )
+		        OR EXISTS (
+		            SELECT 1
+		              FROM gallery_images gi
+		              LEFT JOIN gallery_directories gd ON gd.id = gi.directory_id
+		              LEFT JOIN channels c ON c.id = COALESCE(gi.channel_id, gd.channel_id)
+		             WHERE gi.attachment_id = a.id
+		               AND (
+		                   gi.saved_by = $2 OR gd.owner_id = $2 OR c.owner_id = $2
+		                   OR EXISTS (
+		                       SELECT 1 FROM gallery_directory_permissions gdp
+		                        WHERE gdp.directory_id = gd.id AND gdp.user_id = $2 AND gdp.can_edit
+		                   )
+		                   OR (gd.visibility = 'channel' AND EXISTS (
+		                       SELECT 1 FROM channel_members cm
+		                        WHERE cm.channel_id = gd.channel_id AND cm.user_id = $2
+		                   ))
+		               )
+		        )
+		    )`,
+		pq.Array(attachmentIDs), userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result[id] = true
+	}
+	return result, rows.Err()
+}
+
 func (r *ChannelRepo) MoveGalleryImages(attachmentIDs []int64, directoryID, savedBy int64) (int64, int64, error) {
 	if len(attachmentIDs) == 0 {
 		return 0, 0, nil

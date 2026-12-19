@@ -89,13 +89,18 @@ func (s *SheetImportService) ImportWorkbookXLSX(userID int64, file multipart.Fil
 	return s.ImportWorkbookXLSXWithPassword(userID, file, filename, requestedWorkbookName, folderID, source, "")
 }
 
+const maxWorkbookImportRawBytes = 64 << 20 // 64 MB
+
 func (s *SheetImportService) ImportWorkbookXLSXWithPassword(userID int64, file multipart.File, filename, requestedWorkbookName string, folderID *int64, source *SpreadsheetImportSource, password string) (*WorkbookImportResult, error) {
-	data, err := io.ReadAll(file)
+	data, err := io.ReadAll(io.LimitReader(file, maxWorkbookImportRawBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取导入文件失败: %w", err)
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("导入文件为空")
+	}
+	if len(data) > maxWorkbookImportRawBytes {
+		return nil, fmt.Errorf("导入文件大小超过 %dMB 上限", maxWorkbookImportRawBytes>>20)
 	}
 	sourceFilename := filename
 	sourceData := data

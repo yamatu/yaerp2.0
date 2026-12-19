@@ -214,8 +214,15 @@ func (h *UploadHandler) ServeThumbnail(c *gin.Context) {
 		return
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
-	c.Data(http.StatusOK, contentType, data)
+	switch strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])) {
+	case "image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif":
+		c.Data(http.StatusOK, contentType, data)
+	default:
+		c.Header("Content-Disposition", "attachment")
+		c.Data(http.StatusOK, "application/octet-stream", data)
+	}
 }
 
 func (h *UploadHandler) ListImages(c *gin.Context) {

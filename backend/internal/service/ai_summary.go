@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -313,7 +312,7 @@ func (s *AIService) ListAISummaryPages(userID int64) ([]model.AISummaryPage, err
 		)`
 		args = append(args, userID)
 	}
-	query += ` ORDER BY p.updated_at DESC, p.id DESC`
+	query += ` ORDER BY p.updated_at DESC, p.id DESC LIMIT 500`
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -321,13 +320,19 @@ func (s *AIService) ListAISummaryPages(userID int64) ([]model.AISummaryPage, err
 	}
 	defer rows.Close()
 	pages := make([]model.AISummaryPage, 0)
+	var accessScope *AccessScope
+	var workbookAccessCache map[int64]bool
+	if !isAdmin {
+		accessScope = s.permService.NewAccessScope()
+		workbookAccessCache = make(map[int64]bool)
+	}
 	for rows.Next() {
 		page, err := scanAISummaryPage(rows)
 		if err != nil {
 			return nil, err
 		}
 		if !isAdmin && page.OwnerID == userID {
-			allowed, err := s.canAccessAISummarySources(userID, page.SourceWorkbookIDs)
+			allowed, err := s.canAccessAISummarySourcesScoped(userID, page.SourceWorkbookIDs, accessScope, workbookAccessCache)
 			if err != nil {
 				return nil, err
 			}
@@ -405,15 +410,31 @@ func (s *AIService) canAccessSharedAISummary(userID, pageID int64) (bool, error)
 }
 
 func (s *AIService) canAccessAISummarySources(userID int64, workbookIDs []int64) (bool, error) {
+	return s.canAccessAISummarySourcesScoped(userID, workbookIDs, s.permService.NewAccessScope(), nil)
+}
+
+func (s *AIService) canAccessAISummarySourcesScoped(userID int64, workbookIDs []int64, scope *AccessScope, cache map[int64]bool) (bool, error) {
 	if len(workbookIDs) == 0 {
 		return false, nil
 	}
 	for _, workbookID := range workbookIDs {
-		if _, err := s.sheetService.GetWorkbook(workbookID, userID); err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "not found") || errors.Is(err, ErrWorkbookAccessDenied) {
-				return false, nil
+		if cache != nil {
+			if allowed, ok := cache[workbookID]; ok {
+				if !allowed {
+					return false, nil
+				}
+				continue
 			}
+		}
+		allowed, err := s.sheetService.CanViewWorkbookWithScope(workbookID, userID, scope)
+		if err != nil {
 			return false, err
+		}
+		if cache != nil {
+			cache[workbookID] = allowed
+		}
+		if !allowed {
+			return false, nil
 		}
 	}
 	return true, nil

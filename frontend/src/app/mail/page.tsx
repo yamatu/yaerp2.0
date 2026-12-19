@@ -107,6 +107,7 @@ import {
   textToComposeHTML,
 } from "@/lib/mailComposeImages";
 import { getStoredUser, isAdmin, saveCurrentUser } from "@/lib/auth";
+import { sanitizeRichHtml } from "@/lib/sanitizeHtml";
 import type { AuthUser } from "@/types";
 
 type MailProxyMode = "global" | "on" | "off";
@@ -855,6 +856,7 @@ export default function MailPage() {
   const messageDetailCacheRef = useRef<Map<string, MailMessageDetail>>(
     new Map(),
   );
+  const loadMessagesSeqRef = useRef(0);
   const [signatures, setSignatures] = useState<MailSignature[]>([]);
   const [signaturesOpen, setSignaturesOpen] = useState(false);
   const [signatureDraft, setSignatureDraft] =
@@ -1428,6 +1430,7 @@ export default function MailPage() {
     // `selectedFolder` is a name the current mailbox may not have at all.
     if (foldersAccountID !== account.id) return;
     const requestedAccountID = account.id;
+    const seq = ++loadMessagesSeqRef.current;
     if (!silent) setLoadingMessages(true);
     setError("");
     try {
@@ -1459,11 +1462,21 @@ export default function MailPage() {
       const res = await api.get<MailMessagePage>(endpoint);
       if (res.code !== 0 || !res.data)
         throw new Error(res.message || "无法读取邮件");
-      if (activeAccountIDRef.current !== requestedAccountID) return;
+      if (
+        activeAccountIDRef.current !== requestedAccountID ||
+        loadMessagesSeqRef.current !== seq
+      ) {
+        return;
+      }
       setPageData(res.data);
       setSelectedKeys(new Set());
     } catch (loadError) {
-      if (activeAccountIDRef.current !== requestedAccountID) return;
+      if (
+        activeAccountIDRef.current !== requestedAccountID ||
+        loadMessagesSeqRef.current !== seq
+      ) {
+        return;
+      }
       setError(loadError instanceof Error ? loadError.message : "无法读取邮件");
       setPageData((current) => ({
         ...current,
@@ -1472,7 +1485,10 @@ export default function MailPage() {
         has_more: false,
       }));
     } finally {
-      if (activeAccountIDRef.current === requestedAccountID) {
+      if (
+        activeAccountIDRef.current === requestedAccountID &&
+        loadMessagesSeqRef.current === seq
+      ) {
         setLoadingMessages(false);
       }
     }
@@ -1725,12 +1741,16 @@ export default function MailPage() {
   }, [compose]);
   useEffect(() => {
     if (!account || !hasActiveBulkJobs) return;
-    const timer = window.setInterval(() => void loadBulkJobs(), 2000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadBulkJobs();
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [account, hasActiveBulkJobs, loadBulkJobs]);
   useEffect(() => {
     if (!account || activeOutboxCount === 0) return;
-    const timer = window.setInterval(() => void loadOutbox(true), 2500);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadOutbox(true);
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [account, activeOutboxCount, loadOutbox]);
   useEffect(() => {
@@ -1741,18 +1761,27 @@ export default function MailPage() {
       void loadContacts();
       if (failedOutboxCount === 0) {
         setNotice("后台队列邮件已全部发送完成。");
+      } else {
+        setError(`有 ${failedOutboxCount} 封队列邮件发送失败，请在发件队列查看并重试。`);
       }
       if (selectedFolderMeta?.role === "sent") {
-        window.setTimeout(() => void loadMessages(true), 800);
+        const timer = window.setTimeout(() => void loadMessages(true), 800);
+        return () => window.clearTimeout(timer);
       }
     }
   }, [activeOutboxCount, failedOutboxCount, loadContacts, loadFolders, loadMessages, selectedFolderMeta?.role]);
   useEffect(() => {
     if (!account) return;
     void pollMailSummary();
-    const timer = window.setInterval(() => void pollMailSummary(), 12000);
-    const refreshWhenVisible = () => {
+    const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void pollMailSummary();
+    }, 12000);
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void pollMailSummary();
+        if (hasActiveBulkJobs) void loadBulkJobs();
+        if (activeOutboxCount > 0) void loadOutbox(true);
+      }
     };
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
@@ -1761,7 +1790,7 @@ export default function MailPage() {
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [account, pollMailSummary]);
+  }, [account, activeOutboxCount, hasActiveBulkJobs, loadBulkJobs, loadOutbox, pollMailSummary]);
   useEffect(() => {
     setPage(1);
   }, [endDate, filterMode, sortBy, sortOrder, startDate]);
@@ -1777,8 +1806,15 @@ export default function MailPage() {
       }
     };
     window.addEventListener("click", close);
-    const closeOnScroll = () => {
+    const closeOnScroll = (event: Event) => {
       setContextMenu(null);
+      if (
+        filterMenuRef.current &&
+        event.target instanceof Node &&
+        filterMenuRef.current.contains(event.target)
+      ) {
+        return;
+      }
       setFilterMenuOpen(false);
     };
     window.addEventListener("scroll", closeOnScroll, true);
@@ -1812,6 +1848,11 @@ export default function MailPage() {
   useEffect(() => {
     if (!composeOpen) clearComposeImages();
   }, [composeOpen]);
+  useEffect(() => {
+    return () => {
+      clearComposeImages();
+    };
+  }, []);
   const composeDirty =
     Boolean(compose) && JSON.stringify(compose) !== composeSnapshotRef.current;
   const pendingBackRef = useRef<MailHistoryState | null>(null);
@@ -2038,47 +2079,49 @@ export default function MailPage() {
   }, [account?.id, accounts.length]);
 
   // Desktop keyboard shortcuts for rapid inbox triage (j/k navigate, c compose, r reply).
+  const shortcutHandlerRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
+  shortcutHandlerRef.current = (event: globalThis.KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (composeOpen || modalOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "c") {
+      event.preventDefault();
+      startNewCompose();
+    } else if (key === "r" && selected) {
+      event.preventDefault();
+      void composeFromDetail(selected, "reply");
+    } else if (key === "j" && pageData.messages.length > 0) {
+      event.preventDefault();
+      const idx = selected
+        ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
+        : -1;
+      const next = pageData.messages[Math.min(pageData.messages.length - 1, idx + 1)];
+      if (next) void openMessage(next);
+    } else if (key === "k" && pageData.messages.length > 0) {
+      event.preventDefault();
+      const idx = selected
+        ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
+        : pageData.messages.length;
+      const prev = pageData.messages[Math.max(0, idx - 1)];
+      if (prev) void openMessage(prev);
+    }
+  };
   useEffect(() => {
     if (isMobile) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (composeOpen || modalOpen) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      const key = event.key.toLowerCase();
-      if (key === "c") {
-        event.preventDefault();
-        startNewCompose();
-      } else if (key === "r" && selected) {
-        event.preventDefault();
-        void composeFromDetail(selected, "reply");
-      } else if (key === "j" && pageData.messages.length > 0) {
-        event.preventDefault();
-        const idx = selected
-          ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
-          : -1;
-        const next = pageData.messages[Math.min(pageData.messages.length - 1, idx + 1)];
-        if (next) void openMessage(next);
-      } else if (key === "k" && pageData.messages.length > 0) {
-        event.preventDefault();
-        const idx = selected
-          ? pageData.messages.findIndex((m) => messageKey(m) === messageKey(selected))
-          : pageData.messages.length;
-        const prev = pageData.messages[Math.max(0, idx - 1)];
-        if (prev) void openMessage(prev);
-      }
-    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => shortcutHandlerRef.current(event);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [isMobile]);
 
   const closeCompose = () => {
     if (sending) return;
@@ -2192,6 +2235,7 @@ export default function MailPage() {
     setDetailMetaExpanded(false);
     goMobilePane("detail");
     setTranslation(null);
+    const seq = ++openMessageSeqRef.current;
     const cacheKey = `${account?.id || 0}:${messageKey(message)}`;
     const cached = messageDetailCacheRef.current.get(cacheKey);
     if (cached && message.read) {
@@ -2199,7 +2243,6 @@ export default function MailPage() {
       setLoadingDetail(false);
       return;
     }
-    const seq = ++openMessageSeqRef.current;
     const msgKey = messageKey(message);
     const openedUnread = !message.read;
     const claimedUnreadTransition =
@@ -2932,11 +2975,6 @@ export default function MailPage() {
 
   const printSelectedMail = () => {
     if (!selected) return;
-    const win = window.open("", "_blank", "width=920,height=740");
-    if (!win) {
-      setError("浏览器拦截了打印窗口，请允许弹窗后重试。");
-      return;
-    }
     const esc = (s: string) =>
       s
         .replace(/&/g, "&amp;")
@@ -2944,22 +2982,59 @@ export default function MailPage() {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
     const bodyHtml = selected.html_body
-      ? selected.html_body
+      ? sanitizeRichHtml(resolveMailPartLinks(selected.html_body))
       : `<pre style="white-space:pre-wrap;font-family:inherit;line-height:1.6;">${esc(selected.text_body || "")}</pre>`;
-    win.document.open();
-    win.document.write(`<!doctype html><html><head><meta charset="utf-8"/><title>${esc(selected.subject)}</title>
+    const htmlDoc = `<!doctype html><html><head><meta charset="utf-8"/>
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src * data: blob:; font-src data:;"/>
+      <title>${esc(selected.subject)}</title>
       <style>body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#0f172a;margin:28px;font-size:13px;}
       .meta{border-bottom:1px solid #e2e8f0;padding-bottom:14px;margin-bottom:18px;font-size:12px;color:#475569;line-height:1.7;}
-      h1{font-size:18px;margin:0 0 10px;color:#0f172a;}</style></head><body>
+      h1{font-size:18px;margin:0 0 10px;color:#0f172a;}
+      img{max-width:100%;height:auto;}</style></head><body>
       <div class="meta"><h1>${esc(selected.subject)}</h1>
       <div><strong>发件人：</strong>${esc(mailAddressLabel(selected.from))}</div>
       <div><strong>收件人：</strong>${esc(mailAddressLabel(selected.to))}</div>
       ${selected.cc?.length ? `<div><strong>抄送：</strong>${esc(mailAddressLabel(selected.cc))}</div>` : ""}
       <div><strong>时间：</strong>${esc(formatDate(selected.date, true))}</div></div>
       <div>${bodyHtml}</div>
-      <script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>
-      </body></html>`);
-    win.document.close();
+      </body></html>`;
+
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.visibility = "hidden";
+    iframe.setAttribute("sandbox", "allow-same-origin allow-modals");
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      iframe.remove();
+    };
+    const fallbackTimer = window.setTimeout(cleanup, 60000);
+    iframe.onload = () => {
+      try {
+        const frameWin = iframe.contentWindow;
+        if (!frameWin) {
+          cleanup();
+          return;
+        }
+        frameWin.onafterprint = () => {
+          window.clearTimeout(fallbackTimer);
+          cleanup();
+        };
+        frameWin.focus();
+        frameWin.print();
+      } catch {
+        window.clearTimeout(fallbackTimer);
+        cleanup();
+      }
+    };
+    iframe.srcdoc = htmlDoc;
+    document.body.appendChild(iframe);
   };
 
   const markVisibleUnreadRead = () => {
@@ -3119,7 +3194,7 @@ export default function MailPage() {
     anchor.href = url;
     anchor.download = attachment.filename;
     anchor.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const openSaveSender = (message: MailMessageSummary) => {

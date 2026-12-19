@@ -202,12 +202,12 @@ func main() {
 		log.Fatalf("failed to start AI schedule service: %v", err)
 	}
 	defer scheduleService.Stop()
-	go mailService.StartAutoForward(context.Background(), 2*time.Minute)
-	mailService.StartIMAPPoolJanitor(context.Background())
-	if err := mailService.StartBulkWorkers(context.Background()); err != nil {
+	go mailService.StartAutoForward(bgCtx, 2*time.Minute)
+	mailService.StartIMAPPoolJanitor(bgCtx)
+	if err := mailService.StartBulkWorkers(bgCtx); err != nil {
 		log.Fatalf("failed to start bulk mail workers: %v", err)
 	}
-	mailService.StartSendQueueWorkers(context.Background())
+	mailService.StartSendQueueWorkers(bgCtx)
 
 	// WebSocket
 	hub := ws.NewHub()
@@ -306,12 +306,25 @@ func main() {
 		}
 	})
 	pushTaskNotifications := func(userIDs []int64) {
+		validIDs := make([]int64, 0, len(userIDs))
+		seen := make(map[int64]struct{}, len(userIDs))
 		for _, uid := range userIDs {
 			if uid <= 0 {
 				continue
 			}
+			if _, ok := seen[uid]; ok {
+				continue
+			}
+			seen[uid] = struct{}{}
+			validIDs = append(validIDs, uid)
+		}
+		if len(validIDs) == 0 {
+			return
+		}
+		latestByUser, _ := automationRepo.LatestUnreadNotificationsByUsers(validIDs)
+		for _, uid := range validIDs {
 			var val json.RawMessage
-			if latest, err := automationRepo.LatestUnreadNotification(uid); err == nil && latest != nil {
+			if latest := latestByUser[uid]; latest != nil {
 				val, _ = json.Marshal(latest)
 			}
 			payload, err := json.Marshal(ws.Message{Type: "task_notification", UserID: uid, Value: val})
@@ -582,6 +595,11 @@ func main() {
 		api.POST("/trade/orders/:id/items/:itemId/images", tradeHandler.UploadItemImage)
 		api.DELETE("/trade/orders/:id/items/:itemId/images/:imageId", tradeHandler.DeleteItemImage)
 		api.GET("/trade/quote-history", tradeHandler.QuoteHistory)
+		api.GET("/trade/supplier-quote-history", tradeHandler.SupplierQuoteHistory)
+		api.GET("/trade/orders/:id/followups", tradeHandler.ListQuoteFollowups)
+		api.POST("/trade/orders/:id/followups", tradeHandler.CreateQuoteFollowup)
+		api.DELETE("/trade/orders/:id/followups/:followupId", tradeHandler.DeleteQuoteFollowup)
+		api.POST("/trade/orders/:id/convert-to-order", tradeHandler.ConvertQuoteToOrder)
 		api.GET("/trade/quote-sheets/candidates", tradeHandler.ListQuoteSheetCandidates)
 		api.GET("/trade/quote-sheets/bindings", tradeHandler.ListQuoteSheetBindings)
 		api.POST("/trade/quote-sheets/bindings", tradeHandler.CreateQuoteSheetBinding)

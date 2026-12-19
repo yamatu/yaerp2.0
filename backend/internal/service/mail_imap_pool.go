@@ -226,6 +226,23 @@ func (s *MailService) invalidateIMAPPool(accountID int64) {
 	}
 }
 
+func (s *MailService) invalidateAllIMAPPools() {
+	s.imapPoolMu.Lock()
+	if s.imapPoolGen == nil {
+		s.imapPoolGen = make(map[int64]uint64)
+	}
+	var all []*pooledIMAPConn
+	for accountID, conns := range s.imapPool {
+		s.imapPoolGen[accountID]++
+		all = append(all, conns...)
+		delete(s.imapPool, accountID)
+	}
+	s.imapPoolMu.Unlock()
+	for _, conn := range all {
+		go closePooledIMAP(conn)
+	}
+}
+
 var imapPoolJanitorOnce sync.Once
 
 // StartIMAPPoolJanitor closes idle connections. They are otherwise only reaped

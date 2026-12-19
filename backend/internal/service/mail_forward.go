@@ -8,6 +8,7 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap"
@@ -75,16 +76,41 @@ func (s *MailService) processForwardingAccounts() error {
 	return nil
 }
 
-func (s *MailService) processForwardingAccount(settings *model.MailServerSettings, account *model.MailAccount) error {
+func (s *MailService) lockForwardAccount(accountID int64) func() {
+	s.forwardLocksMu.Lock()
+	if s.forwardLocks == nil {
+		s.forwardLocks = make(map[int64]*sync.Mutex)
+	}
+	mu := s.forwardLocks[accountID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.forwardLocks[accountID] = mu
+	}
+	s.forwardLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (s *MailService) processForwardingAccount(settings *model.MailServerSettings, account *model.MailAccount) (opErr error) {
+	unlock := s.lockForwardAccount(account.ID)
+	defer unlock()
+
+	// Reload fresh account state under the lock so concurrent runs never re-forward the same UIDs.
+	if fresh, reloadErr := s.repo.GetAccountByID(account.UserID, account.ID); reloadErr == nil && fresh != nil {
+		account = fresh
+	}
+	if !account.AutoForwardEnabled || len(account.AutoForwardTo) == 0 {
+		return nil
+	}
 	password, err := s.decryptSecret(account.PasswordEncrypted)
 	if err != nil {
 		return err
 	}
-	conn, err := s.connectIMAP(settings, account, account.LoginUsername, password)
+	conn, releaseIMAP, err := s.acquireIMAP(&mailSession{settings: settings, account: account, password: password})
 	if err != nil {
 		return err
 	}
-	defer conn.Logout()
+	defer func() { releaseIMAP(opErr) }()
 	status, err := conn.Select(imap.InboxName, true)
 	if err != nil {
 		return err

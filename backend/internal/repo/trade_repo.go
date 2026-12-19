@@ -743,7 +743,11 @@ const tradeOrderSelect = `
 	       o.stage_updated_at, o.created_at, o.updated_at,
 	       o.deal_date, o.settlement_month, o.shipping_address, o.import_key,
 	       o.ordoro_order_number, o.ordoro_account_user_id,
-	       COALESCE(o.sku_label_scene, 'null'::jsonb)
+	       COALESCE(o.sku_label_scene, 'null'::jsonb),
+	       COALESCE(o.followup_status, ''), o.next_followup_at, o.last_followup_at,
+	       COALESCE(o.last_followup_note, ''), COALESCE(o.followup_count, 0), COALESCE(o.lost_reason, ''),
+	       (SELECT COUNT(*) FROM trade_supplier_quotes sq WHERE sq.order_id = o.id),
+	       (SELECT COUNT(*) FROM trade_customer_quote_rounds cq WHERE cq.order_id = o.id)
 	FROM (SELECT * FROM trade_orders WHERE deleted_at IS NULL) o
 	JOIN trade_customers c ON c.id = o.customer_id
 	LEFT JOIN users u ON u.id = o.owner_id
@@ -752,6 +756,7 @@ const tradeOrderSelect = `
 func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	var order model.TradeOrder
 	var quoteDeadline, expectedShipDate, dealDate, forwarderSentAt, forwarderReceivedAt sql.NullTime
+	var nextFollowupAt, lastFollowupAt sql.NullTime
 	var channelID sql.NullInt64
 	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID, ordoroAccountUserID sql.NullInt64
 	var aiMissingFieldsRaw []byte
@@ -780,8 +785,19 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.StageUpdatedAt, &order.CreatedAt, &order.UpdatedAt,
 		&dealDate, &order.SettlementMonth, &order.ShippingAddress, &order.ImportKey,
 		&order.OrdoroOrderNumber, &ordoroAccountUserID, &skuLabelSceneRaw,
+		&order.FollowupStatus, &nextFollowupAt, &lastFollowupAt,
+		&order.LastFollowupNote, &order.FollowupCount, &order.LostReason,
+		&order.SupplierQuoteCount, &order.CustomerQuoteCount,
 	); err != nil {
 		return nil, err
+	}
+	if nextFollowupAt.Valid {
+		t := nextFollowupAt.Time
+		order.NextFollowupAt = &t
+	}
+	if lastFollowupAt.Valid {
+		t := lastFollowupAt.Time
+		order.LastFollowupAt = &t
 	}
 	if forwarderSentAt.Valid {
 		t := forwarderSentAt.Time
@@ -912,13 +928,19 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 		             AND CONCAT_WS(' ', search_parcel.tracking_no, search_parcel.carrier, search_parcel.forwarder_hub) ILIKE '%' || $6 || '%'
 		       )
 		       OR CONCAT_WS(' ', COALESCE(sh.forwarder_hub, ''), COALESCE(sh.forwarder_name, ''), COALESCE(sh.domestic_carrier, ''), COALESCE(sh.domestic_tracking_no, ''), COALESCE(sh.carrier, ''), COALESCE(sh.booking_no, '')) ILIKE '%' || $6 || '%')
-		  AND ($7 = '' OR o.settlement_month = $7)
+		  AND (
+		      $8 = ''
+		      OR ($8 = 'quotes' AND (o.stage IN ('inquiry', 'supplier_quote', 'quotation') OR (o.stage = 'cancelled' AND o.deal_date IS NULL)))
+		      OR ($8 = 'orders' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation') AND NOT (o.stage = 'cancelled' AND o.deal_date IS NULL))
+		  )
+		  AND ($7 = '' OR ($8 = 'quotes' AND TO_CHAR(o.inquiry_date, 'YYYY-MM') = $7) OR ($8 <> 'quotes' AND o.settlement_month = $7))
 		ORDER BY CASE WHEN o.stage IN ('completed', 'cancelled') THEN 1 ELSE 0 END,
 		         o.updated_at DESC, o.id DESC
 		LIMIT 2000`
 	rows, err := r.db.Query(
 		query, canViewAll, userID, pq.Array(stages), strings.TrimSpace(filter.Stage),
 		filter.CustomerID, strings.TrimSpace(filter.Search), strings.TrimSpace(filter.SettlementMonth),
+		strings.ToLower(strings.TrimSpace(filter.Kind)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list trade orders: %w", err)
@@ -1007,11 +1029,13 @@ func (r *TradeRepo) ListOrdersForBossReport(settlementMonths []string) ([]model.
 	query := `
 		SELECT o.id, o.order_no, o.customer_id, c.name, c.company_name,
 		       o.owner_id, COALESCE(u.username, ''), o.title, o.stage,
+		       COALESCE(NULLIF(TRIM(o.delivery_scope), ''), 'international'),
 		       o.currency, o.total_amount, o.quoted_goods_amount, o.quote_exchange_rate_cny,
 		       o.freight_mode, o.quoted_freight_amount,
 		       COALESCE(sh.actual_freight_currency, 'CNY'),
 		       COALESCE(sh.actual_freight_amount, 0),
 		       COALESCE(sh.actual_freight_to_cny_rate, 1),
+		       COALESCE(sh.actual_freight_notes, ''),
 		       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
 		       o.pricing_mode, o.ordoro_gross_amount,
 		       o.notes, o.source, o.ai_import_id,
@@ -1037,9 +1061,11 @@ func (r *TradeRepo) ListOrdersForBossReport(settlementMonths []string) ([]model.
 		if scanErr := rows.Scan(
 			&order.ID, &order.OrderNo, &order.CustomerID, &order.CustomerName, &order.CustomerCompany,
 			&order.OwnerID, &order.OwnerName, &order.Title, &order.Stage,
+			&order.DeliveryScope,
 			&order.Currency, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
 			&order.FreightMode, &order.QuotedFreightAmount,
 			&order.ActualFreightCurrency, &order.ActualFreightAmount, &order.ActualFreightToCNYRate,
+			&order.ActualFreightNotes,
 			&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
 			&order.PricingMode, &order.OrdoroGrossAmount,
 			&order.Notes, &order.Source, &order.AIImportID,
@@ -1316,7 +1342,7 @@ UPDATE trade_orders o SET quoted_goods_amount=t.goods,
  total_amount=CASE WHEN t.cancelled THEN 0
  WHEN pricing_mode='ordoro_bundled' AND ordoro_gross_amount>0 THEN
  GREATEST(0,ordoro_gross_amount-t.refund-COALESCE((SELECT SUM(ROUND((GREATEST(o.ordoro_gross_amount-o.payment_fee_amount,0)*cancelled_quantity/NULLIF(original_qty,0))::numeric,2)) FROM lines WHERE quoted_price<=0),0))
- ELSE t.goods+t.freight+quoted_freight_amount+payment_fee_amount END,
+ ELSE t.goods+t.freight+(CASE WHEN LOWER(COALESCE(o.freight_mode,'customer_forwarder'))='quoted' THEN o.quoted_freight_amount ELSE 0 END)+o.payment_fee_amount END,
  updated_at=NOW() FROM totals t WHERE o.id=$1 AND o.deleted_at IS NULL`
 
 func (r *TradeRepo) RecalculateOrderTotal(orderID int64) error {
@@ -2673,7 +2699,7 @@ func (r *TradeRepo) CreateInspectionPhoto(photo *model.TradeInspectionPhoto) err
 
 func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspectionPhoto, error) {
 	rows, err := r.db.Query(
-		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,a.filename,
+		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,COALESCE(a.content_hash,''),a.filename,
 		 p.note,COALESCE(p.photo_category,'product'),p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
 		 FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		 LEFT JOIN trade_order_items item ON item.id=p.order_item_id
@@ -2687,7 +2713,7 @@ func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspection
 	for rows.Next() {
 		var photo model.TradeInspectionPhoto
 		var itemID, directoryID, lineNo sql.NullInt64
-		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID,
+		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID, &photo.ContentHash,
 			&photo.Filename, &photo.Note, &photo.PhotoCategory, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -2714,7 +2740,7 @@ func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64]
 		return result, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,a.filename,
+		`SELECT p.id,p.order_id,p.order_item_id,item.line_no,COALESCE(item.sku,''),p.attachment_id,COALESCE(a.content_hash,''),a.filename,
 		 p.note,COALESCE(p.photo_category,'product'),p.uploaded_by,COALESCE(u.username,''),p.gallery_directory_id,p.created_at
 		 FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		 LEFT JOIN trade_order_items item ON item.id=p.order_item_id
@@ -2729,7 +2755,7 @@ func (r *TradeRepo) ListInspectionPhotosByOrderIDs(orderIDs []int64) (map[int64]
 	for rows.Next() {
 		var photo model.TradeInspectionPhoto
 		var itemID, directoryID, lineNo sql.NullInt64
-		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID,
+		if err := rows.Scan(&photo.ID, &photo.OrderID, &itemID, &lineNo, &photo.SKU, &photo.AttachmentID, &photo.ContentHash,
 			&photo.Filename, &photo.Note, &photo.PhotoCategory, &photo.UploadedBy, &photo.UploadedByName, &directoryID, &photo.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -2860,7 +2886,7 @@ func (r *TradeRepo) CreatePaymentProof(proof *model.TradePaymentProof) error {
 
 func (r *TradeRepo) ListPaymentProofs(orderID int64) ([]model.TradePaymentProof, error) {
 	rows, err := r.db.Query(
-		`SELECT p.id,p.order_id,p.quote_id,p.attachment_id,a.filename,a.mime_type,a.size,p.note,p.uploaded_by,
+		`SELECT p.id,p.order_id,p.quote_id,p.attachment_id,COALESCE(a.content_hash,''),a.filename,a.mime_type,a.size,p.note,p.uploaded_by,
 			 COALESCE(u.username,''),p.gallery_directory_id,p.created_at
 		 FROM trade_customer_payment_proofs p
 		 JOIN attachments a ON a.id=p.attachment_id
@@ -2876,7 +2902,7 @@ func (r *TradeRepo) ListPaymentProofs(orderID int64) ([]model.TradePaymentProof,
 		var proof model.TradePaymentProof
 		var directoryID sql.NullInt64
 		if err := rows.Scan(
-			&proof.ID, &proof.OrderID, &proof.QuoteID, &proof.AttachmentID, &proof.Filename,
+			&proof.ID, &proof.OrderID, &proof.QuoteID, &proof.AttachmentID, &proof.ContentHash, &proof.Filename,
 			&proof.MimeType, &proof.Size,
 			&proof.Note, &proof.UploadedBy, &proof.UploadedByName, &directoryID, &proof.CreatedAt,
 		); err != nil {
@@ -2991,7 +3017,7 @@ func (r *TradeRepo) ListInspectionPhotoOrderIDsByAttachment(attachmentID int64) 
 
 func (r *TradeRepo) ListItemImageOrdersByAttachment(attachmentID int64) ([]TradeItemImageAttachmentRef, error) {
 	rows, err := r.db.Query(
-		`SELECT DISTINCT order_id, COALESCE(source, 'inquiry') FROM trade_item_images WHERE attachment_id = $1`,
+		`SELECT DISTINCT order_id, 'inquiry'::text FROM trade_item_images WHERE attachment_id = $1`,
 		attachmentID,
 	)
 	if err != nil {

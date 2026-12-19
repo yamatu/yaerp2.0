@@ -1047,29 +1047,32 @@ export function buildBlankCanvasPreset(): LabelSceneDoc {
   };
 }
 
+// Built-in presets ALWAYS emit dynamic placeholder scenes (autoBindItems: true,
+// {{country_customer}} / {{sku}} / {{qty}}) so saving/restoring them across
+// orders never bakes Order A's literal customer or SKU text onto Order B.
 export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
   {
     key: "trade-standard-a4-10up",
     name: "A4 常用标准标签（10张/页 · 2×5）",
     description: "国家+客户 / No. / Part number / QTY，自动适配 A4 两列排版",
     category: "sku",
-    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 53 }),
+    build: () => buildStandardTradeLabelScene(undefined, { widthMM: 95, heightMM: 53 }),
   },
   {
     key: "trade-standard-a4-8up",
     name: "A4 中大号标签（8张/页 · 2×4）",
     description: "字号更清晰，适合多型号或大一点的包装袋/外箱",
     category: "sku",
-    build: (ctx) => buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 67.5 }),
+    build: () => buildStandardTradeLabelScene(undefined, { widthMM: 95, heightMM: 67.5 }),
   },
   {
     key: "trade-half-a4",
     name: "半张 A4 大箱贴（2张/页）",
     description: "一张 A4 纸上下排 2 张大号外箱标签，远距离清晰可见",
     category: "packing",
-    build: (ctx) =>
+    build: () =>
       resizeSceneProportionally(
-        buildStandardTradeLabelScene(ctx, { widthMM: 95, heightMM: 67.5 }),
+        buildStandardTradeLabelScene(undefined, { widthMM: 95, heightMM: 67.5 }),
         193.5,
         138.5,
         { scaleFonts: true },
@@ -1080,8 +1083,8 @@ export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
     name: "带唛头标准标签（A4 8张/页）",
     description: "顶部带「唛头：」行（适合俄罗斯/货代专线唛头）+ 国家客户 + 型号数量",
     category: "packing",
-    build: (ctx) =>
-      buildStandardTradeLabelScene(ctx, {
+    build: () =>
+      buildStandardTradeLabelScene(undefined, {
         widthMM: 95,
         heightMM: 67.5,
         includeMarkRow: true,
@@ -1096,6 +1099,17 @@ export const BUILTIN_CANVAS_PRESETS: BuiltinCanvasPreset[] = [
     build: () => buildBlankCanvasPreset(),
   },
 ];
+
+// Checks whether a scene uses dynamic order placeholders (safe to reuse across orders)
+// rather than baked single-order customer/SKU literals.
+export function isReusableDynamicLabelScene(scene: LabelSceneDoc | null | undefined): boolean {
+  if (!scene || !Array.isArray(scene.elements)) return false;
+  const grid = scene.elements.find((el) => el.type === "table" && el.id === "carton-grid");
+  if (!grid || grid.type !== "table") return false;
+  if (!grid.autoBindItems) return false;
+  const serialized = JSON.stringify(grid.cells || []);
+  return serialized.includes("{{");
+}
 
 const LOCAL_TEMPLATES_KEY = "yaerp:visual-label-templates:v2";
 const LOCAL_LAST_SCENE_KEY = "yaerp:visual-label-last-scene:v2";

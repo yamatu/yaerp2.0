@@ -59,6 +59,14 @@ func CompactSKU(raw string) string {
 	return b.String()
 }
 
+var (
+	ocrNoiseISODateRe   = regexp.MustCompile(`^(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$`)
+	ocrNoiseDMYDateRe   = regexp.MustCompile(`^\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}$`)
+	ocrNoiseTimeRe      = regexp.MustCompile(`^\d{1,2}[-:]\d{2}[-:]\d{2}$`)
+	ocrNoiseUnitSpecRe  = regexp.MustCompile(`^\d+(?:\.\d+)?(?:V|VDC|VAC|KV|MV|A|MA|HZ|KHZ|MHZ|W|KW|MW|KG|MG|MM|CM|UM|NM|RPM|BAR|PSI|MPA|MB|GB|KB|PX|DPI|PCS|QTY)$`)
+	ocrNoiseVersionRe   = regexp.MustCompile(`^(?:V|VER|REV)\d+(?:\.\d+)*$`)
+)
+
 func isLikelyNoiseToken(tok string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(tok))
 	if len(upper) < 4 || len(upper) > 40 {
@@ -70,23 +78,16 @@ func isLikelyNoiseToken(tok string) bool {
 	if dateLikeNumericRegex.MatchString(upper) || timestampNumericRegex.MatchString(upper) {
 		return true
 	}
-	// Reject ISO dates like 2026-12-13 or 2026/12/13 or 12-13-2026
-	if matched, _ := regexp.MatchString(`^(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$`, upper); matched {
+	if ocrNoiseISODateRe.MatchString(upper) || ocrNoiseDMYDateRe.MatchString(upper) {
 		return true
 	}
-	if matched, _ := regexp.MatchString(`^\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}$`, upper); matched {
+	if ocrNoiseTimeRe.MatchString(upper) {
 		return true
 	}
-	// Reject times like 16-01-21 or 16:01:21
-	if matched, _ := regexp.MatchString(`^\d{1,2}[-:]\d{2}[-:]\d{2}$`, upper); matched {
+	if ocrNoiseUnitSpecRe.MatchString(upper) {
 		return true
 	}
-	// Reject voltage/frequency/weight specs like 24VDC, 220VAC, 50HZ, 100KG, 500MA, 10MM, 200W
-	if matched, _ := regexp.MatchString(`^\d+(?:\.\d+)?(?:V|VDC|VAC|KV|MV|A|MA|HZ|KHZ|MHZ|W|KW|MW|KG|MG|MM|CM|UM|NM|RPM|BAR|PSI|MPA|MB|GB|KB|PX|DPI|PCS|QTY)$`, upper); matched {
-		return true
-	}
-	// Reject common URL/file extensions or pure version strings like V1.0 / R2.3
-	if matched, _ := regexp.MatchString(`^(?:V|VER|REV)\d+(?:\.\d+)*$`, upper); matched {
+	if ocrNoiseVersionRe.MatchString(upper) {
 		return true
 	}
 	// Must contain at least one digit (pure words like "SIEMENS-CHINA" are brand/text, not SKU)

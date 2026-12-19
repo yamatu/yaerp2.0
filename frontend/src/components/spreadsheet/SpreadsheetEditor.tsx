@@ -823,7 +823,7 @@ export default function SpreadsheetEditor({ sheetId, sheet: initialSheet }: Prop
       unsubBatch()
       unsubInsert()
       unsubDelete()
-      wsClient.disconnect()
+      wsClient.leaveSheet(sheetId)
     }
   }, [setRows, sheetId])
 

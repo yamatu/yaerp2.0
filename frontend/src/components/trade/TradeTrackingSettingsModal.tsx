@@ -47,6 +47,14 @@ export function TradeTrackingSettingsModal({ onClose }: { onClose: () => void })
     };
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, saving]);
+
   const handleSave = async (clearFlags?: Record<string, boolean>) => {
     setSaving(true);
     setError("");
@@ -58,10 +66,10 @@ export function TradeTrackingSettingsModal({ onClose }: { onClose: () => void })
         use_proxy_for_intl: useProxyForIntl,
         ...clearFlags,
       };
-      if (dhlKey.trim()) payload.dhl_api_key = dhlKey.trim();
-      if (kuaidi100Key.trim()) payload.kuaidi100_key = kuaidi100Key.trim();
-      if (kdniaoKey.trim()) payload.kdniao_api_key = kdniaoKey.trim();
-      if (track17Key.trim()) payload.track17_api_key = track17Key.trim();
+      if (!clearFlags?.clear_dhl_api_key && dhlKey.trim()) payload.dhl_api_key = dhlKey.trim();
+      if (!clearFlags?.clear_kuaidi100_key && kuaidi100Key.trim()) payload.kuaidi100_key = kuaidi100Key.trim();
+      if (!clearFlags?.clear_kdniao_key && kdniaoKey.trim()) payload.kdniao_api_key = kdniaoKey.trim();
+      if (!clearFlags?.clear_track17_api_key && track17Key.trim()) payload.track17_api_key = track17Key.trim();
 
       const res = await api.put<TradeTrackingSettingsView>("/trade/tracking/settings", payload);
       if (res.code !== 0 || !res.data) {

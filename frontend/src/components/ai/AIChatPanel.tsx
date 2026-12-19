@@ -717,7 +717,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   const [contextDropActive, setContextDropActive] = useState(false)
   const [loadingContextWorkbookId, setLoadingContextWorkbookId] = useState<number | null>(null)
   const [suggestionSeed, setSuggestionSeed] = useState(0)
-  const { workbooks } = useWorkbooks()
+  const { workbooks } = useWorkbooks(open || contextPickerOpen)
   const messagesScrollRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -761,12 +761,13 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   }, [open, contextPickerOpen, effectiveUserId, refreshPermissionSnapshot])
 
   useEffect(() => {
+    if (!open && !contextPickerOpen) return
     return subscribeDataChanged((detail) => {
       if (detail.resourcesChanged || detail.sheetIds.length > 0) {
         void refreshPermissionSnapshot()
       }
     })
-  }, [refreshPermissionSnapshot])
+  }, [open, contextPickerOpen, refreshPermissionSnapshot])
 
   const { workbookPermMap, sheetPermMap } = useMemo(() => {
     const wbMap = new Map<number, MyPermissionWorkbookEntry>()

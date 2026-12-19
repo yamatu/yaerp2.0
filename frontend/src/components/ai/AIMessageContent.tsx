@@ -1,12 +1,18 @@
 'use client'
 
-import { isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Components } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
+import 'katex/dist/katex.min.css'
 import { Check, Copy, MessageSquarePlus, Table2 } from 'lucide-react'
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath]
+const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]['rehypePlugins'] = [
+  [rehypeKatex, { strict: false, throwOnError: false }],
+]
 
 interface Props {
   content: string
@@ -135,7 +141,7 @@ const markdownComponents: Components = {
   table: ({ children, node: _node, ...props }) => <MarkdownTable {...props}>{children}</MarkdownTable>,
 }
 
-export default function AIMessageContent({ content, onQuoteSelection }: Props) {
+function AIMessageContentInner({ content, onQuoteSelection }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string
@@ -143,6 +149,7 @@ export default function AIMessageContent({ content, onQuoteSelection }: Props) {
     left: number
   } | null>(null)
   const [copiedQuote, setCopiedQuote] = useState(false)
+  const normalizedContent = useMemo(() => normalizeLatexDelimiters(content), [content])
 
   const clearSelectionPopover = useCallback(() => {
     setSelectionPopover(null)
@@ -226,13 +233,16 @@ export default function AIMessageContent({ content, onQuoteSelection }: Props) {
         </div>
       )}
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={markdownComponents}
         skipHtml
       >
-        {normalizeLatexDelimiters(content)}
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   )
 }
+
+const AIMessageContent = memo(AIMessageContentInner)
+export default AIMessageContent

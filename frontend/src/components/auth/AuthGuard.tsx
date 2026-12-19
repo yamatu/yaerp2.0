@@ -1,7 +1,7 @@
 'use client'
 
 import { ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   ACT_AS_CHANGED_EVENT,
@@ -9,6 +9,7 @@ import {
   clearTokens,
   fetchCurrentUser,
   getActAsUserId,
+  getRefreshToken,
   getStoredUser,
   hasRole,
   isAuthenticated,
@@ -24,18 +25,26 @@ interface AuthGuardProps {
 export function AuthGuard({ children, requireRole }: AuthGuardProps) {
   const router = useRouter()
   const [checked, setChecked] = useState(false)
+  const verifySeqRef = useRef(0)
 
   useEffect(() => {
     let mounted = true
 
     async function verify() {
-      if (!isAuthenticated()) {
+      const seq = ++verifySeqRef.current
+      const hasValidAccess = isAuthenticated()
+      const hasRefresh = Boolean(getRefreshToken())
+      if (!hasValidAccess && !hasRefresh) {
         clearTokens()
+        if (mounted) setChecked(false)
         router.replace('/login')
         return
       }
 
-      let user: AuthUser | null = getStoredUser()
+      // If access token expired while refresh token is still present, force
+      // fetchCurrentUser() so api.ts silently refreshes the session instead of
+      // prematurely destroying tokens and kicking the user to /login.
+      let user: AuthUser | null = hasValidAccess ? getStoredUser() : null
 
       if (!user) {
         try {
@@ -43,6 +52,7 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
         } catch {
           user = null
         }
+        if (!mounted || seq !== verifySeqRef.current) return
         // If impersonation failed (403 revoked delegation or disabled target),
         // fall back cleanly to own account instead of logging the user out.
         if (!user && getActAsUserId()) {
@@ -55,20 +65,22 @@ export function AuthGuard({ children, requireRole }: AuthGuardProps) {
         }
       }
 
+      if (!mounted || seq !== verifySeqRef.current) return
+
       if (!user) {
         clearTokens()
+        setChecked(false)
         router.replace('/login')
         return
       }
 
       if (requireRole && (requireRole === 'admin' ? !isRealAdmin(user) : !hasRole(user, requireRole))) {
+        setChecked(false)
         router.replace('/')
         return
       }
 
-      if (mounted) {
-        setChecked(true)
-      }
+      setChecked(true)
     }
 
     void verify()

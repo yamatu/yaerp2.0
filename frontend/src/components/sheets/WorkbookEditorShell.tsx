@@ -376,8 +376,10 @@ export default function WorkbookEditorShell({
     }
   }, [requestedSheetId]);
 
-  const openSheet = (sheet: Sheet) => {
+  const openSheet = async (sheet: Sheet) => {
     setSheetActionError("");
+    if (sheet.id === activeSheet?.id) return;
+    await prepareDataMutation();
     router.push(`/sheets/${workbookId}/${sheet.id}`);
   };
 

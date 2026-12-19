@@ -1196,7 +1196,7 @@ function triggerBrowserDownload(blob: Blob, filename: string) {
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
-  window.URL.revokeObjectURL(url)
+  window.setTimeout(() => window.URL.revokeObjectURL(url), 10000)
 }
 
 function hasPrintableCellContent(cell: unknown) {
@@ -1882,8 +1882,25 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const persistRef = useRef<(() => Promise<void>) | null>(null)
   const reloadTokenRef = useRef(reloadToken)
   const pdfPreviewUrlRef = useRef<string | null>(null)
+  const pdfPreviewSeqRef = useRef(0)
+  const componentMountedRef = useRef(true)
   const applyingRemotePatchRef = useRef(false)
+  const applyingRemotePatchDepthRef = useRef(0)
   const remotePatchResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const runWithRemotePatch = useCallback(<T,>(fn: () => T): T => {
+    applyingRemotePatchDepthRef.current += 1
+    applyingRemotePatchRef.current = true
+    try {
+      return fn()
+    } finally {
+      queueMicrotask(() => {
+        applyingRemotePatchDepthRef.current = Math.max(0, applyingRemotePatchDepthRef.current - 1)
+        if (applyingRemotePatchDepthRef.current === 0) {
+          applyingRemotePatchRef.current = false
+        }
+      })
+    }
+  }, [])
   const silentSyncInFlightRef = useRef<Promise<void> | null>(null)
   const silentSyncQueuedRef = useRef(false)
   const sheetEditorActiveRef = useRef(false)
@@ -3622,20 +3639,19 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     setActionError('')
     try {
       latestSheetRef.current = { ...latestSheetRef.current, columns: nextColumns }
-      applyingRemotePatchRef.current = true
-      applyColumnDataControls(univerAPI, worksheet, nextColumns, new Set(keys))
-      applyingRemotePatchRef.current = false
+      runWithRemotePatch(() => {
+        applyColumnDataControls(univerAPI, worksheet, nextColumns, new Set(keys))
+      })
       await persistCurrentSheet()
       setShowFieldControlPanel(false)
       setApprovalNotice(`已为 ${keys.length} 列应用${fieldControlType === 'checkbox' ? '复选框' : fieldControlType === 'select' ? '下拉列表与状态颜色' : '普通文本'}。`)
       window.setTimeout(() => setApprovalNotice(''), 3200)
     } catch (err) {
-      applyingRemotePatchRef.current = false
       setActionError(err instanceof Error ? err.message : '字段控件保存失败，请稍后再试。')
     } finally {
       setFieldControlApplying(false)
     }
-  }, [editLocked, fieldControlColors, fieldControlOptions, fieldControlSearchable, fieldControlType, persistCurrentSheet, selectedColumnKeys, syncSelectionState])
+  }, [editLocked, fieldControlColors, fieldControlOptions, fieldControlSearchable, fieldControlType, persistCurrentSheet, runWithRemotePatch, selectedColumnKeys, syncSelectionState])
 
   const handleSearchableOptionSelect = useCallback((value: string | null) => {
     const target = optionPickerTarget
@@ -3810,26 +3826,22 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       const columns = latestSheetRef.current.columns || []
       if (!worksheet) return
 
-      if (remotePatchResetTimerRef.current) {
-        clearTimeout(remotePatchResetTimerRef.current)
-        remotePatchResetTimerRef.current = null
-      }
-      applyingRemotePatchRef.current = true
-
       const persistedCellData = persistedWorksheetDataRef.current?.cellData as Record<string, Record<string, { p?: unknown } | undefined> | undefined> | undefined
-      changes.forEach((change) => {
-        const columnIndex = columns.findIndex((column) => column.key === change.col)
-        if (columnIndex < 0) return
+      runWithRemotePatch(() => {
+        changes.forEach((change) => {
+          const columnIndex = columns.findIndex((column) => column.key === change.col)
+          if (columnIndex < 0) return
 
-        const hadPreviousP = Boolean(persistedCellData?.[String(change.row + 1)]?.[String(columnIndex)]?.p)
-        const range = worksheet.getRange(change.row + 1, columnIndex, 1, 1)
-        if (typeof change.value === 'string' && change.value.startsWith('=')) {
-          range.setValue((hadPreviousP ? { f: change.value, p: null } : { f: change.value }) as unknown as ICellData)
-        } else if (hadPreviousP) {
-          range.setValue({ v: (change.value ?? '') as string | number | boolean, p: null } as unknown as ICellData)
-        } else {
-          range.setValue((change.value ?? '') as string | number | boolean)
-        }
+          const hadPreviousP = Boolean(persistedCellData?.[String(change.row + 1)]?.[String(columnIndex)]?.p)
+          const range = worksheet.getRange(change.row + 1, columnIndex, 1, 1)
+          if (typeof change.value === 'string' && change.value.startsWith('=')) {
+            range.setValue((hadPreviousP ? { f: change.value, p: null } : { f: change.value }) as unknown as ICellData)
+          } else if (hadPreviousP) {
+            range.setValue({ v: (change.value ?? '') as string | number | boolean, p: null } as unknown as ICellData)
+          } else {
+            range.setValue((change.value ?? '') as string | number | boolean)
+          }
+        })
       })
 
       persistedWorksheetDataRef.current = applyRealtimeCellChangesToWorksheetSnapshot(
@@ -3840,13 +3852,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       syncSelectionState()
     } catch (err) {
       console.error('Failed to apply incoming sheet updates:', err)
-    } finally {
-      remotePatchResetTimerRef.current = setTimeout(() => {
-        applyingRemotePatchRef.current = false
-        remotePatchResetTimerRef.current = null
-      }, 200)
     }
-  }, [syncSelectionState])
+  }, [runWithRemotePatch, syncSelectionState])
 
   const syncSheetSilently = useCallback(async () => {
     if (sheetEditorActiveRef.current || imeComposingRef.current) {
@@ -3946,12 +3953,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           serverSnapshot = cloneJsonSnapshot(nextWorkbook.sheets[nextWorkbook.sheetOrder[0]] as Partial<IWorksheetData>)
         }
 
-        if (remotePatchResetTimerRef.current) {
-          clearTimeout(remotePatchResetTimerRef.current)
-          remotePatchResetTimerRef.current = null
-        }
-        applyingRemotePatchRef.current = true
-
         const sameColumnLayout = previousColumns.length === nextColumns.length && previousColumns.every(
           (column, index) => column.key === nextColumns[index]?.key
         )
@@ -3964,64 +3965,66 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         const baselineCellData = baselineSnapshot.cellData as Record<string, Record<string, unknown> | undefined> | undefined
         const localCellData = localSnapshot?.cellData as Record<string, Record<string, unknown> | undefined> | undefined
 
-        if (sameColumnLayout && serverChanges.length <= 100) {
-          serverChanges.forEach((change) => {
-            const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
-            if (columnIndex < 0) return
-            const rowKey = String(change.row + 1)
-            const colKey = String(columnIndex)
-            const serverCell = serverCellData?.[rowKey]?.[colKey]
-            const prevCell = baselineCellData?.[rowKey]?.[colKey] as { p?: unknown; s?: unknown } | undefined
-            if (serverCell && typeof serverCell === 'object') {
+        runWithRemotePatch(() => {
+          if (sameColumnLayout && serverChanges.length <= 100) {
+            serverChanges.forEach((change) => {
+              const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
+              if (columnIndex < 0) return
+              const rowKey = String(change.row + 1)
+              const colKey = String(columnIndex)
+              const serverCell = serverCellData?.[rowKey]?.[colKey]
+              const prevCell = baselineCellData?.[rowKey]?.[colKey] as { p?: unknown; s?: unknown } | undefined
+              if (serverCell && typeof serverCell === 'object') {
+                worksheet
+                  .getRange(change.row + 1, columnIndex, 1, 1)
+                  .setValue(resolveCellForWorksheetApply(serverCell, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
+                return
+              }
               worksheet
                 .getRange(change.row + 1, columnIndex, 1, 1)
-                .setValue(resolveCellForWorksheetApply(serverCell, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
+                .setValue(resolveCellForWorksheetApply(null, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
+            })
+          } else {
+            const extent = getWorksheetSnapshotExtent(baselineSnapshot, serverSnapshot)
+            const targetColumnCount = Math.max(extent.columnCount, previousColumns.length, nextColumns.length, 1)
+            const targetRowCount = Math.max(extent.rowCount, 1)
+            if (worksheet.getMaxRows() < targetRowCount) worksheet.setRowCount(targetRowCount)
+            if (worksheet.getMaxColumns() < targetColumnCount) worksheet.setColumnCount(targetColumnCount)
+            worksheet.getRange(0, 0, targetRowCount, targetColumnCount).setValues(
+              buildWorksheetSyncMatrix(serverSnapshot, targetRowCount, targetColumnCount, serverStyles, baselineSnapshot)
+            )
+          }
+
+          applyWorksheetSnapshotPresentation(
+            worksheet,
+            serverSnapshot,
+            serverStyles,
+            baselineSnapshot
+          )
+
+          nextColumns.forEach((column, index) => {
+            if (column.width && worksheet.getColumnWidth(index) !== column.width) {
+              worksheet.setColumnWidth(index, column.width)
+            }
+          })
+          if (nextSheet.name && nextSheet.name !== previousSheet.name) {
+            worksheet.setName(nextSheet.name)
+          }
+
+          localChanges.forEach((change) => {
+            const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
+            if (columnIndex < 0) return
+            const localCell = localCellData?.[String(change.row + 1)]?.[String(columnIndex)] as { p?: unknown } | undefined
+            if (localCell && typeof localCell === 'object' && localCell.p) {
+              worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(cloneJsonSnapshot(localCell as ICellData))
               return
             }
-            worksheet
-              .getRange(change.row + 1, columnIndex, 1, 1)
-              .setValue(resolveCellForWorksheetApply(null, serverStyles, Boolean(prevCell?.p), Boolean(prevCell?.s)))
+            worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(
+              typeof change.value === 'string' && change.value.startsWith('=')
+                ? { f: change.value }
+                : (change.value ?? '') as string | number | boolean
+            )
           })
-        } else {
-          const extent = getWorksheetSnapshotExtent(baselineSnapshot, serverSnapshot)
-          const targetColumnCount = Math.max(extent.columnCount, previousColumns.length, nextColumns.length, 1)
-          const targetRowCount = Math.max(extent.rowCount, 1)
-          if (worksheet.getMaxRows() < targetRowCount) worksheet.setRowCount(targetRowCount)
-          if (worksheet.getMaxColumns() < targetColumnCount) worksheet.setColumnCount(targetColumnCount)
-          worksheet.getRange(0, 0, targetRowCount, targetColumnCount).setValues(
-            buildWorksheetSyncMatrix(serverSnapshot, targetRowCount, targetColumnCount, serverStyles, baselineSnapshot)
-          )
-        }
-
-        applyWorksheetSnapshotPresentation(
-          worksheet,
-          serverSnapshot,
-          serverStyles,
-          baselineSnapshot
-        )
-
-        nextColumns.forEach((column, index) => {
-          if (column.width && worksheet.getColumnWidth(index) !== column.width) {
-            worksheet.setColumnWidth(index, column.width)
-          }
-        })
-        if (nextSheet.name && nextSheet.name !== previousSheet.name) {
-          worksheet.setName(nextSheet.name)
-        }
-
-        localChanges.forEach((change) => {
-          const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
-          if (columnIndex < 0) return
-          const localCell = localCellData?.[String(change.row + 1)]?.[String(columnIndex)] as { p?: unknown } | undefined
-          if (localCell && typeof localCell === 'object' && localCell.p) {
-            worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(cloneJsonSnapshot(localCell as ICellData))
-            return
-          }
-          worksheet.getRange(change.row + 1, columnIndex, 1, 1).setValue(
-            typeof change.value === 'string' && change.value.startsWith('=')
-              ? { f: change.value }
-              : (change.value ?? '') as string | number | boolean
-          )
         })
 
         latestSheetRef.current = nextSheet
@@ -4033,25 +4036,18 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         requestProtectionHighlightRefresh()
         await onExternalReload?.()
 
-        remotePatchResetTimerRef.current = setTimeout(() => {
-          applyingRemotePatchRef.current = false
-          remotePatchResetTimerRef.current = null
-          if (localChanges.length > 0) {
+        if (localChanges.length > 0) {
+          queueMicrotask(() => {
             void persistRef.current?.().catch((syncError) => {
               console.error('Failed to preserve local changes after AI sync:', syncError)
             })
-          }
-        }, 200)
+          })
+        }
       } while (silentSyncQueuedRef.current)
     }
 
     const request = runSync()
       .catch((syncError) => {
-        if (remotePatchResetTimerRef.current) {
-          clearTimeout(remotePatchResetTimerRef.current)
-          remotePatchResetTimerRef.current = null
-        }
-        applyingRemotePatchRef.current = false
         console.error('Failed to sync AI sheet updates:', syncError)
         setActionError(syncError instanceof Error ? syncError.message : '同步 AI 表格修改失败，请稍后重试。')
       })
@@ -4060,7 +4056,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       })
     silentSyncInFlightRef.current = request
     return request
-  }, [onExternalReload, requestProtectionHighlightRefresh, sheetId, syncSelectionState, workbookId])
+  }, [onExternalReload, requestProtectionHighlightRefresh, runWithRemotePatch, sheetId, syncSelectionState, workbookId])
 
   const flushDeferredRealtimeUpdates = useCallback(() => {
     if (sheetEditorActiveRef.current || imeComposingRef.current) return
@@ -4249,6 +4245,27 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     }
     await persistRef.current?.()
   }), [commitActiveCellEditor, editLocked])
+
+  // Warn before closing/reloading the browser tab while spreadsheet edits have not finished saving.
+  useEffect(() => {
+    componentMountedRef.current = true
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      const hasUnsaved =
+        Boolean(saveTimerRef.current) ||
+        pendingLocalPersistRef.current ||
+        Boolean(persistInFlightRef.current) ||
+        dirtyCellCoordsRef.current.size > 0 ||
+        fullSnapshotDirtyRef.current
+      if (!hasUnsaved) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      componentMountedRef.current = false
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [])
 
   // Ctrl+S shortcut
   useEffect(() => {
@@ -4997,15 +5014,16 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                   })
 
                   if (revertedChanges.length > 0) {
-                    applyingRemotePatchRef.current = true
-                    revertedChanges.forEach((change) => {
-                      const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
-                      if (columnIndex < 0 || change.row < 0) return
-                      workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
-                        typeof change.value === 'string' && change.value.startsWith('=')
-                          ? { f: change.value }
-                          : (change.value ?? '') as string | number | boolean
-                      )
+                    runWithRemotePatch(() => {
+                      revertedChanges.forEach((change) => {
+                        const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
+                        if (columnIndex < 0 || change.row < 0) return
+                        workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
+                          typeof change.value === 'string' && change.value.startsWith('=')
+                            ? { f: change.value }
+                            : (change.value ?? '') as string | number | boolean
+                        )
+                      })
                     })
                     const pendingStates = Array.isArray(res.data?.pending_states) ? res.data.pending_states : []
                     if (pendingStates.length > 0) {
@@ -5017,31 +5035,22 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                       setApprovalNotice(`已提交 ${pendingStates.length} 个单元格审批，正式数据保持原值。`)
                       window.setTimeout(() => setApprovalNotice(''), 4200)
                     }
-                    if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
-                    remotePatchResetTimerRef.current = setTimeout(() => {
-                      applyingRemotePatchRef.current = false
-                      remotePatchResetTimerRef.current = null
-                    }, 200)
                   }
 
                   const computedChanges = Array.isArray(res.data?.computed_changes) ? res.data.computed_changes : []
                   if (computedChanges.length > 0) {
-                    applyingRemotePatchRef.current = true
-                    computedChanges.forEach((change) => {
-                      const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
-                      if (columnIndex < 0 || change.row < 0) return
-                      workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
+                    runWithRemotePatch(() => {
+                      computedChanges.forEach((change) => {
+                        const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
+                        if (columnIndex < 0 || change.row < 0) return
+                        workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
+                      })
                     })
                     persistedWorksheetDataRef.current = applyRealtimeCellChangesToWorksheetSnapshot(
                       existingPersisted,
                       computedChanges,
                       existingColumns
                     )
-                    if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
-                    remotePatchResetTimerRef.current = setTimeout(() => {
-                      applyingRemotePatchRef.current = false
-                      remotePatchResetTimerRef.current = null
-                    }, 200)
                   }
 
                   if (Object.keys(stylesPatch).length > 0) {
@@ -5182,15 +5191,16 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
               const revertedChanges = Array.isArray(res.data?.reverted_changes) ? res.data.reverted_changes : []
               if (revertedChanges.length > 0) {
-                applyingRemotePatchRef.current = true
-                revertedChanges.forEach((change) => {
-                  const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
-                  if (columnIndex < 0 || change.row < 0) return
-                  workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
-                    typeof change.value === 'string' && change.value.startsWith('=')
-                      ? { f: change.value }
-                      : (change.value ?? '') as string | number | boolean
-                  )
+                runWithRemotePatch(() => {
+                  revertedChanges.forEach((change) => {
+                    const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
+                    if (columnIndex < 0 || change.row < 0) return
+                    workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
+                      typeof change.value === 'string' && change.value.startsWith('=')
+                        ? { f: change.value }
+                        : (change.value ?? '') as string | number | boolean
+                    )
+                  })
                 })
                 savedSheet = applyRealtimeCellChangesToWorksheetSnapshot(savedSheet, revertedChanges, nextColumns)
                 nextConfig.univerSheetData = savedSheet
@@ -5204,28 +5214,19 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                   setApprovalNotice(`已提交 ${pendingStates.length} 个单元格审批，正式数据保持原值。`)
                   window.setTimeout(() => setApprovalNotice(''), 4200)
                 }
-                if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
-                remotePatchResetTimerRef.current = setTimeout(() => {
-                  applyingRemotePatchRef.current = false
-                  remotePatchResetTimerRef.current = null
-                }, 200)
               }
 
               const computedChanges = Array.isArray(res.data?.computed_changes) ? res.data.computed_changes : []
               if (computedChanges.length > 0) {
-                applyingRemotePatchRef.current = true
-                computedChanges.forEach((change) => {
-                  const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
-                  if (columnIndex < 0 || change.row < 0) return
-                  workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
+                runWithRemotePatch(() => {
+                  computedChanges.forEach((change) => {
+                    const columnIndex = nextColumns.findIndex((column) => column.key === change.col)
+                    if (columnIndex < 0 || change.row < 0) return
+                    workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
+                  })
                 })
                 savedSheet = applyRealtimeCellChangesToWorksheetSnapshot(savedSheet, computedChanges, nextColumns)
                 nextConfig.univerSheetData = savedSheet
-                if (remotePatchResetTimerRef.current) clearTimeout(remotePatchResetTimerRef.current)
-                remotePatchResetTimerRef.current = setTimeout(() => {
-                  applyingRemotePatchRef.current = false
-                  remotePatchResetTimerRef.current = null
-                }, 200)
               }
 
               latestSheetRef.current = {
@@ -5643,6 +5644,23 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           protectionGuardDisposable.dispose()
           editStartedPresenceDisposable.dispose()
           editEndedPresenceDisposable.dispose()
+          // Best-effort flush of debounced local edits before disposing Univer so
+          // abrupt route transitions or reloads do not silently lose pending cells.
+          if (
+            saveTimerRef.current ||
+            pendingLocalPersistRef.current ||
+            dirtyCellCoordsRef.current.size > 0 ||
+            fullSnapshotDirtyRef.current
+          ) {
+            if (saveTimerRef.current) {
+              clearTimeout(saveTimerRef.current)
+              saveTimerRef.current = null
+            }
+            const flushFn = persistRef.current
+            if (flushFn) {
+              void flushFn().catch(() => undefined)
+            }
+          }
           persistRef.current = null
           schedulePersistRef.current = () => undefined
           workbookApiRef.current = null
@@ -5663,6 +5681,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           deferredIncomingChangesRef.current = []
           deferredSilentSyncRef.current = false
           if (remotePatchResetTimerRef.current) { clearTimeout(remotePatchResetTimerRef.current); remotePatchResetTimerRef.current = null }
+          applyingRemotePatchDepthRef.current = 0
           applyingRemotePatchRef.current = false
           persistedWorksheetDataRef.current = null
           presenceSendRef.current = { signature: '', sentAt: 0 }
@@ -6072,6 +6091,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
     setActionError('')
     setExportAction('pdf')
+    const previewSeq = ++pdfPreviewSeqRef.current
     try {
       if (canEditSheet) {
         await persistCurrentSheet()
@@ -6107,6 +6127,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
       const blob = await response.blob()
       const filename = parseFilenameFromDisposition(response.headers.get('Content-Disposition'), fallbackFilename)
+      if (!componentMountedRef.current || previewSeq !== pdfPreviewSeqRef.current) {
+        return
+      }
       if (pdfPreviewUrlRef.current) {
         window.URL.revokeObjectURL(pdfPreviewUrlRef.current)
       }
@@ -6115,10 +6138,13 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       setPdfPreview({ url, filename, blob })
       setShowPdfExportPanel(false)
     } catch (err) {
+      if (!componentMountedRef.current || previewSeq !== pdfPreviewSeqRef.current) return
       console.error('Failed to export PDF:', err)
       setActionError(err instanceof Error ? err.message : '生成 PDF 预览失败，请稍后再试。')
     } finally {
-      setExportAction('')
+      if (componentMountedRef.current && previewSeq === pdfPreviewSeqRef.current) {
+        setExportAction('')
+      }
     }
   }, [canEditSheet, effectiveCanViewSheet, pdfExportScope, pdfFitToWidth, pdfOrientation, pdfPaperSize, persistCurrentSheet, selectedPdfSheetIds, sheetId, workbookExportName, workbookId, workbookSheetOptions])
 

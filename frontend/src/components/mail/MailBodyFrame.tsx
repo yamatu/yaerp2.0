@@ -91,6 +91,7 @@ export default function MailBodyFrame({
     if (!frame) return;
     let inner: ResizeObserver | null = null;
     let raf = 0;
+    let boundDoc: Document | null = null;
     const schedule = (full: boolean) => {
       if (raf) window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(() => {
@@ -99,31 +100,43 @@ export default function MailBodyFrame({
         else measureHeight();
       });
     };
+    const handleDocLoad = () => schedule(true);
+    const handleDocClick = (event: MouseEvent) => {
+      const doc = boundDoc;
+      if (!doc) return;
+      const handler = imageClickRef.current;
+      const target = event.target as Element | null;
+      const image = target?.closest?.("img") as HTMLImageElement | null;
+      if (!handler || !image) return;
+      const images = previewableImages(doc);
+      const index = images.indexOf(image);
+      if (index < 0) return;
+      event.preventDefault();
+      handler(
+        images.map((item) => ({ src: item.currentSrc || item.src, alt: item.alt || "" })),
+        index,
+      );
+    };
+    const detachDocListeners = () => {
+      if (!boundDoc) return;
+      boundDoc.removeEventListener("load", handleDocLoad, true);
+      boundDoc.removeEventListener("click", handleDocClick);
+      boundDoc = null;
+    };
     const handleLoad = () => {
       const doc = frame.contentDocument;
       if (!doc) return;
       fit();
       inner?.disconnect();
+      detachDocListeners();
       const root = doc.getElementById(MAIL_FRAME_ROOT_ID) || doc.body;
       if (root && typeof ResizeObserver !== "undefined") {
         inner = new ResizeObserver(() => schedule(false));
         inner.observe(root);
       }
-      doc.addEventListener("load", () => schedule(true), true);
-      doc.addEventListener("click", (event) => {
-        const handler = imageClickRef.current;
-        const target = event.target as Element | null;
-        const image = target?.closest?.("img") as HTMLImageElement | null;
-        if (!handler || !image) return;
-        const images = previewableImages(doc);
-        const index = images.indexOf(image);
-        if (index < 0) return;
-        event.preventDefault();
-        handler(
-          images.map((item) => ({ src: item.currentSrc || item.src, alt: item.alt || "" })),
-          index,
-        );
-      });
+      boundDoc = doc;
+      doc.addEventListener("load", handleDocLoad, true);
+      doc.addEventListener("click", handleDocClick);
     };
     frame.addEventListener("load", handleLoad);
     if (frame.contentDocument?.readyState === "complete") handleLoad();
@@ -139,6 +152,7 @@ export default function MailBodyFrame({
     outer?.observe(frame);
     return () => {
       frame.removeEventListener("load", handleLoad);
+      detachDocListeners();
       inner?.disconnect();
       outer?.disconnect();
       if (raf) window.cancelAnimationFrame(raf);

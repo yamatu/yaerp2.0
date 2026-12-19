@@ -340,7 +340,10 @@ export default function FloatingChannelWindow({
     [teamChannels],
   )
 
+  const channelsLoadedRef = useRef(false)
+
   useEffect(() => {
+    if (!channelsLoadedRef.current) return
     onTotalUnreadChange?.(totalUnread)
   }, [totalUnread, onTotalUnreadChange])
 
@@ -368,6 +371,7 @@ export default function FloatingChannelWindow({
         const res = await api.get<Channel[]>('/channels')
         if (res.code !== 0 || !Array.isArray(res.data)) return
         const next = res.data
+        channelsLoadedRef.current = true
         setChannels(next)
         const visible = next.filter((ch) => !ch.whatsapp_chat_id && !ch.is_archived)
         setActiveChannelId((current) => {
@@ -437,15 +441,20 @@ export default function FloatingChannelWindow({
         return
       }
       shouldStickBottomRef.current = false
+      let mergedCount = messages.length
       setMessages((cur) => {
         const seen = new Set(cur.map((m) => m.id))
         const unique = older.filter((m) => !seen.has(m.id))
-        if (unique.length === 0) return cur
+        if (unique.length === 0) {
+          mergedCount = cur.length
+          return cur
+        }
         const merged = [...unique, ...cur]
-        const total = res.data?.total ?? merged.length
-        setHasOlder(merged.length < total && older.length >= 40)
+        mergedCount = merged.length
         return merged
       })
+      const total = res.data?.total ?? mergedCount
+      setHasOlder(mergedCount < total && older.length >= 40)
       window.requestAnimationFrame(() => {
         const el = messagesViewportRef.current
         if (!el) return
@@ -459,8 +468,8 @@ export default function FloatingChannelWindow({
   // Load channels whenever opened or requested channel changes
   useEffect(() => {
     if (!open) return
-    void loadChannels(channels.length > 0)
-  }, [open, loadChannels, channels.length])
+    void loadChannels(channelsLoadedRef.current)
+  }, [open, loadChannels])
 
   useEffect(() => {
     if (!open || !requestedChannelId) return

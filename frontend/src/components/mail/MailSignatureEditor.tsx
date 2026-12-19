@@ -31,6 +31,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { sanitizeRichHtml } from "@/lib/sanitizeHtml";
 
 interface MailSignatureEditorProps {
   value: string;
@@ -130,8 +131,9 @@ export default function MailSignatureEditor({
       previousMode !== "visual" ||
       value !== lastSyncedHTMLRef.current
     ) {
-      editorRef.current.innerHTML = value;
-      lastSyncedHTMLRef.current = value;
+      const safeHtml = sanitizeRichHtml(value);
+      editorRef.current.innerHTML = safeHtml;
+      lastSyncedHTMLRef.current = safeHtml;
       selectedImageRef.current = null;
       setSelectedImage(false);
     }
@@ -139,12 +141,12 @@ export default function MailSignatureEditor({
 
   const editorHTML = () => {
     const image = selectedImageRef.current;
-    if (!image) return editorRef.current?.innerHTML || "";
+    if (!image) return sanitizeRichHtml(editorRef.current?.innerHTML || "");
     const outline = image.style.outline;
     const outlineOffset = image.style.outlineOffset;
     image.style.outline = "";
     image.style.outlineOffset = "";
-    const html = editorRef.current?.innerHTML || "";
+    const html = sanitizeRichHtml(editorRef.current?.innerHTML || "");
     image.style.outline = outline;
     image.style.outlineOffset = outlineOffset;
     return html;
@@ -190,7 +192,7 @@ export default function MailSignatureEditor({
   const insertHTML = (html: string) => {
     focusEditor();
     restoreSelection();
-    document.execCommand("insertHTML", false, html);
+    document.execCommand("insertHTML", false, sanitizeRichHtml(html));
     syncHTML();
   };
 
@@ -321,9 +323,16 @@ export default function MailSignatureEditor({
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter((file): file is File => Boolean(file));
-    if (images.length === 0) return;
-    event.preventDefault();
-    void uploadImages(images);
+    if (images.length > 0) {
+      event.preventDefault();
+      void uploadImages(images);
+      return;
+    }
+    const pastedHtml = event.clipboardData.getData("text/html");
+    if (pastedHtml) {
+      event.preventDefault();
+      insertHTML(pastedHtml);
+    }
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {

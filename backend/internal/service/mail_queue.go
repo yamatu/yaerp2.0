@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -14,11 +15,15 @@ import (
 )
 
 const (
-	mailSendQueueWorkers           = 4
+	mailSendQueueWorkers           = 8
 	mailSendQueueReconcileInterval = 5 * time.Second
-	mailSendQueueStaleAfter        = 3 * time.Minute
+	mailSendQueueStaleCheckEvery   = 30 * time.Second
+	mailSendQueueHeartbeatInterval = 45 * time.Second
+	mailSendQueueStaleAfter        = 5 * time.Minute
 	mailSendQueueDefaultMaxMB      = 25
 )
+
+var smtpPermanentCodeRe = regexp.MustCompile(`(?:^|[^0-9])5(?:30|35|50|51|52|53|54)(?:[\s\-.:]|$)`)
 
 // SetSendQueueHook registers a callback triggered whenever an outbox item changes
 // state (queued / sending / sent / failed) so the owning user gets live WS updates.
@@ -138,7 +143,7 @@ func (s *MailService) EnqueueMessage(
 			Filename:    filename,
 			ContentType: contentType,
 			SizeBytes:   len(att.Data),
-			Data:        append([]byte(nil), att.Data...),
+			Data:        att.Data,
 		})
 	}
 
@@ -158,8 +163,8 @@ func (s *MailService) EnqueueMessage(
 		}
 	}
 	toSummary := strings.Join(toList, ", ")
-	if len(toSummary) > 300 {
-		toSummary = toSummary[:297] + "..."
+	if runes := []rune(toSummary); len(runes) > 300 {
+		toSummary = string(runes[:297]) + "..."
 	}
 	subject := strings.TrimSpace(copied.Subject)
 	if subject == "" {
@@ -221,7 +226,7 @@ func (s *MailService) StartSendQueueWorkers(ctx context.Context) {
 	}
 	ch := s.ensureSendQueueChan()
 	// Immediately recover any rows left over from a restart.
-	s.reconcileSendQueue()
+	s.reconcileSendQueue(true)
 
 	for i := 0; i < mailSendQueueWorkers; i++ {
 		workerID := i + 1
@@ -239,15 +244,19 @@ func (s *MailService) StartSendQueueWorkers(ctx context.Context) {
 
 	go func() {
 		ticker := time.NewTicker(mailSendQueueReconcileInterval)
+		staleTicker := time.NewTicker(mailSendQueueStaleCheckEvery)
 		cleanupTicker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
+		defer staleTicker.Stop()
 		defer cleanupTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-staleTicker.C:
+				s.reconcileSendQueue(true)
 			case <-ticker.C:
-				s.reconcileSendQueue()
+				s.reconcileSendQueue(false)
 			case <-cleanupTicker.C:
 				s.repo.CleanupOldSendQueueItems()
 			}
@@ -255,12 +264,14 @@ func (s *MailService) StartSendQueueWorkers(ctx context.Context) {
 	}()
 }
 
-func (s *MailService) reconcileSendQueue() {
+func (s *MailService) reconcileSendQueue(recoverStale bool) {
 	if s.repo == nil {
 		return
 	}
-	if _, err := s.repo.RecoverStaleSendQueueItems(time.Now().Add(-mailSendQueueStaleAfter)); err != nil {
-		log.Printf("mail send queue recover stale: %v", err)
+	if recoverStale {
+		if _, err := s.repo.RecoverStaleSendQueueItems(time.Now().Add(-mailSendQueueStaleAfter)); err != nil {
+			log.Printf("mail send queue recover stale: %v", err)
+		}
 	}
 	ids, err := s.repo.ListDueSendQueueIDs(50)
 	if err != nil {
@@ -315,12 +326,32 @@ func (s *MailService) processSendQueueItem(queueID int64, workerID int) {
 		})
 	}
 
-	// Serialize sends per mailbox account to prevent concurrent-connection throttling by SMTP/AliMail,
-	// while still allowing different users / mailboxes to deliver in parallel!
-	accMu := s.accountSendLock(account.ID)
-	accMu.Lock()
+	// ClaimSendQueueItem already enforces at-most-one active 'sending' row per
+	// account in PostgreSQL; keep a lightweight heartbeat alive while delivering
+	// large attachments and immediately chain-signal the next queued item for this
+	// account once done.
+	defer func(accID int64) {
+		if nextID, nextErr := s.repo.NextDueSendQueueIDForAccount(accID); nextErr == nil && nextID > 0 {
+			s.signalSendQueue(nextID)
+		}
+	}(item.AccountID)
+
+	stopHeartbeat := make(chan struct{})
+	go func(qID int64) {
+		tk := time.NewTicker(mailSendQueueHeartbeatInterval)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-tk.C:
+				_ = s.repo.TouchSendQueueHeartbeat(qID)
+			}
+		}
+	}(item.ID)
+
 	result, sendErr := s.sendMessageForAccount(account, &input, attachments)
-	accMu.Unlock()
+	close(stopHeartbeat)
 
 	if sendErr != nil {
 		msg := cleanMailError(sendErr)
@@ -361,9 +392,12 @@ func isPermanentMailSendError(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
+	raw := err.Error()
+	if smtpPermanentCodeRe.MatchString(raw) {
+		return true
+	}
+	lower := strings.ToLower(raw)
 	permanentSignals := []string{
-		"535", "530", "550", "551", "552", "553", "554",
 		"authentication failed", "invalid login", "invalid credentials",
 		"已停用", "无效", "请填写有效", "超过", "未配置", "未启用",
 		"recipient address rejected", "user unknown", "mailbox unavailable",

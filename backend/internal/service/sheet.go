@@ -69,12 +69,23 @@ func (s *SheetService) lockSheetWrite(sheetID int64) func() {
 	return mu.Unlock
 }
 
+// LockSheetWrite serializes concurrent read-modify-write mutations for a sheet
+// across snapshot saves, incremental cell patches, row/protection edits, and
+// version restores. Callers must never nest two LockSheetWrite calls.
+func (s *SheetService) LockSheetWrite(sheetID int64) func() {
+	return s.lockSheetWrite(sheetID)
+}
+
 func NewSheetService(sheetRepo *repo.SheetRepo, permService *PermissionService, history ...*SheetHistoryService) *SheetService {
 	var historyService *SheetHistoryService
 	if len(history) > 0 {
 		historyService = history[0]
 	}
-	return &SheetService{sheetRepo: sheetRepo, permService: permService, history: historyService}
+	svc := &SheetService{sheetRepo: sheetRepo, permService: permService, history: historyService}
+	if historyService != nil {
+		historyService.SetSheetWriteLocker(svc.lockSheetWrite)
+	}
+	return svc
 }
 
 func (s *SheetService) SetCellChangeHook(hook func(userID int64, changes []model.CellUpdate, source string)) {
@@ -139,6 +150,8 @@ func (s *SheetService) UpdateSheetWithSource(userID int64, sheet *model.Sheet, s
 	if sheet == nil || sheet.ID <= 0 {
 		return fmt.Errorf("invalid sheet")
 	}
+	unlock := s.lockSheetWrite(sheet.ID)
+	defer unlock()
 	history, err := s.beginHistory(userID, sheet.ID, source, action, summary, coalesce)
 	if err != nil {
 		return err
@@ -316,6 +329,22 @@ func (s *SheetService) GetWorkbook(id int64, userID int64) (*model.Workbook, err
 // masks the cells of every sheet; the editor loads the active sheet itself.
 func (s *SheetService) GetWorkbookSummary(id int64, userID int64) (*model.Workbook, error) {
 	return s.getWorkbookWithOptions(id, userID, s.permService.NewAccessScope(), true)
+}
+
+// CanViewWorkbookWithScope verifies workbook visibility (including having at
+// least one visible sheet) using sheet summaries only — avoiding multi-MB cell
+// payload loads and sharing permission lookups across a batch via scope.
+func (s *SheetService) CanViewWorkbookWithScope(id, userID int64, scope *AccessScope) (bool, error) {
+	if scope == nil {
+		scope = s.permService.NewAccessScope()
+	}
+	if _, err := s.getWorkbookWithOptions(id, userID, scope, true); err != nil {
+		if errors.Is(err, ErrWorkbookAccessDenied) || strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // getWorkbook resolves the workbook, its visible sheets and the access level of
@@ -825,12 +854,27 @@ func (s *SheetService) UpdateSheetForUserWithOps(userID int64, existing, sheet *
 	return s.UpdateSheetForUserWithSource(userID, existing, sheet, ops, "web", "sheet.update", "更新工作表内容或格式")
 }
 
+// UpdateSheetForUserWithOpsLocked is UpdateSheetForUserWithOps for callers
+// that already hold LockSheetWrite(sheet.ID) across their read-prepare-write cycle.
+func (s *SheetService) UpdateSheetForUserWithOpsLocked(userID int64, existing, sheet *model.Sheet, ops []model.SheetStructureOp) (*SheetSaveOutcome, error) {
+	return s.updateSheetForUserWithSourceLocked(userID, existing, sheet, ops, "web", "sheet.update", "更新工作表内容或格式")
+}
+
 // UpdateSheetForUserWithSource is the editor save with every gate the web
 // editor goes through (lifecycle state, structure protections, hidden cells,
 // per-cell authorisation). Server side writers acting for a user, such as the
 // AI agent, use it so they can never change more than the user could in the
 // editor.
 func (s *SheetService) UpdateSheetForUserWithSource(userID int64, existing, sheet *model.Sheet, ops []model.SheetStructureOp, source, action, summary string) (*SheetSaveOutcome, error) {
+	if sheet == nil || sheet.ID <= 0 {
+		return nil, fmt.Errorf("invalid sheet")
+	}
+	unlock := s.lockSheetWrite(sheet.ID)
+	defer unlock()
+	return s.updateSheetForUserWithSourceLocked(userID, existing, sheet, ops, source, action, summary)
+}
+
+func (s *SheetService) updateSheetForUserWithSourceLocked(userID int64, existing, sheet *model.Sheet, ops []model.SheetStructureOp, source, action, summary string) (*SheetSaveOutcome, error) {
 	if err := applySheetLifecycleState(existing); err != nil {
 		return nil, err
 	}
@@ -1086,6 +1130,8 @@ func (s *SheetService) RecalculateSheetFormulas(userID, sheetID int64, targetFil
 			}
 		}
 	}
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, err
@@ -1200,23 +1246,31 @@ func (s *SheetService) SyncAssignedSheetGroup(userID, sheetID int64) ([]int64, e
 			continue
 		}
 
-		targetSheet.Name = sourceSheet.Name
-		targetSheet.SortOrder = sourceSheet.SortOrder
-		targetSheet.Columns = sourceSheet.Columns
-		targetSheet.Frozen = sourceSheet.Frozen
-		config, err := mergeAssignedSheetConfig(sourceSheet.Config, targetSheet.Config)
-		if err != nil {
-			return nil, err
-		}
-		targetSheet.Config = config
-		history, err := s.beginHistory(userID, targetSheet.ID, "sync", "sheet.sync", "同步发放工作表结构", true)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.sheetRepo.UpdateSheet(targetSheet); err != nil {
-			return nil, err
-		}
-		if err := s.finishHistory(history); err != nil {
+		if err := func(targetID int64) error {
+			unlock := s.lockSheetWrite(targetID)
+			defer unlock()
+			freshTarget, err := s.sheetRepo.GetSheet(targetID)
+			if err != nil {
+				return err
+			}
+			freshTarget.Name = sourceSheet.Name
+			freshTarget.SortOrder = sourceSheet.SortOrder
+			freshTarget.Columns = sourceSheet.Columns
+			freshTarget.Frozen = sourceSheet.Frozen
+			config, err := mergeAssignedSheetConfig(sourceSheet.Config, freshTarget.Config)
+			if err != nil {
+				return err
+			}
+			freshTarget.Config = config
+			history, err := s.beginHistory(userID, freshTarget.ID, "sync", "sheet.sync", "同步发放工作表结构", true)
+			if err != nil {
+				return err
+			}
+			if err := s.sheetRepo.UpdateSheet(freshTarget); err != nil {
+				return err
+			}
+			return s.finishHistory(history)
+		}(targetSheet.ID); err != nil {
 			return nil, err
 		}
 
@@ -1617,23 +1671,33 @@ func buildSheetWriteInvariant(changes []model.CellUpdate, columnsBySheet map[int
 
 func (s *SheetService) syncCellChangesToSnapshots(changes []model.CellUpdate) error {
 	bySheet := make(map[int64][]model.CellUpdate)
+	sheetIDs := make([]int64, 0, len(changes))
 	for _, change := range changes {
+		if _, exists := bySheet[change.SheetID]; !exists {
+			sheetIDs = append(sheetIDs, change.SheetID)
+		}
 		bySheet[change.SheetID] = append(bySheet[change.SheetID], change)
 	}
-	for sheetID, sheetChanges := range bySheet {
-		sheet, err := s.sheetRepo.GetSheet(sheetID)
-		if err != nil {
-			return err
-		}
-		encoded, changed, err := patchSnapshotCells(sheet.Config, sheet.Columns, sheetChanges)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			continue
-		}
-		sheet.Config = encoded
-		if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
+	sort.Slice(sheetIDs, func(i, j int) bool { return sheetIDs[i] < sheetIDs[j] })
+	for _, sheetID := range sheetIDs {
+		sheetChanges := bySheet[sheetID]
+		if err := func() error {
+			unlock := s.lockSheetWrite(sheetID)
+			defer unlock()
+			sheet, err := s.sheetRepo.GetSheet(sheetID)
+			if err != nil {
+				return err
+			}
+			encoded, changed, err := patchSnapshotCells(sheet.Config, sheet.Columns, sheetChanges)
+			if err != nil {
+				return err
+			}
+			if !changed {
+				return nil
+			}
+			sheet.Config = encoded
+			return s.sheetRepo.UpdateSheet(sheet)
+		}(); err != nil {
 			return err
 		}
 	}
@@ -2103,6 +2167,8 @@ func (s *SheetService) InsertRow(userID, sheetID int64, rowIndex int) error {
 }
 
 func (s *SheetService) InsertRowWithSource(userID, sheetID int64, rowIndex int, source string) error {
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return err
@@ -2144,6 +2210,8 @@ func (s *SheetService) DeleteRow(userID, sheetID int64, rowIndex int) error {
 }
 
 func (s *SheetService) DeleteRowWithSource(userID, sheetID int64, rowIndex int, source string) error {
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return err
@@ -2199,6 +2267,8 @@ func (s *SheetService) GetProtectionSnapshot(sheetID, userID int64) (*model.Prot
 }
 
 func (s *SheetService) UpdateProtection(sheetID, userID int64, username string, req *model.UpdateProtectionRequest) (*model.Sheet, *model.ProtectionSnapshot, error) {
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, nil, err
@@ -2278,6 +2348,8 @@ func (s *SheetService) UpdateProtectionBatch(sheetID, userID int64, username str
 	if len(items) > maxProtectionBatchItems {
 		return nil, nil, fmt.Errorf("%w: 一次最多设置 %d 个单元格，请改用「整列」或「整行」保护", ErrProtectionDenied, maxProtectionBatchItems)
 	}
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, nil, err
@@ -2374,6 +2446,8 @@ func (s *SheetService) UpdateProtectionBatch(sheetID, userID int64, username str
 }
 
 func (s *SheetService) UpdateSheetState(sheetID, userID int64, username, action string) (*model.Sheet, error) {
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, err

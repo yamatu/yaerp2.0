@@ -197,6 +197,7 @@ type TradeItemImage struct {
 	OrderID      int64  `json:"order_id"`
 	OrderItemID  int64  `json:"order_item_id"`
 	AttachmentID int64  `json:"attachment_id"`
+	ContentHash  string `json:"-"`
 	URL          string `json:"url"`
 	ThumbnailURL string `json:"thumbnail_url"`
 	Filename     string `json:"filename"`
@@ -414,6 +415,7 @@ type TradeInspectionPhoto struct {
 	OrderItemLineNo    *int      `json:"order_item_line_no,omitempty"`
 	SKU                string    `json:"sku"`
 	AttachmentID       int64     `json:"attachment_id"`
+	ContentHash        string    `json:"-"`
 	AttachmentURL      string    `json:"attachment_url"`
 	ThumbnailURL       string    `json:"thumbnail_url"`
 	Filename           string    `json:"filename"`
@@ -430,6 +432,7 @@ type TradePaymentProof struct {
 	OrderID            int64      `json:"order_id"`
 	QuoteID            int64      `json:"quote_id"`
 	AttachmentID       int64      `json:"attachment_id"`
+	ContentHash        string     `json:"-"`
 	AttachmentURL      string     `json:"attachment_url"`
 	ThumbnailURL       string     `json:"thumbnail_url"`
 	Filename           string     `json:"filename"`
@@ -630,7 +633,7 @@ func (m TradeModules) SettlementRange(year int, month time.Month, location *time
 }
 
 func DefaultTradeModules() TradeModules {
-	return TradeModules{Purchase: true, Receiving: true, Inspection: true, Packing: true, Forwarder: true, Shipment: true}
+	return TradeModules{Quotation: true, Purchase: true, Receiving: true, Inspection: true, Packing: true, Forwarder: true, Shipment: true}
 }
 
 func AllTradeModules() TradeModules {
@@ -744,6 +747,10 @@ type TradeOrderAccess struct {
 	CanEditFreightCost bool `json:"can_edit_freight_cost"`
 	// Supplement profit-related fields (freight / FX rate / quoted freight / pricing) after completion.
 	CanSupplementProfit bool `json:"can_supplement_profit"`
+	// Log / manage salesperson quote follow-ups (strictly hidden from procurement-only roles).
+	CanManageFollowups bool `json:"can_manage_followups"`
+	// Add / edit / adopt supplier purchase quotes across quotation stages.
+	CanEditSupplierQuotes bool `json:"can_edit_supplier_quotes"`
 }
 
 type TradeOrder struct {
@@ -859,6 +866,88 @@ type TradeOrder struct {
 	Parcels                      []TradeParcel             `json:"parcels,omitempty"`
 	ProfitSummary                *TradeProfitSummary       `json:"profit_summary,omitempty"`
 	ProfitCheck                  *TradeOrderProfitCheck    `json:"profit_check,omitempty"`
+	FollowupStatus               string                    `json:"followup_status,omitempty"`
+	NextFollowupAt               *time.Time                `json:"next_followup_at,omitempty"`
+	LastFollowupAt               *time.Time                `json:"last_followup_at,omitempty"`
+	LastFollowupNote             string                    `json:"last_followup_note,omitempty"`
+	FollowupCount                int                       `json:"followup_count,omitempty"`
+	LostReason                   string                    `json:"lost_reason,omitempty"`
+	SupplierQuoteCount           int                       `json:"supplier_quote_count,omitempty"`
+	CustomerQuoteCount           int                       `json:"customer_quote_count,omitempty"`
+	Followups                    []TradeQuoteFollowup      `json:"followups,omitempty"`
+}
+
+// TradeQuoteFollowup represents one salesperson follow-up log on a customer quotation.
+type TradeQuoteFollowup struct {
+	ID             int64      `json:"id"`
+	OrderID        int64      `json:"order_id"`
+	QuoteRoundID   *int64     `json:"quote_round_id,omitempty"`
+	Channel        string     `json:"channel"`
+	Status         string     `json:"status"`
+	Content        string     `json:"content"`
+	NextFollowupAt *time.Time `json:"next_followup_at,omitempty"`
+	CreatedBy      int64      `json:"created_by"`
+	CreatedByName  string     `json:"created_by_name"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+type CreateTradeQuoteFollowupRequest struct {
+	QuoteRoundID   *int64 `json:"quote_round_id,omitempty"`
+	Channel        string `json:"channel"`
+	Status         string `json:"status"`
+	Content        string `json:"content"`
+	NextFollowupAt string `json:"next_followup_at"`
+	MarkLost       bool   `json:"mark_lost"`
+	LostReason     string `json:"lost_reason"`
+}
+
+type ConvertTradeQuoteItemInput struct {
+	OrderItemID   int64   `json:"order_item_id"`
+	SalesPrice    float64 `json:"sales_price"`
+	FreightAmount float64 `json:"freight_amount"`
+}
+
+type ConvertTradeQuoteToOrderRequest struct {
+	DealDate         string                       `json:"deal_date"`
+	SettlementMonth  string                       `json:"settlement_month"`
+	Currency         string                       `json:"currency"`
+	PaymentMethod    string                       `json:"payment_method"`
+	ExchangeRateCNY  *float64                     `json:"exchange_rate_cny,omitempty"`
+	PaymentFeeAmount *float64                     `json:"payment_fee_amount,omitempty"`
+	DeliveryScope    string                       `json:"delivery_scope"`
+	Note             string                       `json:"note"`
+	Items            []ConvertTradeQuoteItemInput `json:"items,omitempty"`
+}
+
+// TradeSupplierQuoteHistoryRecord flattens historical purchase quotes across
+// both trade_supplier_quotes and trade_order_items (procurement & admin only).
+type TradeSupplierQuoteHistoryRecord struct {
+	RecordKey    string           `json:"record_key"`
+	Source       string           `json:"source"` // "supplier_quote" | "order_purchase"
+	OrderID      int64            `json:"order_id"`
+	OrderNo      string           `json:"order_no"`
+	OrderStage   string           `json:"order_stage"`
+	OrderItemID  int64            `json:"order_item_id"`
+	SKU          string           `json:"sku"`
+	ProductName  string           `json:"product_name"`
+	Specification string          `json:"specification"`
+	Quantity     float64          `json:"quantity"`
+	Unit         string           `json:"unit"`
+	SupplierID   *int64           `json:"supplier_id,omitempty"`
+	SupplierName string           `json:"supplier_name"`
+	SupplierCode string           `json:"supplier_code,omitempty"`
+	Currency     string           `json:"currency"`
+	UnitPrice    float64          `json:"unit_price"`
+	MOQ          float64          `json:"moq,omitempty"`
+	LeadTimeDays int              `json:"lead_time_days,omitempty"`
+	IsSelected   bool             `json:"is_selected"`
+	Notes        string           `json:"notes,omitempty"`
+	QuotedAt     time.Time        `json:"quoted_at"`
+	Images       []TradeItemImage `json:"images"`
+}
+
+type TradeSupplierQuoteHistoryResponse struct {
+	Records []TradeSupplierQuoteHistoryRecord `json:"records"`
 }
 
 // TradeOrderMissingField describes one profit/cost configuration field that
@@ -1389,7 +1478,10 @@ type CreateTradeOrderRequest struct {
 	Items              []CreateTradeOrderItemRequest `json:"items" binding:"required,min=1,dive"`
 	// A confirmed order is one the customer already accepted and paid: it
 	// skips quoting and starts at the first enabled stage after it.
-	Confirmed            bool    `json:"confirmed"`
+	Confirmed        bool `json:"confirmed"`
+	// When creating a customer quotation (Confirmed=false), optionally push it
+	// straight from inquiry -> supplier_quote so procurement can quote immediately.
+	SubmitToSourcing bool `json:"submit_to_sourcing"`
 	DeliveryScope        string  `json:"delivery_scope"`
 	PricingMode          string  `json:"pricing_mode"`
 	OrdoroGrossAmount    float64 `json:"ordoro_gross_amount"`
@@ -1613,6 +1705,8 @@ type TradeOrderFilter struct {
 	Search     string
 	Stage      string
 	CustomerID int64
+	// "orders" (paid fulfillment orders) | "quotes" (pre-deal customer quotations) | "" (all)
+	Kind string
 	// YYYY-MM settlement month; empty lists every month.
 	SettlementMonth string
 }

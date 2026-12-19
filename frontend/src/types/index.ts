@@ -1599,6 +1599,59 @@ export interface TradeQuoteHistory {
   records: TradeQuoteHistoryRecord[];
 }
 
+export type TradeQuoteFollowupChannel = "whatsapp" | "email" | "wechat" | "phone" | "other";
+
+export type TradeQuoteFollowupStatus =
+  | "following"
+  | "sent_quote"
+  | "negotiating"
+  | "high_intent"
+  | "on_hold"
+  | "won"
+  | "lost";
+
+export interface TradeQuoteFollowup {
+  id: number;
+  order_id: number;
+  quote_round_id?: number;
+  channel: TradeQuoteFollowupChannel;
+  status: TradeQuoteFollowupStatus;
+  content: string;
+  next_followup_at?: string;
+  created_by: number;
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface TradeSupplierQuoteHistoryRecord {
+  record_key: string;
+  source: "supplier_quote" | "order_purchase";
+  order_id: number;
+  order_no: string;
+  order_stage: TradeStage;
+  order_item_id: number;
+  sku: string;
+  product_name: string;
+  specification: string;
+  quantity: number;
+  unit: string;
+  supplier_id?: number;
+  supplier_name: string;
+  supplier_code?: string;
+  currency: string;
+  unit_price: number;
+  moq?: number;
+  lead_time_days?: number;
+  is_selected: boolean;
+  notes?: string;
+  quoted_at: string;
+  images: TradeItemImage[];
+}
+
+export interface TradeSupplierQuoteHistoryResponse {
+  records: TradeSupplierQuoteHistoryRecord[];
+}
+
 export interface TradeOrderStageEvent {
   id: number;
   order_id: number;
@@ -1919,6 +1972,8 @@ export interface TradeOrderAccess {
   can_manage_inspection_photos?: boolean;
   can_edit_freight_cost?: boolean;
   can_supplement_profit?: boolean;
+  can_manage_followups?: boolean;
+  can_edit_supplier_quotes?: boolean;
 }
 
 export interface TradeOrderMissingField {
@@ -2342,6 +2397,15 @@ export interface TradeOrder {
   parcels?: TradeParcel[];
   profit_summary?: TradeProfitSummary;
   profit_check?: TradeOrderProfitCheck;
+  followup_status?: TradeQuoteFollowupStatus | "";
+  next_followup_at?: string;
+  last_followup_at?: string;
+  last_followup_note?: string;
+  followup_count?: number;
+  lost_reason?: string;
+  supplier_quote_count?: number;
+  customer_quote_count?: number;
+  followups?: TradeQuoteFollowup[];
 }
 
 export interface TradeDashboard {

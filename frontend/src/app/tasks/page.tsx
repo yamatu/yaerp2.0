@@ -441,15 +441,27 @@ function TaskCenterContent() {
     [loadSummary, page, tab],
   );
 
+  const runDetailSeqRef = useRef(0);
   const openRunDetail = useCallback(async (runId: number) => {
     if (!runId) return;
+    const seq = ++runDetailSeqRef.current;
     setDetailLoading(true);
-    const response = await api.get<AutomationRunDetail>(
-      `/automation/runs/${runId}`,
-    );
-    setDetailLoading(false);
-    if (response.code === 0 && response.data) setDetail(response.data);
-    else setError(response.message || "加载运行详情失败");
+    try {
+      const response = await api.get<AutomationRunDetail>(
+        `/automation/runs/${runId}`,
+      );
+      if (seq !== runDetailSeqRef.current) return;
+      if (response.code === 0 && response.data) setDetail(response.data);
+      else setError(response.message || "加载运行详情失败");
+    } catch (err) {
+      if (seq === runDetailSeqRef.current) {
+        setError(err instanceof Error ? err.message : "加载运行详情失败");
+      }
+    } finally {
+      if (seq === runDetailSeqRef.current) {
+        setDetailLoading(false);
+      }
+    }
   }, []);
 
   useEffect(() => {

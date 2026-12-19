@@ -211,3 +211,55 @@ func TestTradeQuoteSheet_ParseDetectAndSearchRealLayout(t *testing.T) {
 		t.Fatalf("sales probing by supplier name must return 0 matches, got %d", len(probeMatches))
 	}
 }
+
+func TestQuoteSheetNegativeProfitAndFullBatchSummary(t *testing.T) {
+	if p, _, ok := parseQuoteSheetPrice("-15.50"); ok || p != 0 {
+		t.Fatalf("parseQuoteSheetPrice must reject negative price, got p=%v ok=%v", p, ok)
+	}
+	if p, _, ok := parseQuoteSheetPrice("($120.00)"); ok || p != 0 {
+		t.Fatalf("parseQuoteSheetPrice must reject parenthesized negative price, got p=%v ok=%v", p, ok)
+	}
+	if v, ok := parseQuoteSheetSignedNumber("-$15.50"); !ok || v != -15.5 {
+		t.Fatalf("parseQuoteSheetSignedNumber(-$15.50) = (%v, %v), want (-15.5, true)", v, ok)
+	}
+	if v, ok := parseQuoteSheetSignedNumber("(¥120)"); !ok || v != -120 {
+		t.Fatalf("parseQuoteSheetSignedNumber((¥120)) = (%v, %v), want (-120, true)", v, ok)
+	}
+
+	// Build 15 exact matches for one SKU where the oldest (15th) has the lowest price (100).
+	rows := make([]quoteSheetIndexedRow, 0, 15)
+	for i := 0; i < 15; i++ {
+		price := float64(500 - i*10)
+		if i == 14 {
+			price = 100
+		}
+		rows = append(rows, quoteSheetIndexedRow{
+			match: model.TradeQuoteSheetMatch{
+				SKU:              "ABC-999",
+				RowNumber:        100 - i,
+				SupplierPrice:    price,
+				SupplierCurrency: "CNY",
+				SupplierName:     "供应商A",
+				QuoteDate:        "2026-01-01",
+			},
+			skuLower:    "abc-999",
+			skuNorm:     "ABC999",
+			dateSortKey: "2026-01-01",
+		})
+	}
+	idx := &cachedQuoteSheetIndex{
+		rows:        rows,
+		exactByNorm: buildQuoteSheetExactMap(rows),
+	}
+	adminScope, _ := resolveQuoteSheetAccessScope(model.TradeAccessProfile{CanViewAllOrders: true})
+	summary := summarizeBatchSKUForIndexes([]*cachedQuoteSheetIndex{idx}, "abc-999", adminScope)
+	if summary.ExactCount != 15 || summary.MatchCount != 15 {
+		t.Fatalf("expected all 15 exact matches counted, got exact=%d match=%d", summary.ExactCount, summary.MatchCount)
+	}
+	if summary.MinSupplierPrice != 100 {
+		t.Fatalf("expected MinSupplierPrice=100 across all 15 rows (not just top 12), got %v", summary.MinSupplierPrice)
+	}
+	if len(summary.TopMatches) != 3 {
+		t.Fatalf("expected TopMatches capped at 3, got %d", len(summary.TopMatches))
+	}
+}

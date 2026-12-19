@@ -1,5 +1,6 @@
 import type { WSMessage } from '@/types'
 import api from './api'
+import { AUTH_CLEARED_EVENT, getAccessToken, getRefreshToken } from './auth'
 import { getRealtimeClientId } from './realtimeClient'
 
 type MessageHandler = (msg: WSMessage) => void
@@ -27,6 +28,9 @@ class WSClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      window.addEventListener(AUTH_CLEARED_EVENT, () => {
+        this.disconnect()
+      })
       window.addEventListener('yaerp:act-as-changed', () => {
         if (!this.shouldReconnect) return
         const sheetToRejoin = this.joinedSheetId
@@ -70,11 +74,17 @@ class WSClient {
   }
 
   connect() {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
+    if (typeof window !== 'undefined' && !getAccessToken() && !getRefreshToken()) {
+      this.shouldReconnect = false
+      return
     }
     this.shouldReconnect = true
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return
+    }
+    if (this.connecting || this.reconnectTimer) {
+      return
+    }
     const now = Date.now()
     if (now < this.rateLimitedUntil) {
       const waitMs = Math.max(1500, this.rateLimitedUntil - now)
@@ -96,6 +106,15 @@ class WSClient {
       return
     }
 
+    if (typeof window !== 'undefined' && !getAccessToken() && !getRefreshToken()) {
+      this.shouldReconnect = false
+      return
+    }
+
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return
+    }
+
     const now = Date.now()
     if (now < this.rateLimitedUntil) {
       this.attemptReconnect(Math.max(2000, this.rateLimitedUntil - now))
@@ -106,6 +125,10 @@ class WSClient {
     this.lastConnectAttemptAt = now
     try {
       const ticketResponse = await api.post<{ ticket: string; expires_in: number }>('/auth/ws-ticket')
+      if (ticketResponse.code === 401 || ticketResponse.code === 403) {
+        this.shouldReconnect = false
+        return
+      }
       if (ticketResponse.code === 429) {
         const cooldownMs = 15000 + Math.floor(Math.random() * 10000)
         this.rateLimitedUntil = Date.now() + cooldownMs
@@ -146,18 +169,32 @@ class WSClient {
 
       socket.onmessage = (event) => {
         String(event.data).split('\n').filter(Boolean).forEach((payload) => {
+          let msg: WSMessage
           try {
-            const msg: WSMessage = JSON.parse(payload)
-            const typeHandlers = this.handlers.get(msg.type)
-            if (typeHandlers) {
-              typeHandlers.forEach((handler) => handler(msg))
-            }
-            const allHandlers = this.handlers.get('*')
-            if (allHandlers) {
-              allHandlers.forEach((handler) => handler(msg))
-            }
+            msg = JSON.parse(payload)
           } catch (e) {
             console.error('Failed to parse WS message:', e)
+            return
+          }
+          const typeHandlers = this.handlers.get(msg.type)
+          if (typeHandlers) {
+            Array.from(typeHandlers).forEach((handler) => {
+              try {
+                handler(msg)
+              } catch (err) {
+                console.error(`WS handler error for ${msg.type}:`, err)
+              }
+            })
+          }
+          const allHandlers = this.handlers.get('*')
+          if (allHandlers) {
+            Array.from(allHandlers).forEach((handler) => {
+              try {
+                handler(msg)
+              } catch (err) {
+                console.error('WS wildcard handler error:', err)
+              }
+            })
           }
         })
       }
@@ -249,8 +286,8 @@ class WSClient {
     this.joinedSheetId = null
     this.lastPresenceKey = ''
     this.removePendingJoins()
-    if (currentSheetId !== null) {
-      this.send({ type: 'leave_sheet', sheetId: currentSheetId })
+    if (currentSheetId !== null && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'leave_sheet', sheetId: currentSheetId }))
     }
   }
 

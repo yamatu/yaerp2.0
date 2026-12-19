@@ -28,6 +28,7 @@ import {
   buildOrderBindContext,
   buildPhotoPackingPreset,
   computeA4GridMetrics,
+  isReusableDynamicLabelScene,
   labelItems,
   expandLabelRows,
   loadLastScene,
@@ -116,8 +117,10 @@ export default function TradeLabelStudioPage() {
   const handleSceneChange = useCallback(
     (next: LabelSceneDoc, pushHistory = true) => {
       setScene(next);
-      saveLastScene(next);
       if (pushHistory) {
+        if (isReusableDynamicLabelScene(next)) {
+          saveLastScene(next);
+        }
         pushSceneHistory(next);
       }
     },
@@ -182,9 +185,10 @@ export default function TradeLabelStudioPage() {
           Object.fromEntries(items.map((it) => [it.id, Math.max(1, it.carton_count || 1)])),
         );
 
-        // Initialize history with initial scene
+        // Initialize history with initial scene (only restore stored scene if it
+        // uses dynamic placeholders so Order A's literal data never leaks onto Order B)
         const stored = loadLastScene();
-        const initialScene = stored?.elements.some(el=>el.id==="carton-grid") ? stored : buildPhotoPackingPreset();
+        const initialScene = isReusableDynamicLabelScene(stored) ? stored! : buildPhotoPackingPreset();
         setBatchMode(loaded.packing_groups?.length?"packing_groups":"whole_order");
         setScene(initialScene);
         if (initialScene.a4Layout) {

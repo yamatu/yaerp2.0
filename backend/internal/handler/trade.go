@@ -514,6 +514,7 @@ func (h *TradeHandler) ListOrders(c *gin.Context) {
 	filter := model.TradeOrderFilter{
 		Search: c.Query("search"), Stage: strings.TrimSpace(c.Query("stage")),
 		SettlementMonth: strings.TrimSpace(c.Query("month")),
+		Kind:            strings.ToLower(strings.TrimSpace(c.Query("kind"))),
 	}
 	if value := strings.TrimSpace(c.Query("customer_id")); value != "" {
 		customerID, err := strconv.ParseInt(value, 10, 64)

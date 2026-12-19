@@ -14,7 +14,7 @@ RUN (sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian
 WORKDIR /app
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY package.json package-lock.json* ./
-RUN npm install --omit=dev --registry=${NPM_REGISTRY} --fetch-retries=5
+RUN npm ci --omit=dev --registry=${NPM_REGISTRY} --fetch-retries=5 || npm install --omit=dev --registry=${NPM_REGISTRY} --fetch-retries=5
 COPY server.js ./
 
 ENV NODE_ENV=production \

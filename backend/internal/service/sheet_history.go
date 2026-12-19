@@ -40,6 +40,12 @@ type SheetHistoryService struct {
 	// only starts once the previous one of the same sheet has been recorded.
 	pendingMu sync.Mutex
 	pending   map[int64]*sync.Mutex
+
+	sheetWriteLocker func(sheetID int64) func()
+}
+
+func (s *SheetHistoryService) SetSheetWriteLocker(locker func(sheetID int64) func()) {
+	s.sheetWriteLocker = locker
 }
 
 const versionDiffCacheSize = 128
@@ -431,6 +437,15 @@ func (s *SheetHistoryService) RestoreVersion(userID, sheetID, versionID int64, r
 	if err != nil {
 		return nil, err
 	}
+	if s.sheetWriteLocker != nil {
+		unlock := s.sheetWriteLocker(sheetID)
+		defer unlock()
+	}
+	// Wait for any deferred history recording on this sheet before loading the
+	// pre-restore checkpoint so version ordering stays strictly linear.
+	lock := s.sheetLock(sheetID)
+	lock.Lock()
+	lock.Unlock() //nolint:staticcheck // only waits
 	currentSheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return nil, err

@@ -149,12 +149,14 @@ export function useAIConversations(userId: number, open: boolean) {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
     const refresh = async () => {
-      try { await load(conversationId) } catch (err) { if (!cancelled) setError(`${err instanceof Error ? err.message : '连接中断'}；后台任务仍会继续，正在重连`) }
-      if (!cancelled) timer = setTimeout(refresh, active ? 250 : 3500)
+      if (document.visibilityState === 'visible') {
+        try { await load(conversationId) } catch (err) { if (!cancelled) setError(`${err instanceof Error ? err.message : '连接中断'}；后台任务仍会继续，正在重连`) }
+      }
+      if (!cancelled) timer = setTimeout(refresh, document.visibilityState === 'visible' ? (active ? 250 : 3500) : 5000)
     }
     const onVisible = () => { if (document.visibilityState === 'visible') { void load(conversationId).catch(() => {}); void list().catch(() => {}) } }
     timer = setTimeout(refresh, active ? 250 : 600)
-    const listTimer = setInterval(() => { void list().catch(() => {}) }, 10000)
+    const listTimer = setInterval(() => { if (document.visibilityState === 'visible') void list().catch(() => {}) }, 10000)
     document.addEventListener('visibilitychange', onVisible)
     return () => { cancelled = true; clearTimeout(timer); clearInterval(listTimer); document.removeEventListener('visibilitychange', onVisible) }
   }, [open, ready, conversationId, active, load, list])

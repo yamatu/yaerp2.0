@@ -103,3 +103,13 @@ func TestParse17TrackResponse(t *testing.T) {
 		t.Fatalf("unexpected 17track result: %+v", res)
 	}
 }
+
+func TestFormatTrackingTimestampPreservesTimezoneLessLocalStrings(t *testing.T) {
+	// Timezone-less station timestamps must NOT be shifted by server UTC offset.
+	if got := formatTrackingTimestamp("2026-12-16T14:20:00"); got != "2026-12-16 14:20" {
+		t.Fatalf("formatTrackingTimestamp(naive ISO) = %q, want 2026-12-16 14:20", got)
+	}
+	if got := formatTrackingTimestamp("2026-12-16 14:20:00"); got != "2026-12-16 14:20" {
+		t.Fatalf("formatTrackingTimestamp(naive space) = %q, want 2026-12-16 14:20", got)
+	}
+}

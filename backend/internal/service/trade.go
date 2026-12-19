@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"math"
 	"mime/multipart"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -66,8 +68,10 @@ type TradeService struct {
 	quoteSheetCache  tradeQuoteSheetCache
 	ordoroSecretKey  [32]byte
 	labelQRKey       [32]byte
-	ordoroBaseURL    string
-	trackingProxyURL func() string
+	ordoroBaseURL       string
+	trackingProxyURL    func() string
+	trackingHTTPMu      sync.Mutex
+	trackingHTTPClients map[string]*http.Client
 }
 
 func NewTradeService(
@@ -523,7 +527,13 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 			}
 		}
 		photosByOrder, _ := s.repo.ListInspectionPhotosByOrderIDs(orderIDs)
+		parcelOrderIDs, _ := s.repo.ListParcelOrderIDsByOrderIDs(orderIDs)
 		for index := range orders {
+			if parcelOrderIDs[orders[index].ID] {
+				// Presence sentinel so ProfitCheck / ProfitSummary agree with GetOrder;
+				// cleared right after redaction so list payloads never emit dummy parcels.
+				orders[index].Parcels = []model.TradeParcel{{ParcelNo: 1}}
+			}
 			if items := itemsByOrder[orders[index].ID]; len(items) > 0 {
 				if len(itemImagesByItem) > 0 {
 					for itemIdx := range items {
@@ -540,8 +550,9 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 			if photos := photosByOrder[orders[index].ID]; len(photos) > 0 {
 				if s.uploadSvc != nil {
 					for pIdx := range photos {
-						photos[pIdx].AttachmentURL, _ = s.uploadSvc.GetFileURL(photos[pIdx].AttachmentID)
-						photos[pIdx].ThumbnailURL = s.uploadSvc.GetThumbnailURL(photos[pIdx].AttachmentID, 480)
+						photos[pIdx].AttachmentURL, photos[pIdx].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+							photos[pIdx].AttachmentID, photos[pIdx].ContentHash, 480,
+						)
 					}
 				}
 				orders[index].InspectionPhotos = photos
@@ -556,6 +567,7 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 		if err := s.redactTradeOrder(userID, &orders[index], access); err != nil {
 			return nil, err
 		}
+		orders[index].Parcels = nil
 	}
 	return orders, nil
 }
@@ -619,8 +631,11 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 	if proofs, proofErr := s.repo.ListPaymentProofs(orderID); proofErr == nil {
 		proofsByQuote := make(map[int64][]model.TradePaymentProof)
 		for index := range proofs {
-			proofs[index].AttachmentURL, _ = s.uploadSvc.GetFileURL(proofs[index].AttachmentID)
-			proofs[index].ThumbnailURL = s.uploadSvc.GetThumbnailURL(proofs[index].AttachmentID, 480)
+			if s.uploadSvc != nil {
+				proofs[index].AttachmentURL, proofs[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+					proofs[index].AttachmentID, proofs[index].ContentHash, 480,
+				)
+			}
 			proofsByQuote[proofs[index].QuoteID] = append(proofsByQuote[proofs[index].QuoteID], proofs[index])
 		}
 		for index := range order.CustomerQuotes {
@@ -631,8 +646,11 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 	}
 	if photos, photoErr := s.repo.ListInspectionPhotos(orderID); photoErr == nil {
 		for index := range photos {
-			photos[index].AttachmentURL, _ = s.uploadSvc.GetFileURL(photos[index].AttachmentID)
-			photos[index].ThumbnailURL = s.uploadSvc.GetThumbnailURL(photos[index].AttachmentID, 480)
+			if s.uploadSvc != nil {
+				photos[index].AttachmentURL, photos[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+					photos[index].AttachmentID, photos[index].ContentHash, 480,
+				)
+			}
 		}
 		order.InspectionPhotos = photos
 	} else {
@@ -647,6 +665,11 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 		order.PackingGroups = groups
 	} else {
 		return nil, packingErr
+	}
+	if followups, fErr := s.repo.ListQuoteFollowups(orderID); fErr == nil {
+		order.Followups = followups
+	} else {
+		return nil, fErr
 	}
 	s.enrichOrderPermissions(userID, order)
 	if err := s.redactTradeOrder(userID, order, access); err != nil {
@@ -774,15 +797,15 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	if request == nil || request.CustomerID <= 0 {
 		return nil, fmt.Errorf("请选择客户")
 	}
-	if strings.TrimSpace(request.Title) == "" && !request.Confirmed {
-		return nil, fmt.Errorf("请输入询价主题")
-	}
 	if len(request.Items) == 0 {
 		return nil, fmt.Errorf("至少添加一个产品")
 	}
 	customer, err := s.getCustomer(userID, request.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("客户不存在或无权访问")
+	}
+	if strings.TrimSpace(request.Title) == "" && !request.Confirmed {
+		request.Title = fmt.Sprintf("%s %s 客户报价", firstNonEmptyTrade(customer.Name, customer.CompanyName), time.Now().Format("2006-01-02"))
 	}
 	isAIImport := strings.TrimSpace(request.AIImportID) != ""
 	dealt := request.Confirmed || isAIImport
@@ -883,14 +906,24 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	}
 	// Imported records notify nobody, like imported deal orders.
 	quiet := isAIImport || order.ImportKey != ""
+	if request.SubmitToSourcing && !quiet && s.Modules().Quotation {
+		if advErr := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageSupplierQuote, "业务员创建客户报价并提交采购询价"); advErr == nil {
+			order.Stage = model.TradeStageSupplierQuote
+		}
+	}
 	if order.ChannelID != nil && !quiet {
+		stageName := tradeStageLabelForOrder(order, order.Stage)
 		_, _ = s.channelSvc.CreateMessage(userID, *order.ChannelID, ChannelMessageInput{
-			Content:      fmt.Sprintf("已创建外贸业务单 %s：%s。当前阶段：询价。", order.OrderNo, order.Title),
+			Content:      fmt.Sprintf("已创建客户报价单 %s：%s。当前阶段：%s。", order.OrderNo, order.Title, stageName),
 			InternalOnly: true,
 		})
 	}
 	if !quiet {
-		s.notifyStageAssignees(order, model.TradeStageInquiry, "新的客户询价待处理")
+		if order.Stage == model.TradeStageSupplierQuote {
+			s.notifyStageAssignees(order, model.TradeStageSupplierQuote, "新的客户报价待采购录入采购价")
+		} else {
+			s.notifyStageAssignees(order, model.TradeStageInquiry, "新的客户询价待处理")
+		}
 	}
 	s.notifyOrderUpdated(order.ID)
 	return s.GetOrder(userID, order.ID)
@@ -1300,7 +1333,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	prevStage := prevEnabledTradeStage(order.Stage, modules)
 	isCancelled := targetStage == model.TradeStageCancelled
 	restoreStage := confirmedOrderStartStage(modules)
-	isRestore := order.Stage == model.TradeStageCancelled && targetStage == restoreStage
+	isRestore := order.Stage == model.TradeStageCancelled && (targetStage == restoreStage || (order.DealDate == nil && isTradeQuoteStage(targetStage)))
 
 	if isCancelled {
 		if order.Stage == model.TradeStageCancelled {
@@ -1531,15 +1564,8 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, true); err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, fmt.Errorf("只有供应商询价岗位或业务负责人可以录入供应商报价")
-	}
-	if order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前业务单不在供应商询价阶段")
 	}
 	if request == nil || request.OrderItemID <= 0 || request.SupplierID <= 0 {
 		return nil, fmt.Errorf("请选择产品和供应商")
@@ -1560,6 +1586,7 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 	if _, err := s.repo.CreateSupplierQuote(orderID, userID, request, validUntil); err != nil {
 		return nil, err
 	}
+	s.autoSelectMissingSupplierQuotes(orderID, userID)
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -1569,15 +1596,8 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, true); err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, fmt.Errorf("只有供应商询价岗位或业务负责人可以录入供应商报价")
-	}
-	if order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前业务单不在供应商询价阶段")
 	}
 	if request == nil || len(request.Quotes) == 0 {
 		return nil, fmt.Errorf("请至少填写一条供应商报价")
@@ -1606,6 +1626,7 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 	if err := s.repo.CreateSupplierQuotes(orderID, userID, request.Quotes, validUntils); err != nil {
 		return nil, err
 	}
+	s.autoSelectMissingSupplierQuotes(orderID, userID)
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -1615,12 +1636,8 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, false); err != nil {
 		return nil, err
-	}
-	if !allowed || order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前没有编辑供应商报价的权限")
 	}
 	if request == nil || request.OrderItemID <= 0 || request.SupplierID <= 0 {
 		return nil, fmt.Errorf("请选择产品和供应商")
@@ -1647,12 +1664,8 @@ func (s *TradeService) DeleteSupplierQuote(userID, orderID, quoteID int64) (*mod
 	if err != nil {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, false); err != nil {
 		return nil, err
-	}
-	if !allowed || order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前没有删除供应商报价的权限")
 	}
 	if err := s.repo.DeleteSupplierQuote(orderID, quoteID); err != nil {
 		return nil, err
@@ -1666,15 +1679,8 @@ func (s *TradeService) SelectSupplierQuote(userID, orderID, quoteID int64) (*mod
 	if err != nil {
 		return nil, err
 	}
-	allowed, _, err := s.canOperateStageForStage(userID, order, model.TradeStageSupplierQuote)
-	if err != nil {
+	if err := s.authorizeSupplierQuoteWrite(userID, order, false); err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, fmt.Errorf("没有选择供应商报价的权限")
-	}
-	if order.Stage != model.TradeStageSupplierQuote {
-		return nil, fmt.Errorf("当前业务单不在供应商询价阶段")
 	}
 	if err := s.repo.SelectSupplierQuote(orderID, quoteID, userID); err != nil {
 		return nil, err
@@ -2422,6 +2428,7 @@ func (s *TradeService) UpdateSettings(userID int64, request *model.UpdateTradeSe
 	if err := s.repo.UpdateSettings(userID, settings); err != nil {
 		return nil, err
 	}
+	s.invalidateSettingsCache()
 	if previousBankImageID != nil && (profile.BankDetailsImageAttachmentID == nil || *previousBankImageID != *profile.BankDetailsImageAttachmentID) {
 		_ = s.uploadSvc.DeleteFile(*previousBankImageID)
 	}
@@ -3059,6 +3066,9 @@ func tradeDirectImport(order *model.TradeOrder) bool {
 	if order.Source == "ordoro" {
 		return order.PricingMode == model.TradePricingModeOrdoroBundled
 	}
+	if order.Source == "excel_import" {
+		return true
+	}
 	if order.Source == "ai_import" || order.Source == "manual" {
 		for _, item := range order.Items {
 			if item.WorkflowData["paid_contract"] == true {
@@ -3134,7 +3144,7 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 			blockers = append(blockers, "尚未有客户接受的对客报价；如客户砍价，请记录反馈并创建下一轮报价")
 		}
 	case model.TradeStagePurchase:
-		if modules.Quotation && !tradeDirectImport(order) {
+		if modules.Quotation && !tradeDirectImport(order) && !tradeOrderHasPaidContract(order) {
 			if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
 				return strings.TrimSpace(item.SupplierName) == "" || item.PurchasePrice <= 0 || !tradePurchaseStatusReady(item.Status)
 			}); labels != "" {
@@ -3206,8 +3216,8 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 			}
 		}
 		// Payment proofs hang off accepted quotes; without the quotation module
-		// orders are entered already paid.
-		if !paymentProofFound && modules.Quotation && !tradeDirectImport(order) {
+		// or when directly converted/entered as paid, skip duplicate payment proof.
+		if !paymentProofFound && modules.Quotation && !tradeDirectImport(order) && !tradeOrderHasPaidContract(order) {
 			blockers = append(blockers, "完成订单前必须上传客户付款凭证")
 		}
 		if order.FreightMode == "quoted" {
@@ -3429,9 +3439,36 @@ func (l *tradeStageLookup) canOperateStage(userID int64, order *model.TradeOrder
 	if stage == model.TradeStageInquiry {
 		return order.OwnerID == userID, position, nil
 	}
+	// On customer quotation, the order's own salesperson can always quote and
+	// follow up even if their account wasn't separately tagged with `quotation`.
+	if stage == model.TradeStageQuotation && order.OwnerID == userID {
+		return true, position, nil
+	}
 	userIDs, err := l.positionUserIDs(position.ID)
 	if err != nil {
 		return false, position, err
+	}
+	// For supplier quoting, BOTH `sourcing` and `purchasing` positions may quote
+	// (while salespersons without admin/manager are never granted supplier quote
+	// access via fallback).
+	if stage == model.TradeStageSupplierQuote {
+		hasSourcing, err := l.userHasPosition(userID, position.ID)
+		if err != nil {
+			return false, position, err
+		}
+		if hasSourcing {
+			return true, position, nil
+		}
+		if purchasePos, pErr := l.positionForStage(model.TradeStagePurchase); pErr == nil && purchasePos != nil {
+			hasPurchasing, pCheckErr := l.userHasPosition(userID, purchasePos.ID)
+			if pCheckErr != nil {
+				return false, position, pCheckErr
+			}
+			if hasPurchasing {
+				return true, position, nil
+			}
+		}
+		return false, position, nil
 	}
 	if len(userIDs) == 0 {
 		return order.OwnerID == userID, position, nil
@@ -3458,6 +3495,22 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 		userIDs, err = s.repo.PositionUserIDs(position.ID)
 		if err != nil {
 			return
+		}
+		if stage == model.TradeStageSupplierQuote {
+			if purchasePos, pErr := s.repo.PositionForStage(model.TradeStagePurchase); pErr == nil && purchasePos != nil {
+				if pUsers, uErr := s.repo.PositionUserIDs(purchasePos.ID); uErr == nil && len(pUsers) > 0 {
+					seen := make(map[int64]bool, len(userIDs))
+					for _, id := range userIDs {
+						seen[id] = true
+					}
+					for _, id := range pUsers {
+						if !seen[id] {
+							seen[id] = true
+							userIDs = append(userIDs, id)
+						}
+					}
+				}
+			}
 		}
 		if len(userIDs) == 0 && order.OwnerID > 0 {
 			userIDs = []int64{order.OwnerID}
@@ -3542,10 +3595,14 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 		if customerLabel != "" {
 			title = fmt.Sprintf("%s · %s (%s)", position.Name, order.OrderNo, customerLabel)
 		}
+		targetView := "orders"
+		if isTradeQuoteStage(stage) {
+			targetView = "quotes"
+		}
 		if createdFor, cErr := s.automationRepo.CreateNotifications(privilegedIDs, model.UserNotification{
 			NotificationType: "trade_workflow", Title: title,
 			Content: strings.Join(detailParts, " · "),
-			LinkURL: fmt.Sprintf("/trade?view=orders&order=%d", order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+			LinkURL: fmt.Sprintf("/trade?view=%s&order=%d", targetView, order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
 		}); cErr == nil && len(createdFor) > 0 {
 			notified = append(notified, createdFor...)
 		}
@@ -3567,10 +3624,14 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 			"position_name": position.Name,
 		})
 		title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
+		targetView := "orders"
+		if isTradeQuoteStage(stage) {
+			targetView = "quotes"
+		}
 		if createdFor, cErr := s.automationRepo.CreateNotifications(operationalIDs, model.UserNotification{
 			NotificationType: "trade_workflow", Title: title,
 			Content: strings.Join(detailParts, " · "),
-			LinkURL: fmt.Sprintf("/trade?view=orders&order=%d", order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+			LinkURL: fmt.Sprintf("/trade?view=%s&order=%d", targetView, order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
 		}); cErr == nil && len(createdFor) > 0 {
 			notified = append(notified, createdFor...)
 		}

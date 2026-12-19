@@ -797,6 +797,8 @@ func (s *SheetService) ApplySnapshotCellExtras(userID, sheetID int64, extras []s
 	if len(extras) == 0 {
 		return 0, nil
 	}
+	unlock := s.lockSheetWrite(sheetID)
+	defer unlock()
 	sheet, err := s.sheetRepo.GetSheet(sheetID)
 	if err != nil {
 		return 0, err
@@ -909,7 +911,7 @@ func (s *SheetService) ApplySnapshotCellExtras(userID, sheetID int64, extras []s
 		return 0, err
 	}
 	sheet.Config = nextConfig
-	if err := s.UpdateSheetConfig(userID, sheet, action, summary); err != nil {
+	if err := s.updateSheetConfigLocked(userID, sheet, action, summary); err != nil {
 		return 0, err
 	}
 	return updated, nil
@@ -927,6 +929,15 @@ type snapshotCellExtra struct {
 // UpdateSheetConfig saves sheet.Config with audit/history logging and broadcasts
 // a sheet reload signal so live connected Univer clients pull updated hyperlinks/styles.
 func (s *SheetService) UpdateSheetConfig(userID int64, sheet *model.Sheet, action, summary string) error {
+	if sheet == nil {
+		return fmt.Errorf("sheet is required")
+	}
+	unlock := s.lockSheetWrite(sheet.ID)
+	defer unlock()
+	return s.updateSheetConfigLocked(userID, sheet, action, summary)
+}
+
+func (s *SheetService) updateSheetConfigLocked(userID int64, sheet *model.Sheet, action, summary string) error {
 	if sheet == nil {
 		return fmt.Errorf("sheet is required")
 	}

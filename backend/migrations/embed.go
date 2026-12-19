@@ -1,8 +1,10 @@
 package migrations
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"sort"
@@ -15,10 +17,31 @@ import (
 //go:embed *.sql
 var files embed.FS
 
-// Apply executes all embedded SQL migrations in filename order.
-// The existing migration scripts are written to be idempotent, so it is safe
-// to run them on every startup.
+// Apply executes embedded SQL migrations in filename order, recording each
+// applied file's SHA-256 checksum in schema_migrations so unchanged scripts
+// do not replay destructive backfills or take ACCESS EXCLUSIVE table locks on
+// every server restart.
 func Apply(db *sql.DB) error {
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			filename TEXT PRIMARY KEY,
+			checksum TEXT NOT NULL,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`); err != nil {
+		return fmt.Errorf("ensure schema_migrations table: %w", err)
+	}
+
+	applied := make(map[string]string)
+	if rows, err := db.Query(`SELECT filename, checksum FROM schema_migrations`); err == nil {
+		for rows.Next() {
+			var fname, csum string
+			if scanErr := rows.Scan(&fname, &csum); scanErr == nil {
+				applied[fname] = csum
+			}
+		}
+		_ = rows.Close()
+	}
+
 	entries, err := files.ReadDir(".")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)
@@ -33,22 +56,44 @@ func Apply(db *sql.DB) error {
 	}
 	sort.Strings(names)
 
-	scripts := make([]string, 0, len(names))
+	pendingNames := make([]string, 0, len(names))
+	pendingScripts := make([]string, 0, len(names))
+	pendingChecksums := make([]string, 0, len(names))
 	for _, name := range names {
-		script, err := files.ReadFile(name)
+		raw, err := files.ReadFile(name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		scripts = append(scripts, string(script))
+		sum := sha256.Sum256(raw)
+		checksum := hex.EncodeToString(sum[:])
+		if applied[name] == checksum {
+			continue
+		}
+		pendingNames = append(pendingNames, name)
+		pendingScripts = append(pendingScripts, string(raw))
+		pendingChecksums = append(pendingChecksums, checksum)
 	}
 
-	if err := terminateStaleMigrations(db, scripts); err != nil {
+	if len(pendingScripts) == 0 {
+		return nil
+	}
+
+	if err := terminateStaleMigrations(db, pendingScripts); err != nil {
 		log.Printf("migrations: could not check for stale migration sessions: %v", err)
 	}
 
-	for index, script := range scripts {
+	for index, script := range pendingScripts {
+		name := pendingNames[index]
 		if _, err := db.Exec(script); err != nil {
-			return fmt.Errorf("apply migration %s: %w", names[index], err)
+			return fmt.Errorf("apply migration %s: %w", name, err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO schema_migrations (filename, checksum, applied_at)
+			 VALUES ($1, $2, NOW())
+			 ON CONFLICT (filename) DO UPDATE SET checksum = EXCLUDED.checksum, applied_at = NOW()`,
+			name, pendingChecksums[index],
+		); err != nil {
+			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 	}
 

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -98,17 +99,36 @@ import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import { PaymentProofPanel } from "@/components/trade/PaymentProofPanel";
 import { PhotoCaptureSheet } from "@/components/trade/PhotoCaptureSheet";
 import { QuoteHistoryView } from "@/components/trade/QuoteHistoryView";
+import { TradeQuotesWorkspace } from "@/components/trade/TradeQuotesWorkspace";
+import {
+  ConvertQuoteToOrderModal,
+  TradeQuoteFollowupPanel,
+  TradeQuoteFollowupQuickModal,
+  getFollowupUrgency,
+} from "@/components/trade/TradeQuoteFollowupPanel";
 import { StageFlowActions } from "@/components/trade/StageFlowActions";
 import {
   ConfirmedOrderModal,
   OrderPricingModal,
 } from "@/components/trade/TradePricingEditor";
-import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
-import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
+const QuoteSheetBindingsModal = dynamic(
+  () => import("@/components/trade/QuoteSheetBindingsModal").then((m) => m.QuoteSheetBindingsModal),
+  { ssr: false },
+);
+const QuoteSheetPickerModal = dynamic(
+  () => import("@/components/trade/QuoteSheetPickerModal").then((m) => m.QuoteSheetPickerModal),
+  { ssr: false },
+);
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { TradeOrderTrackingSection } from "@/components/trade/TradeTrackingCard";
-import { TradeTrackingSettingsModal } from "@/components/trade/TradeTrackingSettingsModal";
-import { TradeProfitSupplementModal } from "@/components/trade/TradeProfitSupplementModal";
+const TradeTrackingSettingsModal = dynamic(
+  () => import("@/components/trade/TradeTrackingSettingsModal").then((m) => m.TradeTrackingSettingsModal),
+  { ssr: false },
+);
+const TradeProfitSupplementModal = dynamic(
+  () => import("@/components/trade/TradeProfitSupplementModal").then((m) => m.TradeProfitSupplementModal),
+  { ssr: false },
+);
 import {
   getItemReceivingGap,
   getOrderProfitMissingFields,
@@ -117,10 +137,11 @@ import {
 } from "@/lib/trade/completeness";
 import { TradeShortageModal } from "@/components/trade/TradeShortageModal";
 import { TradeCustomerCreditModal } from "@/components/trade/TradeCustomerCreditModal";
-import {
-  TradeInteractiveGuide,
-  type TradeGuideRoleId,
-} from "@/components/trade/TradeInteractiveGuide";
+const TradeInteractiveGuide = dynamic(
+  () => import("@/components/trade/TradeInteractiveGuide").then((m) => m.TradeInteractiveGuide),
+  { ssr: false },
+);
+import type { TradeGuideRoleId } from "@/components/trade/TradeInteractiveGuide";
 import { ProfitWarnings } from "@/components/trade/ProfitWarnings";
 import { EditableCell } from "@/components/trade/EditableCell";
 import { TradeParcelsPanel } from "@/components/trade/TradeParcelsPanel";
@@ -130,17 +151,35 @@ import {
   isDomesticOrder,
   normalizeForwarderStatus,
 } from "@/components/trade/TradeForwarderPanel";
-import { TradeBatchForwarderModal } from "@/components/trade/TradeBatchForwarderModal";
-import { TradeBossPanel } from "@/components/trade/TradeBossPanel";
+const TradeBatchForwarderModal = dynamic(
+  () => import("@/components/trade/TradeBatchForwarderModal").then((m) => m.TradeBatchForwarderModal),
+  { ssr: false },
+);
+const TradeBossPanel = dynamic(
+  () => import("@/components/trade/TradeBossPanel").then((m) => m.TradeBossPanel),
+  { ssr: false },
+);
 import {
   MonthExchangeRateModal,
   OrderSheetImportModal,
 } from "@/components/trade/OrderSheetImportModal";
-import { OrdoroImportModal } from "@/components/trade/OrdoroImportModal";
+const OrdoroImportModal = dynamic(
+  () => import("@/components/trade/OrdoroImportModal").then((m) => m.OrdoroImportModal),
+  { ssr: false },
+);
 import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
-import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
-import { ProductLabelEditorModal } from "@/components/trade/ProductLabelEditorModal";
-import { TradeScanModal } from "@/components/trade/TradeScanModal";
+const OrdoroLabelModal = dynamic(
+  () => import("@/components/trade/OrdoroLabelModal").then((m) => m.OrdoroLabelModal),
+  { ssr: false },
+);
+const ProductLabelEditorModal = dynamic(
+  () => import("@/components/trade/ProductLabelEditorModal").then((m) => m.ProductLabelEditorModal),
+  { ssr: false },
+);
+const TradeScanModal = dynamic(
+  () => import("@/components/trade/TradeScanModal").then((m) => m.TradeScanModal),
+  { ssr: false },
+);
 import TradeKpiStrip, { type TradeKpiItem } from "@/components/trade/TradeKpiStrip";
 import TradeEmptyOrdersNotice from "@/components/trade/TradeEmptyOrdersNotice";
 import TradeOrderQuickFilters, {
@@ -309,7 +348,7 @@ interface UploadedAttachment {
   size: number;
 }
 
-type TradeView = "orders" | "products" | "customers" | "suppliers" | "boss";
+type TradeView = "orders" | "quotes" | "products" | "customers" | "suppliers" | "boss";
 type SettingsTab =
   | "modules"
   | "positions"
@@ -462,7 +501,7 @@ function triggerTradeDownload(blob: Blob, filename: string) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  window.setTimeout(() => window.URL.revokeObjectURL(url), 10000);
 }
 
 const STAGES: StageDefinition[] = [
@@ -1003,7 +1042,7 @@ function previousStage(order: Pick<TradeOrder, "prev_stage">): TradeStage | null
 }
 
 const DEFAULT_TRADE_MODULES: TradeModules = {
-  quotation: false,
+  quotation: true,
   purchase: true,
   receiving: true,
   inspection: true,
@@ -1118,7 +1157,9 @@ function readTradeWorkspaceState() {
 }
 
 function tradeOrdersPath(month: string) {
-  return month === "all" ? "/trade/orders" : `/trade/orders?month=${encodeURIComponent(month)}`;
+  return month === "all"
+    ? "/trade/orders?kind=orders"
+    : `/trade/orders?kind=orders&month=${encodeURIComponent(month)}`;
 }
 
 // A month picked in the list is kept while the calendar month lasts; a new
@@ -1187,6 +1228,7 @@ export default function TradeWorkspacePage() {
   const [monthRateOpen, setMonthRateOpen] = useState(false);
   const [confirmedOrderOpen, setConfirmedOrderOpen] = useState(false);
   const [quoteSheetBindingsOpen, setQuoteSheetBindingsOpen] = useState(false);
+  const [quoteBindingsVersion, setQuoteBindingsVersion] = useState(0);
   const [quoteSheetLookupOpen, setQuoteSheetLookupOpen] = useState(false);
   const [quotePickerTargetItem, setQuotePickerTargetItem] = useState<TradeOrderItem | null>(null);
   const [orderQuoteMatches, setOrderQuoteMatches] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
@@ -1282,6 +1324,9 @@ export default function TradeWorkspacePage() {
   const [whatsAppLoading, setWhatsAppLoading] = useState(false);
 
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [quotes, setQuotes] = useState<TradeOrder[]>([]);
+  const [followupModalOrder, setFollowupModalOrder] = useState<TradeOrder | null>(null);
+  const [convertModalOrder, setConvertModalOrder] = useState<TradeOrder | null>(null);
   const [orderDraft, setOrderDraft] = useState<OrderDraft>(() =>
     newOrderDraft(),
   );
@@ -1441,18 +1486,21 @@ export default function TradeWorkspacePage() {
 
   const patchOrderInList = useCallback((updated: TradeOrder) => {
     setOrders((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+    setQuotes((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
   }, []);
 
   const refreshOrdersAndDashboard = useCallback(async () => {
     try {
       const requestedMonth = orderMonthRef.current;
-      const [dashboardRes, ordersRes, monthsRes] = await Promise.all([
+      const [dashboardRes, ordersRes, quotesRes, monthsRes] = await Promise.all([
         api.get<TradeDashboard>("/trade/dashboard"),
         api.get<TradeOrder[]>(tradeOrdersPath(requestedMonth)),
+        api.get<TradeOrder[]>("/trade/orders?kind=quotes"),
         api.get<TradeSettlementMonth[]>("/trade/settlement-months"),
       ]);
       if (dashboardRes.code === 0 && dashboardRes.data) setDashboard(dashboardRes.data);
       if (ordersRes.code === 0 && orderMonthRef.current === requestedMonth) setOrders(ordersRes.data || []);
+      if (quotesRes.code === 0) setQuotes(quotesRes.data || []);
       if (monthsRes.code === 0 && monthsRes.data) setSettlementMonths(monthsRes.data);
     } catch {
       // non-fatal background sync
@@ -1470,6 +1518,7 @@ export default function TradeWorkspacePage() {
           api.get<TradeDashboard>("/trade/dashboard"),
           api.get<TradeCustomer[]>("/trade/customers"),
           api.get<TradeOrder[]>(tradeOrdersPath(orderMonthRef.current)),
+          api.get<TradeOrder[]>("/trade/orders?kind=quotes"),
           api.get<TradeSupplier[]>("/trade/suppliers"),
           api.get<TradePosition[]>("/trade/positions"),
           api.get<TradeSettings>("/trade/settings"),
@@ -1484,6 +1533,7 @@ export default function TradeWorkspacePage() {
           dashboardResponse,
           customerResponse,
           orderResponse,
+          quotesResponse,
           supplierResponse,
           positionResponse,
           settingsResponse,
@@ -1495,6 +1545,7 @@ export default function TradeWorkspacePage() {
           dashboardResponse,
           customerResponse,
           orderResponse,
+          quotesResponse,
           supplierResponse,
           positionResponse,
           settingsResponse,
@@ -1509,6 +1560,7 @@ export default function TradeWorkspacePage() {
         // The month may have changed while loading; that switch loads its own list.
         if (orderMonthRef.current === requestedMonth)
           setOrders(orderResponse.data || []);
+        setQuotes(quotesResponse.data || []);
         setSettlementMonths(monthsResponse.data || []);
         setSuppliers(supplierResponse.data || []);
         setPositions(positionResponse.data || []);
@@ -1579,11 +1631,16 @@ export default function TradeWorkspacePage() {
     [adminMode],
   );
 
+  const detailSeqRef = useRef(0);
+  const openOrderByIDRef = useRef<(orderID: number) => Promise<void>>(async () => {});
+
   const loadOrderDetail = useCallback(
     async (orderID: number, showLoader = true, silentIfMissing = false) => {
+      const seq = ++detailSeqRef.current;
       if (showLoader) setDetailLoading(true);
       try {
         const response = await api.get<TradeOrder>(`/trade/orders/${orderID}`);
+        if (seq !== detailSeqRef.current) return;
         if (response.code !== 0 || !response.data) {
           if (silentIfMissing) {
             setDetailOrder(null);
@@ -1597,13 +1654,19 @@ export default function TradeWorkspacePage() {
           }
           throw new Error(response.message || "加载业务单详情失败");
         }
+        const isSwitchingOrder = detailOrderIDRef.current !== response.data.id;
         setDetailOrder(response.data);
-        setDetailViewStage(safeDetailViewStage(response.data.stage));
+        // Only reset the viewed stage tab when opening a different order so background
+        // WebSocket refreshes never yank the user away from the tab they are inspecting.
+        if (isSwitchingOrder || showLoader) {
+          setDetailViewStage(safeDetailViewStage(response.data.stage));
+        }
         detailOrderIDRef.current = response.data.id;
         setInspectionItemID((current) =>
           resolveInspectionItemID(response.data!, current),
         );
       } catch (detailError) {
+        if (seq !== detailSeqRef.current) return;
         setDetailOrder(null);
         detailOrderIDRef.current = null;
         setError(
@@ -1612,7 +1675,7 @@ export default function TradeWorkspacePage() {
             : "加载业务单详情失败",
         );
       } finally {
-        if (showLoader) setDetailLoading(false);
+        if (showLoader && seq === detailSeqRef.current) setDetailLoading(false);
       }
     },
     [],
@@ -1661,12 +1724,11 @@ export default function TradeWorkspacePage() {
       }
       const qOrderID = Number(params.get("order"));
       if (Number.isInteger(qOrderID) && qOrderID > 0) {
-        void openOrderByID(qOrderID);
+        void openOrderByIDRef.current(qOrderID);
       }
     };
     window.addEventListener(URL_QUERY_CHANGED_EVENT, handleLiveQuery);
     return () => window.removeEventListener(URL_QUERY_CHANGED_EVENT, handleLiveQuery);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -1773,6 +1835,7 @@ export default function TradeWorkspacePage() {
       const viewParam = params.get("view");
       if (
         viewParam === "orders" ||
+        viewParam === "quotes" ||
         viewParam === "products" ||
         viewParam === "customers" ||
         viewParam === "suppliers" ||
@@ -1783,6 +1846,8 @@ export default function TradeWorkspacePage() {
       const actionParam = params.get("action");
       if (actionParam === "new-deal") {
         setConfirmedOrderOpen(true);
+      } else if (actionParam === "new-quote") {
+        setOrderModalOpen(true);
       } else if (actionParam === "ordoro-import") {
         setOrdoroImportOpen(true);
       } else if (actionParam === "sheet-import") {
@@ -1846,7 +1911,7 @@ export default function TradeWorkspacePage() {
       setActiveView("orders");
     if (activeView === "boss" && !tradeAccess.can_view_all_orders)
       setActiveView("orders");
-    if (activeView === "products" && settings.modules && !settings.modules.quotation)
+    if ((activeView === "products" || activeView === "quotes") && settings.modules && !settings.modules.quotation)
       setActiveView("orders");
   }, [activeView, tradeAccess, settings.modules]);
 
@@ -1866,41 +1931,72 @@ export default function TradeWorkspacePage() {
     }
   }, [loadOrderDetail, loading]);
 
+  const workspacePersistRef = useRef({
+    activeView,
+    search,
+    stageFilter,
+    showOnlyMine,
+    ownerFilter,
+    customerFilter,
+    monthChoice,
+    workspaceRestored,
+  });
+  workspacePersistRef.current = {
+    activeView,
+    search,
+    stageFilter,
+    showOnlyMine,
+    ownerFilter,
+    customerFilter,
+    monthChoice,
+    workspaceRestored,
+  };
+
   const persistWorkspaceState = useCallback(() => {
-    if (!restoredRef.current || !workspaceRestored) return;
+    const snap = workspacePersistRef.current;
+    if (!restoredRef.current || !snap.workspaceRestored) return;
     const effectiveScrollY =
       !initialRestoredRef.current || detailOrderIDRef.current
         ? (listScrollYRef.current ?? Math.round(window.scrollY))
         : Math.round(window.scrollY);
-    window.localStorage.setItem(
-      TRADE_STATE_KEY,
-      JSON.stringify({
-        activeView,
-        search,
-        stageFilter,
-        showOnlyMine,
-        ownerFilter,
-        customerFilter,
-        monthChoice,
-        monthChosenIn: calendarMonthKey(),
-        detailOrderId: detailOrderIDRef.current || undefined,
-        scrollY: effectiveScrollY,
-      }),
-    );
+    try {
+      window.localStorage.setItem(
+        TRADE_STATE_KEY,
+        JSON.stringify({
+          activeView: snap.activeView,
+          search: snap.search,
+          stageFilter: snap.stageFilter,
+          showOnlyMine: snap.showOnlyMine,
+          ownerFilter: snap.ownerFilter,
+          customerFilter: snap.customerFilter,
+          monthChoice: snap.monthChoice,
+          monthChosenIn: calendarMonthKey(),
+          detailOrderId: detailOrderIDRef.current || undefined,
+          scrollY: effectiveScrollY,
+        }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceRestored) return;
+    const timer = window.setTimeout(() => {
+      persistWorkspaceState();
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [
     activeView,
     customerFilter,
     monthChoice,
     ownerFilter,
+    persistWorkspaceState,
     search,
     showOnlyMine,
     stageFilter,
     workspaceRestored,
   ]);
-
-  useEffect(() => {
-    persistWorkspaceState();
-  }, [persistWorkspaceState]);
 
   useEffect(() => {
     if (!workspaceRestored) return;
@@ -1932,19 +2028,27 @@ export default function TradeWorkspacePage() {
 
   useEffect(() => {
     wsClient.connect();
+    let pendingDetailOrderId: number | null = null;
     const unsubscribe = wsClient.on("trade_order_updated", (message) => {
+      if (message.orderId && detailOrderIDRef.current === message.orderId) {
+        pendingDetailOrderId = message.orderId;
+      }
       if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
       realtimeTimerRef.current = setTimeout(() => {
-        void loadData(true);
-        if (message.orderId && detailOrderIDRef.current === message.orderId)
-          void loadOrderDetail(message.orderId, false);
+        const detailToRefresh = pendingDetailOrderId;
+        pendingDetailOrderId = null;
+        // Lightweight 3-endpoint refresh (orders + dashboard + months) instead of full
+        // 10-endpoint reload; prevents API storms and never wipes admin settings drafts.
+        void refreshOrdersAndDashboard();
+        if (detailToRefresh && detailOrderIDRef.current === detailToRefresh)
+          void loadOrderDetail(detailToRefresh, false);
       }, 180);
     });
     return () => {
       unsubscribe();
       if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
     };
-  }, [loadData, loadOrderDetail]);
+  }, [refreshOrdersAndDashboard, loadOrderDetail]);
 
   const loadWhatsApp = useCallback(async () => {
     setWhatsAppLoading(true);
@@ -2004,7 +2108,9 @@ export default function TradeWorkspacePage() {
       const effectiveStage: TradeStage = effectivelyCancelled ? "cancelled" : order.stage;
       if (stageFilter !== "all" && effectiveStage !== stageFilter) return false;
       if (stageFilter === "receiving" && receivingSubFilter !== "all") {
+        if (order.access?.can_view_receiving === false) return false;
         const prog = getOrderReceivingProgress(order);
+        if (prog.state === "empty") return false;
         if (receivingSubFilter === "incomplete" && prog.state === "complete") return false;
         if (receivingSubFilter === "complete" && prog.state !== "complete") return false;
       }
@@ -2090,14 +2196,23 @@ export default function TradeWorkspacePage() {
     stageFilter,
   ]);
 
+  const selectedOrderIdSet = useMemo(() => new Set(selectedOrderIds), [selectedOrderIds]);
+
   const receivingStageStats = useMemo(() => {
     let total = 0;
     let incomplete = 0;
     let complete = 0;
     for (const order of orders) {
-      if (isOrderEffectivelyCancelled(order) || order.stage !== "receiving") continue;
-      total += 1;
+      if (
+        isOrderEffectivelyCancelled(order) ||
+        order.stage !== "receiving" ||
+        order.access?.can_view_receiving === false
+      ) {
+        continue;
+      }
       const prog = getOrderReceivingProgress(order);
+      if (prog.state === "empty") continue;
+      total += 1;
       if (prog.state === "complete") complete += 1;
       else incomplete += 1;
     }
@@ -3101,14 +3216,10 @@ export default function TradeWorkspacePage() {
     }
   };
 
-  const saveOrder = async () => {
+  const saveOrder = async (submitToSourcing = true) => {
     const validItems = orderItems.filter(isFilledOrderItem);
-    if (
-      !orderDraft.customer_id ||
-      !orderDraft.title.trim() ||
-      validItems.length === 0
-    )
-      return setError("请选择客户、填写询价主题，并至少录入一行产品。");
+    if (!orderDraft.customer_id || validItems.length === 0)
+      return setError("请选择客户，并至少录入一行报价产品。");
     setSavingOrder(true);
     setError("");
     try {
@@ -3116,20 +3227,24 @@ export default function TradeWorkspacePage() {
         ...orderDraft,
         title: orderDraft.title.trim(),
         payment_terms: orderDraft.payment_method,
+        submit_to_sourcing: submitToSourcing,
         items: validItems.map(orderItemPayload),
       });
       if (response.code !== 0 || !response.data)
-        throw new Error(response.message || "创建询价业务单失败");
+        throw new Error(response.message || "创建客户报价失败");
       setOrderModalOpen(false);
+      switchTradeView("quotes");
       setDetailOrder(response.data);
       detailOrderIDRef.current = response.data.id;
       setNotice(
-        `业务单 ${response.data.order_no} 已创建，共 ${validItems.length} 个产品，已推送给下一环节负责人。`,
+        submitToSourcing
+          ? `客户报价 ${response.data.order_no} 已创建（${validItems.length} 个型号），已推送采购录入采购价。`
+          : `客户报价草稿 ${response.data.order_no} 已保存（${validItems.length} 个型号）。`,
       );
       await loadData(true);
     } catch (saveError) {
       setError(
-        saveError instanceof Error ? saveError.message : "创建询价业务单失败",
+        saveError instanceof Error ? saveError.message : "创建客户报价失败",
       );
     } finally {
       setSavingOrder(false);
@@ -3255,7 +3370,11 @@ export default function TradeWorkspacePage() {
     const needsItemPricing =
       preferFull ||
       missing.some((m) => m.code === "purchase_price" || m.code === "sales_price" || m.code === "cost_rate");
-    if (order.access?.can_view_profit && needsItemPricing) {
+    const canOpenPricingModal = Boolean(
+      order.access?.can_view_profit ||
+        (profile?.id && order.owner_id === profile.id && order.access?.can_view_customer_pricing && missing.some((m) => m.code === "sales_price")),
+    );
+    if (canOpenPricingModal && needsItemPricing) {
       try {
         const res = await api.get<TradeOrder>(`/trade/orders/${order.id}`);
         if (res.code === 0 && res.data) {
@@ -3533,20 +3652,34 @@ export default function TradeWorkspacePage() {
     return { response, blob: await response.blob() };
   };
 
+  const piPreviewSeqRef = useRef(0);
+  const tradeMountedRef = useRef(true);
+  useEffect(() => {
+    tradeMountedRef.current = true;
+    return () => {
+      tradeMountedRef.current = false;
+    };
+  }, []);
+
   const previewPI = async () => {
+    const seq = ++piPreviewSeqRef.current;
     setPIAction("preview");
     setError("");
     try {
       const { blob } = await loadPIBlob(false);
+      if (!tradeMountedRef.current || seq !== piPreviewSeqRef.current) return;
       setPIPreviewURL(window.URL.createObjectURL(blob));
     } catch (previewError) {
+      if (!tradeMountedRef.current || seq !== piPreviewSeqRef.current) return;
       setError(
         previewError instanceof Error
           ? previewError.message
           : "预览 PI PDF 失败。",
       );
     } finally {
-      setPIAction(null);
+      if (tradeMountedRef.current && seq === piPreviewSeqRef.current) {
+        setPIAction(null);
+      }
     }
   };
 
@@ -4502,13 +4635,13 @@ export default function TradeWorkspacePage() {
       const response = await api.form<UploadedAttachment>("/upload", body);
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "上传银行信息图片失败");
-      let imageURL = window.URL.createObjectURL(file);
       const urlResponse = await api.get<{ url: string }>(
         `/files/${response.data.id}`,
       );
-      if (urlResponse.code === 0 && urlResponse.data?.url) {
-        imageURL = urlResponse.data.url;
-      }
+      const imageURL =
+        urlResponse.code === 0 && urlResponse.data?.url
+          ? urlResponse.data.url
+          : `/api/files/${response.data.id}/content`;
       setPIProfileDraft((current) => ({
         ...current,
         bank_details_image_attachment_id: response.data?.id,
@@ -4625,14 +4758,13 @@ export default function TradeWorkspacePage() {
       ? [
           {
             id: "quote",
-            label: "待询价/报价",
-            value: dashboard?.pending_quote_count || 0,
+            label: "客户报价中",
+            value: quotes.filter((q) => q.stage !== "cancelled").length || dashboard?.pending_quote_count || 0,
             icon: Clock3,
             color: "text-amber-600",
-            active: activeView === "orders" && stageFilter === "quotation",
+            active: activeView === "quotes",
             onClick: () => {
-              switchTradeView("orders");
-              setStageFilter("quotation");
+              switchTradeView("quotes");
             },
           },
         ]
@@ -4750,13 +4882,26 @@ export default function TradeWorkspacePage() {
       },
     },
   ];
-  // Old orders left in a switched-off stage stay reachable under 全部; their
-  // stage chip only shows when the admin asks for it.
+  const activeQuotesCount = useMemo(
+    () => quotes.filter((q) => q.stage !== "cancelled").length,
+    [quotes],
+  );
+  const dueFollowupCount = useMemo(
+    () =>
+      quotes.filter((q) => {
+        const u = getFollowupUrgency(q);
+        return u.level === "overdue" || u.level === "today";
+      }).length,
+    [quotes],
+  );
+
+  // 「成交订单」tab focuses on fulfillment stages; pre-deal quotations live in 「客户报价」.
   const visibleStages = STAGES.filter(
     (stage) =>
-      tradeStageEnabled(stage.key, modules) ||
-      (modules.show_legacy_stages &&
-        (dashboard?.stage_counts?.[stage.key] || 0) > 0),
+      !QUOTE_STAGES.includes(stage.key) &&
+      (tradeStageEnabled(stage.key, modules) ||
+        (modules.show_legacy_stages &&
+          (dashboard?.stage_counts?.[stage.key] || 0) > 0)),
   );
   // Admins/managers edit prices and cost; the order's salesperson edits the
   // selling side only (the server ignores cost fields from them).
@@ -4876,7 +5021,7 @@ export default function TradeWorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [canSyncInlineQuotes, detailOrder?.id, detailOrderSkuKey, quoteSheetBindingsOpen]);
+  }, [canSyncInlineQuotes, detailOrder?.id, detailOrderSkuKey, quoteBindingsVersion]);
 
   const applyQuoteMatchToOrderItem = async (
     item: TradeOrderItem,
@@ -4954,14 +5099,25 @@ export default function TradeWorkspacePage() {
     if (!detailOrder || !canSyncInlineQuotes || syncingBulkQuotes) return;
     const candidates = (detailOrder.items || [])
       .map((item) => {
+        if (
+          tradeItemExcluded(item) ||
+          Math.max(0, (Number(item.quantity) || 0) - (Number(item.cancelled_quantity) || 0)) <= 0
+        ) {
+          return null;
+        }
         const summary = orderQuoteMatches[itemSKU(item).trim()];
         if (!summary || !summary.top_matches?.length) return null;
         if (mode !== "latest_all" && item.purchase_price > 0) return null;
         let picked: TradeQuoteSheetMatch | undefined;
         if (mode === "lowest_empty") {
-          picked = [...summary.top_matches]
-            .filter((m) => (m.supplier_price ?? 0) > 0)
-            .sort((a, b) => (a.supplier_price ?? 9e9) - (b.supplier_price ?? 9e9))[0];
+          const targetCur = (item.purchase_currency || summary.latest_supplier_currency || "CNY").toUpperCase();
+          const sameCurMatches = summary.top_matches.filter(
+            (m) => (m.supplier_price ?? 0) > 0 && (m.supplier_currency || "CNY").toUpperCase() === targetCur,
+          );
+          const pool = sameCurMatches.length > 0
+            ? sameCurMatches
+            : summary.top_matches.filter((m) => (m.supplier_price ?? 0) > 0);
+          picked = [...pool].sort((a, b) => (a.supplier_price ?? 9e9) - (b.supplier_price ?? 9e9))[0];
         } else {
           picked = summary.top_matches.find((m) => (m.supplier_price ?? 0) > 0) || summary.top_matches[0];
         }
@@ -5037,7 +5193,7 @@ export default function TradeWorkspacePage() {
     setSavingDomesticFreight(true);
     setError("");
     try {
-      const res = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/profit-settings`, {
+      const res = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/profit-supplement`, {
         actual_freight_currency: "CNY",
         actual_freight_amount: parsed,
         actual_freight_to_cny_rate: 1,
@@ -5056,11 +5212,21 @@ export default function TradeWorkspacePage() {
     }
   };
 
-  const hasOrderTrackingNumbers = Boolean(
-    detailOrder &&
-      (Boolean((detailOrder.domestic_tracking_no || detailOrder.shipment?.domestic_tracking_no || "").trim()) ||
-        (detailOrder.parcels || []).some((p) => Boolean((p.tracking_no || "").trim()))),
-  );
+  openOrderByIDRef.current = openOrderByID;
+
+  const orderTrackingKey = useMemo(() => {
+    if (!detailOrder) return "";
+    const parts: string[] = [];
+    const dom = (detailOrder.domestic_tracking_no || detailOrder.shipment?.domestic_tracking_no || "").trim();
+    if (dom) parts.push(dom);
+    for (const p of detailOrder.parcels || []) {
+      const t = (p.tracking_no || "").trim();
+      if (t) parts.push(t);
+    }
+    return parts.join("|");
+  }, [detailOrder]);
+
+  const hasOrderTrackingNumbers = orderTrackingKey.length > 0;
   const showSupplierColumns = Boolean(
     (canHandleMoney || detailViewStage==="supplier_quote") && detailOrder?.access?.can_view_supplier &&
       !stageColumns.some((field) => field.key === "supplier_name") &&
@@ -5383,16 +5549,24 @@ export default function TradeWorkspacePage() {
                     <button
                       type="button"
                       onClick={() => openOrderModal()}
-                      className="hidden h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 text-xs font-medium leading-none text-slate-700 transition hover:border-sky-200 hover:bg-sky-50/40 hover:text-sky-800 sm:inline-flex"
+                      className={`hidden h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold leading-none transition sm:inline-flex ${
+                        activeView === "quotes"
+                          ? "bg-[#2F567E] text-white shadow-2xs hover:bg-[#254668]"
+                          : "border border-sky-200 bg-sky-50/60 text-[#2F567E] hover:bg-sky-100/70"
+                      }`}
                     >
-                      <Plus className="h-3.5 w-3.5 text-sky-600/80" />
-                      <span>新建询价</span>
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>新建客户报价</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setConfirmedOrderOpen(true)}
-                    className="hidden h-8 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold leading-none text-white shadow-2xs transition hover:bg-[#254668] sm:inline-flex"
+                    className={`hidden h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold leading-none transition sm:inline-flex ${
+                      activeView === "quotes"
+                        ? "border border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50"
+                        : "bg-[#2F567E] text-white shadow-2xs hover:bg-[#254668]"
+                    }`}
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>录入成交订单</span>
@@ -5403,17 +5577,19 @@ export default function TradeWorkspacePage() {
           </div>
         </header>
 
-        {activeView === "orders" &&
+        {(activeView === "orders" || activeView === "quotes") &&
           tradeAccess?.can_create_orders &&
           !detailOrder &&
           !mobileFilterOpen && (
           <button
             type="button"
-            onClick={() => setConfirmedOrderOpen(true)}
+            onClick={() =>
+              activeView === "quotes" ? openOrderModal() : setConfirmedOrderOpen(true)
+            }
             className="fixed bottom-[calc(var(--mobile-tabbar-offset)+14px)] right-4 z-40 inline-flex h-11 items-center gap-1.5 rounded-full bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-lg shadow-[#2F567E]/30 transition active:scale-95 sm:hidden"
           >
             <Plus className="h-4 w-4" />
-            录入订单
+            {activeView === "quotes" ? "新建报价" : "录入订单"}
           </button>
         )}
 
@@ -5448,8 +5624,32 @@ export default function TradeWorkspacePage() {
                   onClick={() => switchTradeView("orders")}
                   className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "orders" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                 >
-                  业务单
+                  成交订单
                 </button>
+                {modules.quotation && (
+                  <button
+                    type="button"
+                    data-tour="trade-tab-quotes"
+                    onClick={() => switchTradeView("quotes")}
+                    className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "quotes" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
+                  >
+                    <span>客户报价</span>
+                    {activeQuotesCount > 0 && (
+                      <span
+                        className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums ${
+                          dueFollowupCount > 0
+                            ? "bg-rose-500 text-white"
+                            : activeView === "quotes"
+                              ? "bg-[#2F567E]/15 text-[#2F567E]"
+                              : "bg-slate-200 text-slate-600"
+                        }`}
+                        title={dueFollowupCount > 0 ? `${dueFollowupCount} 条报价今日或逾期需跟进` : undefined}
+                      >
+                        {activeQuotesCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 {modules.quotation && (
                   <button
                     type="button"
@@ -5457,7 +5657,7 @@ export default function TradeWorkspacePage() {
                     className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "products" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                   >
                     <History className="h-3.5 w-3.5" />
-                    <span>{tradeAccess?.is_procurement_only ? "采购价格库" : "产品报价库"}</span>
+                    <span>{tradeAccess?.is_procurement_only ? "历史采购报价" : "历史报价库"}</span>
                   </button>
                 )}
                 {tradeAccess?.can_view_customers && (
@@ -5552,7 +5752,7 @@ export default function TradeWorkspacePage() {
                     )}
                   </div>
                 )}
-                {activeView !== "boss" && activeView !== "products" && (
+                {activeView !== "boss" && activeView !== "products" && activeView !== "quotes" && (
                   <div className="order-first flex basis-full min-w-0 items-center gap-2 md:order-none md:min-w-[220px] md:basis-[220px] md:flex-1 lg:max-w-md">
                     <label
                       className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition ${
@@ -5678,7 +5878,7 @@ export default function TradeWorkspacePage() {
                     ]}
                   />
                 )}
-                {activeView !== "boss" && activeView !== "products" && (
+                {activeView !== "boss" && activeView !== "products" && activeView !== "quotes" && (
                   <button
                     type="button"
                     onClick={() => {
@@ -5738,6 +5938,7 @@ export default function TradeWorkspacePage() {
             {/* Active Search & Filter Indicator Banner */}
             {activeView !== "boss" &&
               activeView !== "products" &&
+              activeView !== "quotes" &&
               (search.trim() ||
                 showOnlyMine ||
                 (activeView === "orders" &&
@@ -6208,6 +6409,7 @@ export default function TradeWorkspacePage() {
                   </div>
                 )}
 
+                {isPhone && (
                 <div className="divide-y divide-slate-100 pb-24 md:hidden">
                   {loading ? (
                     <div className="flex h-48 items-center justify-center text-sm text-slate-400">
@@ -6626,12 +6828,13 @@ export default function TradeWorkspacePage() {
                     })
                   )}
                 </div>
+                )}
                 <TradeBulkActionBar
                   selectedCount={selectedOrderIds.length}
                   linkedOrdoroCount={
                     filteredOrders.filter(
                       (o) =>
-                        selectedOrderIds.includes(o.id) &&
+                        selectedOrderIdSet.has(o.id) &&
                         Boolean(o.ordoro_order_number || o.source === "ordoro"),
                     ).length
                   }
@@ -6650,13 +6853,13 @@ export default function TradeWorkspacePage() {
                   onPrintMultiPage={() => void printBatchOrdoroLabels("multi_page")}
                   onExportSelectedCsv={() =>
                     exportOrdersCsv(
-                      filteredOrders.filter((o) => selectedOrderIds.includes(o.id)),
+                      filteredOrders.filter((o) => selectedOrderIdSet.has(o.id)),
                       "trade-orders-selected",
                     )
                   }
                   onClear={() => setSelectedOrderIds([])}
                 />
-                {!loading && filteredOrders.length === 0 && orders.length === 0 && orderMonth !== "all" ? (
+                {!isPhone && (!loading && filteredOrders.length === 0 && orders.length === 0 && orderMonth !== "all" ? (
                   <div className="hidden md:block">
                     <TradeEmptyOrdersNotice
                       currentMonthLabel={formatSettlementMonth(orderMonth)}
@@ -6696,7 +6899,7 @@ export default function TradeWorkspacePage() {
                             aria-label="全选当前列表订单"
                             checked={
                               filteredOrders.length > 0 &&
-                              filteredOrders.every((o) => selectedOrderIds.includes(o.id))
+                              filteredOrders.every((o) => selectedOrderIdSet.has(o.id))
                             }
                             onChange={(event) => {
                               setSelectedOrderIds(
@@ -6755,7 +6958,7 @@ export default function TradeWorkspacePage() {
                           const hasOrdoro = Boolean(
                             order.ordoro_order_number || order.source === "ordoro",
                           );
-                          const isChecked = selectedOrderIds.includes(order.id);
+                          const isChecked = selectedOrderIdSet.has(order.id);
                           const isExpanded = expandedOrderIdSet.has(order.id);
                           const items = order.items || [];
                           const totalQty = items.reduce(
@@ -7595,13 +7798,44 @@ export default function TradeWorkspacePage() {
                     </tbody>
                   </table>
                 </div>
-                )}
+                ))}
               </>
+            )}
+
+            {activeView === "quotes" && (
+              <div className="p-3">
+                <TradeQuotesWorkspace
+                  quotes={quotes}
+                  loading={loading}
+                  search={search}
+                  onSearchChange={setSearch}
+                  tradeAccess={tradeAccess}
+                  onCreateQuote={() => openOrderModal()}
+                  onOpenDetail={(quoteOrder) => void openOrderDetail(quoteOrder)}
+                  onOpenSupplierQuote={(quoteOrder) => {
+                    void (async () => {
+                      await openOrderDetail(quoteOrder);
+                      setDetailViewStage("supplier_quote");
+                      setQuoteDrafts(
+                        (quoteOrder.items || []).map((item) =>
+                          supplierQuoteDraftForItem(item.id),
+                        ),
+                      );
+                      setEditingSupplierQuoteID(null);
+                      setQuoteModalOpen(true);
+                    })();
+                  }}
+                  onOpenFollowup={(quoteOrder) => setFollowupModalOrder(quoteOrder)}
+                  onOpenConvert={(quoteOrder) => setConvertModalOrder(quoteOrder)}
+                />
+              </div>
             )}
 
             {activeView === "products" && (
               <QuoteHistoryView
                 customers={tradeAccess?.can_view_customers ? customers : []}
+                suppliers={tradeAccess?.can_view_suppliers ? suppliers : []}
+                canViewSupplierPricing={Boolean(tradeAccess?.can_view_supplier_pricing)}
                 onOpenOrder={(orderID) => void openOrderByID(orderID)}
               />
             )}
@@ -8858,9 +9092,9 @@ export default function TradeWorkspacePage() {
             <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <div>
-                  <h2 className="font-semibold">新建客户询价</h2>
+                  <h2 className="font-semibold">新建客户报价单</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    保存后按职位推送给下一环节负责人。
+                    与「成交订单」完全分开：录入客户询价型号并上传/Ctrl+V 粘贴客户产品图，可直接推给采购录价；成交付款后再一键转为正式订单。
                   </p>
                 </div>
                 <button
@@ -8889,7 +9123,7 @@ export default function TradeWorkspacePage() {
                     </div>
                   </label>
                   <label className="text-sm font-medium text-slate-700 sm:col-span-2">
-                    询价主题<span className="text-rose-500"> *</span>
+                    报价主题 <span className="text-xs font-normal text-slate-400">（留空自动生成）</span>
                     <input
                       value={orderDraft.title}
                       onChange={(event) =>
@@ -8899,7 +9133,7 @@ export default function TradeWorkspacePage() {
                         }))
                       }
                       className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 outline-none"
-                      placeholder="例如 2026 秋季五金产品询价"
+                      placeholder="留空自动按「客户名 + 日期 + 客户报价」生成"
                     />
                   </label>
                   <label className="text-sm font-medium text-slate-700">
@@ -9046,7 +9280,7 @@ export default function TradeWorkspacePage() {
                   />
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
                 <button
                   type="button"
                   onClick={() => setOrderModalOpen(false)}
@@ -9056,12 +9290,20 @@ export default function TradeWorkspacePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void saveOrder()}
+                  onClick={() => void saveOrder(false)}
                   disabled={savingOrder}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  仅保存询价草稿
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveOrder(true)}
+                  disabled={savingOrder}
+                  className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white hover:bg-[#254566] disabled:opacity-40"
                 >
                   {savingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
-                  创建业务单
+                  保存并提交采购报价
                 </button>
               </div>
             </div>
@@ -9289,6 +9531,37 @@ export default function TradeWorkspacePage() {
                 : undefined
             }
             onClose={() => setPhotoSheet(null)}
+          />
+        )}
+
+        {followupModalOrder && (
+          <TradeQuoteFollowupQuickModal
+            order={followupModalOrder}
+            onUpdated={(updated) => {
+              patchOrderInList(updated);
+              if (detailOrder?.id === updated.id) setDetailOrder(updated);
+              setNotice("客户跟进记录已保存。");
+              void refreshOrdersAndDashboard();
+            }}
+            onClose={() => setFollowupModalOrder(null)}
+            onError={setError}
+          />
+        )}
+
+        {convertModalOrder && (
+          <ConvertQuoteToOrderModal
+            order={convertModalOrder}
+            paymentMethods={paymentOptions}
+            onConverted={(converted) => {
+              setConvertModalOrder(null);
+              switchTradeView("orders");
+              setDetailOrder(converted);
+              detailOrderIDRef.current = converted.id;
+              setNotice(`客户报价 ${converted.order_no} 已转为正式成交订单，进入「成交订单」履约流程！`);
+              void loadData(true);
+            }}
+            onClose={() => setConvertModalOrder(null)}
+            onError={setError}
           />
         )}
 
@@ -9813,6 +10086,7 @@ export default function TradeWorkspacePage() {
         {supplementModalOrder && (
           <TradeProfitSupplementModal
             order={supplementModalOrder}
+            currentUserId={profile?.id}
             onClose={() => setSupplementModalOrder(null)}
             onSaved={async (updated) => {
               patchOrderInList(updated);
@@ -9822,7 +10096,10 @@ export default function TradeWorkspacePage() {
               setNotice(`已补全 ${updated.order_no} 的运费与配置。`);
             }}
             onOpenFullPricing={
-              supplementModalOrder.access?.can_view_profit
+              supplementModalOrder.access?.can_view_profit ||
+              (profile?.id &&
+                supplementModalOrder.owner_id === profile.id &&
+                supplementModalOrder.access?.can_view_customer_pricing)
                 ? (targetOrder) => void openOrderSupplement(targetOrder, true)
                 : undefined
             }
@@ -9866,7 +10143,10 @@ export default function TradeWorkspacePage() {
 
         {quoteSheetBindingsOpen && (
           <QuoteSheetBindingsModal
-            onClose={() => setQuoteSheetBindingsOpen(false)}
+            onClose={() => {
+              setQuoteSheetBindingsOpen(false);
+              setQuoteBindingsVersion((v) => v + 1);
+            }}
           />
         )}
 
@@ -12359,6 +12639,7 @@ export default function TradeWorkspacePage() {
                           <TradeOrderTrackingSection
                             orderId={detailOrder.id}
                             hasTrackingNumbers={hasOrderTrackingNumbers}
+                            trackingKey={orderTrackingKey}
                             isAdmin={Boolean(tradeAccess?.can_view_all_orders)}
                             onOpenSettings={() => setTrackingSettingsOpen(true)}
                           />
@@ -12890,21 +13171,20 @@ export default function TradeWorkspacePage() {
                             </section>
                           );
                         })()}
-                      {detailViewStage === "supplier_quote" &&
+                      {QUOTE_STAGES.includes(detailViewStage) &&
                         detailOrder.access?.can_view_supplier && (
                         <>
                           <div id="trade-drawer-quotes" className="mt-6 flex scroll-mt-14 items-center justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-semibold">
-                                供应商比价
+                                采购报价 / 供应商比价
                               </h3>
                               <p className="mt-0.5 text-xs text-slate-400">
-                                可为同一 SKU
-                                录入多个供应商报价，再选择采购方案。
+                                报价全阶段支持采购录入、修改或切换供应商采购价，弹窗内可直接查询全部历史采购报价。
                               </p>
                             </div>
-                            {detailOrder.can_operate_stage &&
-                              detailOrder.stage === "supplier_quote" && (
+                            {detailOrder.access?.can_edit_supplier_quotes &&
+                              QUOTE_STAGES.includes(detailOrder.stage) && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -12916,10 +13196,10 @@ export default function TradeWorkspacePage() {
                                     setEditingSupplierQuoteID(null);
                                     setQuoteModalOpen(true);
                                   }}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-pink-700 px-3 text-xs font-semibold text-white"
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white hover:bg-[#254566]"
                                 >
                                   <Plus className="h-3.5 w-3.5" />
-                                  录入报价
+                                  录入采购报价
                                 </button>
                               )}
                           </div>
@@ -13011,9 +13291,8 @@ export default function TradeWorkspacePage() {
                                           {quote.notes || "-"}
                                         </td>
                                         <td className="px-3 py-2 text-right">
-                                          {detailOrder.can_operate_stage &&
-                                          detailOrder.stage ===
-                                            "supplier_quote" ? (
+                                          {detailOrder.access?.can_edit_supplier_quotes &&
+                                          QUOTE_STAGES.includes(detailOrder.stage) ? (
                                             <div className="flex items-center justify-end gap-1.5">
                                               {quote.is_selected ? (
                                                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
@@ -13247,6 +13526,25 @@ export default function TradeWorkspacePage() {
                             onSavePackingPhotoIDs={saveDetailPackingPhotoIDs}
                           />
                         )}
+                      {(QUOTE_STAGES.includes(detailOrder.stage) ||
+                        (detailOrder.followup_count || 0) > 0) &&
+                        detailOrder.access?.can_view_customer && (
+                        <div className="mt-6">
+                          <TradeQuoteFollowupPanel
+                            order={detailOrder}
+                            currentUserID={profile?.id}
+                            isAdminOrManager={Boolean(tradeAccess?.can_view_all_orders)}
+                            onUpdated={(updated) => {
+                              setDetailOrder(updated);
+                              patchOrderInList(updated);
+                              setNotice("跟进记录已更新。");
+                              void refreshOrdersAndDashboard();
+                            }}
+                            onOpenConvert={() => setConvertModalOrder(detailOrder)}
+                            onError={setError}
+                          />
+                        </div>
+                      )}
                       <div id="trade-drawer-flow" className="scroll-mt-14">
                       {detailViewStage === detailOrder.stage &&
                         detailOrder.can_operate_stage &&
@@ -15016,16 +15314,18 @@ export default function TradeWorkspacePage() {
           </div>
         )}
 
-        <TradeBatchForwarderModal
-          open={batchForwarderOpen}
-          orderIds={selectedOrderIds}
-          onClose={() => setBatchForwarderOpen(false)}
-          onCompleted={async (summary) => {
-            setSelectedOrderIds([]);
-            setNotice(summary);
-            await loadData(true);
-          }}
-        />
+        {batchForwarderOpen && (
+          <TradeBatchForwarderModal
+            open={batchForwarderOpen}
+            orderIds={selectedOrderIds}
+            onClose={() => setBatchForwarderOpen(false)}
+            onCompleted={async (summary) => {
+              setSelectedOrderIds([]);
+              setNotice(summary);
+              await loadData(true);
+            }}
+          />
+        )}
 
         {activeView === "customers" &&
           tradeAccess?.can_create_customers &&

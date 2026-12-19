@@ -100,6 +100,9 @@ type MailService struct {
 	// see resolveMailRoute for how it combines with the mailbox proxy mode.
 	proxyOverrideProvider func(forced bool) *model.MailServerSettings
 	bulkSendSem           chan struct{}
+	saveToSentSem         chan struct{}
+	forwardLocksMu        sync.Mutex
+	forwardLocks          map[int64]*sync.Mutex
 
 	attachmentCacheOnce sync.Once
 	attachmentCache     *mailAttachmentCache
@@ -396,6 +399,7 @@ func NewMailService(mailRepo *repo.MailRepo, permSvc *PermissionService, encrypt
 		harvestSeen:   make(map[string]time.Time),
 		aliHTTPClient: make(map[string]*http.Client),
 		bulkSendSem:   make(chan struct{}, 4),
+		saveToSentSem: make(chan struct{}, 2),
 	}
 }
 
@@ -527,6 +531,7 @@ func (s *MailService) UpdateSettings(userID int64, input *model.MailServerSettin
 		return nil, err
 	}
 	s.resetAliMailHTTPClients()
+	s.invalidateAllIMAPPools()
 	return s.repo.GetSettings()
 }
 
@@ -798,10 +803,16 @@ func (s *MailService) summarizeSingleAccount(settings *model.MailServerSettings,
 	s.markAccountHealthy(account.ID, account.LastError != "")
 
 	if status.Unseen > 0 && status.Messages > 0 {
-		if mbox, selErr := conn.Select(imap.InboxName, true); selErr == nil && mbox.Messages > 0 {
+		mbox, selErr := conn.Select(imap.InboxName, true)
+		if selErr != nil {
+			opErr = selErr
+		} else if mbox.Messages > 0 {
 			criteria := imap.NewSearchCriteria()
 			criteria.WithoutFlags = []string{imap.SeenFlag}
-			if unseenUIDs, searchErr := conn.UidSearch(criteria); searchErr == nil {
+			unseenUIDs, searchErr := conn.UidSearch(criteria)
+			if searchErr != nil {
+				opErr = searchErr
+			} else {
 				item.Unread = uint32(len(unseenUIDs))
 				if len(unseenUIDs) > 0 {
 					maxUID := unseenUIDs[0]
@@ -823,8 +834,9 @@ func (s *MailService) summarizeSingleAccount(settings *model.MailServerSettings,
 							picked = m
 						}
 					}
-					<-done
-					if picked != nil && picked.Envelope != nil {
+					if fetchErr := <-done; fetchErr != nil {
+						opErr = fetchErr
+					} else if picked != nil && picked.Envelope != nil {
 						item.LatestUID = fmt.Sprintf("%d", picked.Uid)
 						item.LatestFrom = formatMailSenderBrief(convertIMAPAddresses(picked.Envelope.From))
 						item.LatestSubject = decodeMailHeaderValue(picked.Envelope.Subject)
@@ -1375,10 +1387,16 @@ func (s *MailService) sendMessageForAccount(account *model.MailAccount, input *m
 	}
 	s.harvestCorrespondentsAsync(account.UserID, account.EmailAddress, harvested)
 	if input.SaveToSent {
-		// Append to IMAP Sent folder asynchronously so the user gets an instant send response.
+		// Append to IMAP Sent folder asynchronously with bounded concurrency so bulk
+		// campaigns cannot spawn hundreds of large MIME goroutines or starve interactive IMAP.
 		sessionCopy := *session
 		rawCopy := append([]byte(nil), raw...)
 		go func() {
+			sem := s.saveToSentSem
+			if sem != nil {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+			}
 			if appendErr := s.appendSentMessage(&sessionCopy, rawCopy, sentAt); appendErr != nil {
 				_ = s.repo.UpdateAccountStatus(sessionCopy.account.ID, false, true, "邮件已发送，但未能保存到已发送文件夹: "+cleanMailError(appendErr))
 				return
@@ -2231,13 +2249,21 @@ func folderForRole(folders []model.MailFolder, role string) string {
 	return ""
 }
 
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 func sanitizeMailFilename(value string) string {
 	value = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(value, "\\", "_"), "/", "_"))
 	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r", ""), "\n", "")
-	if len(value) > 180 {
-		value = value[:180]
-	}
-	return value
+	return truncateUTF8Runes(value, 180)
 }
 
 func trimMessageID(value string) string {
@@ -2251,10 +2277,7 @@ func cleanMailError(err error) string {
 	message := strings.TrimSpace(err.Error())
 	message = strings.ReplaceAll(message, "\r", " ")
 	message = strings.ReplaceAll(message, "\n", " ")
-	if len(message) > 500 {
-		message = message[:500]
-	}
-	return message
+	return truncateUTF8Runes(message, 500)
 }
 
 func (s *MailService) encryptSecret(value string) (string, error) {

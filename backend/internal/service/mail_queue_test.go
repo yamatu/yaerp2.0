@@ -15,6 +15,8 @@ func TestIsPermanentMailSendError(t *testing.T) {
 		{errors.New("当前邮箱账号已停用"), true},
 		{errors.New("请填写有效的收件人邮箱"), true},
 		{errors.New("dial tcp 1.2.3.4:465: i/o timeout"), false},
+		{errors.New("dial tcp 10.0.0.1:55012: i/o timeout"), false},
+		{errors.New("request timed out after 5350ms"), false},
 		{errors.New("421 Service not available, closing transmission channel"), false},
 		{errors.New("unexpected EOF"), false},
 	}

@@ -417,10 +417,14 @@ func fetchMailForDisplay(conn *imapclient.Client, uid uint32) (*mailDisplayFetch
 	if headerLiteral == nil {
 		return fullFetch()
 	}
-	header, err := io.ReadAll(headerLiteral)
+	header, err := io.ReadAll(io.LimitReader(headerLiteral, mailMaxRawMessageSize+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(header) > mailMaxRawMessageSize {
+		return nil, fmt.Errorf("邮件头过大，无法在线打开")
+	}
+	remainingBudget := int64(mailMaxRawMessageSize) - int64(len(header))
 
 	byPath := make(map[string]*mailStructureLeaf, len(leaves))
 	sections := map[string]*imap.BodySectionName{}
@@ -452,9 +456,15 @@ func fetchMailForDisplay(conn *imapclient.Client, uid uint32) (*mailDisplayFetch
 			if literal == nil {
 				return fullFetch()
 			}
-			if contents[key], err = io.ReadAll(literal); err != nil {
-				return nil, err
+			partBytes, readErr := io.ReadAll(io.LimitReader(literal, remainingBudget+1))
+			if readErr != nil {
+				return nil, readErr
 			}
+			if int64(len(partBytes)) > remainingBudget {
+				return nil, fmt.Errorf("邮件内容超过 64MB，无法在线打开")
+			}
+			remainingBudget -= int64(len(partBytes))
+			contents[key] = partBytes
 		}
 		noteSeen(bodies)
 	}

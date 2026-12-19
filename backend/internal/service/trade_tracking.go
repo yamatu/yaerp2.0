@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"yaerp/internal/model"
@@ -21,8 +23,10 @@ import (
 
 const (
 	trackingCacheTTLActive    = 15 * time.Minute
+	trackingCacheTTLEmpty     = 3 * time.Minute
 	trackingCacheTTLDelivered = 7 * 24 * time.Hour
 	trackingRefreshCooldown   = 10 * time.Second
+	trackingMaxParallelLegs   = 4
 )
 
 var (
@@ -244,7 +248,7 @@ func (s *TradeService) GetTrackingSettings(userID int64) (*model.TradeTrackingSe
 		return nil, err
 	}
 	if !admin {
-		return nil, ErrTradeQuoteSheetDenied
+		return nil, fmt.Errorf("只有管理员可以查看物流追踪接口配置")
 	}
 	rec, err := s.repo.GetTrackingSettings()
 	if err != nil {
@@ -332,14 +336,23 @@ func (s *TradeService) GetOrderTracking(ctx context.Context, userID, orderID int
 	if !s.canViewTradeOrder(userID, order, access) {
 		return nil, fmt.Errorf("业务单不存在或无权访问")
 	}
+	orderAccess, err := s.orderAccessForUser(userID, order, access)
+	if err != nil {
+		return nil, err
+	}
+	if !orderAccess.CanViewShipment && !orderAccess.CanViewForwarder {
+		return nil, fmt.Errorf("当前岗位无权访问该业务单的物流轨迹")
+	}
 
 	creds, _ := s.loadTrackingCreds()
-	autoTail := extractPhoneTail(
-		phoneTailOverride,
-		order.ShippingAddress,
-		order.ForwarderNotes,
-		order.Notes,
-	)
+	phoneCandidates := []string{phoneTailOverride}
+	if orderAccess.CanViewCustomerContact || orderAccess.CanViewShipment {
+		phoneCandidates = append(phoneCandidates, order.ShippingAddress, order.Notes)
+	}
+	if orderAccess.CanViewForwarder || orderAccess.CanViewShipment {
+		phoneCandidates = append(phoneCandidates, order.ForwarderNotes)
+	}
+	autoTail := extractPhoneTail(phoneCandidates...)
 
 	type legInput struct {
 		leg        string
@@ -362,36 +375,56 @@ func (s *TradeService) GetOrderTracking(ctx context.Context, userID, orderID int
 		legs = append(legs, legInput{leg: leg, parcelNo: parcelNo, carrier: strings.TrimSpace(carrier), trackingNo: t})
 	}
 
-	// Domestic or forwarder domestic leg
-	fwTracking := strings.TrimSpace(order.DomesticTrackingNo)
-	fwCarrier := strings.TrimSpace(order.DomesticCarrier)
-	if order.Shipment != nil {
-		if fwTracking == "" {
-			fwTracking = strings.TrimSpace(order.Shipment.DomesticTrackingNo)
+	// Domestic or forwarder domestic leg (requires forwarder or shipment visibility)
+	if orderAccess.CanViewForwarder || orderAccess.CanViewShipment {
+		fwTracking := strings.TrimSpace(order.DomesticTrackingNo)
+		fwCarrier := strings.TrimSpace(order.DomesticCarrier)
+		if order.Shipment != nil {
+			if fwTracking == "" {
+				fwTracking = strings.TrimSpace(order.Shipment.DomesticTrackingNo)
+			}
+			if fwCarrier == "" {
+				fwCarrier = strings.TrimSpace(order.Shipment.DomesticCarrier)
+			}
 		}
-		if fwCarrier == "" {
-			fwCarrier = strings.TrimSpace(order.Shipment.DomesticCarrier)
+		if fwTracking != "" {
+			legName := "forwarder"
+			if order.IsDomestic() {
+				legName = "domestic"
+			}
+			addLeg(legName, 0, fwCarrier, fwTracking)
 		}
-	}
-	if fwTracking != "" {
-		legName := "forwarder"
-		if order.IsDomestic() {
-			legName = "domestic"
-		}
-		addLeg(legName, 0, fwCarrier, fwTracking)
 	}
 
-	// International parcels
-	if !order.IsDomestic() {
+	// International parcels (strictly requires shipment visibility)
+	if orderAccess.CanViewShipment && !order.IsDomestic() {
 		for _, p := range order.Parcels {
 			addLeg("parcel", p.ParcelNo, p.Carrier, p.TrackingNo)
 		}
 	}
 
-	results := make([]model.TradeTrackingResult, 0, len(legs))
-	for _, leg := range legs {
-		res := s.resolveTrackingShipment(ctx, creds, leg.leg, leg.parcelNo, leg.carrier, leg.trackingNo, autoTail, refresh)
-		results = append(results, res)
+	results := make([]model.TradeTrackingResult, len(legs))
+	if len(legs) <= 1 {
+		for i, leg := range legs {
+			results[i] = s.resolveTrackingShipment(ctx, creds, leg.leg, leg.parcelNo, leg.carrier, leg.trackingNo, autoTail, refresh)
+		}
+	} else {
+		sem := make(chan struct{}, trackingMaxParallelLegs)
+		var wg sync.WaitGroup
+		for i, leg := range legs {
+			wg.Add(1)
+			go func(idx int, l legInput) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				results[idx] = s.resolveTrackingShipment(ctx, creds, l.leg, l.parcelNo, l.carrier, l.trackingNo, autoTail, refresh)
+			}(i, leg)
+		}
+		wg.Wait()
 	}
 
 	return &model.TradeOrderTrackingResponse{
@@ -460,17 +493,21 @@ func (s *TradeService) resolveTrackingShipment(
 		ConfiguredLiveAPI: hasLiveAPI,
 	}
 
-	// Check cache first unless refresh requested (and respect 10s cooldown to protect API quotas)
-	cached, _ := s.repo.GetTrackingCache(spec.Code, trackingNo)
+	cacheTrackingKey := strings.ToUpper(strings.TrimSpace(trackingNo))
+	// Check cache first unless refresh requested (and respect 10s cooldown to protect API quotas,
+	// including negative/pending cache hits so newly dispatched parcels don't hammer DHL's 250/day quota).
+	cached, _ := s.repo.GetTrackingCache(spec.Code, cacheTrackingKey)
 	if cached != nil {
 		ttl := trackingCacheTTLActive
 		if cached.StatusCode == "delivered" {
 			ttl = trackingCacheTTLDelivered
+		} else if len(cached.Events) == 0 {
+			ttl = trackingCacheTTLEmpty
 		}
 		withinCooldown := time.Since(cached.FetchedAt) < trackingRefreshCooldown
 		phoneChanged := spec.NeedsPhone && phoneTail != "" && cached.PhoneTail != phoneTail
-		if (!refresh && time.Since(cached.FetchedAt) < ttl && !phoneChanged && len(cached.Events) > 0) ||
-			(refresh && withinCooldown && !phoneChanged && len(cached.Events) > 0) {
+		if (!refresh && time.Since(cached.FetchedAt) < ttl && !phoneChanged) ||
+			(refresh && withinCooldown && !phoneChanged) {
 			t := cached.FetchedAt
 			base.Provider = cached.Provider
 			base.StatusCode = cached.StatusCode
@@ -511,6 +548,17 @@ func (s *TradeService) resolveTrackingShipment(
 			base.Error = err.Error()
 			return base
 		}
+		// Cache empty/error response briefly so repeated page views respect negative TTL & cooldown.
+		_ = s.repo.UpsertTrackingCache(&repo.TradeTrackingCacheRow{
+			CarrierCode: spec.Code,
+			TrackingNo:  cacheTrackingKey,
+			PhoneTail:   phoneTail,
+			Provider:    "direct_link",
+			StatusCode:  "unknown",
+			StatusLabel: trackingStatusLabel("unknown"),
+			Events:      []model.TradeTrackingEvent{},
+			RawError:    err.Error(),
+		})
 		base.Error = err.Error()
 		return base
 	}
@@ -531,7 +579,7 @@ func (s *TradeService) resolveTrackingShipment(
 
 	_ = s.repo.UpsertTrackingCache(&repo.TradeTrackingCacheRow{
 		CarrierCode:       spec.Code,
-		TrackingNo:        trackingNo,
+		TrackingNo:        cacheTrackingKey,
 		PhoneTail:         phoneTail,
 		Provider:          base.Provider,
 		StatusCode:        base.StatusCode,
@@ -563,20 +611,53 @@ func (s *TradeService) hasProviderForCarrier(creds decryptedTrackingCreds, spec 
 }
 
 func (s *TradeService) trackingHTTPClient(useProxy bool) *http.Client {
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
-	if useProxy && s.trackingProxyURL != nil {
-		if raw := strings.TrimSpace(s.trackingProxyURL()); raw != "" {
-			if parsed, err := url.Parse(raw); err == nil {
-				transport.Proxy = http.ProxyURL(parsed)
+	cacheKey := "direct"
+	var proxyFunc func(*http.Request) (*url.URL, error)
+	if useProxy {
+		proxyFunc = http.ProxyFromEnvironment
+		cacheKey = "env"
+		if s.trackingProxyURL != nil {
+			if raw := strings.TrimSpace(s.trackingProxyURL()); raw != "" {
+				if parsed, err := url.Parse(raw); err == nil {
+					proxyFunc = http.ProxyURL(parsed)
+					cacheKey = "proxy:" + parsed.String()
+				}
 			}
 		}
 	}
-	if !useProxy {
-		transport.Proxy = nil
+
+	s.trackingHTTPMu.Lock()
+	defer s.trackingHTTPMu.Unlock()
+	if s.trackingHTTPClients == nil {
+		s.trackingHTTPClients = make(map[string]*http.Client, 4)
 	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: transport}
+	if client, ok := s.trackingHTTPClients[cacheKey]; ok {
+		return client
+	}
+	if len(s.trackingHTTPClients) >= 8 {
+		// Evict stale proxy clients if proxy URL changed repeatedly.
+		for k, old := range s.trackingHTTPClients {
+			if k != "direct" && k != "env" {
+				old.CloseIdleConnections()
+				delete(s.trackingHTTPClients, k)
+			}
+		}
+	}
+	transport := &http.Transport{
+		Proxy: proxyFunc,
+		DialContext: (&net.Dialer{
+			Timeout:   8 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	client := &http.Client{Timeout: 15 * time.Second, Transport: transport}
+	s.trackingHTTPClients[cacheKey] = client
+	return client
 }
 
 func (s *TradeService) fetchTrackingFromProviders(
@@ -803,6 +884,9 @@ func (s *TradeService) queryKuaidi100API(
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("快递100 HTTP %d", resp.StatusCode)
+	}
 	return parseKuaidi100Response(body)
 }
 
@@ -901,6 +985,9 @@ func (s *TradeService) queryKdniaoAPI(
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("快递鸟 HTTP %d", resp.StatusCode)
 	}
 	var payload struct {
 		Success bool   `json:"Success"`
@@ -1001,7 +1088,13 @@ func (s *TradeService) query17TrackAPI(
 		if _, regErr := post17("https://api.17track.net/track/v2.2/register", []any{item}); regErr != nil {
 			return nil, regErr
 		}
-		time.Sleep(1200 * time.Millisecond)
+		timer := time.NewTimer(1200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 		body, err = post17("https://api.17track.net/track/v2.2/gettrackinfo", []any{item})
 		if err != nil {
 			return nil, err
@@ -1104,9 +1197,15 @@ func formatTrackingTimestamp(raw string) string {
 	if s == "" {
 		return ""
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+	// RFC3339 carries an explicit timezone offset and can safely convert to local time.
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Local().Format("2006-01-02 15:04")
+	}
+	// Timezone-less strings (e.g. DHL station local time or Kuaidi100 China time)
+	// must NOT be re-interpreted as UTC and shifted by server timezone offset.
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.Local().Format("2006-01-02 15:04")
+			return t.Format("2006-01-02 15:04")
 		}
 	}
 	return s

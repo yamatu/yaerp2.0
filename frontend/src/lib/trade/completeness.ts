@@ -32,12 +32,15 @@ export function getItemReceivingGap(item: TradeOrderItem): OrderReceivingItemGap
   const origQty = Math.max(0, Number(item.quantity) || 0);
   const cancelledQty = Math.min(origQty, Math.max(0, Number(item.cancelled_quantity) || 0));
   const expected = Math.max(0, origQty - cancelledQty);
-  if (expected <= 0 || tradeItemExcluded(item)) {
+  const status = (item.status || "").trim();
+  if (expected <= 0 || tradeItemExcluded(item) || status === "没买到") {
     return null;
   }
   const receiptStatus = String(item.workflow_data?.receipt_status || "").trim();
   const rawReceived = Math.max(0, Number(item.received_quantity) || 0);
-  const isArrived = receiptStatus === "全部到货" || rawReceived >= expected;
+  // If received_quantity was explicitly recorded as > 0 yet still below expected
+  // (e.g. order quantity was raised after an earlier full receipt), do not mask the gap.
+  const isArrived = rawReceived >= expected || (receiptStatus === "全部到货" && rawReceived === 0);
   const received = isArrived ? Math.max(rawReceived, expected) : Math.min(rawReceived, expected);
   const missingQty = isArrived ? 0 : Math.max(0, expected - received);
   const isPartial = !isArrived && received > 0;
@@ -94,9 +97,10 @@ export function getOrderReceivingProgress(order: TradeOrder): OrderReceivingProg
       if (g.isPartial) partialItemCount += 1;
     }
   }
-  const pct = totalQty > 0 ? Math.min(100, Math.round((receivedQty / totalQty) * 100)) : 0;
+  const rawPct = totalQty > 0 ? Math.round((receivedQty / totalQty) * 100) : 0;
   const state: OrderReceivingProgress["state"] =
     missingItems.length === 0 ? "complete" : receivedQty > 0 ? "partial" : "pending";
+  const pct = state === "complete" ? 100 : state === "partial" ? Math.min(99, Math.max(1, rawPct)) : 0;
   return {
     totalItems: gaps.length,
     arrivedItems,

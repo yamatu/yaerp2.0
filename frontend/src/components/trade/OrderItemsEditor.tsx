@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { ClipboardPaste, ImagePlus, Loader2, Plus, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
 import { preparePhoto } from "@/lib/photoPrepare";
@@ -121,12 +121,39 @@ export function OrderItemsEditor({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
+  const [activeRowIndex, setActiveRowIndex] = useState<number>(0);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetRef = useRef<number>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const createdBlobUrlsRef = useRef<Set<string>>(new Set());
 
-  const update = (index: number, patch: Partial<OrderItemDraft>) =>
+  const revokeImageUrls = (imgs: OrderItemImageDraft[] | undefined) => {
+    if (!imgs) return;
+    for (const img of imgs) {
+      if (img.preview && createdBlobUrlsRef.current.has(img.preview)) {
+        URL.revokeObjectURL(img.preview);
+        createdBlobUrlsRef.current.delete(img.preview);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const urls = createdBlobUrlsRef.current;
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+  }, []);
+
+  const update = (index: number, patch: Partial<OrderItemDraft>) => {
+    if (patch.images && items[index]) {
+      const kept = new Set(patch.images.map((img) => img.preview));
+      const removed = items[index].images.filter((img) => !kept.has(img.preview));
+      revokeImageUrls(removed);
+    }
     onChange(items.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item)));
+  };
 
   const addRow = () => {
     onChange([...items, newOrderItem()]);
@@ -137,8 +164,10 @@ export function OrderItemsEditor({
     }, 30);
   };
 
-  const removeRow = (index: number) =>
+  const removeRow = (index: number) => {
+    revokeImageUrls(items[index]?.images);
     onChange(items.length === 1 ? [newOrderItem()] : items.filter((_, itemIndex) => itemIndex !== index));
+  };
 
   const mergeParsed = (parsed: OrderItemDraft[], atIndex?: number) => {
     if (parsed.length === 0) return;
@@ -157,30 +186,24 @@ export function OrderItemsEditor({
     setPasteOpen(false);
   };
 
-  const handleSkuPaste = (index: number, event: ClipboardEvent<HTMLInputElement>) => {
-    const text = event.clipboardData.getData("text");
-    if (!/\r?\n/.test(text.trim()) && !text.includes("\t")) return;
-    event.preventDefault();
-    mergeParsed(parsePastedOrderItems(text), items[index].sku.trim() ? undefined : index);
-  };
-
-  const uploadImages = async (files: FileList | null) => {
-    const index = uploadTargetRef.current;
-    if (!files || files.length === 0) return;
+  const uploadImageFiles = async (index: number, fileArray: File[]) => {
+    if (fileArray.length === 0) return;
     setUploadingIndex(index);
     try {
       const uploaded: OrderItemImageDraft[] = [];
-      for (const file of Array.from(files)) {
+      for (const file of fileArray) {
         if (!file.type.toLowerCase().startsWith("image/")) {
-          throw new Error(`${file.name} 不是图片文件`);
+          throw new Error(`${file.name || "剪贴板文件"} 不是图片文件`);
         }
         const body = new FormData();
         body.append("file", await preparePhoto(file));
         const response = await api.form<{ id: number }>("/upload", body);
         if (response.code !== 0 || !response.data?.id) {
-          throw new Error(response.message || `上传 ${file.name} 失败`);
+          throw new Error(response.message || `上传 ${file.name || "图片"} 失败`);
         }
-        uploaded.push({ id: response.data.id, preview: URL.createObjectURL(file) });
+        const previewUrl = URL.createObjectURL(file);
+        createdBlobUrlsRef.current.add(previewUrl);
+        uploaded.push({ id: response.data.id, preview: previewUrl });
       }
       onChange(
         items.map((item, itemIndex) =>
@@ -193,6 +216,41 @@ export function OrderItemsEditor({
       setUploadingIndex(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  };
+
+  const uploadImages = async (files: FileList | null) => {
+    const index = uploadTargetRef.current;
+    if (!files || files.length === 0) return;
+    await uploadImageFiles(index, Array.from(files));
+  };
+
+  const handleRowPaste = (index: number, event: ClipboardEvent<HTMLElement>) => {
+    const clipboardItems = Array.from(event.clipboardData?.items || []);
+    const imageFiles = clipboardItems
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      void uploadImageFiles(index, imageFiles);
+    }
+  };
+
+  const handleSkuPaste = (index: number, event: ClipboardEvent<HTMLInputElement>) => {
+    const clipboardItems = Array.from(event.clipboardData?.items || []);
+    const imageFiles = clipboardItems
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      void uploadImageFiles(index, imageFiles);
+      return;
+    }
+    const text = event.clipboardData.getData("text");
+    if (!/\r?\n/.test(text.trim()) && !text.includes("\t")) return;
+    event.preventDefault();
+    mergeParsed(parsePastedOrderItems(text), items[index].sku.trim() ? undefined : index);
   };
 
   const filledCount = items.filter(isFilledOrderItem).length;
@@ -208,7 +266,7 @@ export function OrderItemsEditor({
             </span>
           </h3>
           <p className="mt-0.5 text-xs text-slate-400">
-            SKU 即产品；可直接从 Excel / 微信粘贴多行到 SKU 格，或使用批量粘贴。
+            SKU 即型号；可从 Excel/微信批量粘贴多行，选中任意行后按 <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600">Ctrl+V</kbd> 可直接粘贴客户发来的产品截图。
           </p>
         </div>
         <div className="flex gap-2">
@@ -279,7 +337,7 @@ export function OrderItemsEditor({
           <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs text-slate-500 shadow-[0_1px_0_#e2e8f0]">
             <tr>
               <th className="w-10 px-2 py-2 text-center">#</th>
-              <th className="w-28 px-2 py-2" title="客户发来的询价参考图；到货实拍在质检环节上传">询价图</th>
+              <th className="w-36 px-2 py-2" title="客户发来的询价参考图（支持上传或 Ctrl+V 粘贴截图）">客户产品图</th>
               <th className="min-w-[180px] px-2 py-2">
                 SKU<span className="text-rose-500"> *</span>
               </th>
@@ -293,36 +351,50 @@ export function OrderItemsEditor({
           </thead>
           <tbody>
             {items.map((item, index) => (
-              <tr key={index} className="border-t border-slate-100 align-middle hover:bg-slate-50/60">
+              <tr
+                key={index}
+                onFocus={() => setActiveRowIndex(index)}
+                onPaste={(event) => handleRowPaste(index, event)}
+                className={`border-t border-slate-100 align-middle transition ${activeRowIndex === index ? "bg-sky-50/35" : "hover:bg-slate-50/60"}`}
+              >
                 <td className="px-2 py-1.5 text-center text-xs font-semibold text-slate-400">{index + 1}</td>
                 <td className="px-2 py-1.5">
-                  <div className="flex items-center gap-1">
-                    {item.images.slice(0, 2).map((image) => (
-                      <span key={image.id} className="group relative h-8 w-8 shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-50">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {item.images.slice(0, 3).map((image) => (
+                      <span key={image.id} className="group relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={image.preview} alt="" className="h-full w-full object-cover" />
+                        <img
+                          src={image.preview}
+                          alt="客户参考图"
+                          onClick={() => setLightboxUrl(image.preview)}
+                          className="h-full w-full cursor-zoom-in object-cover"
+                        />
                         <button
                           type="button"
-                          onClick={() => update(index, { images: item.images.filter((candidate) => candidate.id !== image.id) })}
-                          className="absolute inset-0 hidden items-center justify-center bg-slate-900/60 text-white group-hover:flex"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            update(index, { images: item.images.filter((candidate) => candidate.id !== image.id) });
+                          }}
+                          className="absolute right-0 top-0 hidden h-4 w-4 items-center justify-center rounded-bl bg-slate-900/75 text-white group-hover:flex"
                           title="移除图片"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <X className="h-2.5 w-2.5" />
                         </button>
                       </span>
                     ))}
-                    {item.images.length > 2 && (
-                      <span className="text-[10px] text-slate-400">+{item.images.length - 2}</span>
+                    {item.images.length > 3 && (
+                      <span className="text-[10px] font-medium text-slate-500">+{item.images.length - 3}</span>
                     )}
                     <button
                       type="button"
                       onClick={() => {
+                        setActiveRowIndex(index);
                         uploadTargetRef.current = index;
                         fileInputRef.current?.click();
                       }}
                       disabled={uploadingIndex !== null}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border border-dashed border-slate-300 text-slate-400 hover:border-sky-400 hover:text-sky-600 disabled:opacity-40"
-                      title="上传客户发来的询价图片"
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-dashed border-slate-300 bg-white text-slate-400 hover:border-sky-400 hover:text-sky-600 disabled:opacity-40"
+                      title="上传客户发来的产品图片（也支持在该行直接 Ctrl+V 粘贴截图）"
                     >
                       {uploadingIndex === index ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -414,6 +486,19 @@ export function OrderItemsEditor({
         <Plus className="h-3.5 w-3.5" />
         添加产品（在最后一行 SKU 按回车也可新增）
       </button>
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={lightboxUrl}
+            alt="客户参考图预览"
+            className="max-h-[85vh] max-w-[90vw] rounded-lg bg-white object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 }

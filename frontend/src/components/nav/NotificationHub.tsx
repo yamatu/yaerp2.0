@@ -400,6 +400,15 @@ export function GlobalNotificationProvider({
       })
     })
 
+    let badgeRefreshTimer: number | null = null
+    const scheduleBadgeRefresh = () => {
+      if (badgeRefreshTimer) window.clearTimeout(badgeRefreshTimer)
+      badgeRefreshTimer = window.setTimeout(() => {
+        badgeRefreshTimer = null
+        onRefreshBadgesRef.current?.()
+      }, 800)
+    }
+
     const unsubTask = wsClient.on('task_notification', (msg: WSMessage) => {
       const raw = (msg.value || {}) as {
         id?: number
@@ -410,11 +419,15 @@ export function GlobalNotificationProvider({
         notification_type?: string
       }
       onBadgeIncrementRef.current?.('tasks')
-      onRefreshBadgesRef.current?.()
+      scheduleBadgeRefresh()
 
       const title = (raw.title || '新业务/审批提醒').trim()
       const body = (raw.body || raw.message || '您有一条新的待处理任务或审批通知').trim()
       const id = raw.id ? `task-${raw.id}` : `task-${Date.now()}`
+      const safeHref =
+        raw.link && raw.link.startsWith('/') && !raw.link.startsWith('//')
+          ? raw.link
+          : '/tasks'
 
       pushIncoming({
         id,
@@ -423,7 +436,7 @@ export function GlobalNotificationProvider({
         title,
         subtitle: '任务与审批',
         body,
-        href: raw.link && raw.link.startsWith('/') ? raw.link : '/tasks',
+        href: safeHref,
         senderInitial: '审',
         timestamp: Date.now(),
         tag: `yaerp-task-${raw.id || 'latest'}`,
@@ -431,10 +444,11 @@ export function GlobalNotificationProvider({
     })
 
     const unsubChannelRead = wsClient.on('channel_read', () => {
-      onRefreshBadgesRef.current?.()
+      scheduleBadgeRefresh()
     })
 
     return () => {
+      if (badgeRefreshTimer) window.clearTimeout(badgeRefreshTimer)
       unsubChannel()
       unsubWhatsApp()
       unsubTask()

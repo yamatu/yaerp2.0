@@ -11,9 +11,9 @@ function normalizeRows(rows: Row[]): Row[] {
     .sort((left, right) => left.row_index - right.row_index || left.id - right.id)
 }
 
-export function useWorkbooks() {
+export function useWorkbooks(enabled = true) {
   const [workbooks, setWorkbooks] = useState<Workbook[]>([])
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
   const [error, setError] = useState<string | null>(null)
 
   const fetchWorkbooks = useCallback(async (silent = false) => {
@@ -33,13 +33,17 @@ export function useWorkbooks() {
   }, [])
 
   useEffect(() => {
-    fetchWorkbooks()
-  }, [fetchWorkbooks])
+    if (!enabled) return
+    void fetchWorkbooks()
+  }, [enabled, fetchWorkbooks])
 
-  useEffect(() => subscribeDataChanged((detail) => {
-    if (!detail.resourcesChanged) return
-    void fetchWorkbooks(true)
-  }), [fetchWorkbooks])
+  useEffect(() => {
+    if (!enabled) return
+    return subscribeDataChanged((detail) => {
+      if (!detail.resourcesChanged) return
+      void fetchWorkbooks(true)
+    })
+  }, [enabled, fetchWorkbooks])
 
   const refresh = useCallback(() => fetchWorkbooks(false), [fetchWorkbooks])
   const refreshSilently = useCallback(() => fetchWorkbooks(true), [fetchWorkbooks])

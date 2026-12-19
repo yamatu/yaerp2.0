@@ -118,9 +118,9 @@ func (r *AttachmentRepo) HasAccessibleChannelOrAvatarRef(attachmentID, userID in
 		OR EXISTS (
 			SELECT 1
 			  FROM channel_backups cb
-			  JOIN channels c ON c.id = cb.channel_id
+			  LEFT JOIN channels c ON c.id = cb.source_channel_id
 			 WHERE cb.attachment_id = $1
-			   AND (c.owner_id = $2 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = $2))
+			   AND (cb.created_by = $2 OR c.owner_id = $2)
 		)
 		OR EXISTS (
 			SELECT 1
@@ -285,20 +285,26 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFilteredWithQuery(prefix stri
 			args = append(args, likeArg)
 			likeIdx := len(args)
 			compact := compactSearchToken(term)
+			orderScopeSQL := `
+					   AND (
+					       o.owner_id = $2
+					       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
+					       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+					   )`
 			orderMatchSQL := fmt.Sprintf(
 				` OR EXISTS (
 					SELECT 1
 					  FROM trade_item_images ti
 					  JOIN trade_orders o ON o.id = ti.order_id AND o.deleted_at IS NULL
 					  JOIN trade_order_items it ON it.id = ti.order_item_id
-					 WHERE ti.attachment_id = a.id
+					 WHERE ti.attachment_id = a.id`+orderScopeSQL+`
 					   AND (o.order_no ILIKE $%d OR it.sku ILIKE $%d OR it.product_name ILIKE $%d%%s)
 				) OR EXISTS (
 					SELECT 1
 					  FROM trade_inspection_photos ip
 					  JOIN trade_orders o ON o.id = ip.order_id AND o.deleted_at IS NULL
 					  JOIN trade_order_items it ON it.order_id = o.id AND (ip.order_item_id IS NULL OR it.id = ip.order_item_id)
-					 WHERE ip.attachment_id = a.id
+					 WHERE ip.attachment_id = a.id`+orderScopeSQL+`
 					   AND (o.order_no ILIKE $%d OR it.sku ILIKE $%d OR it.product_name ILIKE $%d%%s)
 				)`,
 				likeIdx, likeIdx, likeIdx, likeIdx, likeIdx, likeIdx,

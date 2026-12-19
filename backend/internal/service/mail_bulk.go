@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	stdmail "net/mail"
@@ -175,6 +176,12 @@ func (s *MailService) runBulkJobWorker(ctx context.Context, workerID int) {
 			continue
 		}
 		if err := s.processBulkJob(ctx, jobID); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				// Graceful shutdown: keep job in running state so RecoverStaleBulkJobs
+				// resumes unsent recipients after restart instead of permanently failing them.
+				log.Printf("bulk mail worker %d job %d paused for shutdown", workerID, jobID)
+				return
+			}
 			log.Printf("bulk mail worker %d job %d: %v", workerID, jobID, err)
 			_ = s.repo.FailBulkJob(jobID, cleanMailError(err))
 		}

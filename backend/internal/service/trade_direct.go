@@ -383,7 +383,10 @@ func (s *TradeService) SupplementOrderProfit(
 		return nil, fmt.Errorf("您没有权限补全该订单的费用与利润配置")
 	}
 
-	wantsFreight := request.ActualFreightAmount != nil || request.ActualFreightNotes != nil
+	wantsFreight := request.ActualFreightAmount != nil ||
+		request.ActualFreightNotes != nil ||
+		request.ActualFreightToCNYRate != nil ||
+		strings.TrimSpace(request.ActualFreightCurrency) != ""
 	wantsCustomerSide := request.FreightMode != nil || request.QuotedFreightAmount != nil ||
 		request.QuoteExchangeRateCNY != nil || request.PaymentFeeAmount != nil
 	if !wantsFreight && !wantsCustomerSide {

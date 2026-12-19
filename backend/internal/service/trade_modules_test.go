@@ -9,6 +9,10 @@ import (
 
 func TestEnabledTradeStagesSkipSwitchedOffModules(t *testing.T) {
 	modules := model.DefaultTradeModules()
+	if !modules.Quotation {
+		t.Fatal("default trade modules should enable quotation workflow")
+	}
+	modules.Quotation = false
 	cases := map[string]string{
 		model.TradeStageInquiry:    model.TradeStagePurchase,
 		model.TradeStageQuotation:  model.TradeStagePurchase,
@@ -59,7 +63,9 @@ func TestBlockersIgnoreSwitchedOffStages(t *testing.T) {
 	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 1 {
 		t.Fatalf("quotation needs an accepted quote when quoting is on, got %#v", blockers)
 	}
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+	noQuote := model.DefaultTradeModules()
+	noQuote.Quotation = false
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("an old quote must convert freely when quoting is off, got %#v", blockers)
 	}
 
@@ -68,7 +74,7 @@ func TestBlockersIgnoreSwitchedOffStages(t *testing.T) {
 	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 1 {
 		t.Fatalf("quoting on still requires a payment proof, got %#v", blockers)
 	}
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("confirmed orders are already paid, got %#v", blockers)
 	}
 }
@@ -132,7 +138,9 @@ func TestPurchaseNeedsOnlyCostWithoutQuoting(t *testing.T) {
 	item := model.TradeOrderItem{ID: 1, LineNo: 1, SKU: "A", Quantity: 1, QuotedPrice: 10}
 	applyTradeItemPricing(&item, model.TradeOrderPricingItem{SalesPrice: 10, PurchasePrice: 6}, true, model.TradeStagePurchase)
 	order := &model.TradeOrder{ID: 1, Stage: model.TradeStagePurchase, Items: []model.TradeOrderItem{item}}
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+	noQuote := model.DefaultTradeModules()
+	noQuote.Quotation = false
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("cost alone should be enough without quoting, got %#v", blockers)
 	}
 	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 1 {
@@ -157,17 +165,19 @@ func TestPurchaseStatusesAndNotBought(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	noQuote := model.DefaultTradeModules()
+	noQuote.Quotation = false
 	order := &model.TradeOrder{ID: 1, Stage: model.TradeStagePurchase, Currency: "CNY", Items: items}
 	set(0, "待采购")
 	set(1, "已采购")
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 1 {
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 1 {
 		t.Fatalf("a 待采购 line blocks, got %#v", blockers)
 	}
 	set(0, "没买到")
 	if !tradeItemExcluded(&items[0]) {
 		t.Fatalf("没买到 must leave the order: %#v", items[0].WorkflowData)
 	}
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("没买到 and 已采购 may move on, got %#v", blockers)
 	}
 	if summary := buildTradeProfitSummary(order, items); !near(summary.GoodsRevenue, 50) {
@@ -269,7 +279,9 @@ func TestDirectForwarderFreightAndShortageRefundProfit(t *testing.T) {
 	}
 	// Fully refunded line must NOT block purchase stage advancement.
 	order.Items = items
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.DefaultTradeModules()); len(blockers) != 0 {
+	noQuote := model.DefaultTradeModules()
+	noQuote.Quotation = false
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("refunded item must not block stage advance: %#v", blockers)
 	}
 }

@@ -42,8 +42,8 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 		return nil, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT id,order_id,order_item_id,attachment_id,filename,source FROM (
-		   SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,a.filename,'inquiry' AS source,
+		`SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source FROM (
+		   SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
 		          CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
 		   FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
 		   WHERE i.order_item_id = ANY($1)
@@ -54,7 +54,7 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 		         AND COALESCE(p2.photo_category, 'product') = 'packing'
 		     )
 		   UNION ALL
-		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,a.filename,'inspection' AS source,
+		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
 		          CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
 		   FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
 		   WHERE p.order_item_id = ANY($1)
@@ -69,7 +69,7 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 	result := make([]model.TradeItemImage, 0)
 	for rows.Next() {
 		var image model.TradeItemImage
-		if err := rows.Scan(&image.ID, &image.OrderID, &image.OrderItemID, &image.AttachmentID, &image.Filename, &image.Source); err != nil {
+		if err := rows.Scan(&image.ID, &image.OrderID, &image.OrderItemID, &image.AttachmentID, &image.ContentHash, &image.Filename, &image.Source); err != nil {
 			return nil, err
 		}
 		result = append(result, image)

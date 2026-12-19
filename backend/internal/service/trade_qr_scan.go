@@ -433,10 +433,11 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 	}
 
 	// 4. Match on parcel tracking number (international) or domestic forwarder tracking number
+	// Uses UPPER(TRIM(...)) to match the functional indexes in migrations 071 & 075.
 	if matched, _ := findAccessibleOrders(
 		`SELECT DISTINCT o.id FROM trade_orders o
 		 JOIN trade_order_parcels p ON p.order_id = o.id
-		 WHERE o.deleted_at IS NULL AND LOWER(TRIM(p.tracking_no)) = LOWER($1)
+		 WHERE o.deleted_at IS NULL AND UPPER(TRIM(p.tracking_no)) = UPPER(TRIM($1))
 		 ORDER BY o.id DESC LIMIT 8`,
 		candidate,
 	); len(matched) > 0 {
@@ -445,7 +446,7 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 	if matched, _ := findAccessibleOrders(
 		`SELECT DISTINCT o.id FROM trade_orders o
 		 JOIN trade_order_shipments sh ON sh.order_id = o.id
-		 WHERE o.deleted_at IS NULL AND LOWER(TRIM(sh.domestic_tracking_no)) = LOWER($1)
+		 WHERE o.deleted_at IS NULL AND UPPER(TRIM(sh.domestic_tracking_no)) = UPPER(TRIM($1))
 		 ORDER BY o.id DESC LIMIT 8`,
 		candidate,
 	); len(matched) > 0 {

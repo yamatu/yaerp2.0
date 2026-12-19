@@ -318,6 +318,28 @@ func (s *BackupService) dumpDatabase() ([]byte, error) {
 }
 
 func (s *BackupService) RestoreDatabase(filename string, payload []byte) error {
+	// Coordinate with BackupEngine jobs so legacy restore cannot race active backups/restores.
+	s.opMu.Lock()
+	if s.activeJob != nil {
+		s.opMu.Unlock()
+		return ErrBackupBusy
+	}
+	s.activeJob = &BackupJob{
+		ID:        fmt.Sprintf("legacy-restore-%d", time.Now().UnixNano()),
+		Type:      "restore",
+		Trigger:   "manual",
+		Status:    "running",
+		Phase:     "restoring_db",
+		Filename:  filename,
+		StartedAt: time.Now(),
+	}
+	s.opMu.Unlock()
+	defer func() {
+		s.opMu.Lock()
+		s.activeJob = nil
+		s.opMu.Unlock()
+	}()
+
 	s.restoreMu.Lock()
 	defer s.restoreMu.Unlock()
 
@@ -550,7 +572,9 @@ func (s *BackupService) baseCommandArgs(extraArgs ...string) []string {
 }
 
 func (s *BackupService) runPSQL(input []byte) error {
-	cmd := exec.Command("psql", s.baseCommandArgs("--no-password", "-v", "ON_ERROR_STOP=1", "-f", "-")...)
+	ctx, cancel := context.WithTimeout(context.Background(), backupCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "psql", s.baseCommandArgs("--no-password", "-v", "ON_ERROR_STOP=1", "-f", "-")...)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", s.cfg.Postgres.Password))
 	cmd.Stdin = bytes.NewReader(input)
 

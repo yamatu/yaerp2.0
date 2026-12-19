@@ -103,8 +103,11 @@ export default function WhatsAppAdminPage() {
   const [acting, setActing] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'pending' | 'attention'>('all')
   const chatRequestSequenceRef = useRef(0)
+  const accountsLoadingRef = useRef(false)
 
   const loadAccounts = useCallback(async (silent = false) => {
+    if (silent && accountsLoadingRef.current) return
+    accountsLoadingRef.current = true
     if (!silent) setLoading(true)
     try {
       const response = await api.get<WhatsAppAccount[]>('/admin/whatsapp/accounts')
@@ -116,6 +119,7 @@ export default function WhatsAppAdminPage() {
     } catch (error) {
       if (!silent) setLoadError(errorText(error, '加载 WhatsApp 账号失败'))
     } finally {
+      accountsLoadingRef.current = false
       if (!silent) setLoading(false)
     }
   }, [])
@@ -162,12 +166,18 @@ export default function WhatsAppAdminPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadChats, selectedAccount?.status, selectedAccount?.user_id])
 
+  const hasPendingAccounts = useMemo(
+    () => accounts.some((account) => PENDING.includes(account.status)),
+    [accounts],
+  )
+
   useEffect(() => {
+    const pollMs = hasPendingAccounts ? 3500 : 15000
     const timer = window.setInterval(() => {
       // Skip while hidden: the status request fans out to the sidecar for every account.
       if (document.visibilityState === 'hidden') return
       void loadAccounts(true)
-    }, 3000)
+    }, pollMs)
     const onVisible = () => {
       if (document.visibilityState === 'visible') void loadAccounts(true)
     }
@@ -176,7 +186,7 @@ export default function WhatsAppAdminPage() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [loadAccounts])
+  }, [hasPendingAccounts, loadAccounts])
 
   const counts = useMemo(() => {
     const result = { ready: 0, pending: 0, attention: 0 }

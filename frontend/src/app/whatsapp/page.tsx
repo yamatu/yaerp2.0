@@ -162,11 +162,19 @@ export default function WhatsAppWorkspacePage() {
   const [markingAllRead, setMarkingAllRead] = useState(false)
   const [syncingContacts, setSyncingContacts] = useState(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
+  const settingsModalOpenRef = useRef(false)
+  settingsModalOpenRef.current = settingsModalOpen
 
   // Live direct chat state
   const [activeChatId, setActiveChatId] = useState('')
+  const activeChatIdRef = useRef('')
+  activeChatIdRef.current = activeChatId
   const [messages, setMessages] = useState<WhatsAppDirectMessage[]>([])
   const [messageLimit, setMessageLimit] = useState(80)
+  const messageLimitRef = useRef(80)
+  messageLimitRef.current = messageLimit
+  const messagesLoadSeqRef = useRef(0)
+  const pendingPreviewUrlRef = useRef<string | null>(null)
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [composerText, setComposerText] = useState('')
   const [sending, setSending] = useState(false)
@@ -255,7 +263,9 @@ export default function WhatsAppWorkspacePage() {
         const previousStatus = accountStatusRef.current
         accountStatusRef.current = response.data.status
         setAccount(response.data)
-        setAbout(response.data.about || '')
+        if (!settingsModalOpenRef.current) {
+          setAbout(response.data.about || '')
+        }
         if (response.data.status === 'ready' && previousStatus && previousStatus !== 'ready') {
           setError('')
           setNotice('WhatsApp 已成功登录连接，正在加载客户聊天列表...')
@@ -297,12 +307,15 @@ export default function WhatsAppWorkspacePage() {
   }, [])
 
   const loadMessages = useCallback(async (chatId: string, silent = false, limitOverride?: number) => {
-    if (!chatId || messagesRequestRef.current) return
+    if (!chatId) return
+    if (silent && messagesRequestRef.current) return
+    const seq = ++messagesLoadSeqRef.current
     messagesRequestRef.current = true
     if (!silent) setLoadingMessages(true)
-    const lim = limitOverride ?? messageLimit
+    const lim = limitOverride ?? messageLimitRef.current
     try {
       const res = await api.get<WhatsAppDirectMessage[]>(`/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=${lim}&include_media=0`)
+      if (seq !== messagesLoadSeqRef.current || activeChatIdRef.current !== chatId) return
       if (res.code === 0 && Array.isArray(res.data)) {
         setMessages(res.data)
         if (!silent && !limitOverride) {
@@ -312,12 +325,23 @@ export default function WhatsAppWorkspacePage() {
         setError(res.message || '读取客户消息记录失败')
       }
     } catch {
-      if (!silent) setError('读取客户消息记录失败')
+      if (!silent && seq === messagesLoadSeqRef.current && activeChatIdRef.current === chatId) {
+        setError('读取客户消息记录失败')
+      }
     } finally {
-      messagesRequestRef.current = false
-      if (!silent) setLoadingMessages(false)
+      if (seq === messagesLoadSeqRef.current) {
+        messagesRequestRef.current = false
+        if (!silent) setLoadingMessages(false)
+      }
     }
-  }, [messageLimit])
+  }, [])
+
+  useEffect(() => () => {
+    if (pendingPreviewUrlRef.current) {
+      URL.revokeObjectURL(pendingPreviewUrlRef.current)
+      pendingPreviewUrlRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     void (async () => {
@@ -328,8 +352,12 @@ export default function WhatsAppWorkspacePage() {
     })()
   }, [loadAccount, loadChats])
 
-  // Poll account status & chats while visible
+  // Poll account status adaptively: fast (3.5s) while connecting/scanning QR, gentle (30s) when steady
+  const isTransitioningStatus = Boolean(
+    account && ['initializing', 'qr', 'authenticated', 'loading'].includes(account.status),
+  )
   useEffect(() => {
+    const pollMs = isTransitioningStatus ? 3500 : 30000
     const timer = window.setInterval(async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       const current = await loadAccount()
@@ -342,7 +370,7 @@ export default function WhatsAppWorkspacePage() {
         setInfoDrawerOpen(false)
         lastChatsLoadAtRef.current = 0
       }
-    }, 3500)
+    }, pollMs)
     const onVisible = () => {
       if (document.visibilityState === 'visible') void loadAccount()
     }
@@ -351,7 +379,7 @@ export default function WhatsAppWorkspacePage() {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [loadAccount, loadChats])
+  }, [isTransitioningStatus, loadAccount, loadChats])
 
   const connected = account?.status === 'ready'
   const canStart = !account || ['disconnected', 'error', 'auth_failure'].includes(account.status)
@@ -414,23 +442,36 @@ export default function WhatsAppWorkspacePage() {
   }, [connected, activeChatId])
 
   // Real-time WebSocket subscription for incoming/outgoing WhatsApp events
-  const activeChatIdRef = useRef(activeChatId)
-  activeChatIdRef.current = activeChatId
   useEffect(() => {
     wsClient.connect()
     let refreshTimer: number | null = null
+    let needAccount = false
+    let needChats = false
+    let needActiveChat = false
     const off = wsClient.on('whatsapp_event', (msg) => {
       const payload = (msg.value || {}) as { eventType?: string; chatId?: string }
+      if (payload.eventType === 'status') {
+        needAccount = true
+      }
+      if (connected) {
+        needChats = true
+        if (activeChatIdRef.current && (!payload.chatId || payload.chatId === activeChatIdRef.current)) {
+          needActiveChat = true
+        }
+      }
       if (refreshTimer) window.clearTimeout(refreshTimer)
       refreshTimer = window.setTimeout(() => {
-        if (payload.eventType === 'status') {
-          void loadAccount()
-        }
-        if (connected) {
-          void loadChats()
-          if (activeChatIdRef.current && (!payload.chatId || payload.chatId === activeChatIdRef.current)) {
-            void loadMessages(activeChatIdRef.current, true)
-          }
+        refreshTimer = null
+        const doAccount = needAccount
+        const doChats = needChats
+        const doActiveChat = needActiveChat
+        needAccount = false
+        needChats = false
+        needActiveChat = false
+        if (doAccount) void loadAccount()
+        if (doChats) void loadChats()
+        if (doActiveChat && activeChatIdRef.current) {
+          void loadMessages(activeChatIdRef.current, true)
         }
       }, 220)
     })
@@ -594,10 +635,11 @@ export default function WhatsAppWorkspacePage() {
         setError(res.message || '附件上传失败')
         return
       }
-      setPendingAttachment((prev) => {
-        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
-        return { id: res.data!.id, name: file.name || 'image.png', previewUrl: localPreviewUrl, isImage }
-      })
+      if (pendingPreviewUrlRef.current && pendingPreviewUrlRef.current !== localPreviewUrl) {
+        URL.revokeObjectURL(pendingPreviewUrlRef.current)
+      }
+      pendingPreviewUrlRef.current = localPreviewUrl || null
+      setPendingAttachment({ id: res.data!.id, name: file.name || 'image.png', previewUrl: localPreviewUrl, isImage })
     } catch {
       if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
       setError('附件上传失败')
@@ -607,10 +649,11 @@ export default function WhatsAppWorkspacePage() {
   }
 
   const clearPendingAttachment = () => {
-    setPendingAttachment((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl)
-      return null
-    })
+    if (pendingPreviewUrlRef.current) {
+      URL.revokeObjectURL(pendingPreviewUrlRef.current)
+      pendingPreviewUrlRef.current = null
+    }
+    setPendingAttachment(null)
   }
 
   const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -867,7 +910,12 @@ export default function WhatsAppWorkspacePage() {
         setError(res.message || '发送 WhatsApp 消息失败')
         return
       }
-      if (attachment?.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+      if (attachment?.previewUrl) {
+        URL.revokeObjectURL(attachment.previewUrl)
+        if (pendingPreviewUrlRef.current === attachment.previewUrl) {
+          pendingPreviewUrlRef.current = null
+        }
+      }
       const sentMsg: WhatsAppDirectMessage = {
         ...res.data,
         quotedMessageBody: res.data.quotedMessageBody || quote?.body,

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"yaerp/internal/model"
@@ -27,6 +28,13 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+type thumbFlightCall struct {
+	done        chan struct{}
+	data        []byte
+	contentType string
+	err         error
+}
+
 type UploadService struct {
 	minioClient        *miniopkg.Client
 	attachmentRepo     *repo.AttachmentRepo
@@ -34,6 +42,10 @@ type UploadService struct {
 	ocrRepo            *repo.AttachmentOCRRepo
 	onGalleryImageSave func(attachmentID int64)
 	fileURLSecret      string
+
+	thumbSem      chan struct{}
+	thumbFlightMu sync.Mutex
+	thumbFlights  map[string]*thumbFlightCall
 }
 
 var (
@@ -42,7 +54,21 @@ var (
 	ErrGalleryDirectoryEditDenied = errors.New("没有目标图库目录的编辑权限")
 )
 
-const maxReplacementImageBytes int64 = 40 << 20
+const (
+	maxReplacementImageBytes int64 = 40 << 20
+	maxThumbnailDimension          = 12000
+	maxThumbnailPixels             = 50_000_000
+	maxThumbnailSourceBytes  int64 = 40 << 20
+)
+
+func isSafeRasterImageMime(mimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0])) {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp", "image/avif":
+		return true
+	default:
+		return false
+	}
+}
 
 func NewUploadService(minioClient *miniopkg.Client, attachmentRepo *repo.AttachmentRepo, channelRepo *repo.ChannelRepo, fileURLSecret string) *UploadService {
 	return &UploadService{
@@ -50,6 +76,8 @@ func NewUploadService(minioClient *miniopkg.Client, attachmentRepo *repo.Attachm
 		attachmentRepo: attachmentRepo,
 		channelRepo:    channelRepo,
 		fileURLSecret:  fileURLSecret,
+		thumbSem:       make(chan struct{}, 4),
+		thumbFlights:   make(map[string]*thumbFlightCall),
 	}
 }
 
@@ -315,15 +343,13 @@ func (s *UploadService) ListImagesFilteredWithQuery(userID int64, page, size int
 	}
 
 	result := make([]*AttachmentWithURL, 0, len(list))
-	allManageable := false
 	attachmentIDs := make([]int64, 0, len(list))
 	for _, attachment := range list {
 		attachmentIDs = append(attachmentIDs, attachment.ID)
 	}
+	var manageableIDs map[int64]bool
 	if s.channelRepo != nil && len(attachmentIDs) > 0 {
-		if count, countErr := s.channelRepo.CountManageableGalleryImages(attachmentIDs, userID); countErr == nil {
-			allManageable = count == int64(len(list))
-		}
+		manageableIDs, _ = s.channelRepo.ListManageableGalleryImageIDs(attachmentIDs, userID)
 	}
 	var ocrMap map[int64]*model.GalleryOCRIndex
 	if s.ocrRepo != nil && len(attachmentIDs) > 0 {
@@ -335,10 +361,7 @@ func (s *UploadService) ListImagesFilteredWithQuery(userID int64, page, size int
 	}
 	for _, a := range list {
 		item := s.attachmentWithURLs(a)
-		item.CanManage = allManageable
-		if s.channelRepo != nil && !allManageable {
-			item.CanManage, _ = s.channelRepo.CanManageGalleryImage(a.ID, userID)
-		}
+		item.CanManage = manageableIDs[a.ID]
 		if ocrMap != nil {
 			if idx, ok := ocrMap[a.ID]; ok && idx != nil {
 				applyOCRIndexToAttachment(item, idx)
@@ -668,13 +691,25 @@ func (s *UploadService) CanAccessAttachment(userID, attachmentID int64) (bool, e
 	if attachment.UploaderID > 0 && attachment.UploaderID == userID {
 		return true, nil
 	}
-	if admin, adminErr := s.attachmentRepo.IsUserAdmin(userID); adminErr == nil && admin {
+	admin, adminErr := s.attachmentRepo.IsUserAdmin(userID)
+	if adminErr != nil {
+		return false, adminErr
+	}
+	if admin {
 		return true, nil
 	}
-	if allowed, galleryErr := s.CanAccessGalleryImage(userID, attachmentID); galleryErr == nil && allowed {
+	allowed, galleryErr := s.CanAccessGalleryImage(userID, attachmentID)
+	if galleryErr != nil {
+		return false, galleryErr
+	}
+	if allowed {
 		return true, nil
 	}
-	if allowed, refErr := s.attachmentRepo.HasAccessibleChannelOrAvatarRef(attachmentID, userID); refErr == nil && allowed {
+	allowed, refErr := s.attachmentRepo.HasAccessibleChannelOrAvatarRef(attachmentID, userID)
+	if refErr != nil {
+		return false, refErr
+	}
+	if allowed {
 		return true, nil
 	}
 	return false, nil
@@ -745,8 +780,9 @@ func (s *UploadService) OpenThumbnail(attachmentID int64, signature string, requ
 	if err != nil {
 		return nil, "", err
 	}
-	if !strings.HasPrefix(strings.ToLower(attachment.MimeType), "image/") {
-		return nil, "", fmt.Errorf("attachment is not an image")
+	mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+	if !isSafeRasterImageMime(mimeType) {
+		return nil, "", fmt.Errorf("attachment is not a supported raster image")
 	}
 	size := normalizeThumbnailSize(requestedSize)
 	objectKey := thumbnailObjectKey(attachment, size)
@@ -754,21 +790,61 @@ func (s *UploadService) OpenThumbnail(attachmentID int64, signature string, requ
 	if cached, cachedErr := s.minioClient.GetObjectBytes(ctx, objectKey); cachedErr == nil && len(cached) > 0 {
 		return cached, "image/jpeg", nil
 	}
+	if attachment.Size > maxThumbnailSourceBytes {
+		return nil, "", fmt.Errorf("image source exceeds thumbnail size limit")
+	}
+
+	// Singleflight dedupe concurrent thumbnail misses for the same (attachment, size).
+	flightKey := fmt.Sprintf("%d:%d:%s", attachment.ID, size, attachment.ContentHash)
+	s.thumbFlightMu.Lock()
+	if s.thumbFlights == nil {
+		s.thumbFlights = make(map[string]*thumbFlightCall)
+	}
+	if call, ok := s.thumbFlights[flightKey]; ok {
+		s.thumbFlightMu.Unlock()
+		<-call.done
+		return call.data, call.contentType, call.err
+	}
+	call := &thumbFlightCall{done: make(chan struct{})}
+	s.thumbFlights[flightKey] = call
+	s.thumbFlightMu.Unlock()
+
+	defer func() {
+		s.thumbFlightMu.Lock()
+		delete(s.thumbFlights, flightKey)
+		s.thumbFlightMu.Unlock()
+		close(call.done)
+	}()
+
+	if s.thumbSem != nil {
+		s.thumbSem <- struct{}{}
+		defer func() { <-s.thumbSem }()
+	}
+
+	if cached, cachedErr := s.minioClient.GetObjectBytes(ctx, objectKey); cachedErr == nil && len(cached) > 0 {
+		call.data, call.contentType = cached, "image/jpeg"
+		return call.data, call.contentType, nil
+	}
 
 	original, err := s.minioClient.GetObjectBytes(ctx, attachment.ObjectKey)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read thumbnail source: %w", err)
+		call.err = fmt.Errorf("failed to read thumbnail source: %w", err)
+		return nil, "", call.err
 	}
 	thumbnail, err := buildCompressedThumbnail(original, size)
 	if err != nil {
-		// Keep uncommon browser-supported formats usable even when the Go image
-		// decoder cannot resize them (for example HEIC on Safari).
-		return original, attachment.MimeType, nil
+		// Reject decompression bombs; only fall back to safe raster original bytes
+		// when Go's decoder doesn't support an uncommon raster codec (e.g. AVIF).
+		if errors.Is(err, errImageDimensionsTooLarge) {
+			call.err = err
+			return nil, "", err
+		}
+		call.data, call.contentType = original, mimeType
+		return call.data, call.contentType, nil
 	}
-	if err := s.minioClient.Upload(ctx, objectKey, bytes.NewReader(thumbnail), int64(len(thumbnail)), "image/jpeg"); err != nil {
-		return thumbnail, "image/jpeg", nil
-	}
-	return thumbnail, "image/jpeg", nil
+	_ = s.minioClient.Upload(ctx, objectKey, bytes.NewReader(thumbnail), int64(len(thumbnail)), "image/jpeg")
+	call.data, call.contentType = thumbnail, "image/jpeg"
+	return call.data, call.contentType, nil
 }
 
 func (s *UploadService) OpenFile(attachmentID int64, signature string) (*model.Attachment, io.ReadCloser, error) {
@@ -810,6 +886,32 @@ func (s *UploadService) BuildFileAccessURL(attachmentID int64, contentHash strin
 	return url + "&v=" + version
 }
 
+// BuildThumbnailAccessURL computes a signed thumbnail URL purely in memory without a DB query.
+func (s *UploadService) BuildThumbnailAccessURL(attachmentID int64, contentHash string, size int) string {
+	if size <= 0 {
+		size = 320
+	}
+	url := fmt.Sprintf(
+		"/api/files/%d/thumbnail?signature=%s&size=%d",
+		attachmentID,
+		s.signAttachmentID(attachmentID),
+		normalizeThumbnailSize(size),
+	)
+	if contentHash == "" {
+		return url
+	}
+	version := contentHash
+	if len(version) > 16 {
+		version = version[:16]
+	}
+	return url + "&v=" + version
+}
+
+// BuildFileAndThumbnailURLs computes both signed file and thumbnail URLs purely in memory.
+func (s *UploadService) BuildFileAndThumbnailURLs(attachmentID int64, contentHash string, thumbSize int) (string, string) {
+	return s.BuildFileAccessURL(attachmentID, contentHash), s.BuildThumbnailAccessURL(attachmentID, contentHash, thumbSize)
+}
+
 func (s *UploadService) attachmentAccessURL(attachment *model.Attachment) string {
 	return s.BuildFileAccessURL(attachment.ID, attachment.ContentHash)
 }
@@ -823,20 +925,7 @@ func (s *UploadService) attachmentWithURLs(attachment *model.Attachment) *Attach
 }
 
 func (s *UploadService) thumbnailAccessURL(attachment *model.Attachment, size int) string {
-	url := fmt.Sprintf(
-		"/api/files/%d/thumbnail?signature=%s&size=%d",
-		attachment.ID,
-		s.signAttachmentID(attachment.ID),
-		normalizeThumbnailSize(size),
-	)
-	if attachment.ContentHash == "" {
-		return url
-	}
-	version := attachment.ContentHash
-	if len(version) > 16 {
-		version = version[:16]
-	}
-	return url + "&v=" + version
+	return s.BuildThumbnailAccessURL(attachment.ID, attachment.ContentHash, size)
 }
 
 func normalizeThumbnailSize(size int) int {
@@ -863,7 +952,16 @@ func thumbnailObjectKey(attachment *model.Attachment, size int) string {
 	return fmt.Sprintf("thumbnails/%d/%s-%d.jpg", attachment.ID, version, normalizeThumbnailSize(size))
 }
 
+var errImageDimensionsTooLarge = errors.New("image dimensions exceed safe decoding limit")
+
 func buildCompressedThumbnail(data []byte, size int) ([]byte, error) {
+	if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
+		if cfg.Width <= 0 || cfg.Height <= 0 ||
+			cfg.Width > maxThumbnailDimension || cfg.Height > maxThumbnailDimension ||
+			int64(cfg.Width)*int64(cfg.Height) > maxThumbnailPixels {
+			return nil, errImageDimensionsTooLarge
+		}
+	}
 	source, err := imaging.Decode(bytes.NewReader(data), imaging.AutoOrientation(true))
 	if err != nil {
 		return nil, err

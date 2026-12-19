@@ -1102,14 +1102,21 @@ export default function HomePage() {
     void loadChannelNotifications();
     void loadTaskSummary();
     void loadMailSummary();
-    const timer = window.setInterval(
-      () => void loadChannelNotifications(),
-      8000,
-    );
-    const taskTimer = window.setInterval(() => void loadTaskSummary(), 30000);
-    const mailTimer = window.setInterval(() => void loadMailSummary(), 12000);
-    const refreshMailWhenVisible = () => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadChannelNotifications();
+    }, 8000);
+    const taskTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadTaskSummary();
+    }, 30000);
+    const mailTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadMailSummary();
+    }, 12000);
+    const refreshMailWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadMailSummary();
+        void loadChannelNotifications();
+        void loadTaskSummary();
+      }
     };
     window.addEventListener("focus", refreshMailWhenVisible);
     document.addEventListener("visibilitychange", refreshMailWhenVisible);

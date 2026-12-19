@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -67,18 +67,34 @@ function ShipmentTimelineItem({
   const [expanded, setExpanded] = useState(shipment.events.length > 0 && shipment.events.length <= 5);
   const [copied, setCopied] = useState(false);
   const [phoneTail, setPhoneTail] = useState(shipment.phone_tail || "");
+  const copyTimerRef = useRef<number | null>(null);
+  const prevServerTailRef = useRef(shipment.phone_tail || "");
 
   useEffect(() => {
-    if (shipment.phone_tail && !phoneTail) {
-      setPhoneTail(shipment.phone_tail);
+    const serverTail = shipment.phone_tail || "";
+    if (serverTail !== prevServerTailRef.current) {
+      prevServerTailRef.current = serverTail;
+      if (serverTail) setPhoneTail(serverTail);
     }
-  }, [phoneTail, shipment.phone_tail]);
+  }, [shipment.phone_tail, shipment.tracking_no]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const copyNo = () => {
     if (!shipment.tracking_no) return;
     void navigator.clipboard?.writeText(shipment.tracking_no).then(() => {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1600);
     });
   };
 
@@ -263,11 +279,13 @@ function ShipmentTimelineItem({
 export function TradeOrderTrackingSection({
   orderId,
   hasTrackingNumbers,
+  trackingKey,
   isAdmin = false,
   onOpenSettings,
 }: {
   orderId: number;
   hasTrackingNumbers: boolean;
+  trackingKey?: string;
   isAdmin?: boolean;
   onOpenSettings?: () => void;
 }) {
@@ -275,10 +293,17 @@ export function TradeOrderTrackingSection({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const fetchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchTracking = useCallback(
     async (refresh = false, phoneTail = "") => {
       if (!orderId || !hasTrackingNumbers) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++fetchSeqRef.current;
+
       if (refresh) setRefreshing(true);
       else setLoading(true);
       setError("");
@@ -289,16 +314,22 @@ export function TradeOrderTrackingSection({
         const qs = params.toString();
         const res = await api.get<TradeOrderTrackingResponse>(
           `/trade/orders/${orderId}/tracking${qs ? `?${qs}` : ""}`,
+          { signal: controller.signal },
         );
+        if (seq !== fetchSeqRef.current) return;
         if (res.code !== 0 || !res.data) {
           throw new Error(res.message || "查询物流进度失败");
         }
         setData(res.data);
       } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "查询物流进度失败");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [hasTrackingNumbers, orderId],
@@ -306,10 +337,15 @@ export function TradeOrderTrackingSection({
 
   useEffect(() => {
     setData(null);
+    setError("");
     if (hasTrackingNumbers) {
       void fetchTracking(false);
     }
-  }, [fetchTracking, hasTrackingNumbers, orderId]);
+    return () => {
+      fetchSeqRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, [fetchTracking, hasTrackingNumbers, orderId, trackingKey]);
 
   if (!hasTrackingNumbers) return null;
 
@@ -342,6 +378,12 @@ export function TradeOrderTrackingSection({
           </button>
         </div>
       </div>
+
+      {error && data && (
+        <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+          刷新失败：{error}
+        </div>
+      )}
 
       {loading && !data ? (
         <div className="flex items-center gap-2 py-3 text-xs text-slate-500">

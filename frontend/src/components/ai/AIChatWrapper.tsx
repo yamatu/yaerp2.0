@@ -1,10 +1,12 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { useEffect, useState } from 'react'
 import AIChatFAB from '@/components/ai/AIChatFAB'
-import AIChatPanel from '@/components/ai/AIChatPanel'
 import { isAuthenticated, getStoredUser } from '@/lib/auth'
 import { isBooleanPreference, useUserPreference } from '@/hooks/useUserPreference'
+
+const AIChatPanel = dynamic(() => import('@/components/ai/AIChatPanel'), { ssr: false })
 
 export default function AIChatWrapper() {
   const userId = getStoredUser()?.id
@@ -14,12 +16,17 @@ export default function AIChatWrapper() {
     false,
     isBooleanPreference
   )
+  const [hasOpened, setHasOpened] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [mounted, setMounted] = useState(false)
 
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  useEffect(() => {
+    if (chatOpen) setHasOpened(true)
+  }, [chatOpen])
 
   // Listen for panels/modals opening in the editor that should hide the FAB
   useEffect(() => {
@@ -57,7 +64,9 @@ export default function AIChatWrapper() {
         onContextDrop={() => setChatOpen(true)}
         isOpen={chatOpen}
       />
-      <AIChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
+      {(hasOpened || chatOpen) && (
+        <AIChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
+      )}
     </>
   )
 }

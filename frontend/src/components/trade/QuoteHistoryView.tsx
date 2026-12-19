@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  History,
   ImageOff,
   Loader2,
   Lock,
@@ -17,6 +18,9 @@ import type {
   TradeItemImage,
   TradeQuoteHistory,
   TradeQuoteHistoryRecord,
+  TradeSupplier,
+  TradeSupplierQuoteHistoryRecord,
+  TradeSupplierQuoteHistoryResponse,
 } from "@/types";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -107,15 +111,25 @@ function groupRecords(records: TradeQuoteHistoryRecord[]): ProductGroup[] {
 
 interface QuoteHistoryViewProps {
   customers: TradeCustomer[];
+  suppliers?: TradeSupplier[];
+  canViewSupplierPricing?: boolean;
   onOpenOrder: (orderID: number) => void;
 }
 
-export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewProps) {
+export function QuoteHistoryView({
+  customers,
+  suppliers = [],
+  canViewSupplierPricing = false,
+  onOpenOrder,
+}: QuoteHistoryViewProps) {
+  const [libraryTab, setLibraryTab] = useState<"customer" | "supplier">("customer");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [customerID, setCustomerID] = useState(0);
+  const [supplierID, setSupplierID] = useState(0);
   const [acceptedOnly, setAcceptedOnly] = useState(false);
   const [data, setData] = useState<TradeQuoteHistory | null>(null);
+  const [supplierRecords, setSupplierRecords] = useState<TradeSupplierQuoteHistoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -129,9 +143,37 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
   }, [search]);
 
   useEffect(() => {
+    if (!canViewSupplierPricing && libraryTab === "supplier") {
+      setLibraryTab("customer");
+    }
+  }, [canViewSupplierPricing, libraryTab]);
+
+  useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
+    if (libraryTab === "supplier" && canViewSupplierPricing) {
+      const query = new URLSearchParams();
+      if (debouncedSearch) query.set("search", debouncedSearch);
+      if (supplierID > 0) query.set("supplier_id", String(supplierID));
+      query.set("limit", "600");
+      void api
+        .get<TradeSupplierQuoteHistoryResponse>(`/trade/supplier-quote-history?${query.toString()}`)
+        .then((response) => {
+          if (cancelled) return;
+          if (response.code !== 0) throw new Error(response.message || "加载历史采购报价失败");
+          setSupplierRecords(response.data?.records || []);
+        })
+        .catch((loadError) => {
+          if (!cancelled) setError(loadError instanceof Error ? loadError.message : "加载历史采购报价失败");
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     const query = new URLSearchParams();
     if (debouncedSearch) query.set("search", debouncedSearch);
     if (customerID) query.set("customer_id", String(customerID));
@@ -151,7 +193,7 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
     return () => {
       cancelled = true;
     };
-  }, [customerID, debouncedSearch]);
+  }, [customerID, supplierID, debouncedSearch, libraryTab, canViewSupplierPricing]);
 
   const canViewCost = Boolean(data?.can_view_cost);
   const canViewProfit = Boolean(data?.can_view_profit ?? (data?.can_view_cost && data?.can_view_sell_price !== false));
@@ -283,6 +325,33 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
 
   return (
     <div>
+      {canViewSupplierPricing && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setLibraryTab("supplier")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+              libraryTab === "supplier"
+                ? "bg-[#2F567E] text-white shadow-sm"
+                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            历史采购报价（含全部供应商报价与历史采购价）
+          </button>
+          <button
+            type="button"
+            onClick={() => setLibraryTab("customer")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+              libraryTab === "customer"
+                ? "bg-[#2F567E] text-white shadow-sm"
+                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+            }`}
+          >
+            对客报价记录
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3">
         <label
           className={`flex h-9 min-w-[220px] flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition lg:max-w-md ${
@@ -295,7 +364,7 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索 SKU、规格、业务单号..."
+            placeholder={libraryTab === "supplier" ? "搜索 SKU、供应商名称、备注或单号..." : "搜索 SKU、规格、业务单号..."}
             className="min-w-0 flex-1 bg-transparent text-slate-800 outline-none placeholder:text-slate-400"
           />
           {search && (
@@ -309,7 +378,26 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
             </button>
           )}
         </label>
-        {customers.length > 0 && (
+        {libraryTab === "supplier" && suppliers.length > 0 && (
+          <SelectDropdown
+            value={String(supplierID)}
+            onChange={(next) => setSupplierID(Number(next))}
+            ariaLabel="按供应商筛选历史采购报价"
+            searchable
+            activeHighlight={supplierID !== 0}
+            searchPlaceholder="搜索供应商..."
+            className="w-48"
+            options={[
+              { value: "0", label: "全部供应商", badge: `${suppliers.length}` },
+              ...suppliers.map((sup) => ({
+                value: String(sup.id),
+                label: sup.name,
+                description: sup.supplier_code || sup.company_name,
+              })),
+            ]}
+          />
+        )}
+        {libraryTab === "customer" && customers.length > 0 && (
           <SelectDropdown
             value={String(customerID)}
             onChange={(next) => setCustomerID(Number(next))}
@@ -332,30 +420,34 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
             ]}
           />
         )}
-        <button
-          type="button"
-          onClick={() => setAcceptedOnly((current) => !current)}
-          className={`h-9 rounded-lg border px-3 text-sm font-medium ${acceptedOnly ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
-        >
-          仅成交价
-        </button>
-        <div className="flex h-9 rounded-lg border border-slate-200 p-0.5">
-          {(
-            [
-              ["grid", "图片"],
-              ["list", "列表"],
-            ] as const
-          ).map(([mode, label]) => (
+        {libraryTab === "customer" && (
+          <>
             <button
-              key={mode}
               type="button"
-              onClick={() => setViewMode(mode)}
-              className={`rounded-md px-3 text-sm font-medium ${viewMode === mode ? "bg-slate-900 text-white" : "text-slate-500"}`}
+              onClick={() => setAcceptedOnly((current) => !current)}
+              className={`h-9 rounded-lg border px-3 text-sm font-medium ${acceptedOnly ? "border-emerald-600 bg-emerald-600 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
             >
-              {label}
+              仅成交价
             </button>
-          ))}
-        </div>
+            <div className="flex h-9 rounded-lg border border-slate-200 p-0.5">
+              {(
+                [
+                  ["grid", "图片"],
+                  ["list", "列表"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setViewMode(mode)}
+                  className={`rounded-md px-3 text-sm font-medium ${viewMode === mode ? "bg-slate-900 text-white" : "text-slate-500"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400">
           {canViewProfit ? (
             "管理员视图：含对客报价、采购成本与利润"
@@ -385,6 +477,100 @@ export function QuoteHistoryView({ customers, onOpenOrder }: QuoteHistoryViewPro
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           加载报价历史...
         </div>
+      ) : libraryTab === "supplier" && canViewSupplierPricing ? (
+        supplierRecords.length === 0 ? (
+          <div className="flex h-56 items-center justify-center text-sm text-slate-400">
+            {debouncedSearch || supplierID ? "没有匹配的历史采购报价记录" : "暂无历史采购报价记录"}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[880px] border-collapse text-xs">
+              <thead className="bg-slate-50 text-left text-slate-500 shadow-[0_1px_0_#e2e8f0]">
+                <tr>
+                  <th className="w-14 px-3 py-2.5">图片</th>
+                  <th className="px-3 py-2.5">型号 / SKU</th>
+                  <th className="px-3 py-2.5">供应商</th>
+                  <th className="px-3 py-2.5 text-right">历史采购单价</th>
+                  <th className="px-3 py-2.5">来源 / 交期</th>
+                  <th className="px-3 py-2.5">关联单号</th>
+                  <th className="px-3 py-2.5">日期</th>
+                  <th className="px-3 py-2.5">备注</th>
+                </tr>
+              </thead>
+              <tbody>
+                {supplierRecords.map((rec) => {
+                  const thumb = rec.images?.[0];
+                  return (
+                    <tr key={rec.record_key} className="border-t border-slate-100 hover:bg-slate-50/70">
+                      <td className="px-3 py-2">
+                        {thumb ? (
+                          <button
+                            type="button"
+                            onClick={() => setViewer({ images: rec.images, index: 0, title: rec.sku || rec.product_name })}
+                            className="h-9 w-9 overflow-hidden rounded-md border border-slate-200 bg-white"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={thumb.thumbnail_url || thumb.url} alt={rec.sku} className="h-full w-full object-cover" />
+                          </button>
+                        ) : (
+                          <div className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-100 bg-slate-50 text-slate-300">
+                            <ImageOff className="h-3.5 w-3.5" />
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-slate-900">{rec.sku || rec.product_name}</div>
+                        {rec.specification && <div className="max-w-[200px] truncate text-[11px] text-slate-400">{rec.specification}</div>}
+                        <div className="text-[11px] text-slate-400">数量 {rec.quantity} {rec.unit}</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium text-slate-800">{rec.supplier_name || "未填供应商"}</div>
+                        {rec.supplier_code && <div className="text-[10px] text-slate-400">{rec.supplier_code}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="font-bold tabular-nums text-[#2F567E]">
+                          {money(rec.currency || "CNY", rec.unit_price)}
+                        </div>
+                        {rec.is_selected && (
+                          <span className="mt-0.5 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            已采用
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            rec.source === "supplier_quote"
+                              ? "bg-sky-50 text-sky-700"
+                              : "bg-indigo-50 text-indigo-700"
+                          }`}
+                        >
+                          {rec.source === "supplier_quote" ? "供应商询价" : "历史成交采购"}
+                        </span>
+                        {(rec.lead_time_days || 0) > 0 && (
+                          <div className="mt-0.5 text-[11px] text-slate-500">交期 {rec.lead_time_days} 天</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrder(rec.order_id)}
+                          className="font-mono font-semibold text-sky-700 hover:underline"
+                        >
+                          {rec.order_no}
+                        </button>
+                      </td>
+                      <td className="px-3 py-2 tabular-nums text-slate-500">{dateText(rec.quoted_at)}</td>
+                      <td className="max-w-[200px] truncate px-3 py-2 text-slate-500" title={rec.notes}>
+                        {rec.notes || "-"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
       ) : groups.length === 0 ? (
         <div className="flex h-56 items-center justify-center text-sm text-slate-400">
           {debouncedSearch || customerID || acceptedOnly ? "没有匹配的报价记录" : "还没有发出过对客报价"}

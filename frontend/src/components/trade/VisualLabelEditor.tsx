@@ -538,6 +538,8 @@ export function VisualLabelEditor({
   const viewportRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
 
   const pxPerMM = MM_TO_PX * zoom;
   const snapMM = useCallback(
@@ -558,8 +560,12 @@ export function VisualLabelEditor({
   }, []);
 
   useEffect(() => {
-    fitCanvasToViewport();
-    const onResize = () => fitCanvasToViewport();
+    if (!dragRef.current) {
+      fitCanvasToViewport();
+    }
+    const onResize = () => {
+      if (!dragRef.current) fitCanvasToViewport();
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [fitCanvasToViewport, scene.widthMM, scene.heightMM]);
@@ -1018,9 +1024,11 @@ export function VisualLabelEditor({
 
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
     return () => {
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
     };
   }, [drag, onChange, pxPerMM, snapMM, updateElement]);
 

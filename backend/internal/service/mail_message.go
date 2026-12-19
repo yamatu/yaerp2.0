@@ -155,6 +155,7 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 			}
 			fetched, fetchErr := fetchMailSummariesBySeq(conn, folder, seqStart, seqEnd)
 			if fetchErr != nil {
+				err = fetchErr
 				s.recordFailure(userID, fetchErr)
 				return nil, fetchErr
 			}
@@ -215,6 +216,7 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 	if needsPostFilter {
 		messagesByUID, fetchErr := fetchMailSummaries(conn, folder, uids)
 		if fetchErr != nil {
+			err = fetchErr
 			s.recordFailure(userID, fetchErr)
 			return nil, fetchErr
 		}
@@ -315,16 +317,20 @@ func fetchMailSummariesBySeq(conn *imapclient.Client, folder string, seqStart, s
 	items := []imap.FetchItem{imap.FetchUid, imap.FetchEnvelope, imap.FetchFlags, imap.FetchRFC822Size, imap.FetchBodyStructure, imap.FetchInternalDate}
 	seqset := new(imap.SeqSet)
 	seqset.AddRange(seqStart, seqEnd)
-	messages := make(chan *imap.Message, int(seqEnd-seqStart+1))
-	if err := conn.Fetch(seqset, items, messages); err != nil {
-		return nil, err
-	}
+	messages := make(chan *imap.Message, int(seqEnd-seqStart+1)+4)
+	done := make(chan error, 1)
+	go func() {
+		done <- conn.Fetch(seqset, items, messages)
+	}()
 	result := make([]model.MailMessageSummary, 0, int(seqEnd-seqStart+1))
 	for message := range messages {
 		if message == nil || message.Uid == 0 {
 			continue
 		}
 		result = append(result, summarizeIMAPMessage(folder, message))
+	}
+	if err := <-done; err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -339,15 +345,19 @@ func fetchMailSummaries(conn *imapclient.Client, folder string, uids []uint32) (
 		}
 		seqset := new(imap.SeqSet)
 		seqset.AddNum(uids[start:end]...)
-		messages := make(chan *imap.Message, end-start)
-		if err := conn.UidFetch(seqset, items, messages); err != nil {
-			return nil, err
-		}
+		messages := make(chan *imap.Message, end-start+4)
+		done := make(chan error, 1)
+		go func() {
+			done <- conn.UidFetch(seqset, items, messages)
+		}()
 		for message := range messages {
 			if message == nil || message.Uid == 0 {
 				continue
 			}
 			result[message.Uid] = summarizeIMAPMessage(folder, message)
+		}
+		if err := <-done; err != nil {
+			return nil, err
 		}
 	}
 	return result, nil
@@ -675,13 +685,22 @@ func fetchRawMail(conn *imapclient.Client, uid uint32) (*imap.Message, []byte, e
 	seqset := new(imap.SeqSet)
 	seqset.AddNum(uid)
 	section := &imap.BodySectionName{Peek: true}
-	messages := make(chan *imap.Message, 1)
+	messages := make(chan *imap.Message, 2)
 	items := []imap.FetchItem{imap.FetchUid, imap.FetchEnvelope, imap.FetchFlags, imap.FetchRFC822Size, imap.FetchBodyStructure, imap.FetchInternalDate, section.FetchItem()}
-	if err := conn.UidFetch(seqset, items, messages); err != nil {
+	done := make(chan error, 1)
+	go func() {
+		done <- conn.UidFetch(seqset, items, messages)
+	}()
+	var message *imap.Message
+	for m := range messages {
+		if m != nil && (message == nil || m.GetBody(section) != nil) {
+			message = m
+		}
+	}
+	if err := <-done; err != nil {
 		return nil, nil, err
 	}
-	message, ok := <-messages
-	if !ok || message == nil {
+	if message == nil {
 		return nil, nil, ErrMailMessageNotFound
 	}
 	body := message.GetBody(section)

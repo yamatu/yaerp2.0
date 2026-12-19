@@ -199,7 +199,12 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 	// overwrite each other's cells.
 	unlock := s.lockSheetWrite(existing.ID)
 	defer unlock()
-	if fresh, err := s.sheetRepo.GetSheet(existing.ID); err == nil && fresh != nil {
+	fresh, err := s.sheetRepo.GetSheet(existing.ID)
+	if err != nil {
+		if existing.WorkbookID == 0 {
+			return nil, nil, nil, err
+		}
+	} else if fresh != nil {
 		existing = fresh
 	}
 	if err := applySheetLifecycleState(existing); err != nil {

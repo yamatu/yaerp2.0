@@ -321,10 +321,14 @@ function MessageReadReceipts({ message, isMine }: { message: ChannelMessage; isM
 
 export default function ChannelsPage() {
   const router = useRouter()
-  const { workbooks } = useWorkbooks()
-  const tableFileManager = useFileManager()
+  const [isTablePickerOpen, setIsTablePickerOpen] = useState(false)
+  const { workbooks } = useWorkbooks(isTablePickerOpen)
+  const tableFileManager = useFileManager({ enabled: isTablePickerOpen })
   const [currentUser] = useState(() => getStoredUser())
   const [channels, setChannels] = useState<Channel[]>([])
+  const channelsRef = useRef<Channel[]>([])
+  channelsRef.current = channels
+  const imageDragCleanupRef = useRef<(() => void) | null>(null)
   const [activeChannelId, setActiveChannelId] = useState<number | null>(() => {
     const user = getStoredUser()
     return user ? readStoredNumber(channelStorageKey(user.id, 'active-channel')) : null
@@ -398,7 +402,6 @@ export default function ChannelsPage() {
   const [translatingMessageId, setTranslatingMessageId] = useState<number | null>(null)
   const [importingWorkbookMessageId, setImportingWorkbookMessageId] = useState<number | null>(null)
 
-  const [isTablePickerOpen, setIsTablePickerOpen] = useState(false)
   const [tableSearch, setTableSearch] = useState('')
   const [tableSheetSearch, setTableSheetSearch] = useState('')
   const [tablePickerMobileStep, setTablePickerMobileStep] = useState<'workbooks' | 'sheets'>('workbooks')
@@ -1367,23 +1370,23 @@ export default function ChannelsPage() {
           }
         }
         // Update sidebar channel preview & unread badge in memory (no GET /channels storm)
-        setChannels((prev) => {
-          const exists = prev.some((ch) => ch.id === evChannelId)
-          if (!exists) {
-            void loadChannels(true)
-            return prev
-          }
-          return prev.map((ch) => {
+        const existingChannel = channelsRef.current.find((ch) => ch.id === evChannelId)
+        if (!existingChannel) {
+          void loadChannels(true)
+          return
+        }
+        const isViewingNow = evChannelId === activeChannelIdRef.current && conversationVisibleRef.current && document.visibilityState === 'visible'
+        const isOwn = incoming.sender_type === 'user' && incoming.sender_id === currentUserId
+        const shouldIncUnread = action === 'created' && !isOwn && !isViewingNow
+        if (shouldIncUnread && !existingChannel.is_muted) {
+          void playNotificationSound()
+        }
+        setChannels((prev) =>
+          prev.map((ch) => {
             if (ch.id !== evChannelId) return ch
-            const isViewingNow = evChannelId === activeChannelIdRef.current && conversationVisibleRef.current && document.visibilityState === 'visible'
-            const isOwn = incoming.sender_type === 'user' && incoming.sender_id === currentUserId
-            const shouldIncUnread = action === 'created' && !isOwn && !isViewingNow
             const nextPreview = incoming.recalled_at
               ? '[已撤回一条消息]'
               : (payload?.preview || incoming.content || ch.last_message_preview)
-            if (shouldIncUnread && !ch.is_muted) {
-              void playNotificationSound()
-            }
             return {
               ...ch,
               last_message_id: action === 'created' ? Math.max(ch.last_message_id || 0, incoming.id) : ch.last_message_id,
@@ -1394,8 +1397,8 @@ export default function ChannelsPage() {
               unread_count: shouldIncUnread ? (ch.unread_count || 0) + 1 : ch.unread_count,
               updated_at: action === 'created' ? incoming.created_at : ch.updated_at,
             }
-          })
-        })
+          }),
+        )
         return
       }
 
@@ -1447,7 +1450,11 @@ export default function ChannelsPage() {
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible' || !activeChannelId) return
       void (async () => {
-        await loadMessages(activeChannelId, true)
+        // Only reload the message window when already near the bottom; reloading
+        // while the user is scrolled up reading older history wipes loaded pages.
+        if (shouldStickToBottomRef.current) {
+          await loadMessages(activeChannelId, true)
+        }
         await markChannelRead(activeChannelId)
         await loadChannels(true)
       })()
@@ -1455,6 +1462,11 @@ export default function ChannelsPage() {
     document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
   }, [activeChannelId, loadChannels, loadMessages, markChannelRead])
+
+  useEffect(() => () => {
+    imageDragCleanupRef.current?.()
+    imageDragCleanupRef.current = null
+  }, [])
 
   useEffect(() => {
     const previewUrls = pendingFiles.map((file) => file.type.startsWith('image/') ? URL.createObjectURL(file) : '')
@@ -3069,6 +3081,7 @@ export default function ChannelsPage() {
 
   const handleImagePointerDown = (event: ReactPointerEvent<HTMLButtonElement>, message: ChannelMessage) => {
     if (event.button !== 0 || event.pointerType !== 'mouse') return
+    imageDragCleanupRef.current?.()
     const startX = event.clientX
     const startY = event.clientY
     let dragged = false
@@ -3079,6 +3092,16 @@ export default function ChannelsPage() {
       return channelId > 0 && channelId !== message.channel_id ? channelId : null
     }
 
+    const cleanupDrag = () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', handleDragCancel)
+      window.removeEventListener('blur', handleDragCancel)
+      if (imageDragCleanupRef.current === cleanupDrag) {
+        imageDragCleanupRef.current = null
+      }
+    }
+
     const handlePointerMove = (moveEvent: globalThis.PointerEvent) => {
       if (!dragged && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 8) return
       dragged = true
@@ -3087,9 +3110,15 @@ export default function ChannelsPage() {
       setDropTargetChannelId(resolveTargetChannelId(moveEvent.clientX, moveEvent.clientY))
     }
 
+    const handleDragCancel = () => {
+      cleanupDrag()
+      if (!dragged) return
+      setDraggingMessageId(null)
+      setDropTargetChannelId(null)
+    }
+
     const handlePointerUp = (upEvent: globalThis.PointerEvent) => {
-      window.removeEventListener('pointermove', handlePointerMove)
-      window.removeEventListener('pointerup', handlePointerUp)
+      cleanupDrag()
       if (!dragged) return
 
       suppressImageClickRef.current = true
@@ -3105,8 +3134,11 @@ export default function ChannelsPage() {
       })
     }
 
+    imageDragCleanupRef.current = cleanupDrag
     window.addEventListener('pointermove', handlePointerMove, { passive: false })
     window.addEventListener('pointerup', handlePointerUp, { once: true })
+    window.addEventListener('pointercancel', handleDragCancel, { once: true })
+    window.addEventListener('blur', handleDragCancel, { once: true })
   }
 
   const handleMessagesScroll = () => {

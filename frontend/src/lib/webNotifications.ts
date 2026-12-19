@@ -347,7 +347,7 @@ export function showDesktopNotification(
       n.close()
       if (options.onClick) {
         options.onClick()
-      } else if (item.href) {
+      } else if (item.href && item.href.startsWith('/') && !item.href.startsWith('//')) {
         window.location.assign(item.href)
       }
     }

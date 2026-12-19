@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, ClipboardPaste, Copy, FileSpreadsheet, Link2, Loader2, Plus, RotateCcw, Search, Trash2, Wand2, X } from "lucide-react";
+import { Ban, ClipboardPaste, Copy, FileSpreadsheet, History, Link2, Loader2, Plus, RotateCcw, Search, Trash2, Wand2, X } from "lucide-react";
 import api from "@/lib/api";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
 import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
+import { SupplierQuoteHistoryPickerModal } from "@/components/trade/SupplierQuoteHistoryPickerModal";
 import { SupplierCombobox } from "@/components/trade/SupplierCombobox";
 import { SupplierInlineSelect } from "@/components/trade/SupplierInlineSelect";
 import {
@@ -20,6 +21,7 @@ import type {
   TradeQuoteSheetBinding,
   TradeQuoteSheetMatch,
   TradeSupplier,
+  TradeSupplierQuoteHistoryRecord,
 } from "@/types";
 
 export interface SupplierQuoteDraft {
@@ -153,6 +155,8 @@ export function SupplierQuoteBatchModal({
   const [quoteBindingsVersion, setQuoteBindingsVersion] = useState(0);
   const [batchSummaries, setBatchSummaries] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
   const [pickerDraftIndex, setPickerDraftIndex] = useState<number | null>(null);
+  const [historyPickerDraftIndex, setHistoryPickerDraftIndex] = useState<number | null>(null);
+  const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
   const [bindingsModalOpen, setBindingsModalOpen] = useState(false);
 
   const enabledBindings = useMemo(() => quoteBindings.filter((b) => b.enabled), [quoteBindings]);
@@ -199,6 +203,34 @@ export function SupplierQuoteBatchModal({
       notes: current.notes.trim() || noteParts.join(" · "),
     });
     setPickerDraftIndex(null);
+  };
+
+  const applySupplierHistoryToDraft = (draftIndex: number, rec: TradeSupplierQuoteHistoryRecord) => {
+    const current = drafts[draftIndex];
+    if (!current) return;
+    const matchedSup =
+      (rec.supplier_id ? suppliers.find((s) => s.id === rec.supplier_id) : undefined) ||
+      (rec.supplier_name
+        ? suppliers.find(
+            (s) =>
+              s.name.trim().toLowerCase() === rec.supplier_name.trim().toLowerCase() ||
+              s.company_name?.trim().toLowerCase() === rec.supplier_name.trim().toLowerCase(),
+          )
+        : undefined);
+    const noteParts = [
+      rec.order_no ? `参考 ${rec.order_no}` : "",
+      rec.notes || "",
+    ].filter(Boolean);
+    update(draftIndex, {
+      supplier_id: matchedSup ? matchedSup.id : 0,
+      supplier_name: matchedSup ? "" : rec.supplier_name || current.supplier_name,
+      currency: (rec.currency || (matchedSup ? defaultCurrency(matchedSup) : current.currency) || "CNY").toUpperCase(),
+      unit_price: rec.unit_price > 0 ? String(rec.unit_price) : current.unit_price,
+      moq: rec.moq && rec.moq > 0 ? String(rec.moq) : current.moq,
+      lead_time_days: rec.lead_time_days && rec.lead_time_days > 0 ? String(rec.lead_time_days) : current.lead_time_days,
+      notes: current.notes.trim() || noteParts.join(" · "),
+    });
+    setHistoryPickerDraftIndex(null);
   };
 
   const isUnavailable = (itemID: number) => Boolean(availability[itemID]?.unavailable);
@@ -605,12 +637,33 @@ export function SupplierQuoteBatchModal({
                           ))}
                         </select>
                       ) : (
-                        <div className={first ? "" : "pl-3 text-slate-400"}>
+                        <div className={first ? "flex items-start gap-2" : "pl-3 text-slate-400"}>
+                          {first && item && item.images && item.images.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setZoomPhotoUrl(item.images![0].url || item.images![0].thumbnail_url)}
+                              className="relative mt-0.5 h-10 w-10 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
+                              title="查看客户产品参考图"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.images[0].thumbnail_url || item.images[0].url}
+                                alt={item.sku || item.product_name}
+                                className="h-full w-full object-cover"
+                              />
+                              {item.images.length > 1 && (
+                                <span className="absolute bottom-0 right-0 rounded-tl bg-slate-900/75 px-1 text-[9px] font-semibold text-white">
+                                  +{item.images.length - 1}
+                                </span>
+                              )}
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
                           <div className={`font-medium ${unavailable ? "text-slate-400 line-through" : "text-slate-800"}`}>
                             {first ? item?.sku || item?.product_name || "-" : "↳ 同 SKU 另一家"}
                           </div>
                           {first && item && (
-                            <div className="flex flex-wrap items-center gap-1 text-xs text-slate-400">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-slate-400">
                               <span>
                                 {item.quantity} {item.unit}
                                 {item.specification ? ` · ${item.specification}` : ""}
@@ -619,6 +672,17 @@ export function SupplierQuoteBatchModal({
                                 <span className="rounded bg-sky-50 px-1 text-[10px] font-semibold text-sky-700" title="该产品已保存的供应商报价">
                                   已有 {saved} 家
                                 </span>
+                              )}
+                              {!unavailable && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryPickerDraftIndex(index)}
+                                  className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                                  title="查询历史采购报价与过往订单采购价"
+                                >
+                                  <History className="h-2.5 w-2.5" />
+                                  历史采购价
+                                </button>
                               )}
                               {enabledBindings.length > 0 && !unavailable && (() => {
                                 const skuText = (item.sku || item.product_name || "").trim();
@@ -651,6 +715,7 @@ export function SupplierQuoteBatchModal({
                               })()}
                             </div>
                           )}
+                          </div>
                         </div>
                       )}
                     </td>
@@ -861,6 +926,34 @@ export function SupplierQuoteBatchModal({
           />
         );
       })()}
+
+      {historyPickerDraftIndex !== null && drafts[historyPickerDraftIndex] && (() => {
+        const targetItem = itemByID.get(drafts[historyPickerDraftIndex].order_item_id);
+        const initialSKU = (targetItem?.sku || targetItem?.product_name || "").trim();
+        return (
+          <SupplierQuoteHistoryPickerModal
+            initialQuery={initialSKU}
+            targetLabel={initialSKU ? `型号：${initialSKU}` : undefined}
+            suppliers={suppliers}
+            onSelect={(rec) => applySupplierHistoryToDraft(historyPickerDraftIndex, rec)}
+            onClose={() => setHistoryPickerDraftIndex(null)}
+          />
+        );
+      })()}
+
+      {zoomPhotoUrl && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setZoomPhotoUrl(null)}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomPhotoUrl}
+            alt="客户产品参考图"
+            className="max-h-[85vh] max-w-[90vw] rounded-lg bg-white object-contain shadow-2xl"
+          />
+        </div>
+      )}
 
       {bindingsModalOpen && (
         <QuoteSheetBindingsModal

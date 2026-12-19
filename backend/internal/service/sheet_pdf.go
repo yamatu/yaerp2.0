@@ -2,15 +2,20 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,16 +31,19 @@ import (
 var sheetPDFChineseFont []byte
 
 var (
-	sheetPDFFontFileOnce   sync.Once
-	sheetPDFFontFileURL    string
-	sheetPDFFontBase64Once sync.Once
-	sheetPDFFontBase64     string
+	sheetPDFFontServerOnce   sync.Once
+	sheetPDFFontServerURL    string
+	sheetPDFFontServerOrigin string
+	sheetPDFFontBase64Once   sync.Once
+	sheetPDFFontBase64       string
 )
 
 const sheetPDFBaseFontFamily = "YaERPPDF"
 const pxToMM = 0.2645833333
 const sheetPDFMaxHTMLBytes = 32 * 1024 * 1024
 const sheetPDFMaxCells = 1_000_000
+
+var safeSheetPDFFontFamilyRe = regexp.MustCompile(`^[A-Za-z0-9\p{Han} _-]+$`)
 
 // Chromium is a heavyweight child process. A bounded pool prevents a burst
 // of PDF requests from starting one browser per request and exhausting the
@@ -195,9 +203,10 @@ func renderSheetPDFWithChromium(htmlDoc string, layout sheetPDFLayout) ([]byte, 
 		chromedp.Flag("disable-extensions", true),
 		chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("block-new-web-contents", true),
-		// Block all outbound DNS/network fetches during HTML-to-PDF rendering
-		// so untrusted cell/PI/label text can never trigger headless-Chrome SSRF.
-		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE localhost"),
+		// Block ALL outbound DNS/network fetches (including localhost) during
+		// HTML-to-PDF rendering so untrusted cell/PI/label text can never trigger
+		// headless-Chrome SSRF or local file reads.
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND"),
 		chromedp.Flag("font-render-hinting", "medium"),
 		chromedp.Flag("force-color-profile", "srgb"),
 	)
@@ -208,27 +217,17 @@ func renderSheetPDFWithChromium(htmlDoc string, layout sheetPDFLayout) ([]byte, 
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
 
-	var navigateActions []chromedp.Action
-	if tempFile, tempErr := os.CreateTemp("", "yaerp-sheet-pdf-*.html"); tempErr == nil {
-		tempPath := tempFile.Name()
-		defer func() { _ = os.Remove(tempPath) }()
-		_, writeErr := tempFile.WriteString(htmlDoc)
-		closeErr := tempFile.Close()
-		if writeErr == nil && closeErr == nil {
-			navigateActions = append(navigateActions, chromedp.Navigate(pathToFileURL(tempPath)))
-		}
-	}
-	if len(navigateActions) == 0 {
-		navigateActions = append(navigateActions,
-			chromedp.Navigate("about:blank"),
-			chromedp.ActionFunc(func(ctx context.Context) error {
-				frameTree, err := page.GetFrameTree().Do(ctx)
-				if err != nil {
-					return fmt.Errorf("load chromium frame tree: %w", err)
-				}
-				return page.SetDocumentContent(frameTree.Frame.ID, htmlDoc).Do(ctx)
-			}),
-		)
+	// Always load via about:blank + SetDocumentContent (never file://) so Chromium's
+	// origin security model forbids reading local files even if untrusted markup existed.
+	navigateActions := []chromedp.Action{
+		chromedp.Navigate("about:blank"),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			frameTree, err := page.GetFrameTree().Do(ctx)
+			if err != nil {
+				return fmt.Errorf("load chromium frame tree: %w", err)
+			}
+			return page.SetDocumentContent(frameTree.Frame.ID, htmlDoc).Do(ctx)
+		}),
 	}
 
 	var pdfData []byte
@@ -826,32 +825,72 @@ func pathToFileURL(filePath string) string {
 	return (&url.URL{Scheme: "file", Path: slashPath}).String()
 }
 
-func getSheetPDFFontSourceCSS() string {
-	sheetPDFFontFileOnce.Do(func() {
-		if len(sheetPDFChineseFont) == 0 {
+func ensureSheetPDFFontServer() {
+	sheetPDFFontServerOnce.Do(func() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
 			return
 		}
-		targetPath := filepath.Join(os.TempDir(), "yaerp-sheet-pdf-notosanssc.ttf")
-		if info, err := os.Stat(targetPath); err == nil && info.Size() == int64(len(sheetPDFChineseFont)) {
-			sheetPDFFontFileURL = pathToFileURL(targetPath)
+		var tokenBytes [16]byte
+		if _, err := rand.Read(tokenBytes[:]); err != nil {
+			_ = ln.Close()
 			return
 		}
-		if err := os.WriteFile(targetPath, sheetPDFChineseFont, 0o644); err == nil {
-			sheetPDFFontFileURL = pathToFileURL(targetPath)
+		fontPath := "/" + hex.EncodeToString(tokenBytes[:]) + "/yaerp-sheet-pdf-notosanssc.ttf"
+		origin := "http://" + ln.Addr().String()
+		mux := http.NewServeMux()
+		mux.HandleFunc(fontPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "font/ttf")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Length", strconv.Itoa(len(sheetPDFChineseFont)))
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_, _ = w.Write(sheetPDFChineseFont)
+		})
+		srv := &http.Server{
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
 		}
+		go func() {
+			_ = srv.Serve(ln)
+		}()
+		sheetPDFFontServerOrigin = origin
+		sheetPDFFontServerURL = origin + fontPath
 	})
-	if sheetPDFFontFileURL != "" {
-		return fmt.Sprintf("url('%s')", escapeCSSString(sheetPDFFontFileURL))
-	}
+}
 
+func getSheetPDFFontSourceCSS() string {
+	ensureSheetPDFFontServer()
+	if sheetPDFFontServerURL != "" {
+		return "url('" + sheetPDFFontServerURL + "')"
+	}
 	sheetPDFFontBase64Once.Do(func() {
 		sheetPDFFontBase64 = base64.StdEncoding.EncodeToString(sheetPDFChineseFont)
 	})
 	return "url(data:font/ttf;base64," + sheetPDFFontBase64 + ")"
 }
 
+func getSheetPDFCSPMeta() string {
+	ensureSheetPDFFontServer()
+	fontSrc := "data:"
+	if sheetPDFFontServerOrigin != "" {
+		fontSrc = sheetPDFFontServerOrigin
+	}
+	return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src ` + fontSrc + `; img-src data:;" />`
+}
+
 func appendSheetPDFDocumentStart(builder *strings.Builder, layout sheetPDFLayout, multiSheet bool) {
-	builder.WriteString("<!DOCTYPE html><html><head><meta charset=\"utf-8\" /><style>")
+	builder.WriteString("<!DOCTYPE html><html><head><meta charset=\"utf-8\" />")
+	builder.WriteString(getSheetPDFCSPMeta())
+	builder.WriteString("<style>")
 	builder.WriteString("@font-face{font-family:'" + sheetPDFBaseFontFamily + "';src:")
 	builder.WriteString(getSheetPDFFontSourceCSS())
 	builder.WriteString(" format('truetype');font-weight:100 900;font-style:normal;}\n")
@@ -908,7 +947,7 @@ func appendSheetPDFTableRow(builder *strings.Builder, grid *sheetPDFGrid, row in
 		builder.WriteString("<td")
 		builder.WriteString(attrs)
 		builder.WriteString(" style=\"")
-		builder.WriteString(buildSheetPDFCellCSS(cell.Style, grid.ShowGridlines, grid.DefaultFontSize))
+		builder.WriteString(html.EscapeString(buildSheetPDFCellCSS(cell.Style, grid.ShowGridlines, grid.DefaultFontSize)))
 		builder.WriteString("\">")
 		builder.WriteString(renderSheetPDFCellHTML(cell.Text))
 		builder.WriteString("</td>")
@@ -961,8 +1000,11 @@ func buildSheetPDFCellCSS(style *univerStyleData, showGridlines bool, defaultFon
 	parts = append(parts, fmt.Sprintf("font-size:%.2fpx", fontSize))
 
 	if style != nil {
-		if style.FF != nil && strings.TrimSpace(*style.FF) != "" {
-			parts = append(parts, "font-family:'"+escapeCSSString(strings.TrimSpace(strings.Split(*style.FF, ",")[0]))+"','"+sheetPDFBaseFontFamily+"','Microsoft YaHei',sans-serif")
+		if style.FF != nil {
+			fontFamily := sanitizeSheetPDFFontFamily(*style.FF)
+			if fontFamily != "" {
+				parts = append(parts, "font-family:'"+escapeCSSString(fontFamily)+"','"+sheetPDFBaseFontFamily+"','Microsoft YaHei',sans-serif")
+			}
 		}
 		if style.Bl != nil && *style.Bl == 1 {
 			parts = append(parts, "font-weight:700")
@@ -1119,8 +1161,19 @@ func cssRGBString(r, g, b int) string {
 	return fmt.Sprintf("rgb(%d,%d,%d)", r, g, b)
 }
 
+func sanitizeSheetPDFFontFamily(raw string) string {
+	candidate := strings.TrimSpace(strings.Split(raw, ",")[0])
+	candidate = strings.Trim(candidate, `"'`)
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || len(candidate) > 80 || !safeSheetPDFFontFamilyRe.MatchString(candidate) {
+		return ""
+	}
+	return candidate
+}
+
 func escapeCSSString(value string) string {
-	return strings.ReplaceAll(value, "'", "\\'")
+	replacer := strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`, `<`, ``, `>`, ``, `;`, ``, "\r", "", "\n", "")
+	return replacer.Replace(value)
 }
 
 func extendSheetPDFBounds(minRow, maxRow, minCol, maxCol, row, col int, found bool) (int, int, int, int, bool) {

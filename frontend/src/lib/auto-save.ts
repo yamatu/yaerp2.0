@@ -35,15 +35,19 @@ class AutoSave {
     const changes = Array.from(this.pendingChanges.values())
     this.pendingChanges.clear()
 
-    try {
-      // Group by sheet
-      const bySheet = new Map<number, CellUpdate[]>()
-      for (const c of changes) {
-        if (!bySheet.has(c.sheet_id)) bySheet.set(c.sheet_id, [])
-        bySheet.get(c.sheet_id)!.push(c)
-      }
+    // Group by sheet and track which sheets were not yet persisted so partial
+    // failures only re-queue unsaved changes instead of re-sending saved sheets.
+    const bySheet = new Map<number, CellUpdate[]>()
+    for (const c of changes) {
+      if (!bySheet.has(c.sheet_id)) bySheet.set(c.sheet_id, [])
+      bySheet.get(c.sheet_id)!.push(c)
+    }
+    const remainingEntries = Array.from(bySheet.entries())
+    let nextUnsavedIndex = 0
 
-      for (const [sheetId, sheetChanges] of bySheet) {
+    try {
+      for (; nextUnsavedIndex < remainingEntries.length; nextUnsavedIndex++) {
+        const [sheetId, sheetChanges] = remainingEntries[nextUnsavedIndex]
         const res = await api.post<CellUpdateResult>(`/sheets/${sheetId}/cells`, {
           changes: sheetChanges,
         })
@@ -63,16 +67,23 @@ class AutoSave {
       }
       this.callback?.(true)
     } catch (e) {
-      // Re-add failed changes
-      for (const c of changes) {
-        const key = `${c.sheet_id}:${c.row}:${c.col}`
-        if (!this.pendingChanges.has(key)) {
-          this.pendingChanges.set(key, c)
+      // Re-add only unsaved sheet changes so newer edits to those keys still win.
+      for (let i = nextUnsavedIndex; i < remainingEntries.length; i++) {
+        for (const c of remainingEntries[i][1]) {
+          const key = `${c.sheet_id}:${c.row}:${c.col}`
+          if (!this.pendingChanges.has(key)) {
+            this.pendingChanges.set(key, c)
+          }
         }
       }
       this.callback?.(false, (e as Error).message)
     } finally {
       this.saving = false
+      // If edits arrived while this flush was in flight, schedule another flush
+      // so they are never stranded in pendingChanges.
+      if (this.pendingChanges.size > 0 && !this.debounceTimer) {
+        this.scheduleFlush()
+      }
     }
   }
 

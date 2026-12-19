@@ -60,6 +60,8 @@ export function OrdoroLabelModal({
   const [searchError, setSearchError] = useState("");
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pdfUrlRef = useRef("");
+  const mountedRef = useRef(true);
+  const pdfSeqRef = useRef(0);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -77,7 +79,13 @@ export function OrdoroLabelModal({
     setPdfUrl("");
   }, []);
 
-  useEffect(() => () => revokePdf(), [revokePdf]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      revokePdf();
+    };
+  }, [revokePdf]);
 
   const [infoLoaded, setInfoLoaded] = useState(false);
 
@@ -105,6 +113,7 @@ export function OrdoroLabelModal({
 
   const loadLabelPdf = useCallback(
     async (numberOverride?: string, format: LabelFormat = pdfType, profileIdOverride?: number) => {
+      const seq = ++pdfSeqRef.current;
       const targetNo = (numberOverride ?? ordoroNoInput).trim();
       const targetProfileId = profileIdOverride ?? packingListId;
       setPdfLoading(true);
@@ -114,6 +123,7 @@ export function OrdoroLabelModal({
         if (targetNo) params.set("order_number", targetNo);
         if (targetProfileId > 0) params.set("packing_list_id", String(targetProfileId));
         const response = await api.download(`/trade/orders/${order.id}/ordoro-label?${params.toString()}`);
+        if (!mountedRef.current || seq !== pdfSeqRef.current) return;
         if (!response.ok) {
           let message = "读取装箱单 PDF 失败";
           try {
@@ -133,16 +143,20 @@ export function OrdoroLabelModal({
               : "smart_generated",
         );
         const blob = await response.blob();
+        if (!mountedRef.current || seq !== pdfSeqRef.current) return;
         revokePdf();
         const url = window.URL.createObjectURL(blob);
         pdfUrlRef.current = url;
         setPdfUrl(url);
       } catch (err) {
+        if (!mountedRef.current || seq !== pdfSeqRef.current) return;
         revokePdf();
         setLabelSource("");
         setPdfError(err instanceof Error ? err.message : "读取装箱单 PDF 失败");
       } finally {
-        setPdfLoading(false);
+        if (mountedRef.current && seq === pdfSeqRef.current) {
+          setPdfLoading(false);
+        }
       }
     },
     [order.id, ordoroNoInput, packingListId, pdfType, revokePdf],

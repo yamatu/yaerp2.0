@@ -31,14 +31,19 @@ const (
 	androidResVersionCode  = 0x0101021b
 	androidResVersionName  = 0x0101021c
 	axmlTypeString         = 0x03
-	axmlTypeIntDec         = 0x10
-	axmlTypeIntHex         = 0x11
-	maxManifestBinaryBytes = 4 * 1024 * 1024
+	axmlTypeIntDec             = 0x10
+	axmlTypeIntHex             = 0x11
+	maxManifestBinaryBytes     = 4 * 1024 * 1024
+	maxAXMLSingleStringBytes   = 64 * 1024
+	maxAXMLTotalDecodedBytes   = 8 * 1024 * 1024
+	maxAPKArchiveEntryCount    = 100000
 )
 
-// ExtractReleaseManifestInfo extracts AndroidManifest.xml metadata from either
-// a direct .apk file or a .zip release package containing an inner .apk.
-func ExtractReleaseManifestInfo(path, filename string) (*APKManifestInfo, error) {
+// ValidateAndExtractReleasePackage validates either a direct .apk file or a .zip
+// bundle wrapping an .apk (with zip-slip, entry-count, and size guards) and
+// extracts its authoritative binary AndroidManifest.xml metadata in ONE single
+// decompression pass instead of extracting a 100-350 MB APK twice.
+func ValidateAndExtractReleasePackage(path, filename string) (*APKManifestInfo, error) {
 	if releaseFileExt(filename) != ".zip" {
 		return ExtractAPKManifestInfo(path)
 	}
@@ -47,11 +52,29 @@ func ExtractReleaseManifestInfo(path, filename string) (*APKManifestInfo, error)
 		return nil, ErrInvalidReleaseZip
 	}
 	defer zr.Close()
+	if len(zr.File) == 0 || len(zr.File) > MaxZipEntryCount {
+		return nil, ErrInvalidReleaseZip
+	}
 
 	var bestAPK *zip.File
+	var totalUncompressed uint64
 	for _, f := range zr.File {
+		cleanEntry := filepath.ToSlash(f.Name)
+		if strings.HasPrefix(cleanEntry, "/") || strings.Contains(cleanEntry, "..") {
+			return nil, errors.New("压缩包包含不安全的路径条目")
+		}
+		totalUncompressed += f.UncompressedSize64
+		if totalUncompressed > MaxZipInnerAPKBytes*2 {
+			return nil, errors.New("压缩包解压体积超过安全上限")
+		}
 		if f.Name == "AndroidManifest.xml" {
-			return parseManifestZipFile(f)
+			// Directly renamed APK archive with .zip extension.
+			info, parseErr := parseManifestZipFile(f)
+			if parseErr != nil {
+				// Valid APK structure exists; let caller fall back to form metadata if AXML is exotic.
+				return nil, nil
+			}
+			return info, nil
 		}
 		if !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(f.Name), ".apk") && !strings.HasPrefix(filepath.Base(f.Name), "._") {
 			if bestAPK == nil || f.UncompressedSize64 > bestAPK.UncompressedSize64 {
@@ -65,13 +88,13 @@ func ExtractReleaseManifestInfo(path, filename string) (*APKManifestInfo, error)
 
 	rc, err := bestAPK.Open()
 	if err != nil {
-		return nil, err
+		return nil, ErrInvalidReleaseZip
 	}
 	defer rc.Close()
 
-	tmpAPK, err := os.CreateTemp("", "yaerp-manifest-inner-*.apk")
+	tmpAPK, err := os.CreateTemp("", "yaerp-release-inner-*.apk")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create temp verify apk: %w", err)
 	}
 	tmpPath := tmpAPK.Name()
 	defer os.Remove(tmpPath)
@@ -82,7 +105,31 @@ func ExtractReleaseManifestInfo(path, filename string) (*APKManifestInfo, error)
 	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxZipInnerAPKBytes {
 		return nil, ErrInvalidReleaseZip
 	}
-	return ExtractAPKManifestInfo(tmpPath)
+	info, manifestErr := ExtractAPKManifestInfo(tmpPath)
+	if manifestErr != nil {
+		if errors.Is(manifestErr, ErrInvalidAPKFile) {
+			return nil, ErrInvalidReleaseZip
+		}
+		// Inner file IS an APK with AndroidManifest.xml; keep validation passing even if AXML parsing had an edge case.
+		if err := ValidateAPKFile(tmpPath); err != nil {
+			return nil, ErrInvalidReleaseZip
+		}
+		return nil, nil
+	}
+	return info, nil
+}
+
+// ExtractReleaseManifestInfo extracts AndroidManifest.xml metadata from either
+// a direct .apk file or a .zip release package containing an inner .apk.
+func ExtractReleaseManifestInfo(path, filename string) (*APKManifestInfo, error) {
+	info, err := ValidateAndExtractReleasePackage(path, filename)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, errors.New("未在 AndroidManifest.xml 中找到版本信息")
+	}
+	return info, nil
 }
 
 // ExtractAPKManifestInfo opens an APK archive and parses its binary AndroidManifest.xml.
@@ -92,6 +139,9 @@ func ExtractAPKManifestInfo(apkPath string) (*APKManifestInfo, error) {
 		return nil, ErrInvalidAPKFile
 	}
 	defer zr.Close()
+	if len(zr.File) == 0 || len(zr.File) > maxAPKArchiveEntryCount {
+		return nil, ErrInvalidAPKFile
+	}
 	for _, f := range zr.File {
 		if f.Name == "AndroidManifest.xml" {
 			return parseManifestZipFile(f)
@@ -258,6 +308,7 @@ func parseAXMLStringPool(chunk []byte, headerSize int) ([]string, error) {
 	}
 
 	pool := make([]string, stringCount)
+	totalDecodedBytes := 0
 	for i := 0; i < stringCount; i++ {
 		relOff := int(binary.LittleEndian.Uint32(chunk[headerSize+i*4 : headerSize+i*4+4]))
 		pos := stringsStart + relOff
@@ -273,20 +324,40 @@ func parseAXMLStringPool(chunk []byte, headerSize int) ([]string, error) {
 			}
 			byteLen, n2 := readAXMLUTF8Len(chunk[pos:])
 			pos += n2
+			if byteLen < 0 {
+				continue
+			}
 			if pos+byteLen > len(chunk) {
 				byteLen = len(chunk) - pos
 			}
+			if byteLen > maxAXMLSingleStringBytes {
+				return nil, errors.New("string pool entry exceeds safety limit")
+			}
 			if byteLen > 0 {
+				totalDecodedBytes += byteLen
+				if totalDecodedBytes > maxAXMLTotalDecodedBytes {
+					return nil, errors.New("string pool exceeds memory safety limit")
+				}
 				pool[i] = string(bytes.TrimRight(chunk[pos:pos+byteLen], "\x00"))
 			}
 		} else {
 			charLen, n := readAXMLUTF16Len(chunk[pos:])
 			pos += n
+			if charLen < 0 {
+				continue
+			}
 			byteLen := charLen * 2
-			if pos+byteLen > len(chunk) {
+			if pos+byteLen > len(chunk) || byteLen < 0 {
 				byteLen = ((len(chunk) - pos) / 2) * 2
 			}
+			if byteLen > maxAXMLSingleStringBytes {
+				return nil, errors.New("string pool entry exceeds safety limit")
+			}
 			if byteLen > 0 {
+				totalDecodedBytes += byteLen
+				if totalDecodedBytes > maxAXMLTotalDecodedBytes {
+					return nil, errors.New("string pool exceeds memory safety limit")
+				}
 				u16 := make([]uint16, byteLen/2)
 				for j := 0; j < len(u16); j++ {
 					u16[j] = binary.LittleEndian.Uint16(chunk[pos+j*2 : pos+j*2+2])
@@ -326,11 +397,12 @@ func readAXMLUTF16Len(b []byte) (int, int) {
 	return (int(first&0x7fff) << 16) | int(second), 4
 }
 
-// compareAppSemver compares two dotted numeric version strings (e.g. "2.13.0" vs "2.13.1").
+// compareAppSemver compares two dotted numeric version strings (e.g. "2.13.0" vs "2.13.1"),
+// honoring SemVer pre-release ordering (e.g. "2.14.0-rc1" < "2.14.0") while ignoring +build metadata.
 // Returns (cmp, true) where cmp is -1, 0, or 1; returns (0, false) if either is unparseable.
 func compareAppSemver(a, b string) (int, bool) {
-	pa, okA := parseAppSemverParts(a)
-	pb, okB := parseAppSemverParts(b)
+	pa, preA, okA := parseAppSemverParts(a)
+	pb, preB, okB := parseAppSemverParts(b)
 	if !okA || !okB {
 		return 0, false
 	}
@@ -353,31 +425,50 @@ func compareAppSemver(a, b string) (int, bool) {
 			return 1, true
 		}
 	}
+	// Pre-release has lower precedence than the corresponding stable release.
+	if preA != preB {
+		if preA == "" {
+			return 1, true
+		}
+		if preB == "" {
+			return -1, true
+		}
+		if preA < preB {
+			return -1, true
+		}
+		return 1, true
+	}
 	return 0, true
 }
 
-func parseAppSemverParts(raw string) ([]int, bool) {
+func parseAppSemverParts(raw string) ([]int, string, bool) {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
-	if idx := strings.IndexAny(s, "+-"); idx >= 0 {
+	// Strip +build metadata first, preserving optional -prerelease tag.
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	preRelease := ""
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		preRelease = strings.ToLower(strings.TrimSpace(s[idx+1:]))
 		s = s[:idx]
 	}
 	if s == "" {
-		return nil, false
+		return nil, "", false
 	}
 	tokens := strings.Split(s, ".")
 	if len(tokens) < 2 || len(tokens) > 4 {
-		return nil, false
+		return nil, "", false
 	}
 	out := make([]int, len(tokens))
 	for i, tok := range tokens {
 		v, err := strconv.Atoi(strings.TrimSpace(tok))
 		if err != nil || v < 0 {
-			return nil, false
+			return nil, "", false
 		}
 		out[i] = v
 	}
-	return out, true
+	return out, preRelease, true
 }
 
 // FormatManifestOverrideNote formats a human-friendly log message when the

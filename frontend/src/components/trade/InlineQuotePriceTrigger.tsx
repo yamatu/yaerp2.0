@@ -60,11 +60,25 @@ export function InlineQuotePriceTrigger({
   );
   const hasMatches = matches.length > 0;
   const bestPrice = summary?.latest_supplier_price || matches[0]?.supplier_price || 0;
-  const bestCurrency = summary?.latest_supplier_currency || matches[0]?.supplier_currency || "CNY";
-  const minPrice = summary?.min_supplier_price || 0;
+  const bestCurrency = (summary?.latest_supplier_currency || matches[0]?.supplier_currency || "CNY").toUpperCase();
+  const minMatch = matches.reduce<TradeQuoteSheetMatch | null>((lowest, m) => {
+    const p = m.supplier_price ?? 0;
+    if (p <= 0) return lowest;
+    const cur = (m.supplier_currency || "CNY").toUpperCase();
+    if (cur !== bestCurrency) return lowest;
+    if (!lowest || p < (lowest.supplier_price ?? Infinity)) return m;
+    return lowest;
+  }, null);
+  const allSameCurrency = matches.every(
+    (m) => !(m.supplier_price && m.supplier_price > 0) || (m.supplier_currency || "CNY").toUpperCase() === bestCurrency,
+  );
+  const minPrice = allSameCurrency
+    ? summary?.min_supplier_price || minMatch?.supplier_price || 0
+    : minMatch?.supplier_price || 0;
 
   useLayoutEffect(() => {
     if (!open || !btnRef.current) return;
+    let rafId = 0;
     const updatePosition = () => {
       if (!btnRef.current) return;
       const rect = btnRef.current.getBoundingClientRect();
@@ -77,14 +91,28 @@ export function InlineQuotePriceTrigger({
         spaceBelow >= estHeight || spaceBelow >= rect.top
           ? Math.min(window.innerHeight - estHeight - 12, rect.bottom + 6)
           : Math.max(12, rect.top - estHeight - 6);
-      setPos({ top, left, width });
+      setPos((prev) =>
+        prev && prev.top === top && prev.left === left && prev.width === width
+          ? prev
+          : { top, left, width },
+      );
+    };
+    const scheduleUpdate = (ev?: Event) => {
+      // Ignore scrolling inside the popover list itself.
+      if (ev?.target instanceof Node && popRef.current?.contains(ev.target)) return;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updatePosition();
+      });
     };
     updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("scroll", scheduleUpdate, true);
     return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("scroll", scheduleUpdate, true);
     };
   }, [align, matches.length, open]);
 
@@ -113,6 +141,8 @@ export function InlineQuotePriceTrigger({
     try {
       await onApplyMatch(match);
       setOpen(false);
+    } catch {
+      // Parent handler already surfaces error banner; prevent unhandled rejection.
     } finally {
       setApplyingIdx(null);
     }

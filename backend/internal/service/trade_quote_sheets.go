@@ -19,14 +19,17 @@ import (
 )
 
 var (
-	ErrTradeQuoteSheetDenied = errors.New("当前岗位无权访问关联报价表")
-	quoteSheetYearPattern    = regexp.MustCompile(`(20[1-4][0-9])`)
-	quoteSheetNumberPattern  = regexp.MustCompile(`([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)`)
+	ErrTradeQuoteSheetDenied       = errors.New("当前岗位无权访问关联报价表")
+	quoteSheetYearPattern          = regexp.MustCompile(`(20[1-4][0-9])`)
+	quoteSheetNumberPattern        = regexp.MustCompile(`([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)`)
+	quoteSheetSignedNumberPattern  = regexp.MustCompile(`(-?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)`)
 )
 
 type tradeQuoteSheetCache struct {
 	mu      sync.RWMutex
 	entries map[int64]*cachedQuoteSheetIndex
+	buildMu sync.Mutex
+	locks   map[int64]*sync.Mutex
 }
 
 type cachedQuoteSheetIndex struct {
@@ -38,6 +41,7 @@ type cachedQuoteSheetIndex struct {
 	resolvedMap      model.TradeQuoteSheetColumnMap
 	totalSheetRows   int
 	rows             []quoteSheetIndexedRow
+	exactByNorm      map[string][]int
 }
 
 type quoteSheetIndexedRow struct {
@@ -109,13 +113,13 @@ func resolveQuoteSheetAccessScope(profile model.TradeAccessProfile) (quoteSheetA
 	return quoteSheetAccessScope{}, ErrTradeQuoteSheetDenied
 }
 
-func (c *tradeQuoteSheetCache) get(sheetID int64, signature string, sheetUpdatedAt, bindingUpdatedAt time.Time) *cachedQuoteSheetIndex {
+func (c *tradeQuoteSheetCache) get(cacheKey int64, signature string, sheetUpdatedAt, bindingUpdatedAt time.Time) *cachedQuoteSheetIndex {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.entries == nil {
 		return nil
 	}
-	entry := c.entries[sheetID]
+	entry := c.entries[cacheKey]
 	if entry == nil {
 		return nil
 	}
@@ -125,21 +129,35 @@ func (c *tradeQuoteSheetCache) get(sheetID int64, signature string, sheetUpdated
 	return entry
 }
 
-func (c *tradeQuoteSheetCache) set(sheetID int64, entry *cachedQuoteSheetIndex) {
+func (c *tradeQuoteSheetCache) set(cacheKey int64, entry *cachedQuoteSheetIndex) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[int64]*cachedQuoteSheetIndex)
 	}
-	c.entries[sheetID] = entry
+	c.entries[cacheKey] = entry
 }
 
-func (c *tradeQuoteSheetCache) invalidate(sheetID int64) {
+func (c *tradeQuoteSheetCache) invalidate(cacheKey int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries != nil {
-		delete(c.entries, sheetID)
+		delete(c.entries, cacheKey)
 	}
+}
+
+func (c *tradeQuoteSheetCache) lockForKey(cacheKey int64) *sync.Mutex {
+	c.buildMu.Lock()
+	defer c.buildMu.Unlock()
+	if c.locks == nil {
+		c.locks = make(map[int64]*sync.Mutex)
+	}
+	mu, ok := c.locks[cacheKey]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.locks[cacheKey] = mu
+	}
+	return mu
 }
 
 func quoteSheetBindingSignature(b *model.TradeQuoteSheetBinding) string {
@@ -215,6 +233,11 @@ func parseQuoteSheetPrice(raw string) (float64, string, bool) {
 		"RMB", "", "rmb", "", "CNY", "", "cny", "", "USD", "", "usd", "", "EUR", "", "eur", "",
 		",", "", " ", "", "\u00a0", "",
 	).Replace(trimmed)
+	// Reject explicitly negative or accounting-parenthesized amounts so we never
+	// silently strip the minus sign and turn a loss/credit into a positive price.
+	if strings.HasPrefix(cleaned, "-") || (strings.HasPrefix(cleaned, "(") && strings.HasSuffix(cleaned, ")")) {
+		return 0, trimmed, false
+	}
 	if v, err := strconv.ParseFloat(cleaned, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
 		return roundQuotePrice(v), trimmed, true
 	}
@@ -225,6 +248,39 @@ func parseQuoteSheetPrice(raw string) (float64, string, bool) {
 		}
 	}
 	return 0, trimmed, false
+}
+
+// parseQuoteSheetSignedNumber parses signed amounts such as historical profits/losses
+// (e.g. "-15.50", "-¥120", "($15.50)") without corrupting negative values into positive ones.
+func parseQuoteSheetSignedNumber(raw string) (float64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "-" || trimmed == "/" || strings.EqualFold(trimmed, "n/a") {
+		return 0, false
+	}
+	cleaned := strings.NewReplacer(
+		"¥", "", "￥", "", "$", "", "€", "", "£", "",
+		"RMB", "", "rmb", "", "CNY", "", "cny", "", "USD", "", "usd", "", "EUR", "", "eur", "",
+		",", "", " ", "", "\u00a0", "",
+	).Replace(trimmed)
+	negParen := strings.HasPrefix(cleaned, "(") && strings.HasSuffix(cleaned, ")")
+	if negParen {
+		cleaned = strings.TrimSuffix(strings.TrimPrefix(cleaned, "("), ")")
+	}
+	if v, err := strconv.ParseFloat(cleaned, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+		if negParen && v > 0 {
+			v = -v
+		}
+		return math.Round(v*100) / 100, true
+	}
+	if m := quoteSheetSignedNumberPattern.FindStringSubmatch(cleaned); len(m) >= 2 {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			if negParen && v > 0 {
+				v = -v
+			}
+			return math.Round(v*100) / 100, true
+		}
+	}
+	return 0, false
 }
 
 func parseQuoteSheetDate(raw string, defaultYear int) (display string, sortKey string) {
@@ -797,7 +853,7 @@ func extractQuoteSheetRows(
 		qty := cellAt(rowCells, colMap.Quantity)
 		notes := cellAt(rowCells, colMap.Notes)
 		profit := cellAt(rowCells, colMap.Profit)
-		if pf, _, ok := parseQuoteSheetPrice(profit); ok {
+		if pf, ok := parseQuoteSheetSignedNumber(profit); ok {
 			profit = strconv.FormatFloat(pf, 'f', -1, 64)
 		}
 		weightKG := cellAt(rowCells, colMap.WeightKG)
@@ -901,21 +957,15 @@ func scoreQuoteSheetEntry(entry *quoteSheetIndexedRow, qLower, qNorm string, tok
 	if strings.Contains(entry.skuLower, qLower) || (qNorm != "" && len(qNorm) >= 3 && strings.Contains(entry.skuNorm, qNorm)) {
 		return "contains", 50
 	}
-	// Multi-token search (strictly scoped to fields visible to this role!)
+	// Multi-token search (strictly scoped to fields visible to this role, zero string concat allocations!)
 	if len(tokens) > 0 {
-		haystack := entry.skuLower
-		if scope.canViewSupplierPricing {
-			haystack += " " + entry.supplierLower
-		}
-		if scope.canViewNotes {
-			haystack += " " + entry.notesLower
-		}
-		if scope.canViewCustomerName {
-			haystack += " " + entry.customerLower
-		}
 		allFound := true
 		for _, tok := range tokens {
-			if !strings.Contains(haystack, tok) {
+			found := strings.Contains(entry.skuLower, tok) ||
+				(scope.canViewSupplierPricing && strings.Contains(entry.supplierLower, tok)) ||
+				(scope.canViewNotes && strings.Contains(entry.notesLower, tok)) ||
+				(scope.canViewCustomerName && strings.Contains(entry.customerLower, tok))
+			if !found {
 				allFound = false
 				break
 			}
@@ -927,73 +977,14 @@ func scoreQuoteSheetEntry(entry *quoteSheetIndexedRow, qLower, qNorm string, tok
 	return "", 0
 }
 
-func searchQuoteSheetIndexedRows(
-	entries []quoteSheetIndexedRow,
-	query string,
-	supplierFilter string,
-	bindingIDFilter int64,
-	sortBy string,
-	limit int,
-	scope quoteSheetAccessScope,
-) ([]model.TradeQuoteSheetMatch, []string, int) {
-	if limit <= 0 || limit > 200 {
-		limit = 60
-	}
-	qTrim := strings.TrimSpace(query)
-	qLower := strings.ToLower(qTrim)
-	qNorm := normalizeQuoteSKU(qTrim)
-	tokens := strings.Fields(qLower)
+type scoredQuoteSheetItem struct {
+	entry     *quoteSheetIndexedRow
+	matchType string
+	score     int
+	hasPrice  bool
+}
 
-	supFilterLower := strings.ToLower(strings.TrimSpace(supplierFilter))
-	if !scope.canViewSupplierPricing {
-		supFilterLower = ""
-	}
-
-	type scoredItem struct {
-		entry     *quoteSheetIndexedRow
-		matchType string
-		score     int
-		hasPrice  bool
-	}
-
-	matched := make([]scoredItem, 0, 32)
-	supplierSet := make(map[string]struct{})
-	suppliers := make([]string, 0)
-
-	for idx := range entries {
-		e := &entries[idx]
-		if bindingIDFilter > 0 && e.match.BindingID != bindingIDFilter {
-			continue
-		}
-		// For sales-only users, hide rows without a selling price
-		if scope.salesOnly && e.match.SalesPrice <= 0 {
-			continue
-		}
-		mType, sc := scoreQuoteSheetEntry(e, qLower, qNorm, tokens, scope)
-		if sc == 0 {
-			continue
-		}
-		if scope.canViewSupplierPricing && e.match.SupplierName != "" {
-			if _, exists := supplierSet[e.match.SupplierName]; !exists {
-				supplierSet[e.match.SupplierName] = struct{}{}
-				suppliers = append(suppliers, e.match.SupplierName)
-			}
-		}
-		if supFilterLower != "" && !strings.Contains(e.supplierLower, supFilterLower) {
-			continue
-		}
-		hasPrice := (scope.canViewSupplierPricing && e.match.SupplierPrice > 0) ||
-			(!scope.canViewSupplierPricing && e.match.SalesPrice > 0)
-		matched = append(matched, scoredItem{
-			entry:     e,
-			matchType: mType,
-			score:     sc,
-			hasPrice:  hasPrice,
-		})
-	}
-
-	sort.Strings(suppliers)
-
+func sortScoredQuoteItems(matched []scoredQuoteSheetItem, qLower, sortBy string, scope quoteSheetAccessScope) {
 	sortMode := strings.ToLower(strings.TrimSpace(sortBy))
 	sort.SliceStable(matched, func(i, j int) bool {
 		a, b := matched[i], matched[j]
@@ -1028,6 +1019,74 @@ func searchQuoteSheetIndexedRows(
 		}
 		return a.entry.match.RowNumber > b.entry.match.RowNumber
 	})
+}
+
+func searchQuoteSheetIndexes(
+	indexes []*cachedQuoteSheetIndex,
+	query string,
+	supplierFilter string,
+	bindingIDFilter int64,
+	sortBy string,
+	limit int,
+	scope quoteSheetAccessScope,
+) ([]model.TradeQuoteSheetMatch, []string, int) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	qTrim := strings.TrimSpace(query)
+	qLower := strings.ToLower(qTrim)
+	qNorm := normalizeQuoteSKU(qTrim)
+	tokens := strings.Fields(qLower)
+
+	supFilterLower := strings.ToLower(strings.TrimSpace(supplierFilter))
+	if !scope.canViewSupplierPricing {
+		supFilterLower = ""
+	}
+
+	matched := make([]scoredQuoteSheetItem, 0, 32)
+	supplierSet := make(map[string]struct{})
+	suppliers := make([]string, 0)
+
+	for _, idxObj := range indexes {
+		if idxObj == nil {
+			continue
+		}
+		entries := idxObj.rows
+		for idx := range entries {
+			e := &entries[idx]
+			if bindingIDFilter > 0 && e.match.BindingID != bindingIDFilter {
+				continue
+			}
+			// For sales-only users, hide rows without a selling price
+			if scope.salesOnly && e.match.SalesPrice <= 0 {
+				continue
+			}
+			mType, sc := scoreQuoteSheetEntry(e, qLower, qNorm, tokens, scope)
+			if sc == 0 {
+				continue
+			}
+			if scope.canViewSupplierPricing && e.match.SupplierName != "" {
+				if _, exists := supplierSet[e.match.SupplierName]; !exists {
+					supplierSet[e.match.SupplierName] = struct{}{}
+					suppliers = append(suppliers, e.match.SupplierName)
+				}
+			}
+			if supFilterLower != "" && !strings.Contains(e.supplierLower, supFilterLower) {
+				continue
+			}
+			hasPrice := (scope.canViewSupplierPricing && e.match.SupplierPrice > 0) ||
+				(!scope.canViewSupplierPricing && e.match.SalesPrice > 0)
+			matched = append(matched, scoredQuoteSheetItem{
+				entry:     e,
+				matchType: mType,
+				score:     sc,
+				hasPrice:  hasPrice,
+			})
+		}
+	}
+
+	sort.Strings(suppliers)
+	sortScoredQuoteItems(matched, qLower, sortBy, scope)
 
 	total := len(matched)
 	if len(matched) > limit {
@@ -1044,9 +1103,45 @@ func searchQuoteSheetIndexedRows(
 	return out, suppliers, total
 }
 
+func searchQuoteSheetIndexedRows(
+	entries []quoteSheetIndexedRow,
+	query string,
+	supplierFilter string,
+	bindingIDFilter int64,
+	sortBy string,
+	limit int,
+	scope quoteSheetAccessScope,
+) ([]model.TradeQuoteSheetMatch, []string, int) {
+	return searchQuoteSheetIndexes(
+		[]*cachedQuoteSheetIndex{{rows: entries}},
+		query, supplierFilter, bindingIDFilter, sortBy, limit, scope,
+	)
+}
+
+func buildQuoteSheetExactMap(rows []quoteSheetIndexedRow) map[string][]int {
+	exact := make(map[string][]int, len(rows))
+	for i := range rows {
+		if rows[i].skuNorm != "" {
+			exact[rows[i].skuNorm] = append(exact[rows[i].skuNorm], i)
+		}
+	}
+	return exact
+}
+
 func (s *TradeService) loadQuoteSheetIndex(binding *model.TradeQuoteSheetBinding) (*cachedQuoteSheetIndex, error) {
+	cacheKey := binding.ID
+	if cacheKey <= 0 {
+		cacheKey = binding.SheetID
+	}
 	sig := quoteSheetBindingSignature(binding)
-	if cached := s.quoteSheetCache.get(binding.SheetID, sig, binding.SheetUpdatedAt, binding.UpdatedAt); cached != nil {
+	if cached := s.quoteSheetCache.get(cacheKey, sig, binding.SheetUpdatedAt, binding.UpdatedAt); cached != nil {
+		return cached, nil
+	}
+	// Per-binding build lock prevents thundering-herd DB/JSON parses when a bound sheet updates.
+	buildLock := s.quoteSheetCache.lockForKey(cacheKey)
+	buildLock.Lock()
+	defer buildLock.Unlock()
+	if cached := s.quoteSheetCache.get(cacheKey, sig, binding.SheetUpdatedAt, binding.UpdatedAt); cached != nil {
 		return cached, nil
 	}
 	src, err := s.repo.LoadSheetRawForQuoteIndex(binding.SheetID)
@@ -1081,9 +1176,44 @@ func (s *TradeService) loadQuoteSheetIndex(binding *model.TradeQuoteSheetBinding
 		resolvedMap:      resolvedMap,
 		totalSheetRows:   maxRow + 1,
 		rows:             indexed,
+		exactByNorm:      buildQuoteSheetExactMap(indexed),
 	}
-	s.quoteSheetCache.set(binding.SheetID, entry)
+	s.quoteSheetCache.set(cacheKey, entry)
 	return entry, nil
+}
+
+func (s *TradeService) canUserReadQuoteSheet(userID, sheetID int64, isAdmin bool) (bool, error) {
+	if isAdmin || s.permSvc == nil {
+		return true, nil
+	}
+	matrix, err := s.permSvc.GetPermissionMatrix(sheetID, userID)
+	if err != nil {
+		return false, err
+	}
+	if matrix == nil || !matrix.Sheet.CanView {
+		return false, nil
+	}
+	// Reject sheets that have row/column/cell-level "none" (hidden) restrictions
+	// for this user so quote-sheet preview/binding cannot bypass cell masking.
+	if strings.EqualFold(strings.TrimSpace(matrix.DefaultPermission), "none") {
+		return false, nil
+	}
+	for _, perm := range matrix.Rows {
+		if strings.EqualFold(strings.TrimSpace(perm), "none") {
+			return false, nil
+		}
+	}
+	for _, perm := range matrix.Columns {
+		if strings.EqualFold(strings.TrimSpace(perm), "none") {
+			return false, nil
+		}
+	}
+	for _, perm := range matrix.Cells {
+		if strings.EqualFold(strings.TrimSpace(perm), "none") {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *TradeService) ListQuoteSheetCandidates(userID int64, search string) ([]model.TradeQuoteSheetCandidateWorkbook, error) {
@@ -1092,9 +1222,26 @@ func (s *TradeService) ListQuoteSheetCandidates(userID int64, search string) ([]
 		return nil, err
 	}
 	if !access.profile.CanViewAllOrders {
-		return nil, fmt.Errorf("仅管理员或业务负责人可管理关联报价表")
+		return nil, fmt.Errorf("%w: 仅管理员或业务负责人可管理关联报价表", ErrTradeQuoteSheetDenied)
 	}
-	return s.repo.ListQuoteSheetCandidates(search, 120)
+	candidates, err := s.repo.ListQuoteSheetCandidates(search, 120)
+	if err != nil || access.profile.IsAdmin || s.permSvc == nil {
+		return candidates, err
+	}
+	filtered := make([]model.TradeQuoteSheetCandidateWorkbook, 0, len(candidates))
+	for _, wb := range candidates {
+		visibleSheets := make([]model.TradeQuoteSheetCandidateSheet, 0, len(wb.Sheets))
+		for _, sh := range wb.Sheets {
+			if ok, permErr := s.canUserReadQuoteSheet(userID, sh.SheetID, false); permErr == nil && ok {
+				visibleSheets = append(visibleSheets, sh)
+			}
+		}
+		if len(visibleSheets) > 0 {
+			wb.Sheets = visibleSheets
+			filtered = append(filtered, wb)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *TradeService) PreviewQuoteSheet(userID int64, req *model.TradeQuoteSheetPreviewRequest) (*model.TradeQuoteSheetPreview, error) {
@@ -1103,10 +1250,15 @@ func (s *TradeService) PreviewQuoteSheet(userID int64, req *model.TradeQuoteShee
 		return nil, err
 	}
 	if !access.profile.CanViewAllOrders {
-		return nil, fmt.Errorf("仅管理员或业务负责人可预览并配置关联报价表")
+		return nil, fmt.Errorf("%w: 仅管理员或业务负责人可预览并配置关联报价表", ErrTradeQuoteSheetDenied)
 	}
 	if req == nil || req.SheetID <= 0 {
 		return nil, fmt.Errorf("请选择要关联的工作表")
+	}
+	if ok, permErr := s.canUserReadQuoteSheet(userID, req.SheetID, access.profile.IsAdmin); permErr != nil {
+		return nil, permErr
+	} else if !ok {
+		return nil, fmt.Errorf("%w: 您没有查看该工作表的权限，无法预览或绑定", ErrTradeQuoteSheetDenied)
 	}
 	src, err := s.repo.LoadSheetRawForQuoteIndex(req.SheetID)
 	if err != nil {
@@ -1189,9 +1341,14 @@ func (s *TradeService) ListQuoteSheetBindings(userID int64) ([]model.TradeQuoteS
 		if scope.salesOnly && !b.AllowSalesSellPrice {
 			continue
 		}
-		if b.Enabled || scope.canManageBindings {
+		if b.Enabled {
 			if idx, idxErr := s.loadQuoteSheetIndex(&b); idxErr == nil && idx != nil {
 				b.IndexedRowCount = len(idx.rows)
+			}
+		} else {
+			// Avoid eagerly loading and parsing disabled sheets from DB; use cached count if warm.
+			if cached := s.quoteSheetCache.get(b.ID, quoteSheetBindingSignature(&b), b.SheetUpdatedAt, b.UpdatedAt); cached != nil {
+				b.IndexedRowCount = len(cached.rows)
 			}
 		}
 		out = append(out, b)
@@ -1205,10 +1362,15 @@ func (s *TradeService) SaveQuoteSheetBinding(userID int64, bindingID int64, req 
 		return nil, err
 	}
 	if !access.profile.CanViewAllOrders {
-		return nil, fmt.Errorf("仅管理员或业务负责人可保存关联报价表")
+		return nil, fmt.Errorf("%w: 仅管理员或业务负责人可保存关联报价表", ErrTradeQuoteSheetDenied)
 	}
 	if req == nil || req.SheetID <= 0 {
 		return nil, fmt.Errorf("请选择要关联的工作表")
+	}
+	if ok, permErr := s.canUserReadQuoteSheet(userID, req.SheetID, access.profile.IsAdmin); permErr != nil {
+		return nil, permErr
+	} else if !ok {
+		return nil, fmt.Errorf("%w: 您没有查看该工作表的权限，无法绑定为报价表", ErrTradeQuoteSheetDenied)
 	}
 	src, err := s.repo.LoadSheetRawForQuoteIndex(req.SheetID)
 	if err != nil {
@@ -1266,7 +1428,7 @@ func (s *TradeService) SaveQuoteSheetBinding(userID int64, bindingID int64, req 
 	if err != nil {
 		return nil, err
 	}
-	s.quoteSheetCache.invalidate(saved.SheetID)
+	s.quoteSheetCache.invalidate(saved.ID)
 	if idx, idxErr := s.loadQuoteSheetIndex(saved); idxErr == nil && idx != nil {
 		saved.IndexedRowCount = len(idx.rows)
 	}
@@ -1279,11 +1441,9 @@ func (s *TradeService) DeleteQuoteSheetBinding(userID int64, bindingID int64) er
 		return err
 	}
 	if !access.profile.CanViewAllOrders {
-		return fmt.Errorf("仅管理员或业务负责人可移除关联报价表")
+		return fmt.Errorf("%w: 仅管理员或业务负责人可移除关联报价表", ErrTradeQuoteSheetDenied)
 	}
-	if existing, err := s.repo.GetQuoteSheetBinding(bindingID); err == nil && existing != nil {
-		s.quoteSheetCache.invalidate(existing.SheetID)
-	}
+	s.quoteSheetCache.invalidate(bindingID)
 	if err := s.repo.DeleteQuoteSheetBinding(bindingID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("关联报价表记录不存在")
@@ -1293,13 +1453,13 @@ func (s *TradeService) DeleteQuoteSheetBinding(userID int64, bindingID int64) er
 	return nil
 }
 
-func (s *TradeService) collectActiveQuoteEntries(scope quoteSheetAccessScope) ([]quoteSheetIndexedRow, int, error) {
+func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([]*cachedQuoteSheetIndex, int, error) {
 	bindings, err := s.repo.ListQuoteSheetBindings(true)
 	if err != nil {
 		return nil, 0, err
 	}
 	activeCount := 0
-	allRows := make([]quoteSheetIndexedRow, 0, 256)
+	indexes := make([]*cachedQuoteSheetIndex, 0, len(bindings))
 	for i := range bindings {
 		b := bindings[i]
 		if scope.salesOnly && !b.AllowSalesSellPrice {
@@ -1310,9 +1470,9 @@ func (s *TradeService) collectActiveQuoteEntries(scope quoteSheetAccessScope) ([
 		if idxErr != nil || idx == nil {
 			continue
 		}
-		allRows = append(allRows, idx.rows...)
+		indexes = append(indexes, idx)
 	}
-	return allRows, activeCount, nil
+	return indexes, activeCount, nil
 }
 
 func (s *TradeService) SearchQuoteSheetMatches(
@@ -1332,11 +1492,11 @@ func (s *TradeService) SearchQuoteSheetMatches(
 		return nil, err
 	}
 
-	allRows, bindingCount, err := s.collectActiveQuoteEntries(scope)
+	indexes, bindingCount, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
 	}
-	matches, suppliers, total := searchQuoteSheetIndexedRows(allRows, query, supplierFilter, bindingIDFilter, sortBy, limit, scope)
+	matches, suppliers, total := searchQuoteSheetIndexes(indexes, query, supplierFilter, bindingIDFilter, sortBy, limit, scope)
 	if sortBy == "" {
 		sortBy = "newest"
 	}
@@ -1353,6 +1513,121 @@ func (s *TradeService) SearchQuoteSheetMatches(
 	}, nil
 }
 
+// summarizeBatchSKUForIndexes uses the O(1) exactByNorm inverted index when exact
+// matches exist (and falls back to full zero-copy scan only when no exact match
+// exists), while computing Min/Max/ExactCount across ALL matches rather than only
+// the top-12 truncated slice.
+func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, scope quoteSheetAccessScope) model.TradeQuoteSheetBatchSummary {
+	qLower := strings.ToLower(sku)
+	qNorm := normalizeQuoteSKU(sku)
+	tokens := strings.Fields(qLower)
+
+	matched := make([]scoredQuoteSheetItem, 0, 16)
+	supplierSet := make(map[string]struct{})
+	suppliers := make([]string, 0)
+
+	appendEntry := func(e *quoteSheetIndexedRow, mType string, sc int) {
+		if scope.salesOnly && e.match.SalesPrice <= 0 {
+			return
+		}
+		if scope.canViewSupplierPricing && e.match.SupplierName != "" {
+			if _, exists := supplierSet[e.match.SupplierName]; !exists {
+				supplierSet[e.match.SupplierName] = struct{}{}
+				suppliers = append(suppliers, e.match.SupplierName)
+			}
+		}
+		hasPrice := (scope.canViewSupplierPricing && e.match.SupplierPrice > 0) ||
+			(!scope.canViewSupplierPricing && e.match.SalesPrice > 0)
+		matched = append(matched, scoredQuoteSheetItem{
+			entry:     e,
+			matchType: mType,
+			score:     sc,
+			hasPrice:  hasPrice,
+		})
+	}
+
+	// Fast path: O(1) exact normalized SKU lookup across bound sheets.
+	if len(qNorm) >= 2 {
+		for _, idxObj := range indexes {
+			if idxObj == nil || len(idxObj.exactByNorm) == 0 {
+				continue
+			}
+			for _, rowPos := range idxObj.exactByNorm[qNorm] {
+				appendEntry(&idxObj.rows[rowPos], "exact", 100)
+			}
+		}
+	}
+
+	// Fallback fuzzy scan only when no exact normalized match was found.
+	if len(matched) == 0 {
+		for _, idxObj := range indexes {
+			if idxObj == nil {
+				continue
+			}
+			for i := range idxObj.rows {
+				e := &idxObj.rows[i]
+				if scope.salesOnly && e.match.SalesPrice <= 0 {
+					continue
+				}
+				mType, sc := scoreQuoteSheetEntry(e, qLower, qNorm, tokens, scope)
+				if sc == 0 {
+					continue
+				}
+				appendEntry(e, mType, sc)
+			}
+		}
+	}
+
+	sort.Strings(suppliers)
+	sortScoredQuoteItems(matched, qLower, "newest", scope)
+
+	summary := model.TradeQuoteSheetBatchSummary{
+		SKU:        sku,
+		MatchCount: len(matched),
+		Suppliers:  suppliers,
+	}
+	topLimit := 3
+	if len(matched) < topLimit {
+		topLimit = len(matched)
+	}
+	summary.TopMatches = make([]model.TradeQuoteSheetMatch, 0, topLimit)
+
+	for i, item := range matched {
+		m := item.entry.match
+		if item.matchType == "exact" {
+			summary.ExactCount++
+		}
+		if scope.canViewSupplierPricing && m.SupplierPrice > 0 {
+			if summary.MinSupplierPrice == 0 || m.SupplierPrice < summary.MinSupplierPrice {
+				summary.MinSupplierPrice = m.SupplierPrice
+			}
+			if m.SupplierPrice > summary.MaxSupplierPrice {
+				summary.MaxSupplierPrice = m.SupplierPrice
+			}
+			if summary.LatestSupplierPrice == 0 {
+				summary.LatestSupplierPrice = m.SupplierPrice
+				summary.LatestSupplierCurrency = m.SupplierCurrency
+				summary.LatestSupplierName = m.SupplierName
+				summary.LatestQuoteDate = m.QuoteDate
+			}
+		}
+		if scope.canViewCustomerPricing && m.SalesPrice > 0 && summary.LatestSalesPrice == 0 {
+			summary.LatestSalesPrice = m.SalesPrice
+			summary.LatestSalesCurrency = m.SalesCurrency
+			if summary.LatestQuoteDate == "" {
+				summary.LatestQuoteDate = m.QuoteDate
+			}
+		}
+		if i < topLimit {
+			redacted := redactQuoteSheetMatch(m, scope)
+			redacted.MatchType = item.matchType
+			redacted.MatchScore = item.score
+			summary.TopMatches = append(summary.TopMatches, redacted)
+		}
+	}
+	return summary
+}
+
 func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQuoteSheetBatchMatchRequest) (*model.TradeQuoteSheetBatchMatchResponse, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
@@ -1363,7 +1638,7 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 		return nil, err
 	}
 
-	allRows, bindingCount, err := s.collectActiveQuoteEntries(scope)
+	indexes, bindingCount, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -1385,44 +1660,7 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 			if len(summaryByLower) >= 100 {
 				break
 			}
-
-			matches, suppliers, total := searchQuoteSheetIndexedRows(allRows, sku, "", 0, "newest", 12, scope)
-			summary := model.TradeQuoteSheetBatchSummary{
-				SKU:        sku,
-				MatchCount: total,
-				Suppliers:  suppliers,
-			}
-			for _, m := range matches {
-				if m.MatchType == "exact" {
-					summary.ExactCount++
-				}
-				if scope.canViewSupplierPricing && m.SupplierPrice > 0 {
-					if summary.MinSupplierPrice == 0 || m.SupplierPrice < summary.MinSupplierPrice {
-						summary.MinSupplierPrice = m.SupplierPrice
-					}
-					if m.SupplierPrice > summary.MaxSupplierPrice {
-						summary.MaxSupplierPrice = m.SupplierPrice
-					}
-					if summary.LatestSupplierPrice == 0 {
-						summary.LatestSupplierPrice = m.SupplierPrice
-						summary.LatestSupplierCurrency = m.SupplierCurrency
-						summary.LatestSupplierName = m.SupplierName
-						summary.LatestQuoteDate = m.QuoteDate
-					}
-				}
-				if scope.canViewCustomerPricing && m.SalesPrice > 0 && summary.LatestSalesPrice == 0 {
-					summary.LatestSalesPrice = m.SalesPrice
-					summary.LatestSalesCurrency = m.SalesCurrency
-					if summary.LatestQuoteDate == "" {
-						summary.LatestQuoteDate = m.QuoteDate
-					}
-				}
-			}
-			if len(matches) > 3 {
-				summary.TopMatches = matches[:3]
-			} else {
-				summary.TopMatches = matches
-			}
+			summary := summarizeBatchSKUForIndexes(indexes, sku, scope)
 			summaryByLower[key] = summary
 			results[sku] = summary
 		}

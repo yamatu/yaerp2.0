@@ -8,6 +8,32 @@ import (
 	"yaerp/internal/model"
 )
 
+func tradeOrderDomesticFreightWaived(order *model.TradeOrder) bool {
+	if order == nil || !order.IsDomestic() {
+		return false
+	}
+	return strings.Contains(order.ActualFreightNotes, "到付") ||
+		strings.Contains(order.ActualFreightNotes, "自提") ||
+		strings.Contains(order.ActualFreightNotes, "免运")
+}
+
+func tradeOrderExpectsFreightCost(
+	order *model.TradeOrder,
+	ordoroBundled bool,
+	freightMode string,
+	lineFreight float64,
+	activeLineCount int,
+	cancelledQty float64,
+) bool {
+	if order == nil || (activeLineCount == 0 && cancelledQty > 0) {
+		return false
+	}
+	if order.IsDomestic() {
+		return !tradeOrderDomesticFreightWaived(order)
+	}
+	return ordoroBundled || freightMode == "quoted" || lineFreight > 0 || len(order.Parcels) > 0
+}
+
 func nonNegativeTradeValue(value float64) float64 {
 	if value < 0 {
 		return 0
@@ -220,8 +246,7 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
 	explicitCustomerForwarder := strings.EqualFold(strings.TrimSpace(order.FreightMode), "customer_forwarder")
 	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || len(order.Parcels) > 0 || ordoroBundled || lineFreight > 0 || order.IsDomestic())
-	domesticFreightWaived := order.IsDomestic() && (strings.Contains(order.ActualFreightNotes, "到付") || strings.Contains(order.ActualFreightNotes, "自提") || strings.Contains(order.ActualFreightNotes, "免运"))
-	expectsFreightCost := (ordoroBundled || freightMode == "quoted" || lineFreight > 0) && (activeLineCount > 0 || summary.CancelledQuantity == 0) && !domesticFreightWaived
+	expectsFreightCost := tradeOrderExpectsFreightCost(order, ordoroBundled, freightMode, lineFreight, activeLineCount, summary.CancelledQuantity)
 	if hasActualFreight || expectsFreightCost {
 		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
 		actualRate := nonNegativeTradeValue(order.ActualFreightToCNYRate)
@@ -373,18 +398,7 @@ func buildTradeOrderProfitCheck(
 	if canCheckFreight {
 		freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
 		domestic := order.IsDomestic()
-		domesticFreightWaived := domestic && (strings.Contains(order.ActualFreightNotes, "到付") ||
-			strings.Contains(order.ActualFreightNotes, "自提") ||
-			strings.Contains(order.ActualFreightNotes, "免运"))
-		// For domestic orders, expect a courier fee unless explicitly marked 到付/自提/免运.
-		// For international orders, expect forwarder freight when Ordoro bundled, quoted freight,
-		// line freight > 0, or parcels exist (customer_forwarder without parcels/Ordoro has no our freight).
-		expectsFreight := false
-		if domestic {
-			expectsFreight = !domesticFreightWaived
-		} else {
-			expectsFreight = ordoroBundled || freightMode == "quoted" || lineFreight > 0 || len(order.Parcels) > 0
-		}
+		expectsFreight := tradeOrderExpectsFreightCost(order, ordoroBundled, freightMode, lineFreight, activeLineCount, summary.CancelledQuantity)
 		if expectsFreight && order.ActualFreightAmount <= 0 {
 			label := "缺货代运费"
 			if domestic {

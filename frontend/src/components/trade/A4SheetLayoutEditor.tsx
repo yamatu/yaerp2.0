@@ -106,6 +106,7 @@ export function A4SheetLayoutEditor({
   const viewportRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const sliderStartSceneRef = useRef<LabelSceneDoc | null>(null);
 
   const [scale, setScale] = useState(0.58);
   const [pageIdx, setPageIdx] = useState(0);
@@ -237,13 +238,28 @@ export function A4SheetLayoutEditor({
     });
   };
 
-  const applyLabelDimensions = (w: number, h: number, pushHistory = true) => {
+  const applyLabelDimensions = (
+    w: number,
+    h: number,
+    pushHistory = true,
+    baseScene?: LabelSceneDoc | null,
+  ) => {
     const safeW = clamp(w, 25, maxLabelW);
     const safeH = clamp(h, 18, maxLabelH);
-    const next = resizeSceneProportionally(scene, safeW, safeH, {
+    const next = resizeSceneProportionally(baseScene ?? sceneRef.current, safeW, safeH, {
       scaleFonts: autoScaleFonts,
     });
     onChangeScene(next, pushHistory);
+  };
+
+  const beginSliderResize = () => {
+    sliderStartSceneRef.current = JSON.parse(JSON.stringify(sceneRef.current)) as LabelSceneDoc;
+  };
+
+  const commitSliderResize = () => {
+    if (!sliderStartSceneRef.current) return;
+    sliderStartSceneRef.current = null;
+    onChangeScene({ ...sceneRef.current }, true);
   };
 
   const applyGridPreset = (cols: number, rows: number) => {
@@ -732,8 +748,19 @@ export function A4SheetLayoutEditor({
                 max={maxLabelW}
                 step={0.5}
                 value={clamp(scene.widthMM, 30, maxLabelW)}
-                onChange={(e) => applyLabelDimensions(Number(e.target.value), scene.heightMM, false)}
-                onPointerUp={() => onChangeScene({ ...sceneRef.current }, true)}
+                onPointerDown={beginSliderResize}
+                onChange={(e) => {
+                  const base = sliderStartSceneRef.current;
+                  applyLabelDimensions(
+                    Number(e.target.value),
+                    base ? base.heightMM : scene.heightMM,
+                    !base,
+                    base,
+                  );
+                }}
+                onPointerUp={commitSliderResize}
+                onPointerCancel={commitSliderResize}
+                onBlur={commitSliderResize}
                 className="h-2 w-full cursor-pointer accent-[#2F567E]"
               />
             </div>
@@ -752,8 +779,19 @@ export function A4SheetLayoutEditor({
                 max={maxLabelH}
                 step={0.5}
                 value={clamp(scene.heightMM, 20, maxLabelH)}
-                onChange={(e) => applyLabelDimensions(scene.widthMM, Number(e.target.value), false)}
-                onPointerUp={() => onChangeScene({ ...sceneRef.current }, true)}
+                onPointerDown={beginSliderResize}
+                onChange={(e) => {
+                  const base = sliderStartSceneRef.current;
+                  applyLabelDimensions(
+                    base ? base.widthMM : scene.widthMM,
+                    Number(e.target.value),
+                    !base,
+                    base,
+                  );
+                }}
+                onPointerUp={commitSliderResize}
+                onPointerCancel={commitSliderResize}
+                onBlur={commitSliderResize}
                 className="h-2 w-full cursor-pointer accent-[#2F567E]"
               />
             </div>

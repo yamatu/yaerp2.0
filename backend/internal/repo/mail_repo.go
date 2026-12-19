@@ -316,11 +316,19 @@ func (r *MailRepo) DeleteAccount(userID, accountID int64) error {
 	return tx.Commit()
 }
 
-func (r *MailRepo) UpdateAccountStatus(accountID int64, verified bool, syncAt bool, lastError string) error {
-	lastError = strings.TrimSpace(lastError)
-	if len(lastError) > 1000 {
-		lastError = lastError[:1000]
+func truncateRepoUTF8(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
 	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
+func (r *MailRepo) UpdateAccountStatus(accountID int64, verified bool, syncAt bool, lastError string) error {
+	lastError = truncateRepoUTF8(strings.TrimSpace(lastError), 1000)
 	_, err := r.db.Exec(
 		`UPDATE mail_accounts
 		    SET last_verified_at = CASE WHEN $2 THEN NOW() ELSE last_verified_at END,
@@ -972,9 +980,7 @@ func (r *MailRepo) EnsureContactsIfMissing(userID int64, entries []model.MailAdd
 		if name == "" {
 			name = email
 		}
-		if len(name) > 120 {
-			name = name[:120]
-		}
+		name = truncateRepoUTF8(name, 120)
 		if _, execErr := stmt.Exec(userID, name, email); execErr != nil {
 			return execErr
 		}

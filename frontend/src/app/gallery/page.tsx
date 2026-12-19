@@ -189,6 +189,8 @@ export default function GalleryPage() {
   const [savingOCR, setSavingOCR] = useState(false)
   const [copiedToken, setCopiedToken] = useState('')
   const wasPollingOcrRef = useRef(false)
+  const imagesSeqRef = useRef(0)
+  const ocrStatusSeqRef = useRef(0)
 
   // Phones: a plain photo grid. Long press (or "选择") enters selection mode,
   // where taps toggle photos and a bar above the tab bar holds the actions.
@@ -255,10 +257,11 @@ export default function GalleryPage() {
   }, [searchInput])
 
   const fetchOCRStatus = useCallback(async () => {
+    const seq = ++ocrStatusSeqRef.current
     try {
       const dirParam = selectedDirectoryId ? `?directory_id=${selectedDirectoryId}` : ''
       const res = await api.get<GalleryOCRStatusSummary>(`/gallery/ocr/status${dirParam}`)
-      if (res.code === 0 && res.data) {
+      if (seq === ocrStatusSeqRef.current && res.code === 0 && res.data) {
         setOcrStatus(res.data)
       }
     } catch {
@@ -287,19 +290,23 @@ export default function GalleryPage() {
   }, [selectedDirectoryId, debouncedSearch, ocrOnly])
 
   const fetchImages = useCallback(async (p: number) => {
+    const seq = ++imagesSeqRef.current
     setLoading(true)
     try {
       const res = await api.get<{ list: GalleryImage[]; total: number; page: number; size: number }>(
         galleryImagesPath(p, pageSize)
       )
+      if (seq !== imagesSeqRef.current) return
       if (res.code === 0 && res.data) {
         setImages(res.data.list || [])
         setTotal(res.data.total)
       }
     } catch (err) {
-      console.error('Failed to load images:', err)
+      if (seq === imagesSeqRef.current) {
+        console.error('Failed to load images:', err)
+      }
     } finally {
-      setLoading(false)
+      if (seq === imagesSeqRef.current) setLoading(false)
     }
   }, [galleryImagesPath])
 
@@ -316,11 +323,12 @@ export default function GalleryPage() {
   }, [fetchOCRStatus])
 
   // Poll OCR status gently while background indexing queue is active
+  const ocrActive = Boolean(ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0))
   useEffect(() => {
-    const active = Boolean(ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0))
-    if (active) {
+    if (ocrActive) {
       wasPollingOcrRef.current = true
       const timer = window.setInterval(() => {
+        if (document.visibilityState === 'hidden') return
         void fetchOCRStatus()
       }, 3500)
       return () => window.clearInterval(timer)
@@ -329,7 +337,7 @@ export default function GalleryPage() {
       wasPollingOcrRef.current = false
       void fetchImages(page)
     }
-  }, [ocrStatus, fetchOCRStatus, fetchImages, page])
+  }, [ocrActive, fetchOCRStatus, fetchImages, page])
 
   const mergeImageOCRUpdate = useCallback((attachmentId: number, patch: Partial<GalleryImage>) => {
     setImages((current) => current.map((item) => item.id === attachmentId ? { ...item, ...patch } : item))
@@ -557,19 +565,33 @@ export default function GalleryPage() {
     const files = Array.from(input.files || [])
     if (!files.length) return
     setUploading(true)
+    setOcrError('')
     try {
+      let uploadedCount = 0
+      const failedNames: string[] = []
       for (let i = 0; i < files.length; i++) {
         const formData = new FormData()
         formData.append('file', files[i])
         if (selectedDirectoryId) {
           formData.append('gallery_directory_id', selectedDirectoryId)
         }
-        await api.download('/gallery/upload', { method: 'POST', body: formData })
+        const res = await api.download('/gallery/upload', { method: 'POST', body: formData })
+        if (!res.ok) {
+          failedNames.push(files[i].name)
+        } else {
+          uploadedCount++
+        }
       }
-      await Promise.all([fetchImages(page), fetchOCRStatus()])
-      setOcrNotice(`已上传 ${files.length} 张图片，后台正在自动执行 AI OCR 型号识别索引…`)
+      if (uploadedCount > 0) {
+        await Promise.all([fetchImages(page), fetchOCRStatus()])
+        setOcrNotice(`已上传 ${uploadedCount} 张图片，后台正在自动执行 AI OCR 型号识别索引…`)
+      }
+      if (failedNames.length > 0) {
+        setOcrError(`有 ${failedNames.length} 张图片上传失败：${failedNames.slice(0, 3).join('、')}`)
+      }
     } catch (err) {
       console.error('Upload failed:', err)
+      setOcrError(err instanceof Error ? err.message : '上传图片失败，请稍后重试')
     } finally {
       setUploading(false)
       input.value = ''
