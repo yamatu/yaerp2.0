@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { wsClient } from '@/lib/ws'
+import { ACT_AS_CHANGED_EVENT, AUTH_CLEARED_EVENT } from '@/lib/auth'
 import { URL_QUERY_CHANGED_EVENT } from './appModules'
 import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
 import {
@@ -195,8 +196,35 @@ export function GlobalNotificationProvider({
     installNotificationAudioUnlock()
     setPrefs(getNotificationPrefs(userId))
     setPermission(getDesktopPermissionState())
+    setFeed([])
+    setActiveTicker(null)
+    setTickerBurstCount(0)
+    setHiddenAlertTitle(null)
+    if (tickerTimerRef.current) {
+      clearTimeout(tickerTimerRef.current)
+      tickerTimerRef.current = null
+    }
     return subscribeNotificationPrefs((next) => setPrefs(next))
   }, [userId])
+
+  useEffect(() => {
+    const clearFeed = () => {
+      setFeed([])
+      setActiveTicker(null)
+      setTickerBurstCount(0)
+      setHiddenAlertTitle(null)
+      if (tickerTimerRef.current) {
+        clearTimeout(tickerTimerRef.current)
+        tickerTimerRef.current = null
+      }
+    }
+    window.addEventListener(AUTH_CLEARED_EVENT, clearFeed)
+    window.addEventListener(ACT_AS_CHANGED_EVENT, clearFeed)
+    return () => {
+      window.removeEventListener(AUTH_CLEARED_EVENT, clearFeed)
+      window.removeEventListener(ACT_AS_CHANGED_EVENT, clearFeed)
+    }
+  }, [])
 
   useEffect(() => {
     const syncPerm = () => {

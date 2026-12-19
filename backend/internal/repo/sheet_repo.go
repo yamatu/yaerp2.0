@@ -943,6 +943,49 @@ func shiftRowsForDeleteTx(tx *sql.Tx, sheetID int64, rowIndex int) error {
 		return fmt.Errorf("finalize delete row shift: %w", err)
 	}
 
+	// Keep row-scoped DB cell permissions synchronized with shifted rows.
+	if _, err := tx.Exec(
+		`DELETE FROM cell_permissions WHERE sheet_id = $1 AND row_index = $2`,
+		sheetID, rowIndex,
+	); err != nil {
+		return fmt.Errorf("delete row cell permissions: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE cell_permissions SET row_index = row_index + $3
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= $2`,
+		sheetID, firstAffectedRow, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("shift cell permissions after delete: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE cell_permissions SET row_index = row_index - $3 - 1
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= ($2::int + $3::int)`,
+		sheetID, firstAffectedRow, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("finalize cell permissions delete shift: %w", err)
+	}
+
+	if _, err := tx.Exec(
+		`DELETE FROM principal_cell_permissions WHERE sheet_id = $1 AND row_index = $2`,
+		sheetID, rowIndex,
+	); err != nil {
+		return fmt.Errorf("delete row principal cell permissions: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE principal_cell_permissions SET row_index = row_index + $3, updated_at = NOW()
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= $2`,
+		sheetID, firstAffectedRow, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("shift principal cell permissions after delete: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE principal_cell_permissions SET row_index = row_index - $3 - 1, updated_at = NOW()
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= ($2::int + $3::int)`,
+		sheetID, firstAffectedRow, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("finalize principal cell permissions delete shift: %w", err)
+	}
+
 	return nil
 }
 
@@ -963,6 +1006,39 @@ func shiftRowsForInsertTx(tx *sql.Tx, sheetID int64, insertAt int) error {
 		sheetID, insertAt, rowShiftOffset,
 	); err != nil {
 		return fmt.Errorf("finalize insert row shift: %w", err)
+	}
+
+	// Keep row-scoped DB cell permissions pinned to their original data rows so
+	// inserting a row above a hidden/restricted row never shifts secret data
+	// outside its deny/read-only rule.
+	if _, err := tx.Exec(
+		`UPDATE cell_permissions SET row_index = row_index + $3
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= $2`,
+		sheetID, insertAt, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("shift cell permissions for insert: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE cell_permissions SET row_index = row_index - $3 + 1
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= ($2::int + $3::int)`,
+		sheetID, insertAt, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("finalize cell permissions insert shift: %w", err)
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE principal_cell_permissions SET row_index = row_index + $3, updated_at = NOW()
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= $2`,
+		sheetID, insertAt, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("shift principal cell permissions for insert: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE principal_cell_permissions SET row_index = row_index - $3 + 1, updated_at = NOW()
+		 WHERE sheet_id = $1 AND row_index IS NOT NULL AND row_index >= ($2::int + $3::int)`,
+		sheetID, insertAt, rowShiftOffset,
+	); err != nil {
+		return fmt.Errorf("finalize principal cell permissions insert shift: %w", err)
 	}
 
 	return nil

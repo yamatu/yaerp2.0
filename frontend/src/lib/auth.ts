@@ -66,8 +66,71 @@ export function getActAsUserId(): number | null {
   return getActAsUser()?.id ?? null
 }
 
+const EXACT_SENSITIVE_LOCAL_KEYS = [
+  'yaerp:sheet-clipboard-meta',
+  'yaerp:trade:workspace-state:v3',
+  'yaerp:command-recent',
+  'yaerp:mail:custom-templates:v1',
+  'yaerp:visual-label-last-scene:v2',
+  'yaerp:visual-label-templates:v2',
+  'yaerp:floating-channel-last-id',
+]
+
+const SENSITIVE_LOCAL_PREFIXES = [
+  'yaerp-mail-draft:',
+  'yaerp_ai_',
+  'yaerp:trade:last-rate:',
+]
+
+const SENSITIVE_SESSION_PREFIXES = [
+  'yaerp:sheet-search:',
+  'yaerp:return-target',
+  'yaerp:pending-create-',
+]
+
+export function clearSensitiveBrowserStorage(options?: { keepMailTemplates?: boolean }) {
+  if (typeof window === 'undefined') return
+  try {
+    for (const key of EXACT_SENSITIVE_LOCAL_KEYS) {
+      if (options?.keepMailTemplates && key === 'yaerp:mail:custom-templates:v1') continue
+      localStorage.removeItem(key)
+    }
+    const localKeys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k) localKeys.push(k)
+    }
+    for (const key of localKeys) {
+      if (SENSITIVE_LOCAL_PREFIXES.some((p) => key.startsWith(p))) {
+        localStorage.removeItem(key)
+      }
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+  try {
+    const sessionKeys: string[] = []
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i)
+      if (k) sessionKeys.push(k)
+    }
+    for (const key of sessionKeys) {
+      if (SENSITIVE_SESSION_PREFIXES.some((p) => key.startsWith(p))) {
+        sessionStorage.removeItem(key)
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function setActAsUser(target: ImpersonationTarget | null) {
   if (typeof window === 'undefined') return
+  const prevId = getActAsUserId()
+  const nextId = target && target.id > 0 ? target.id : null
+  if (prevId !== nextId) {
+    clearSensitiveBrowserStorage({ keepMailTemplates: true })
+  }
   if (target && target.id > 0) {
     localStorage.setItem(ACT_AS_USER_KEY, JSON.stringify(target))
   } else {
@@ -87,6 +150,7 @@ export function clearTokens() {
   localStorage.removeItem('refresh_token')
   localStorage.removeItem(CURRENT_USER_KEY)
   localStorage.removeItem(ACT_AS_USER_KEY)
+  clearSensitiveBrowserStorage()
   window.dispatchEvent(new CustomEvent(AUTH_CLEARED_EVENT))
 }
 
@@ -183,4 +247,12 @@ export function isAdmin(user: AuthUser | null): boolean {
 
 export function isRealAdmin(user: AuthUser | null): boolean {
   return Boolean(user?.real_user?.is_admin || isAdmin(user))
+}
+
+export function isReadOnlyImpersonation(user?: AuthUser | null): boolean {
+  if (user?.impersonating && user.impersonation_can_edit === false) {
+    return true
+  }
+  const actAs = getActAsUser()
+  return Boolean(actAs && actAs.can_edit === false)
 }

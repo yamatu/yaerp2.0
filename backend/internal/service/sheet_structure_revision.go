@@ -327,6 +327,93 @@ func splitShiftedCellChanges(existingConfig, nextConfig, columns json.RawMessage
 	return edits, moved
 }
 
+// deriveDiffCellUpdates compares raw cell values/formulas between existingConfig
+// and nextConfig so full-snapshot saves cannot omit modified cells from
+// cell_changes to bypass cell approval interception or change notifications.
+func deriveDiffCellUpdates(sheetID int64, existingConfig, nextConfig, existingCols, nextCols json.RawMessage) []model.CellUpdate {
+	if len(nextConfig) == 0 {
+		return nil
+	}
+	existingCells, _ := decodeRawCellData(existingConfig)
+	nextCells, err := decodeRawCellData(nextConfig)
+	if err != nil || nextCells == nil {
+		return nil
+	}
+	columnKeys, _ := parseColumnKeys(existingCols)
+	if len(columnKeys) == 0 {
+		columnKeys, _ = parseColumnKeys(nextCols)
+	}
+	resolveColKey := func(colIdx int) string {
+		if colIdx >= 0 && colIdx < len(columnKeys) {
+			return columnKeys[colIdx]
+		}
+		return columnIndexToLetters(colIdx)
+	}
+	seen := make(map[string]struct{})
+	var diffs []model.CellUpdate
+	checkCell := func(rowKey, colKeyStr string, oldRaw, newRaw json.RawMessage) {
+		cellKey := rowKey + ":" + colKeyStr
+		if _, done := seen[cellKey]; done {
+			return
+		}
+		seen[cellKey] = struct{}{}
+		worksheetRow, rErr := strconv.Atoi(rowKey)
+		colIdx, cErr := strconv.Atoi(colKeyStr)
+		if rErr != nil || cErr != nil || worksheetRow < 1 || colIdx < 0 {
+			return
+		}
+		oldVal := rawCellValue(oldRaw)
+		newVal := rawCellValue(newRaw)
+		if bytes.Equal(oldVal, newVal) {
+			return
+		}
+		val := json.RawMessage("null")
+		if len(newVal) > 0 {
+			val = append(json.RawMessage(nil), newVal...)
+		}
+		diffs = append(diffs, model.CellUpdate{
+			SheetID: sheetID,
+			Row:     worksheetRow - 1,
+			Col:     resolveColKey(colIdx),
+			Value:   val,
+		})
+	}
+	for rowKey, nextRow := range nextCells {
+		existingRow := existingCells[rowKey]
+		for colKeyStr, newRaw := range nextRow {
+			checkCell(rowKey, colKeyStr, existingRow[colKeyStr], newRaw)
+		}
+	}
+	for rowKey, existingRow := range existingCells {
+		nextRow := nextCells[rowKey]
+		for colKeyStr, oldRaw := range existingRow {
+			checkCell(rowKey, colKeyStr, oldRaw, nextRow[colKeyStr])
+		}
+	}
+	return diffs
+}
+
+func mergeReportedAndDerivedChanges(reported, derived []model.CellUpdate) []model.CellUpdate {
+	if len(derived) == 0 {
+		return reported
+	}
+	if len(reported) == 0 {
+		return derived
+	}
+	present := make(map[string]struct{}, len(reported))
+	for _, ch := range reported {
+		present[fmt.Sprintf("%d:%s", ch.Row, ch.Col)] = struct{}{}
+	}
+	merged := append([]model.CellUpdate(nil), reported...)
+	for _, ch := range derived {
+		key := fmt.Sprintf("%d:%s", ch.Row, ch.Col)
+		if _, exists := present[key]; !exists {
+			merged = append(merged, ch)
+		}
+	}
+	return merged
+}
+
 // PrepareSheetCellChangesWithOptions is PrepareSheetCellChanges for clients
 // that report structural changes and the structure revision they edited.
 func (s *SheetService) PrepareSheetCellChangesWithOptions(userID int64, existing, next *model.Sheet, changes []model.CellUpdate, source string, options SheetSaveOptions) (*model.CellUpdateResult, error) {
@@ -349,9 +436,15 @@ func (s *SheetService) PrepareSheetCellChangesWithOptions(userID int64, existing
 		return result, nil
 	}
 
-	result := &model.CellUpdateResult{AppliedChanges: changes}
-	if len(changes) > 0 {
-		collapsed, err := collapseCellChanges(changes)
+	effectiveChanges := changes
+	if s.cellApprovalInterceptor != nil {
+		derived := deriveDiffCellUpdates(existing.ID, existing.Config, next.Config, existing.Columns, next.Columns)
+		effectiveChanges = mergeReportedAndDerivedChanges(changes, derived)
+	}
+
+	result := &model.CellUpdateResult{AppliedChanges: effectiveChanges}
+	if len(effectiveChanges) > 0 {
+		collapsed, err := collapseCellChanges(effectiveChanges)
 		if err != nil {
 			return nil, err
 		}

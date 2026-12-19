@@ -122,6 +122,7 @@ func (s *AIService) toolInspectSheetCells(userID int64, args map[string]any) (*t
 			formula := metaIdx.formula(r, col.Key)
 			if formula != "" && protectionHidesFormula(cellFilter.protections, r, col.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet) {
 				formula = ""
+				link = nil
 			}
 
 			isEmpty := (val == nil || val == "") && link == nil && fmtMeta == nil && formula == ""
@@ -322,12 +323,24 @@ func (s *AIService) toolSetCellHyperlink(userID int64, args map[string]any) (*to
 	if err != nil {
 		return nil, fmt.Errorf("序列化超链接快照失败: %w", err)
 	}
+	beforeSheet := *sheet
 	sheet.Config = nextConfig
+	appliedUpdates := rowSyncUpdates
+	if len(rowSyncUpdates) > 0 {
+		cellResult, prepErr := s.sheetService.PrepareSheetCellChanges(userID, &beforeSheet, sheet, rowSyncUpdates, "ai")
+		if prepErr != nil {
+			return nil, fmt.Errorf("校验超链接审批规则失败: %w", prepErr)
+		}
+		if cellResult != nil {
+			appliedUpdates = cellResult.AppliedChanges
+		}
+	}
 	if err := s.saveSheetAsUser(userID, sheet, "sheet.hyperlink.update", fmt.Sprintf("AI 更新 %d 个单元格超链接", len(applied))); err != nil {
 		return nil, fmt.Errorf("保存超链接失败: %w", err)
 	}
-	if len(rowSyncUpdates) > 0 {
-		_ = s.sheetRepo.BatchUpdateCells(rowSyncUpdates, userID)
+	if len(appliedUpdates) > 0 {
+		_ = s.sheetRepo.BatchUpdateCells(appliedUpdates, userID)
+		s.sheetService.NotifyCellChanges(userID, appliedUpdates, "ai")
 	}
 
 	return &toolExecutionResult{
@@ -612,7 +625,10 @@ func (s *AIService) toolCopySheetRange(userID int64, args map[string]any) (*tool
 				if t, exists := cellMap["t"]; exists && t != nil {
 					capCell.cellType = t
 				}
-				if link := extractCellHyperlink(cellMap); link != nil {
+				srcFormula := srcMetaIdx.formula(srcDataRow, srcColKey)
+				hideSrcFormula := srcFormula != "" &&
+					protectionHidesFormula(srcFilter.protections, srcDataRow, srcColKey, userID, srcFilter.isAdmin, srcFilter.departmentSet)
+				if link := extractCellHyperlink(cellMap); link != nil && !hideSrcFormula {
 					capCell.hyperlink = link
 				} else if rawP, ok := cellMap["p"].(map[string]any); ok && rawP != nil {
 					encoded, _ := json.Marshal(rawP)
@@ -621,9 +637,8 @@ func (s *AIService) toolCopySheetRange(userID int64, args map[string]any) (*tool
 						capCell.rawP = cloned
 					}
 				}
-				if f := srcMetaIdx.formula(srcDataRow, srcColKey); f != "" &&
-					!protectionHidesFormula(srcFilter.protections, srcDataRow, srcColKey, userID, srcFilter.isAdmin, srcFilter.departmentSet) {
-					capCell.formula = f
+				if srcFormula != "" && !hideSrcFormula {
+					capCell.formula = srcFormula
 				}
 			}
 
@@ -767,12 +782,24 @@ func (s *AIService) toolCopySheetRange(userID int64, args map[string]any) (*tool
 	if err != nil {
 		return nil, fmt.Errorf("序列化复制结果失败: %w", err)
 	}
+	beforeDstSheet := *dstSheet
 	dstSheet.Config = nextConfig
+	appliedUpdates := rowSyncUpdates
+	if len(rowSyncUpdates) > 0 {
+		cellResult, prepErr := s.sheetService.PrepareSheetCellChanges(userID, &beforeDstSheet, dstSheet, rowSyncUpdates, "ai")
+		if prepErr != nil {
+			return nil, fmt.Errorf("校验复制区域审批规则失败: %w", prepErr)
+		}
+		if cellResult != nil {
+			appliedUpdates = cellResult.AppliedChanges
+		}
+	}
 	if err := s.saveSheetAsUser(userID, dstSheet, "sheet.range.copy", fmt.Sprintf("AI 复制 %d 个单元格（含格式/链接/公式）", copiedCells)); err != nil {
 		return nil, fmt.Errorf("保存复制区域失败: %w", err)
 	}
-	if len(rowSyncUpdates) > 0 {
-		_ = s.sheetRepo.BatchUpdateCells(rowSyncUpdates, userID)
+	if len(appliedUpdates) > 0 {
+		_ = s.sheetRepo.BatchUpdateCells(appliedUpdates, userID)
+		s.sheetService.NotifyCellChanges(userID, appliedUpdates, "ai")
 	}
 	if copiedFormulas > 0 {
 		_, _ = s.sheetService.RecalculateSheetFormulas(userID, targetSheetID, func(dataRow int, _ string) bool {

@@ -902,9 +902,9 @@ type CreateTradeQuoteFollowupRequest struct {
 }
 
 type ConvertTradeQuoteItemInput struct {
-	OrderItemID   int64   `json:"order_item_id"`
-	SalesPrice    float64 `json:"sales_price"`
-	FreightAmount float64 `json:"freight_amount"`
+	OrderItemID   int64    `json:"order_item_id"`
+	SalesPrice    *float64 `json:"sales_price,omitempty"`
+	FreightAmount *float64 `json:"freight_amount,omitempty"`
 }
 
 type ConvertTradeQuoteToOrderRequest struct {
@@ -1464,6 +1464,7 @@ type UpdateTradeProfitSettingsRequest struct {
 
 type CreateTradeOrderRequest struct {
 	CustomerID         int64                         `json:"customer_id" binding:"required"`
+	OwnerID            int64                         `json:"owner_id,omitempty"`
 	Title              string                        `json:"title"`
 	Priority           string                        `json:"priority"`
 	QuoteDeadline      string                        `json:"quote_deadline"`

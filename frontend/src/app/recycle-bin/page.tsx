@@ -46,6 +46,14 @@ function formatFileSize(size = 0) {
 }
 
 export default function RecycleBinPage() {
+  return (
+    <AuthGuard>
+      <RecycleBinPageContent />
+    </AuthGuard>
+  )
+}
+
+function RecycleBinPageContent() {
   const [contents, setContents] = useState<RecycleBinContents>({ folders: [], workbooks: [], trade_orders: [], trade_payment_proofs: [], retention_days: 30 })
   const [loading, setLoading] = useState(true)
   const [actionKey, setActionKey] = useState('')
@@ -213,7 +221,6 @@ export default function RecycleBinPage() {
   }
 
   return (
-    <AuthGuard>
       <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] pb-4 md:min-h-[calc(100dvh-var(--app-topbar-height))] md:p-5">
         <div className="mx-auto max-w-[1200px] space-y-2 md:space-y-3">
           <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-3 pb-2.5 pt-[max(0.625rem,var(--safe-top))] shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:static md:rounded-xl md:border md:px-5 md:py-4">
@@ -254,7 +261,6 @@ export default function RecycleBinPage() {
           </div>
         </div>
       </div>
-    </AuthGuard>
   )
 }
 

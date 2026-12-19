@@ -127,6 +127,10 @@ export function OrderItemsEditor({
   const uploadTargetRef = useRef<number>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const createdBlobUrlsRef = useRef<Set<string>>(new Set());
+  const itemsRef = useRef<OrderItemDraft[]>(items);
+  itemsRef.current = items;
+  const uploadingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const revokeImageUrls = (imgs: OrderItemImageDraft[] | undefined) => {
     if (!imgs) return;
@@ -139,8 +143,10 @@ export function OrderItemsEditor({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     const urls = createdBlobUrlsRef.current;
     return () => {
+      mountedRef.current = false;
       urls.forEach((u) => URL.revokeObjectURL(u));
       urls.clear();
     };
@@ -187,10 +193,12 @@ export function OrderItemsEditor({
   };
 
   const uploadImageFiles = async (index: number, fileArray: File[]) => {
-    if (fileArray.length === 0) return;
+    if (fileArray.length === 0 || uploadingRef.current) return;
+    uploadingRef.current = true;
     setUploadingIndex(index);
+    const targetItemRef = itemsRef.current[index];
+    const uploaded: OrderItemImageDraft[] = [];
     try {
-      const uploaded: OrderItemImageDraft[] = [];
       for (const file of fileArray) {
         if (!file.type.toLowerCase().startsWith("image/")) {
           throw new Error(`${file.name || "剪贴板文件"} 不是图片文件`);
@@ -198,6 +206,10 @@ export function OrderItemsEditor({
         const body = new FormData();
         body.append("file", await preparePhoto(file));
         const response = await api.form<{ id: number }>("/upload", body);
+        if (!mountedRef.current) {
+          revokeImageUrls(uploaded);
+          return;
+        }
         if (response.code !== 0 || !response.data?.id) {
           throw new Error(response.message || `上传 ${file.name || "图片"} 失败`);
         }
@@ -205,15 +217,30 @@ export function OrderItemsEditor({
         createdBlobUrlsRef.current.add(previewUrl);
         uploaded.push({ id: response.data.id, preview: previewUrl });
       }
+      if (!mountedRef.current) {
+        revokeImageUrls(uploaded);
+        return;
+      }
+      const latestItems = itemsRef.current;
+      const targetIdx = targetItemRef ? latestItems.indexOf(targetItemRef) : index;
+      const resolvedIdx = targetIdx >= 0 ? targetIdx : index;
+      if (resolvedIdx < 0 || resolvedIdx >= latestItems.length) {
+        revokeImageUrls(uploaded);
+        return;
+      }
       onChange(
-        items.map((item, itemIndex) =>
-          itemIndex === index ? { ...item, images: [...item.images, ...uploaded] } : item,
+        latestItems.map((item, itemIndex) =>
+          itemIndex === resolvedIdx ? { ...item, images: [...item.images, ...uploaded] } : item,
         ),
       );
     } catch (uploadError) {
+      revokeImageUrls(uploaded);
       onError?.(uploadError instanceof Error ? uploadError.message : "上传询价图片失败");
     } finally {
-      setUploadingIndex(null);
+      uploadingRef.current = false;
+      if (mountedRef.current) {
+        setUploadingIndex(null);
+      }
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
@@ -375,7 +402,7 @@ export function OrderItemsEditor({
                             event.stopPropagation();
                             update(index, { images: item.images.filter((candidate) => candidate.id !== image.id) });
                           }}
-                          className="absolute right-0 top-0 hidden h-4 w-4 items-center justify-center rounded-bl bg-slate-900/75 text-white group-hover:flex"
+                          className="absolute right-0 top-0 flex h-4 w-4 items-center justify-center rounded-bl bg-slate-900/75 text-white sm:hidden sm:group-hover:flex"
                           title="移除图片"
                         >
                           <X className="h-2.5 w-2.5" />
@@ -383,7 +410,14 @@ export function OrderItemsEditor({
                       </span>
                     ))}
                     {item.images.length > 3 && (
-                      <span className="text-[10px] font-medium text-slate-500">+{item.images.length - 3}</span>
+                      <button
+                        type="button"
+                        onClick={() => setLightboxUrl(item.images[3].preview)}
+                        className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-200"
+                        title="点击查看更多图片"
+                      >
+                        +{item.images.length - 3}
+                      </button>
                     )}
                     <button
                       type="button"

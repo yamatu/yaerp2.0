@@ -2,12 +2,32 @@ package repo
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"yaerp/internal/model"
 )
+
+func escapeSQLWildcard(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+func (r *TradeRepo) QuoteRoundBelongsToOrder(orderID, roundID int64) (bool, error) {
+	if orderID <= 0 || roundID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS(SELECT 1 FROM trade_customer_quote_rounds WHERE id = $1 AND order_id = $2)`,
+		roundID, orderID,
+	).Scan(&exists)
+	return exists, err
+}
 
 func (r *TradeRepo) ListQuoteFollowups(orderID int64) ([]model.TradeQuoteFollowup, error) {
 	rows, err := r.db.Query(
@@ -54,15 +74,54 @@ func (r *TradeRepo) CreateQuoteFollowup(
 	nextAt *time.Time,
 	lostReason string,
 ) (*model.TradeQuoteFollowup, error) {
+	return r.CreateQuoteFollowupWithCancel(orderID, userID, quoteRoundID, channel, status, content, nextAt, lostReason, false, "", "")
+}
+
+// CreateQuoteFollowupWithCancel inserts a quote follow-up, updates the order's
+// denormalized summary fields, and (when cancelQuote is true) atomically
+// transitions the order from expectedStage to TradeStageCancelled inside a
+// single database transaction.
+func (r *TradeRepo) CreateQuoteFollowupWithCancel(
+	orderID, userID int64,
+	quoteRoundID *int64,
+	channel, status, content string,
+	nextAt *time.Time,
+	lostReason string,
+	cancelQuote bool,
+	expectedStage, cancelNote string,
+) (*model.TradeQuoteFollowup, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
+	var orderNo, title, currentStage string
+	if cancelQuote {
+		if err := tx.QueryRow(
+			`SELECT order_no, title, stage FROM trade_orders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+			orderID,
+		).Scan(&orderNo, &title, &currentStage); err != nil {
+			return nil, err
+		}
+		if expectedStage != "" && currentStage != expectedStage {
+			return nil, fmt.Errorf("业务单阶段已变更为 %s，请刷新后重试", currentStage)
+		}
+	}
+
 	var created model.TradeQuoteFollowup
 	var roundNull sql.NullInt64
 	if quoteRoundID != nil && *quoteRoundID > 0 {
+		var belongs bool
+		if err := tx.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM trade_customer_quote_rounds WHERE id = $1 AND order_id = $2)`,
+			*quoteRoundID, orderID,
+		).Scan(&belongs); err != nil {
+			return nil, err
+		}
+		if !belongs {
+			return nil, fmt.Errorf("所选报价轮次不属于该业务单")
+		}
 		roundNull = sql.NullInt64{Int64: *quoteRoundID, Valid: true}
 	}
 	var nextNull sql.NullTime
@@ -109,6 +168,25 @@ func (r *TradeRepo) CreateQuoteFollowup(
 		orderID, status, nextNull, created.CreatedAt, summaryNote, strings.TrimSpace(lostReason),
 	); err != nil {
 		return nil, fmt.Errorf("update trade order followup summary: %w", err)
+	}
+
+	if cancelQuote {
+		now := time.Now()
+		if _, err := tx.Exec(
+			`UPDATE trade_orders SET stage = $2, stage_updated_at = $3, updated_at = $3
+			 WHERE id = $1 AND deleted_at IS NULL`,
+			orderID, model.TradeStageCancelled, now,
+		); err != nil {
+			return nil, fmt.Errorf("cancel trade quote order: %w", err)
+		}
+		snapshot, _ := json.Marshal(map[string]any{"order_no": orderNo, "title": title})
+		if _, err := tx.Exec(
+			`INSERT INTO trade_order_stage_events (order_id, from_stage, to_stage, actor_id, note, snapshot)
+			 VALUES ($1,$2,$3,$4,$5,$6)`,
+			orderID, currentStage, model.TradeStageCancelled, userID, strings.TrimSpace(cancelNote), snapshot,
+		); err != nil {
+			return nil, fmt.Errorf("record trade quote cancel event: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -184,12 +262,165 @@ func (r *TradeRepo) DeleteQuoteFollowup(orderID, followupID int64) error {
 		   last_followup_at = $4,
 		   last_followup_note = $5,
 		   followup_count = (SELECT COUNT(*) FROM trade_quote_followups WHERE order_id = $1),
+		   lost_reason = CASE WHEN $2 = 'lost' THEN lost_reason ELSE '' END,
 		   updated_at = NOW()
 		 WHERE id = $1 AND deleted_at IS NULL`,
 		orderID, latestStatus, latestNext, latestAt, strings.TrimSpace(latestNote),
 	); err != nil {
 		return err
 	}
+	return tx.Commit()
+}
+
+type ConvertQuoteToOrderItemUpdate struct {
+	ItemID        int64
+	QuotedPrice   float64
+	FreightAmount float64
+	Status        string
+	WorkflowData  map[string]any
+}
+
+type ConvertQuoteToOrderParams struct {
+	OrderID         int64
+	UserID          int64
+	ExpectedStage   string
+	TargetStage     string
+	DeliveryScope   string
+	DealDate        *time.Time
+	SettlementMonth string
+	Currency        string
+	ExchangeRateCNY float64
+	PaymentFee      float64
+	PaymentMethod   *string
+	Note            string
+	ItemUpdates     []ConvertQuoteToOrderItemUpdate
+}
+
+// ConvertQuoteToOrderTx atomically locks the quotation order, updates active
+// item prices/flags, sets deal & pricing headers, recalculates total, advances
+// the stage, and inserts the "won" follow-up in a single transaction.
+func (r *TradeRepo) ConvertQuoteToOrderTx(p ConvertQuoteToOrderParams) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin convert quote to order: %w", err)
+	}
+	defer tx.Rollback()
+
+	var orderNo, title, currentStage string
+	if err := tx.QueryRow(
+		`SELECT order_no, title, stage
+		   FROM trade_orders
+		  WHERE id = $1 AND deleted_at IS NULL
+		  FOR UPDATE`,
+		p.OrderID,
+	).Scan(&orderNo, &title, &currentStage); err != nil {
+		return err
+	}
+	if p.ExpectedStage != "" && currentStage != p.ExpectedStage {
+		return fmt.Errorf("业务单阶段已变更为 %s，请刷新后重试", currentStage)
+	}
+
+	for _, u := range p.ItemUpdates {
+		wf := u.WorkflowData
+		if wf == nil {
+			wf = map[string]any{}
+		}
+		wfRaw, marshalErr := json.Marshal(wf)
+		if marshalErr != nil {
+			return fmt.Errorf("marshal item workflow data: %w", marshalErr)
+		}
+		if _, err := tx.Exec(
+			`UPDATE trade_order_items
+			    SET quoted_price = $3,
+			        freight_amount = $4,
+			        cancel_freight_refund = LEAST(cancel_freight_refund, $4),
+			        status = $5,
+			        workflow_data = $6,
+			        updated_at = NOW()
+			  WHERE id = $1 AND order_id = $2`,
+			u.ItemID, p.OrderID, u.QuotedPrice, u.FreightAmount, u.Status, wfRaw,
+		); err != nil {
+			return fmt.Errorf("update item during quote conversion: %w", err)
+		}
+	}
+
+	if scope := strings.TrimSpace(p.DeliveryScope); scope != "" {
+		normalized := model.NormalizeTradeDeliveryScope(scope)
+		if _, err := tx.Exec(
+			`UPDATE trade_orders SET delivery_scope = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+			p.OrderID, normalized,
+		); err != nil {
+			return fmt.Errorf("update delivery scope: %w", err)
+		}
+	}
+
+	cur := strings.TrimSpace(p.Currency)
+	if _, err := tx.Exec(
+		`UPDATE trade_orders SET
+		   deal_date = $2,
+		   settlement_month = $3,
+		   currency = CASE WHEN $4 <> '' THEN $4 ELSE currency END,
+		   quote_exchange_rate_cny = $5,
+		   payment_fee_amount = $6,
+		   payment_method = COALESCE($7, payment_method),
+		   payment_terms = CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($7, payment_terms) ELSE payment_terms END,
+		   updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		p.OrderID, p.DealDate, p.SettlementMonth, cur, p.ExchangeRateCNY, p.PaymentFee, p.PaymentMethod,
+	); err != nil {
+		return fmt.Errorf("update order deal & pricing header: %w", err)
+	}
+
+	if _, err := tx.Exec(tradeRecalculateSQL, p.OrderID); err != nil {
+		return fmt.Errorf("recalculate order total: %w", err)
+	}
+
+	now := time.Now()
+	if _, err := tx.Exec(
+		`UPDATE trade_orders SET stage = $2, stage_updated_at = $3, updated_at = $3
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		p.OrderID, p.TargetStage, now,
+	); err != nil {
+		return fmt.Errorf("advance converted order stage: %w", err)
+	}
+
+	snapshot, _ := json.Marshal(map[string]any{"order_no": orderNo, "title": title})
+	if _, err := tx.Exec(
+		`INSERT INTO trade_order_stage_events (order_id, from_stage, to_stage, actor_id, note, snapshot)
+		 VALUES ($1,$2,$3,$4,$5,$6)`,
+		p.OrderID, currentStage, p.TargetStage, p.UserID, strings.TrimSpace(p.Note), snapshot,
+	); err != nil {
+		return fmt.Errorf("record converted order stage event: %w", err)
+	}
+
+	summaryNote := strings.TrimSpace(p.Note)
+	if len([]rune(summaryNote)) > 240 {
+		summaryNote = string([]rune(summaryNote)[:240]) + "…"
+	}
+	var followupAt time.Time
+	if err := tx.QueryRow(
+		`INSERT INTO trade_quote_followups (order_id, quote_round_id, channel, status, content, next_followup_at, created_by)
+		 VALUES ($1, NULL, 'other', 'won', $2, NULL, $3)
+		 RETURNING created_at`,
+		p.OrderID, strings.TrimSpace(p.Note), p.UserID,
+	).Scan(&followupAt); err != nil {
+		return fmt.Errorf("insert won followup: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE trade_orders SET
+		   followup_status = 'won',
+		   next_followup_at = NULL,
+		   last_followup_at = $2,
+		   last_followup_note = $3,
+		   followup_count = (SELECT COUNT(*) FROM trade_quote_followups WHERE order_id = $1),
+		   lost_reason = '',
+		   updated_at = NOW()
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		p.OrderID, followupAt, summaryNote,
+	); err != nil {
+		return fmt.Errorf("update won followup summary: %w", err)
+	}
+
 	return tx.Commit()
 }
 
@@ -201,7 +432,7 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 	if limit <= 0 || limit > 1500 {
 		limit = 600
 	}
-	kw := strings.TrimSpace(search)
+	kw := escapeSQLWildcard(strings.TrimSpace(search))
 	rows, err := r.db.Query(
 		`SELECT record_key, source, order_id, order_no, order_stage, order_item_id,
 		        sku, product_name, specification, quantity, unit,
@@ -236,7 +467,7 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		       LEFT JOIN trade_suppliers s ON s.id = q.supplier_id
 		       WHERE q.unit_price > 0
 		         AND ($2 = 0 OR q.supplier_id = $2)
-		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), o.order_no, q.notes) ILIKE '%' || $1 || '%')
+		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), o.order_no, q.notes) ILIKE '%' || $1 || '%' ESCAPE '\')
 
 		       UNION ALL
 
@@ -252,9 +483,9 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           i.specification,
 		           i.quantity,
 		           i.unit,
-		           NULL::bigint AS supplier_id,
+		           sm.id AS supplier_id,
 		           COALESCE(i.supplier_name, '') AS supplier_name,
-		           '' AS supplier_code,
+		           COALESCE(sm.supplier_code, '') AS supplier_code,
 		           COALESCE(NULLIF(TRIM(i.purchase_currency), ''), 'CNY') AS currency,
 		           i.purchase_price AS unit_price,
 		           0::numeric AS moq,
@@ -264,13 +495,14 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           COALESCE(o.deal_date::timestamptz, i.updated_at, o.created_at) AS quoted_at
 		       FROM trade_order_items i
 		       JOIN trade_orders o ON o.id = i.order_id AND o.deleted_at IS NULL
+		       LEFT JOIN trade_suppliers sm ON $2 > 0 AND sm.id = $2
 		       WHERE i.purchase_price > 0
-		         AND $2 = 0
+		         AND ($2 = 0 OR (sm.id IS NOT NULL AND LOWER(TRIM(i.supplier_name)) = LOWER(TRIM(sm.name))))
 		         AND NOT EXISTS (
 		             SELECT 1 FROM trade_supplier_quotes q
 		              WHERE q.order_item_id = i.id AND q.is_selected = TRUE AND q.unit_price = i.purchase_price
 		         )
-		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, o.order_no, i.description) ILIKE '%' || $1 || '%')
+		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, o.order_no, i.description) ILIKE '%' || $1 || '%' ESCAPE '\')
 		   ) combined
 		  ORDER BY quoted_at DESC, order_item_id DESC
 		  LIMIT $3`,

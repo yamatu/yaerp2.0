@@ -437,6 +437,82 @@ func (r *TradeRepo) AdminDeleteCustomer(customerID, adminID int64) (*model.Trade
 	return r.GetCustomerDeleteRequest(requestID)
 }
 
+var (
+	ErrCustomerDeleteRequiresApproval = errors.New("仅支持直接删除本人 24 小时内新建且无历史订单/报价的客户；其他客户请提交删除申请等待管理员审批")
+)
+
+// DeleteNewlyCreatedCustomerByOwner lets a customer's creator directly soft-delete
+// a freshly created customer (within maxAge) only when it belongs to them and has
+// zero orders/quotes and zero credit ledger entries. Every check runs under a row
+// lock inside one transaction so concurrent order creation cannot race deletion.
+func (r *TradeRepo) DeleteNewlyCreatedCustomerByOwner(customerID, ownerID int64, maxAge time.Duration) (*model.TradeCustomerDeleteRequest, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("begin owner deleting trade customer: %w", err)
+	}
+	defer tx.Rollback()
+
+	var customerName string
+	var dbOwnerID int64
+	var createdAt time.Time
+	if err := tx.QueryRow(
+		`SELECT name, owner_id, created_at
+		 FROM trade_customers
+		 WHERE id=$1 AND deleted_at IS NULL
+		 FOR UPDATE`, customerID,
+	).Scan(&customerName, &dbOwnerID, &createdAt); err != nil {
+		return nil, err
+	}
+	if dbOwnerID != ownerID {
+		return nil, ErrCustomerDeleteRequiresApproval
+	}
+	if maxAge > 0 && time.Since(createdAt) > maxAge {
+		return nil, ErrCustomerDeleteRequiresApproval
+	}
+
+	var orderCount int64
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders WHERE customer_id=$1`, customerID,
+	).Scan(&orderCount); err != nil {
+		return nil, fmt.Errorf("count customer orders before delete: %w", err)
+	}
+	if orderCount > 0 {
+		return nil, ErrCustomerDeleteRequiresApproval
+	}
+
+	var creditCount int64
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM trade_customer_credit_entries WHERE customer_id=$1`, customerID,
+	).Scan(&creditCount); err != nil {
+		return nil, fmt.Errorf("count customer credit entries before delete: %w", err)
+	}
+	if creditCount > 0 {
+		return nil, ErrCustomerDeleteRequiresApproval
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE trade_customers SET deleted_at=NOW(),deleted_by=$2,updated_at=NOW() WHERE id=$1`,
+		customerID, ownerID,
+	); err != nil {
+		return nil, fmt.Errorf("soft delete newly created trade customer: %w", err)
+	}
+
+	var requestID int64
+	if err := tx.QueryRow(
+		`INSERT INTO trade_customer_delete_requests
+		 (customer_id,requested_by,reason,status,decided_by,decision_comment,requested_at,decided_at,updated_at)
+		 VALUES($1,$2,'创建人删除新建空客户','approved',$2,'新建无单客户自助删除',NOW(),NOW(),NOW())
+		 RETURNING id`,
+		customerID, ownerID,
+	).Scan(&requestID); err != nil {
+		return nil, fmt.Errorf("record owner customer deletion for %s: %w", customerName, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit owner deleting trade customer: %w", err)
+	}
+	return r.GetCustomerDeleteRequest(requestID)
+}
+
 func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrderItem) error {
 	source := strings.TrimSpace(order.Source)
 	if source == "" {

@@ -114,10 +114,15 @@ func (s *AIService) buildScopedAgentSheetPreview(userID, sheetID int64, scope *a
 		cells = append(cells, fmt.Sprint(row.Row))
 		for _, column := range columns {
 			cells = append(cells, previewCellText(row.Data[column.Key]))
+			canReadCell := cellFilter.matrix == nil || (permissionMatrixAllowsCell(cellFilter.matrix, column.Key, row.Row, "read") &&
+				!protectionHidesCell(cellFilter.protections, row.Row, column.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet))
+			if !canReadCell {
+				continue
+			}
 			if len(linkNotes) < 40 {
 				if link := metaIdx.hyperlink(row.Row, column.Key); link != nil && link.URL != "" {
-					if cellFilter.matrix == nil || (permissionMatrixAllowsCell(cellFilter.matrix, column.Key, row.Row, "read") &&
-						!protectionHidesCell(cellFilter.protections, row.Row, column.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet)) {
+					if metaIdx.formula(row.Row, column.Key) == "" ||
+						!protectionHidesFormula(cellFilter.protections, row.Row, column.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet) {
 						linkNotes = append(linkNotes, fmt.Sprintf("row=%d,%s: [%s](%s)", row.Row, column.Key, link.Text, link.URL))
 					}
 				}
@@ -358,7 +363,10 @@ func (s *AIService) buildSelectionRangePreview(userID int64, selection *ChatSele
 			}
 			if len(selLinks) < 40 {
 				if link := metaIdx.hyperlink(row.Row, col.Key); link != nil && link.URL != "" {
-					selLinks = append(selLinks, fmt.Sprintf("row=%d,%s: [%s](%s)", row.Row, col.Key, link.Text, link.URL))
+					if metaIdx.formula(row.Row, col.Key) == "" ||
+						!protectionHidesFormula(cellFilter.protections, row.Row, col.Key, userID, cellFilter.isAdmin, cellFilter.departmentSet) {
+						selLinks = append(selLinks, fmt.Sprintf("row=%d,%s: [%s](%s)", row.Row, col.Key, link.Text, link.URL))
+					}
 				}
 			}
 			if len(selFormats) < 40 {

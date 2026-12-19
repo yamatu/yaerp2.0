@@ -75,6 +75,11 @@ func (h *WSHandler) HandleWS(c *gin.Context) {
 	}
 
 	client := NewClient(h.Hub, claims.UserID, claims.Username, c.Query("client_id"))
+	client.RealUserID = claims.RealUserID
+	if client.RealUserID <= 0 {
+		client.RealUserID = claims.UserID
+	}
+	client.Impersonating = claims.Impersonating
 	client.ReadOnly = claims.ReadOnly
 	if !h.Hub.Register(client) {
 		_ = conn.WriteControl(websocket.CloseMessage,
@@ -136,6 +141,12 @@ func (h *WSHandler) readPump(conn *websocket.Conn, client *Client) {
 
 		switch msg.Type {
 		case "join_sheet":
+			if h.SheetService != nil {
+				if _, sErr := h.SheetService.GetSheetForUser(msg.SheetID, client.UserID); sErr != nil {
+					log.Printf("blocked websocket join for user %d on inaccessible/deleted sheet %d: %v", client.UserID, msg.SheetID, sErr)
+					continue
+				}
+			}
 			matrix, err := h.PermService.GetPermissionMatrix(msg.SheetID, client.UserID)
 			if err != nil {
 				log.Printf("failed to check sheet permission for user %d: %v", client.UserID, err)
@@ -281,7 +292,10 @@ func (h *WSHandler) validateMutationMessage(client *Client, msg *Message) error 
 			return h.SheetService.ValidateCellChangesForUser(client.UserID, sheetID, changes)
 		}
 	case "row_insert":
-		return h.validateRowMutation(client, msg.AfterRow)
+		if err := h.validateRowMutation(client, msg.AfterRow); err != nil {
+			return err
+		}
+		return h.SheetService.EnsureRowInsertionAllowed(client.UserID, sheetID, msg.AfterRow)
 	case "row_delete":
 		if err := h.validateRowMutation(client, msg.Row); err != nil {
 			return err

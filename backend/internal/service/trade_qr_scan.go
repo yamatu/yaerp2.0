@@ -453,16 +453,21 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 		return buildResultFromOrder(matched[0].ID, "domestic_tracking_no", "发往货代国内单号", "", matched)
 	}
 
-	// 5. Exact or fuzzy match on SKU / product_name barcode
+	// 5. Exact or fuzzy match on SKU / product_name barcode.
+	// Prioritize the caller's own orders before applying LIMIT so colleagues'
+	// orders never crowd out a salesperson's own order.
+	escapedCandidate := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(candidate)
 	if matched, _ := findAccessibleOrders(
-		`SELECT DISTINCT o.id FROM trade_orders o
+		`SELECT o.id FROM trade_orders o
 		 JOIN trade_order_items it ON it.order_id = o.id
 		 WHERE o.deleted_at IS NULL
 		   AND (LOWER(TRIM(it.sku)) = LOWER($1)
-		        OR LOWER(it.sku) LIKE '%' || LOWER($1) || '%'
-		        OR LOWER(it.product_name) LIKE '%' || LOWER($1) || '%')
-		 ORDER BY o.id DESC LIMIT 12`,
-		candidate,
+		        OR LOWER(it.sku) LIKE '%' || LOWER($2) || '%' ESCAPE '\'
+		        OR LOWER(it.product_name) LIKE '%' || LOWER($2) || '%' ESCAPE '\')
+		 GROUP BY o.id, o.owner_id
+		 ORDER BY (o.owner_id = $3) DESC, o.id DESC
+		 LIMIT 40`,
+		candidate, escapedCandidate, userID,
 	); len(matched) > 0 {
 		return buildResultFromOrder(matched[0].ID, "sku_barcode", "产品 SKU 条码", candidate, matched)
 	}

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +178,158 @@ func TestConvertedPaidOrderSkipsDuplicatePaymentProofBlocker(t *testing.T) {
 	}
 	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 0 {
 		t.Fatalf("converted paid order should not require duplicate payment proof at shipment, got %#v", blockers)
+	}
+}
+
+func TestDualRoleQuotationAndPurchasingCannotSeeOrOperateSupplierPricing(t *testing.T) {
+	svc := &TradeService{}
+	modules := model.AllTradeModules()
+	lookup := &tradeStageLookup{
+		svc:    svc,
+		admins: map[int64]tradeLookupBool{25: {value: false}},
+		positions: map[string]tradeLookupPosition{
+			model.TradeStageInquiry:       {position: &model.TradePosition{ID: 1, Code: "sales", Stage: model.TradeStageInquiry, Enabled: true}},
+			model.TradeStageSupplierQuote: {position: &model.TradePosition{ID: 2, Code: "sourcing", Stage: model.TradeStageSupplierQuote, Enabled: true}},
+			model.TradeStageQuotation:     {position: &model.TradePosition{ID: 3, Code: "quotation", Stage: model.TradeStageQuotation, Enabled: true}},
+			model.TradeStagePurchase:      {position: &model.TradePosition{ID: 4, Code: "purchasing", Stage: model.TradeStagePurchase, Enabled: true}},
+			model.TradeStageCompleted:     {position: &model.TradePosition{ID: 9, Code: "manager", Stage: model.TradeStageCompleted, Enabled: true}},
+		},
+		memberships: map[[2]int64]tradeLookupBool{
+			{25, 1}: {value: false},
+			{25, 2}: {value: true},
+			{25, 3}: {value: true}, // dual-tagged quotation + sourcing + purchasing!
+			{25, 4}: {value: true},
+			{25, 9}: {value: false},
+		},
+		members: map[int64]tradeLookupUserIDs{
+			1: {userIDs: []int64{10}},
+			2: {userIDs: []int64{25}},
+			3: {userIDs: []int64{25}},
+			4: {userIDs: []int64{25}},
+			9: {userIDs: []int64{1}},
+		},
+		modules: &modules,
+	}
+	order := &model.TradeOrder{ID: 88, OwnerID: 10, Stage: model.TradeStageSupplierQuote}
+	if canOp, _, err := lookup.canOperateStage(25, order, model.TradeStageSupplierQuote); err != nil || canOp {
+		t.Fatalf("dual quotation+sourcing user must not operate supplier_quote stage: canOp=%v err=%v", canOp, err)
+	}
+	if canOp, _, err := lookup.canOperateStage(25, order, model.TradeStagePurchase); err != nil || canOp {
+		t.Fatalf("dual quotation+purchasing user must not operate purchase stage: canOp=%v err=%v", canOp, err)
+	}
+	// On quotation stage, orderAccessForUser enforces mutual exclusion so dual
+	// quotation+purchasing cannot see both sell price and purchase price nor
+	// edit supplier quotes.
+	dualAccess := &tradeUserAccess{
+		profile: model.TradeAccessProfile{
+			UserID:                 25,
+			CanViewOrderProgress:   true,
+			CanViewCustomerPricing: true,
+			CanViewSupplierPricing: false,
+		},
+		positionCodes: map[string]bool{"quotation": true, "purchasing": true},
+		stageAccess:   map[string]bool{model.TradeStageQuotation: true},
+		stageLookup:   lookup,
+	}
+	quoteOrder := &model.TradeOrder{ID: 89, OwnerID: 10, Stage: model.TradeStageQuotation}
+	oa, err := svc.orderAccessForUser(25, quoteOrder, dualAccess)
+	if err != nil {
+		t.Fatalf("orderAccessForUser failed: %v", err)
+	}
+	if oa.CanViewSupplierPricing || oa.CanEditSupplierQuotes {
+		t.Fatalf("dual quotation+purchasing on quotation stage must NOT get supplier pricing or edit rights: %#v", oa)
+	}
+}
+
+func TestBuildTradeStageNotificationPayloadIncludesMembersAndRespectsPrivacy(t *testing.T) {
+	order := &model.TradeOrder{
+		ID:           150,
+		OrderNo:      "FT-20261219-000150",
+		CustomerName: "Acme Corp",
+		Currency:     "USD",
+		TotalAmount:  1850,
+	}
+	position := &model.TradePosition{Code: "sales", Name: "业务员"}
+	opts := tradeStageNotifyOptions{
+		ActorID:      12,
+		FromStage:    model.TradeStageSupplierQuote,
+		Action:       "return",
+		ChangeDetail: "型号 6SL3120 缺少电压后缀，请核对数量与铭牌图后重提",
+	}
+
+	privTitle, privContent, privMetaRaw := buildTradeStageNotificationPayload(
+		order, position, model.TradeStageInquiry, opts.ChangeDetail, opts,
+		"王采购", "采购", []int64{8}, []string{"张业务"}, "张业务",
+		"Acme Corp", "6SL3120×2", true,
+	)
+	if !strings.Contains(privTitle, "退回修改") || !strings.Contains(privTitle, "张业务") {
+		t.Fatalf("unexpected privileged rollback title: %q", privTitle)
+	}
+	if !strings.Contains(privContent, "发起退回：王采购（采购）") ||
+		!strings.Contains(privContent, "需处理成员：张业务（业务员）") ||
+		!strings.Contains(privContent, "修改内容：型号 6SL3120 缺少电压后缀") {
+		t.Fatalf("expected rollback actor, target member, and change detail in content: %q", privContent)
+	}
+	var privMeta map[string]any
+	if err := json.Unmarshal(privMetaRaw, &privMeta); err != nil {
+		t.Fatalf("unmarshal privileged metadata: %v", err)
+	}
+	if privMeta["is_rollback"] != true || privMeta["actor_name"] != "王采购" || privMeta["change_detail"] != opts.ChangeDetail {
+		t.Fatalf("unexpected privileged metadata: %#v", privMeta)
+	}
+
+	// Operational recipients (e.g. buyers receiving a rework/return to purchase)
+	// MUST receive actor, target members, and change detail WITHOUT customer or amount leaks.
+	buyPos := &model.TradePosition{Code: "purchasing", Name: "采购员"}
+	reworkOpts := tradeStageNotifyOptions{
+		ActorID:      20,
+		FromStage:    model.TradeStageInspection,
+		Action:       "rework",
+		ChangeDetail: "实收型号发错，需退货重采 6SL3120-1TE22",
+	}
+	opTitle, opContent, opMetaRaw := buildTradeStageNotificationPayload(
+		order, buyPos, model.TradeStagePurchase, reworkOpts.ChangeDetail, reworkOpts,
+		"刘质检", "质检", []int64{12, 13}, []string{"王采购", "陈采购"}, "",
+		"", "6SL3120×2", false,
+	)
+	if strings.Contains(opTitle, "Acme") || strings.Contains(opContent, "Acme") || strings.Contains(opContent, "1850") {
+		t.Fatalf("operational rollback notification leaked commercial info: title=%q content=%q", opTitle, opContent)
+	}
+	if !strings.Contains(opContent, "发起退回：刘质检（质检）") ||
+		!strings.Contains(opContent, "需处理成员：王采购、陈采购（采购员）") ||
+		!strings.Contains(opContent, "修改内容：实收型号发错") {
+		t.Fatalf("operational rollback missing actor/targets/change detail: %q", opContent)
+	}
+	var opMeta map[string]any
+	if err := json.Unmarshal(opMetaRaw, &opMeta); err != nil {
+		t.Fatalf("unmarshal operational metadata: %v", err)
+	}
+	if _, leaked := opMeta["customer_name"]; leaked {
+		t.Fatalf("operational metadata leaked customer_name: %#v", opMeta)
+	}
+	if _, leaked := opMeta["total_amount"]; leaked {
+		t.Fatalf("operational metadata leaked total_amount: %#v", opMeta)
+	}
+	if opMeta["change_detail"] != reworkOpts.ChangeDetail {
+		t.Fatalf("operational metadata missing change_detail: %#v", opMeta)
+	}
+}
+
+func TestCanOwnerSelfDeleteNewCustomerBoundaries(t *testing.T) {
+	now := time.Now()
+	if !canOwnerSelfDeleteNewCustomer(10, 10, 0, 0, now.Add(-10*time.Minute), now) {
+		t.Fatal("owner should be able to self-delete a freshly created empty customer")
+	}
+	if canOwnerSelfDeleteNewCustomer(10, 11, 0, 0, now.Add(-10*time.Minute), now) {
+		t.Fatal("different employee must NEVER self-delete another salesperson's customer")
+	}
+	if canOwnerSelfDeleteNewCustomer(10, 10, 1, 0, now.Add(-10*time.Minute), now) {
+		t.Fatal("customer with existing orders/quotes must require admin approval")
+	}
+	if canOwnerSelfDeleteNewCustomer(10, 10, 0, 1, now.Add(-10*time.Minute), now) {
+		t.Fatal("customer with credit ledger entries must require admin approval")
+	}
+	if canOwnerSelfDeleteNewCustomer(10, 10, 0, 0, now.Add(-25*time.Hour), now) {
+		t.Fatal("customer older than 24h must require admin approval")
 	}
 }

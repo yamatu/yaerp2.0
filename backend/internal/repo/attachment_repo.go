@@ -80,6 +80,30 @@ func (r *AttachmentRepo) GetByContentHashForUploader(contentHash string, uploade
 	return a, nil
 }
 
+// HasOtherUserReferences reports whether any channel message, gallery item, or
+// trade order photo owned/uploaded/saved by a user other than actorUserID
+// references attachmentID, so callers avoid mutating shared attachments in place.
+func (r *AttachmentRepo) HasOtherUserReferences(attachmentID, actorUserID int64) (bool, error) {
+	var shared bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS (
+			SELECT 1 FROM channel_messages
+			 WHERE attachment_id = $1 AND recalled_at IS NULL AND sender_id <> $2
+		) OR EXISTS (
+			SELECT 1 FROM gallery_images
+			 WHERE attachment_id = $1 AND saved_by <> $2
+		) OR EXISTS (
+			SELECT 1 FROM trade_item_images
+			 WHERE attachment_id = $1 AND COALESCE(uploaded_by, 0) <> $2
+		) OR EXISTS (
+			SELECT 1 FROM trade_inspection_photos
+			 WHERE attachment_id = $1 AND COALESCE(uploaded_by, 0) <> $2
+		)`,
+		attachmentID, actorUserID,
+	).Scan(&shared)
+	return shared, err
+}
+
 // IsUserAdmin returns true if userID holds the admin role.
 func (r *AttachmentRepo) IsUserAdmin(userID int64) (bool, error) {
 	var isAdmin bool
@@ -289,7 +313,16 @@ func (r *AttachmentRepo) ListAccessibleByMimePrefixFilteredWithQuery(prefix stri
 					   AND (
 					       o.owner_id = $2
 					       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
-					       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+					       OR EXISTS (
+					           SELECT 1 FROM trade_user_positions tup
+					           JOIN trade_positions tp ON tp.id = tup.position_id
+					           WHERE tup.user_id = $2 AND tp.enabled = TRUE
+					             AND (
+					                 tp.code = 'manager'
+					                 OR tp.code IN ('sourcing', 'purchasing', 'quotation')
+					                 OR (tp.code <> 'sales' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation'))
+					             )
+					       )
 					   )`
 			orderMatchSQL := fmt.Sprintf(
 				` OR EXISTS (
@@ -420,7 +453,16 @@ func (r *AttachmentRepo) ListOrderLinksForAttachments(attachmentIDs []int64, use
 			   AND (
 			       o.owner_id = $2
 			       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
-			       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+			       OR EXISTS (
+			           SELECT 1 FROM trade_user_positions tup
+			           JOIN trade_positions tp ON tp.id = tup.position_id
+			           WHERE tup.user_id = $2 AND tp.enabled = TRUE
+			             AND (
+			                 tp.code = 'manager'
+			                 OR tp.code IN ('sourcing', 'purchasing', 'quotation')
+			                 OR (tp.code <> 'sales' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation'))
+			             )
+			       )
 			   )
 			UNION
 			SELECT ip.attachment_id, o.order_no, COALESCE(NULLIF(TRIM(it.sku), ''), TRIM(it.product_name), '') AS sku
@@ -431,7 +473,16 @@ func (r *AttachmentRepo) ListOrderLinksForAttachments(attachmentIDs []int64, use
 			   AND (
 			       o.owner_id = $2
 			       OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $2 AND r.code = 'admin')
-			       OR EXISTS (SELECT 1 FROM trade_user_positions tup JOIN trade_positions tp ON tp.id = tup.position_id WHERE tup.user_id = $2 AND tp.enabled = TRUE AND tp.code <> 'sales')
+			       OR EXISTS (
+			           SELECT 1 FROM trade_user_positions tup
+			           JOIN trade_positions tp ON tp.id = tup.position_id
+			           WHERE tup.user_id = $2 AND tp.enabled = TRUE
+			             AND (
+			                 tp.code = 'manager'
+			                 OR tp.code IN ('sourcing', 'purchasing', 'quotation')
+			                 OR (tp.code <> 'sales' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation'))
+			             )
+			       )
 			   )
 		 ) links
 		 ORDER BY attachment_id, order_no, sku`,

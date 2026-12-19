@@ -540,7 +540,10 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 				InternalOnly: true,
 			})
 		}
-		s.tradeService.notifyStageAssignees(order, target, "导入订单待处理")
+		s.tradeService.notifyStageAssigneesWithContext(order, target, "导入订单待处理", tradeStageNotifyOptions{
+			ActorID: userID,
+			Action:  "import",
+		})
 	}
 	s.tradeService.notifyOrderUpdated(order.ID)
 	return s.tradeService.GetOrder(userID, order.ID)

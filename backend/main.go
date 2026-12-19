@@ -408,6 +408,7 @@ func main() {
 	whatsAppHandler := handler.NewWhatsAppHandler(whatsAppService)
 	importHandler := handler.NewImportHandler(importService)
 	userHandler := handler.NewUserHandler(userRepo, authService, uploadService)
+	userHandler.SetHub(hub)
 	roleHandler := handler.NewRoleHandler(db)
 	permHandler := handler.NewPermissionHandler(permService, hub)
 	departmentHandler := handler.NewDepartmentHandler(departmentService)
@@ -435,6 +436,7 @@ func main() {
 	mailHandler := handler.NewMailHandler(mailService)
 	proxyHandler := handler.NewProxyHandler(proxyService)
 	delegationHandler := handler.NewDelegationHandler(delegationRepo, userRepo)
+	delegationHandler.SetHub(hub)
 	appReleaseHandler := handler.NewAppReleaseHandler(appReleaseService)
 
 	// Router

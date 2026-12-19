@@ -1183,6 +1183,7 @@ func (s *AIService) executeERPImportCompletedOrders(userID int64, payload erpBat
 
 		created, createErr := s.tradeService.CreateOrder(userID, &model.CreateTradeOrderRequest{
 			CustomerID:       customerID,
+			OwnerID:          ownerID,
 			Title:            title,
 			Currency:         firstNonEmptyTrade(ord.Currency, "USD"),
 			Confirmed:        true,

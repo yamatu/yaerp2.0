@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Ban, ClipboardPaste, Copy, FileSpreadsheet, History, Link2, Loader2, Plus, RotateCcw, Search, Trash2, Wand2, X } from "lucide-react";
 import api from "@/lib/api";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
@@ -103,6 +103,7 @@ interface SupplierQuoteBatchModalProps {
   onChange: (drafts: SupplierQuoteDraft[]) => void;
   editing: boolean;
   saving: boolean;
+  error?: string;
   canAddItems: boolean;
   canManageQuoteSheets?: boolean;
   defaultCurrency: (supplier?: TradeSupplier) => string;
@@ -119,6 +120,7 @@ export function SupplierQuoteBatchModal({
   onChange,
   editing,
   saving,
+  error,
   canAddItems,
   canManageQuoteSheets = false,
   defaultCurrency,
@@ -149,6 +151,33 @@ export function SupplierQuoteBatchModal({
   // Membership of the open tab is frozen when it is chosen: a row must not
   // vanish from "未录入" while its price is being typed.
   const [tabItems, setTabItems] = useState<Set<number> | null>(null);
+  // Sync newly added items into availability & active tab filter without
+  // overwriting the user's in-progress unavailability toggles.
+  useEffect(() => {
+    setAvailability((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of items) {
+        if (!(item.id in next)) {
+          next[item.id] = { unavailable: tradeItemUnavailable(item), reason: tradeItemUnavailableReason(item) };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setTabItems((prev) => {
+      if (!prev) return prev;
+      let added = false;
+      const next = new Set(prev);
+      for (const item of items) {
+        if (!prev.has(item.id) && (tab === "pending" || tab === "all")) {
+          next.add(item.id);
+          added = true;
+        }
+      }
+      return added ? next : prev;
+    });
+  }, [items, tab]);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [quoteBindings, setQuoteBindings] = useState<TradeQuoteSheetBinding[]>([]);
@@ -161,25 +190,48 @@ export function SupplierQuoteBatchModal({
 
   const enabledBindings = useMemo(() => quoteBindings.filter((b) => b.enabled), [quoteBindings]);
 
-  const loadQuoteSheetMatches = useCallback(async () => {
-    const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
-    if (res.code !== 0 || !Array.isArray(res.data)) return;
-    setQuoteBindings(res.data);
-    const active = res.data.filter((b) => b.enabled);
-    const skus = Array.from(new Set(items.map((it) => (it.sku || it.product_name || "").trim()).filter((s) => s.length >= 2)));
-    if (active.length === 0 || skus.length === 0) {
-      setBatchSummaries({});
-      return;
-    }
-    const batch = await api.post<TradeQuoteSheetBatchMatchResponse>("/trade/quote-sheets/batch-match", { skus });
-    if (batch.code === 0 && batch.data) {
-      setBatchSummaries(batch.data.results || {});
-    }
-  }, [items]);
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const res = await api.get<TradeQuoteSheetBinding[]>("/trade/quote-sheets/bindings");
+        if (cancelled || res.code !== 0 || !Array.isArray(res.data)) return;
+        setQuoteBindings(res.data);
+        const active = res.data.filter((b) => b.enabled);
+        const skus = Array.from(new Set(items.map((it) => (it.sku || it.product_name || "").trim()).filter((s) => s.length >= 2)));
+        if (active.length === 0 || skus.length === 0) {
+          setBatchSummaries({});
+          return;
+        }
+        const batch = await api.post<TradeQuoteSheetBatchMatchResponse>("/trade/quote-sheets/batch-match", { skus });
+        if (!cancelled && batch.code === 0 && batch.data) {
+          setBatchSummaries(batch.data.results || {});
+        }
+      } catch {
+        // non-blocking helper metadata
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [items, quoteBindingsVersion]);
 
   useEffect(() => {
-    void loadQuoteSheetMatches();
-  }, [loadQuoteSheetMatches, quoteBindingsVersion]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving && pickerDraftIndex === null && historyPickerDraftIndex === null && !bindingsModalOpen) {
+        if (zoomPhotoUrl) {
+          e.preventDefault();
+          setZoomPhotoUrl(null);
+          return;
+        }
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, saving, pickerDraftIndex, historyPickerDraftIndex, bindingsModalOpen, zoomPhotoUrl]);
 
   const applyQuoteMatchToDraft = (draftIndex: number, match: TradeQuoteSheetMatch) => {
     const current = drafts[draftIndex];
@@ -233,11 +285,27 @@ export function SupplierQuoteBatchModal({
     setHistoryPickerDraftIndex(null);
   };
 
+  const draftCountByItem = useMemo(() => {
+    const countsMap = new Map<number, number>();
+    for (const d of drafts) {
+      countsMap.set(d.order_item_id, (countsMap.get(d.order_item_id) || 0) + 1);
+    }
+    return countsMap;
+  }, [drafts]);
+
+  const filledItemIDs = useMemo(() => {
+    const set = new Set<number>();
+    for (const d of drafts) {
+      if (isFilledSupplierQuote(d)) set.add(d.order_item_id);
+    }
+    return set;
+  }, [drafts]);
+
   const isUnavailable = (itemID: number) => Boolean(availability[itemID]?.unavailable);
   const itemStatus = (itemID: number): Exclude<Tab, "all"> => {
     if (isUnavailable(itemID)) return "unavailable";
-    if ((savedQuoteCount.get(itemID) || 0) > 0) return "recorded";
-    return drafts.some((draft) => draft.order_item_id === itemID && isFilledSupplierQuote(draft)) ? "recorded" : "pending";
+    if ((savedQuoteCount.get(itemID) || 0) > 0 || filledItemIDs.has(itemID)) return "recorded";
+    return "pending";
   };
   const counts = { all: items.length, pending: 0, recorded: 0, unavailable: 0 };
   for (const item of items) counts[itemStatus(item.id)] += 1;
@@ -587,6 +655,12 @@ export function SupplierQuoteBatchModal({
           </div>
         )}
 
+        {error && (
+          <div role="alert" className="mx-4 mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {error}
+          </div>
+        )}
+
         <div className="min-h-0 flex-1 overflow-auto">
           <table className="w-full min-w-[1080px] border-collapse text-sm">
             <thead className="sticky top-0 z-10 bg-white text-left text-xs text-slate-500 shadow-[0_1px_0_#e2e8f0]">
@@ -625,17 +699,58 @@ export function SupplierQuoteBatchModal({
                     <td className="px-2 py-1.5 text-center text-xs font-semibold text-slate-400">{first ? item?.line_no || index + 1 : ""}</td>
                     <td className="px-2 py-1.5">
                       {editing ? (
-                        <select
-                          value={draft.order_item_id}
-                          onChange={(event) => update(index, { order_item_id: Number(event.target.value) })}
-                          className="h-8 w-full rounded-md border border-slate-200 bg-white px-2"
-                        >
-                          {items.map((candidate) => (
-                            <option key={candidate.id} value={candidate.id}>
-                              {candidate.line_no}. {candidate.sku || candidate.product_name}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            {item && item.images && item.images.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setZoomPhotoUrl(item.images![0].url || item.images![0].thumbnail_url)}
+                                className="relative h-8 w-8 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
+                                title="查看客户产品参考图"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={item.images[0].thumbnail_url || item.images[0].url}
+                                  alt={item.sku || item.product_name}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            )}
+                            <select
+                              value={draft.order_item_id}
+                              onChange={(event) => update(index, { order_item_id: Number(event.target.value) })}
+                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2"
+                            >
+                              {items.map((candidate) => (
+                                <option key={candidate.id} value={candidate.id}>
+                                  {candidate.line_no}. {candidate.sku || candidate.product_name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {item && (
+                            <div className="flex flex-wrap items-center gap-1 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => setHistoryPickerDraftIndex(index)}
+                                className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                              >
+                                <History className="h-2.5 w-2.5" />
+                                历史采购价
+                              </button>
+                              {enabledBindings.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPickerDraftIndex(index)}
+                                  className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-200"
+                                >
+                                  <Search className="h-2.5 w-2.5" />
+                                  查报价表
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <div className={first ? "flex items-start gap-2" : "pl-3 text-slate-400"}>
                           {first && item && item.images && item.images.length > 0 && (
@@ -862,7 +977,7 @@ export function SupplierQuoteBatchModal({
                               <button
                                 type="button"
                                 onClick={() => onChange(drafts.filter((_, draftIndex) => draftIndex !== index))}
-                                disabled={drafts.filter((candidate) => candidate.order_item_id === draft.order_item_id).length === 1}
+                                disabled={(draftCountByItem.get(draft.order_item_id) || 0) <= 1}
                                 className="inline-flex h-8 w-8 items-center justify-center rounded-md text-rose-500 hover:bg-rose-50 disabled:opacity-30"
                                 title="移除这一行"
                               >

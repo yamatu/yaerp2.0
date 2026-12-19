@@ -117,10 +117,15 @@ export function hasComposeFormatting(editorHTML: string) {
   return /<(b|strong|i|em|u|s|strike|font|ol|ul|li|a|hr|blockquote|h[1-6])[\s>]|\sstyle="/i.test(editorHTML);
 }
 
-/** Drops every registered image, e.g. when the compose window closes. */
+/** Drops every registered image, e.g. when the compose window closes or user switches account. */
 export function clearComposeImages() {
   images.forEach((image) => URL.revokeObjectURL(image.url));
   images.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("yaerp:auth-cleared", clearComposeImages);
+  window.addEventListener("yaerp:act-as-changed", clearComposeImages);
 }
 
 /** Plain text as editor content. */

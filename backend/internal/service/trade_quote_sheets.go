@@ -28,8 +28,7 @@ var (
 type tradeQuoteSheetCache struct {
 	mu      sync.RWMutex
 	entries map[int64]*cachedQuoteSheetIndex
-	buildMu sync.Mutex
-	locks   map[int64]*sync.Mutex
+	shards  [64]sync.Mutex
 }
 
 type cachedQuoteSheetIndex struct {
@@ -90,12 +89,14 @@ func resolveQuoteSheetAccessScope(profile model.TradeAccessProfile) (quoteSheetA
 		}, nil
 	}
 	if profile.CanViewSupplierPricing {
+		// Non-managers must never see both supplier cost and customer selling
+		// price side-by-side (which exposes profit margins).
 		return quoteSheetAccessScope{
 			canManageBindings:      false,
 			canViewSupplierPricing: true,
-			canViewCustomerPricing: profile.CanViewCustomerPricing,
+			canViewCustomerPricing: false,
 			canViewProfit:          false,
-			canViewCustomerName:    profile.CanViewCustomerPricing,
+			canViewCustomerName:    false,
 			canViewNotes:           true,
 		}, nil
 	}
@@ -147,17 +148,7 @@ func (c *tradeQuoteSheetCache) invalidate(cacheKey int64) {
 }
 
 func (c *tradeQuoteSheetCache) lockForKey(cacheKey int64) *sync.Mutex {
-	c.buildMu.Lock()
-	defer c.buildMu.Unlock()
-	if c.locks == nil {
-		c.locks = make(map[int64]*sync.Mutex)
-	}
-	mu, ok := c.locks[cacheKey]
-	if !ok {
-		mu = &sync.Mutex{}
-		c.locks[cacheKey] = mu
-	}
-	return mu
+	return &c.shards[uint64(cacheKey)%uint64(len(c.shards))]
 }
 
 func quoteSheetBindingSignature(b *model.TradeQuoteSheetBinding) string {

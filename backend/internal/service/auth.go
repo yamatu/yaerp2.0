@@ -22,9 +22,11 @@ import (
 const webSocketTicketTTL = 30 * time.Second
 
 type WebSocketTicketClaims struct {
-	UserID   int64  `json:"user_id"`
-	Username string `json:"username"`
-	ReadOnly bool   `json:"read_only,omitempty"`
+	UserID        int64  `json:"user_id"`
+	Username      string `json:"username"`
+	RealUserID    int64  `json:"real_user_id,omitempty"`
+	Impersonating bool   `json:"impersonating,omitempty"`
+	ReadOnly      bool   `json:"read_only,omitempty"`
 }
 
 type AuthService struct {
@@ -206,13 +208,25 @@ func (s *AuthService) Logout(accessToken, refreshToken string) error {
 }
 
 func (s *AuthService) CreateWebSocketTicket(ctx context.Context, userID int64, username string, readOnly ...bool) (string, int, error) {
+	isReadOnly := len(readOnly) > 0 && readOnly[0]
+	return s.CreateWebSocketTicketWithActor(ctx, WebSocketTicketClaims{
+		UserID:     userID,
+		Username:   username,
+		RealUserID: userID,
+		ReadOnly:   isReadOnly,
+	})
+}
+
+func (s *AuthService) CreateWebSocketTicketWithActor(ctx context.Context, claims WebSocketTicketClaims) (string, int, error) {
 	buffer := make([]byte, 32)
 	if _, err := rand.Read(buffer); err != nil {
 		return "", 0, fmt.Errorf("generate websocket ticket: %w", err)
 	}
 	ticket := base64.RawURLEncoding.EncodeToString(buffer)
-	isReadOnly := len(readOnly) > 0 && readOnly[0]
-	payload, err := json.Marshal(WebSocketTicketClaims{UserID: userID, Username: username, ReadOnly: isReadOnly})
+	if claims.RealUserID <= 0 {
+		claims.RealUserID = claims.UserID
+	}
+	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", 0, err
 	}

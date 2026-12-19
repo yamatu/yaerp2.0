@@ -108,3 +108,40 @@ func TestPublishPresenceEvictsMultipleSlowClientsWithoutRecursionOrDeadlock(t *t
 		}
 	}
 }
+
+func TestHubDisconnectUserAndImpersonation(t *testing.T) {
+	hub := NewHub()
+	normal := NewClient(hub, 10, "salesA", "c1")
+	normal.RealUserID = 10
+	imp := NewClient(hub, 10, "salesA", "c2")
+	imp.RealUserID = 20
+	imp.Impersonating = true
+	other := NewClient(hub, 30, "buyer", "c3")
+	other.RealUserID = 30
+
+	hub.Register(normal)
+	hub.Register(imp)
+	hub.Register(other)
+
+	// Revoking operator 20's impersonation of user 10 must close only `imp`.
+	if closed := hub.DisconnectImpersonation(20, 10); closed != 1 {
+		t.Fatalf("expected 1 impersonation client evicted, got %d", closed)
+	}
+	if _, open := <-imp.Send; open {
+		t.Fatal("expected impersonating client channel to be closed")
+	}
+	if hub.ClientCount() != 2 {
+		t.Fatalf("expected 2 clients remaining, got %d", hub.ClientCount())
+	}
+
+	// Disabling user 10 must close `normal` while leaving `other` untouched.
+	if closed := hub.DisconnectUser(10); closed != 1 {
+		t.Fatalf("expected 1 user client evicted, got %d", closed)
+	}
+	if _, open := <-normal.Send; open {
+		t.Fatal("expected disabled user's client channel to be closed")
+	}
+	if hub.ClientCount() != 1 {
+		t.Fatalf("expected only unrelated user remaining, got %d", hub.ClientCount())
+	}
+}

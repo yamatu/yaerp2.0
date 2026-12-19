@@ -229,7 +229,11 @@ export default function SettingsPage() {
       // Clear local state even when the server is unreachable.
     } finally {
       clearTokens()
-      router.replace('/login')
+      if (typeof window !== 'undefined') {
+        window.location.assign('/login')
+      } else {
+        router.replace('/login')
+      }
     }
   }
 

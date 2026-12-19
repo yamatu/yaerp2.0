@@ -171,7 +171,7 @@ func TestApplyProtectionRequestRequiresMaskOrLock(t *testing.T) {
 		Hidden:      &disabled,
 	}
 
-	err := applyProtectionRequest(&protections, map[string]interface{}{}, map[string]bool{}, request, 1, "owner", false)
+	err := applyProtectionRequest(&protections, map[string]interface{}{}, map[string]bool{}, request, 1, "owner", false, false)
 	if err == nil {
 		t.Fatal("expected an empty protection rule to be rejected")
 	}
@@ -210,5 +210,76 @@ func TestEmployeeWhitelistCannotLiftAdminRules(t *testing.T) {
 	mergeProtectionWhitelistPermissions(adminMatrix, adminProtections, 5, map[int64]struct{}{8: {}}, isAdmin)
 	if !permissionMatrixAllowsCell(adminMatrix, "cost", 0, "write") {
 		t.Fatal("an administrator's whitelist may still grant edit access")
+	}
+}
+
+func TestLegacyLockCannotBeUnlockedByRegularEditor(t *testing.T) {
+	row := 2
+	col := "A"
+	protections := protectionMaps{
+		Rows:    map[string]protectionOwner{},
+		Columns: map[string]protectionOwner{},
+		Cells:   map[string]protectionOwner{},
+	}
+	legacyLocks := map[string]bool{"2:A": true}
+	req := &model.UpdateProtectionRequest{
+		Action:    "unlock",
+		Scope:     "cell",
+		RowIndex:  &row,
+		ColumnKey: &col,
+	}
+	if err := applyProtectionRequest(&protections, map[string]interface{}{}, legacyLocks, req, 7, "editor", false, false); err == nil {
+		t.Fatal("regular editor must not unlock legacy locked cell")
+	}
+	if !legacyLocks["2:A"] {
+		t.Fatal("legacy lock should still be intact after denied unlock")
+	}
+	if err := applyProtectionRequest(&protections, map[string]interface{}{}, legacyLocks, req, 2, "manager", false, true); err != nil {
+		t.Fatalf("workbook manager should be allowed to unlock legacy lock: %v", err)
+	}
+	if legacyLocks["2:A"] {
+		t.Fatal("legacy lock should be removed after manager unlock")
+	}
+}
+
+func TestMergeProtectionStatePreservesSheetLifecycleState(t *testing.T) {
+	existing := []byte(`{"sheetState":{"locked":{"id":1,"name":"admin","at":"2026-12-19T00:00:00Z"}},"univerSheetData":{"cellData":{}}}`)
+	forged := []byte(`{"sheetState":{"hidden":{"id":9,"name":"attacker","at":"2026-12-19T00:00:00Z"}},"univerSheetData":{"cellData":{}}}`)
+	merged, err := mergeProtectionState(existing, forged)
+	if err != nil {
+		t.Fatalf("mergeProtectionState failed: %v", err)
+	}
+	state, err := readSheetLifecycleState(merged)
+	if err != nil {
+		t.Fatalf("readSheetLifecycleState failed: %v", err)
+	}
+	if state.Locked == nil || state.Locked.ID != 1 || state.Hidden != nil {
+		t.Fatalf("expected existing locked state to be preserved and forged hidden state discarded, got %#v", state)
+	}
+
+	plainExisting := []byte(`{"univerSheetData":{"cellData":{}}}`)
+	mergedPlain, err := mergeProtectionState(plainExisting, forged)
+	if err != nil {
+		t.Fatalf("mergeProtectionState on plain existing failed: %v", err)
+	}
+	plainState, err := readSheetLifecycleState(mergedPlain)
+	if err != nil {
+		t.Fatalf("readSheetLifecycleState failed: %v", err)
+	}
+	if plainState.Hidden != nil || plainState.Locked != nil {
+		t.Fatalf("forged sheetState must be stripped when existing has none, got %#v", plainState)
+	}
+}
+
+func TestDeriveDiffCellUpdatesCatchesOmittedAndBeyondSchemaColumns(t *testing.T) {
+	existing := []byte(`{"univerSheetData":{"cellData":{"1":{"0":{"v":"old"},"3":{"v":"secret"}}}}}`)
+	next := []byte(`{"univerSheetData":{"cellData":{"1":{"0":{"v":"new"},"3":{"v":"tampered"},"4":{"v":"brand_new"}}}}}`)
+	diffs := deriveDiffCellUpdates(10, existing, next, []byte(`[]`), []byte(`[]`))
+	got := map[string]string{}
+	for _, d := range diffs {
+		got[d.Col] = string(d.Value)
+	}
+	if got["A"] != `"new"` || got["D"] != `"tampered"` || got["E"] != `"brand_new"` {
+		t.Fatalf("expected diffs for A, D, E beyond empty Columns schema, got %#v", got)
 	}
 }

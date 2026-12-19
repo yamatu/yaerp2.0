@@ -10,16 +10,22 @@ import (
 
 	"yaerp/internal/model"
 	"yaerp/internal/repo"
+	"yaerp/internal/ws"
 	"yaerp/pkg/response"
 )
 
 type DelegationHandler struct {
 	delegationRepo *repo.DelegationRepo
 	userRepo       *repo.UserRepo
+	hub            *ws.Hub
 }
 
 func NewDelegationHandler(delegationRepo *repo.DelegationRepo, userRepo *repo.UserRepo) *DelegationHandler {
 	return &DelegationHandler{delegationRepo: delegationRepo, userRepo: userRepo}
+}
+
+func (h *DelegationHandler) SetHub(hub *ws.Hub) {
+	h.hub = hub
 }
 
 func realOperatorID(c *gin.Context) int64 {
@@ -112,6 +118,9 @@ func (h *DelegationHandler) CreateOrUpdate(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
+	if h.hub != nil && !canEdit {
+		h.hub.DisconnectImpersonation(req.OperatorID, req.TargetUserID)
+	}
 	response.OK(c, item)
 }
 
@@ -157,6 +166,9 @@ func (h *DelegationHandler) ReplaceForOperator(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
+	if h.hub != nil {
+		h.hub.DisconnectImpersonation(operatorID, 0)
+	}
 	items, err := h.delegationRepo.ListAll()
 	if err != nil {
 		response.ServerError(c, err.Error())
@@ -171,6 +183,7 @@ func (h *DelegationHandler) Delete(c *gin.Context) {
 		response.BadRequest(c, "无效的授权编号")
 		return
 	}
+	existing, _ := h.delegationRepo.GetByID(id)
 	if err := h.delegationRepo.Delete(id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			response.NotFound(c, "授权记录不存在")
@@ -178,6 +191,9 @@ func (h *DelegationHandler) Delete(c *gin.Context) {
 		}
 		response.ServerError(c, err.Error())
 		return
+	}
+	if h.hub != nil && existing != nil {
+		h.hub.DisconnectImpersonation(existing.OperatorID, existing.TargetUserID)
 	}
 	response.OK(c, gin.H{"deleted": true, "status": http.StatusOK})
 }

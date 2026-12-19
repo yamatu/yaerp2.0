@@ -23,6 +23,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { AdminShell } from '@/components/admin/AdminShell'
+import { AuthGuard } from '@/components/auth/AuthGuard'
 import api from '@/lib/api'
 import type { ProxyNode, ProxyNodeResult, ProxyStatus } from '@/types'
 
@@ -74,6 +75,14 @@ function sourceLabel(sourceType: string) {
 }
 
 export default function ProxyPage() {
+  return (
+    <AuthGuard requireRole="admin">
+      <ProxyPageContent />
+    </AuthGuard>
+  )
+}
+
+function ProxyPageContent() {
   const [status, setStatus] = useState<ProxyStatus>(EMPTY_STATUS)
   const [nodes, setNodes] = useState<ProxyNode[]>([])
   const [loading, setLoading] = useState(true)

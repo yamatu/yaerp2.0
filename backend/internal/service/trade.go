@@ -402,13 +402,35 @@ func (s *TradeService) DecideCustomerDeleteRequest(userID, requestID int64, inpu
 	return request, nil
 }
 
+const newlyCreatedCustomerSelfDeleteWindow = 24 * time.Hour
+
+func canOwnerSelfDeleteNewCustomer(ownerID, userID, orderCount, creditCount int64, createdAt, now time.Time) bool {
+	if ownerID <= 0 || ownerID != userID {
+		return false
+	}
+	if orderCount > 0 || creditCount > 0 {
+		return false
+	}
+	if now.Sub(createdAt) > newlyCreatedCustomerSelfDeleteWindow {
+		return false
+	}
+	return true
+}
+
 func (s *TradeService) DeleteCustomer(userID, customerID int64) (*model.TradeCustomerDeleteRequest, error) {
 	admin, err := s.isAdmin(userID)
 	if err != nil {
 		return nil, err
 	}
 	if !admin {
-		return nil, fmt.Errorf("删除客户需要管理员审批，请先提交删除申请")
+		access, accErr := s.loadTradeUserAccess(userID)
+		if accErr != nil {
+			return nil, accErr
+		}
+		if !access.profile.CanCreateCustomers {
+			return nil, fmt.Errorf("当前岗位没有维护客户资料的权限")
+		}
+		return s.repo.DeleteNewlyCreatedCustomerByOwner(customerID, userID, newlyCreatedCustomerSelfDeleteWindow)
 	}
 	if _, err := s.repo.GetCustomer(customerID, userID, true); err != nil {
 		return nil, err
@@ -861,9 +883,17 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		pricingMode = model.TradePricingModeItemized
 	}
 	deliveryScope := model.NormalizeTradeDeliveryScope(strings.TrimSpace(request.DeliveryScope))
+	orderOwnerID := customer.OwnerID
+	orderOwnerName := customer.OwnerName
+	if access.profile.CanViewAllOrders && request.OwnerID > 0 && request.OwnerID != orderOwnerID {
+		if targetOwner, ownerErr := s.userRepo.GetByID(request.OwnerID); ownerErr == nil && targetOwner != nil && targetOwner.Status == 1 {
+			orderOwnerID = targetOwner.ID
+			orderOwnerName = targetOwner.Username
+		}
+	}
 	order := &model.TradeOrder{
 		CustomerID: customer.ID, CustomerName: customer.Name, CustomerCompany: customer.CompanyName,
-		OwnerID: customer.OwnerID, OwnerName: customer.OwnerName, Title: strings.TrimSpace(request.Title),
+		OwnerID: orderOwnerID, OwnerName: orderOwnerName, Title: strings.TrimSpace(request.Title),
 		Priority: priority, InquiryDate: time.Now(), QuoteDeadline: quoteDeadline,
 		Currency: currency, Incoterm: "", DestinationCountry: destination,
 		DestinationPort: "", PaymentTerms: paymentMethod, PaymentMethod: paymentMethod,
@@ -920,9 +950,16 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	}
 	if !quiet {
 		if order.Stage == model.TradeStageSupplierQuote {
-			s.notifyStageAssignees(order, model.TradeStageSupplierQuote, "新的客户报价待采购录入采购价")
+			s.notifyStageAssigneesWithContext(order, model.TradeStageSupplierQuote, "新的客户报价待采购录入采购价", tradeStageNotifyOptions{
+				ActorID:   userID,
+				FromStage: model.TradeStageInquiry,
+				Action:    "create",
+			})
 		} else {
-			s.notifyStageAssignees(order, model.TradeStageInquiry, "新的客户询价待处理")
+			s.notifyStageAssigneesWithContext(order, model.TradeStageInquiry, "新的客户询价待处理", tradeStageNotifyOptions{
+				ActorID: userID,
+				Action:  "create",
+			})
 		}
 	}
 	s.notifyOrderUpdated(order.ID)
@@ -1393,7 +1430,8 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 			return nil, fmt.Errorf("暂不能推进到%s：%s", tradeStageLabelForOrder(order, targetStage), strings.Join(blockers, "；"))
 		}
 	}
-	note := strings.TrimSpace(request.Note)
+	rawNote := strings.TrimSpace(request.Note)
+	note := rawNote
 	if note == "" {
 		switch {
 		case isCancelled:
@@ -1426,7 +1464,21 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 			Content: content, InternalOnly: true,
 		})
 	}
-	s.notifyStageAssignees(order, targetStage, note)
+	actionKind := "advance"
+	switch {
+	case isBackward:
+		actionKind = "return"
+	case isRestore:
+		actionKind = "restore"
+	case isCancelled:
+		actionKind = "cancel"
+	}
+	s.notifyStageAssigneesWithContext(order, targetStage, note, tradeStageNotifyOptions{
+		ActorID:      userID,
+		FromStage:    order.Stage,
+		Action:       actionKind,
+		ChangeDetail: rawNote,
+	})
 	s.notifyOrderUpdated(orderID)
 	updated, loadErr := s.GetOrder(userID, orderID)
 	if !errors.Is(loadErr, sql.ErrNoRows) {
@@ -1436,13 +1488,15 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	if loadErr != nil {
 		return nil, loadErr
 	}
-	updated.CustomerID = 0
-	updated.CustomerName = "任务已交接"
-	updated.CustomerCompany = ""
-	updated.ChannelID = nil
-	updated.Notes = ""
-	updated.Access = &model.TradeOrderAccess{ScopeLabel: "任务已交接"}
-	return updated, nil
+	return &model.TradeOrder{
+		ID:           updated.ID,
+		OrderNo:      updated.OrderNo,
+		Title:        updated.OrderNo,
+		Stage:        updated.Stage,
+		CustomerName: "任务已交接",
+		UpdatedAt:    updated.UpdatedAt,
+		Access:       &model.TradeOrderAccess{ScopeLabel: "任务已交接"},
+	}, nil
 }
 
 func (s *TradeService) ListSuppliers(userID int64, search string) ([]model.TradeSupplier, error) {
@@ -1570,6 +1624,12 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 	if request == nil || request.OrderItemID <= 0 || request.SupplierID <= 0 {
 		return nil, fmt.Errorf("请选择产品和供应商")
 	}
+	if request.UnitPrice <= 0 {
+		return nil, fmt.Errorf("供应商报价单价必须大于零")
+	}
+	if request.MOQ < 0 || request.LeadTimeDays < 0 {
+		return nil, fmt.Errorf("MOQ 或交期不能小于零")
+	}
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
 		return nil, fmt.Errorf("供应商不存在")
@@ -1608,8 +1668,11 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 		if quote.OrderItemID <= 0 || quote.SupplierID <= 0 {
 			return nil, fmt.Errorf("第 %d 条报价请选择产品和供应商", index+1)
 		}
-		if quote.UnitPrice < 0 || quote.MOQ < 0 || quote.LeadTimeDays < 0 {
-			return nil, fmt.Errorf("第 %d 条报价的价格、MOQ 或交期不能小于零", index+1)
+		if quote.UnitPrice <= 0 {
+			return nil, fmt.Errorf("第 %d 条报价的单价必须大于零", index+1)
+		}
+		if quote.MOQ < 0 || quote.LeadTimeDays < 0 {
+			return nil, fmt.Errorf("第 %d 条报价的 MOQ 或交期不能小于零", index+1)
 		}
 		supplier, err := s.repo.GetSupplier(quote.SupplierID)
 		if err != nil {
@@ -1641,6 +1704,12 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	}
 	if request == nil || request.OrderItemID <= 0 || request.SupplierID <= 0 {
 		return nil, fmt.Errorf("请选择产品和供应商")
+	}
+	if request.UnitPrice <= 0 {
+		return nil, fmt.Errorf("供应商报价单价必须大于零")
+	}
+	if request.MOQ < 0 || request.LeadTimeDays < 0 {
+		return nil, fmt.Errorf("MOQ 或交期不能小于零")
 	}
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
@@ -2912,12 +2981,18 @@ func (s *TradeService) ReturnOrderToPurchase(userID, orderID int64, request *mod
 	if !allowed {
 		return nil, fmt.Errorf("只有当前环节负责人、业务负责人或管理员可以退回采购")
 	}
+	prevStage := order.Stage
 	reason := strings.TrimSpace(request.Reason)
 	if err := s.repo.MarkOrderForRepurchase(orderID, userID, reason); err != nil {
 		return nil, err
 	}
 	order.Stage = model.TradeStagePurchase
-	s.notifyStageAssignees(order, model.TradeStagePurchase, "采购异常待重新处理："+reason)
+	s.notifyStageAssigneesWithContext(order, model.TradeStagePurchase, "采购异常待重新处理："+reason, tradeStageNotifyOptions{
+		ActorID:      userID,
+		FromStage:    prevStage,
+		Action:       "rework",
+		ChangeDetail: reason,
+	})
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -3381,6 +3456,9 @@ func (l *tradeStageLookup) isAdmin(userID int64) (bool, error) {
 func (l *tradeStageLookup) positionForStage(stage string) (*model.TradePosition, error) {
 	cached, ok := l.positions[stage]
 	if !ok {
+		if l.svc == nil || l.svc.repo == nil {
+			return nil, sql.ErrNoRows
+		}
 		cached.position, cached.err = l.svc.repo.PositionForStage(stage)
 		l.positions[stage] = cached
 	}
@@ -3448,6 +3526,25 @@ func (l *tradeStageLookup) canOperateStage(userID int64, order *model.TradeOrder
 	if err != nil {
 		return false, position, err
 	}
+	// For supplier quoting and purchasing, dual-tagged sales/quotation users
+	// (non-admin/non-manager) must never operate supplier pricing stages so
+	// selling-price and purchase-cost roles stay strictly mutually exclusive.
+	if stage == model.TradeStageSupplierQuote || stage == model.TradeStagePurchase {
+		if salesPos, sErr := l.positionForStage(model.TradeStageInquiry); sErr == nil && salesPos != nil {
+			if hasSales, checkErr := l.userHasPosition(userID, salesPos.ID); checkErr != nil {
+				return false, position, checkErr
+			} else if hasSales {
+				return false, position, nil
+			}
+		}
+		if quotePos, qErr := l.positionForStage(model.TradeStageQuotation); qErr == nil && quotePos != nil {
+			if hasQuotation, checkErr := l.userHasPosition(userID, quotePos.ID); checkErr != nil {
+				return false, position, checkErr
+			} else if hasQuotation {
+				return false, position, nil
+			}
+		}
+	}
 	// For supplier quoting, BOTH `sourcing` and `purchasing` positions may quote
 	// (while salespersons without admin/manager are never granted supplier quote
 	// access via fallback).
@@ -3477,7 +3574,210 @@ func (l *tradeStageLookup) canOperateStage(userID int64, order *model.TradeOrder
 	return hasPosition, position, err
 }
 
+type tradeStageNotifyOptions struct {
+	ActorID      int64
+	FromStage    string
+	Action       string // "return" | "rework" | "advance" | "restore" | "create" | "convert" | "import"
+	ChangeDetail string
+}
+
+func (s *TradeService) resolveUsernames(userIDs []int64) map[int64]string {
+	result := make(map[int64]string, len(userIDs))
+	if s.userRepo == nil || len(userIDs) == 0 {
+		return result
+	}
+	unique := make([]int64, 0, len(userIDs))
+	seen := make(map[int64]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return result
+	}
+	if names, err := s.userRepo.GetUsernamesByIDs(unique); err == nil {
+		return names
+	}
+	return result
+}
+
+func (s *TradeService) resolveActorPositionSummary(actorID int64) string {
+	if actorID <= 0 || s.repo == nil {
+		return ""
+	}
+	positions, err := s.repo.ListUserPositions(actorID)
+	if err == nil && len(positions) > 0 {
+		names := make([]string, 0, len(positions))
+		for _, pos := range positions {
+			if name := strings.TrimSpace(pos.Name); name != "" {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			return strings.Join(names, "/")
+		}
+	}
+	if s.permSvc != nil {
+		if admin, aErr := s.isAdmin(actorID); aErr == nil && admin {
+			return "管理员"
+		}
+	}
+	return ""
+}
+
+func buildTradeStageNotificationPayload(
+	order *model.TradeOrder,
+	position *model.TradePosition,
+	stage, note string,
+	opts tradeStageNotifyOptions,
+	actorName, actorPosition string,
+	targetMemberIDs []int64,
+	targetMemberNames []string,
+	ownerName string,
+	customerLabel, skuHint string,
+	privileged bool,
+) (title string, content string, metadata []byte) {
+	action := strings.TrimSpace(opts.Action)
+	if action == "" {
+		action = "advance"
+	}
+	isRollback := action == "return" || action == "rework"
+	fromStage := strings.TrimSpace(opts.FromStage)
+	fromStageLabel := ""
+	if fromStage != "" {
+		fromStageLabel = tradeStageLabelForOrder(order, fromStage)
+	}
+	stageLabel := tradeStageLabelForOrder(order, stage)
+	changeDetail := strings.TrimSpace(opts.ChangeDetail)
+	safeNote := strings.TrimSpace(note)
+	// For non-rollback notifications into supplier/purchase stages, avoid
+	// leaking internal supplier notes to commercial recipients.
+	if privileged && !isRollback && (stage == model.TradeStageSupplierQuote || stage == model.TradeStagePurchase) {
+		safeNote = ""
+		changeDetail = ""
+	}
+	stageText := fmt.Sprintf("已进入「%s」阶段，请及时处理", stageLabel)
+	if fromStageLabel != "" && fromStage != stage {
+		if isRollback {
+			stageText = fmt.Sprintf("从%s退回到%s", fromStageLabel, stageLabel)
+		} else {
+			stageText = fmt.Sprintf("从%s推进到%s", fromStageLabel, stageLabel)
+		}
+	}
+	targetMembersText := strings.Join(targetMemberNames, "、")
+	positionName := ""
+	positionCode := ""
+	if position != nil {
+		positionName = strings.TrimSpace(position.Name)
+		positionCode = strings.TrimSpace(position.Code)
+	}
+
+	detailParts := make([]string, 0, 7)
+	if privileged && customerLabel != "" {
+		detailParts = append(detailParts, "客户 "+customerLabel)
+	}
+	if skuHint != "" {
+		detailParts = append(detailParts, "型号 "+skuHint)
+	}
+	if privileged && order.TotalAmount > 0 {
+		detailParts = append(detailParts, fmt.Sprintf("%s %.2f", firstNonEmptyTrade(order.Currency, "USD"), order.TotalAmount))
+	}
+	if actorName != "" {
+		actorDisplay := actorName
+		if actorPosition != "" {
+			actorDisplay = fmt.Sprintf("%s（%s）", actorName, actorPosition)
+		}
+		if isRollback {
+			detailParts = append(detailParts, "发起退回："+actorDisplay)
+		} else {
+			detailParts = append(detailParts, "提交人："+actorDisplay)
+		}
+	}
+	if targetMembersText != "" {
+		targetDisplay := targetMembersText
+		if positionName != "" {
+			targetDisplay = fmt.Sprintf("%s（%s）", targetMembersText, positionName)
+		}
+		if isRollback {
+			detailParts = append(detailParts, "需处理成员："+targetDisplay)
+		} else {
+			detailParts = append(detailParts, "待处理成员："+targetDisplay)
+		}
+	}
+	if changeDetail != "" {
+		if isRollback {
+			detailParts = append(detailParts, "修改内容："+changeDetail)
+		} else {
+			detailParts = append(detailParts, "说明："+changeDetail)
+		}
+	} else {
+		detailParts = append(detailParts, firstNonEmptyTrade(safeNote, stageText))
+	}
+
+	metaMap := map[string]any{
+		"order_id":             order.ID,
+		"order_no":             order.OrderNo,
+		"sku_preview":          skuHint,
+		"stage":                stage,
+		"stage_label":          stageLabel,
+		"from_stage":           fromStage,
+		"from_stage_label":     fromStageLabel,
+		"action":               action,
+		"is_rollback":          isRollback,
+		"position":             positionCode,
+		"position_name":        positionName,
+		"target_position_name": positionName,
+		"actor_id":             opts.ActorID,
+		"actor_name":           actorName,
+		"actor_position":       actorPosition,
+		"target_member_ids":    targetMemberIDs,
+		"target_member_names":  targetMemberNames,
+		"change_detail":        changeDetail,
+		"note":                 firstNonEmptyTrade(changeDetail, safeNote),
+	}
+	if privileged {
+		metaMap["customer_name"] = customerLabel
+		metaMap["currency"] = firstNonEmptyTrade(order.Currency, "USD")
+		metaMap["total_amount"] = order.TotalAmount
+		if ownerName != "" {
+			metaMap["owner_name"] = ownerName
+		}
+	}
+	metadata, _ = json.Marshal(metaMap)
+
+	prefix := positionName
+	if isRollback {
+		if action == "rework" {
+			prefix = "采购异常退回"
+		} else {
+			prefix = "退回修改"
+		}
+		if targetMembersText != "" {
+			prefix = fmt.Sprintf("%s · %s", prefix, targetMembersText)
+		} else if positionName != "" {
+			prefix = fmt.Sprintf("%s · %s", prefix, positionName)
+		}
+	} else if targetMembersText != "" && positionName != "" {
+		prefix = fmt.Sprintf("%s（%s）", positionName, targetMembersText)
+	}
+	title = fmt.Sprintf("%s · %s", firstNonEmptyTrade(prefix, "外贸流程"), order.OrderNo)
+	if privileged && customerLabel != "" {
+		title = fmt.Sprintf("%s (%s)", title, customerLabel)
+	}
+	return title, strings.Join(detailParts, " · "), metadata
+}
+
 func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note string) {
+	s.notifyStageAssigneesWithContext(order, stage, note, tradeStageNotifyOptions{})
+}
+
+func (s *TradeService) notifyStageAssigneesWithContext(order *model.TradeOrder, stage, note string, opts tradeStageNotifyOptions) {
 	if order == nil || s.automationRepo == nil {
 		return
 	}
@@ -3519,6 +3819,27 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 	if len(userIDs) == 0 {
 		return
 	}
+
+	// Batch-resolve actor, owner, and target member usernames in a single query.
+	lookupIDs := make([]int64, 0, len(userIDs)+2)
+	lookupIDs = append(lookupIDs, userIDs...)
+	if opts.ActorID > 0 {
+		lookupIDs = append(lookupIDs, opts.ActorID)
+	}
+	if order.OwnerID > 0 {
+		lookupIDs = append(lookupIDs, order.OwnerID)
+	}
+	userNames := s.resolveUsernames(lookupIDs)
+	actorName := strings.TrimSpace(userNames[opts.ActorID])
+	actorPosition := s.resolveActorPositionSummary(opts.ActorID)
+	ownerName := firstNonEmptyTrade(order.OwnerName, userNames[order.OwnerID])
+	targetMemberNames := make([]string, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if name := strings.TrimSpace(userNames[uid]); name != "" {
+			targetMemberNames = append(targetMemberNames, name)
+		}
+	}
+
 	customerLabel := firstNonEmptyTrade(order.CustomerName, order.CustomerCompany)
 	skuHint := strings.TrimSpace(order.SKUPreview)
 	if skuHint == "" {
@@ -3537,7 +3858,7 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 	}
 
 	// Partition recipients by permission so buyers / warehouse / QC / logistics
-	// NEVER receive customer names, selling amounts, or supplier notes in
+	// NEVER receive customer names, selling amounts, or commercial totals in
 	// notification titles, bodies, or metadata.
 	privilegedIDs := make([]int64, 0, len(userIDs))
 	operationalIDs := make([]int64, 0, len(userIDs))
@@ -3559,79 +3880,38 @@ func (s *TradeService) notifyStageAssignees(order *model.TradeOrder, stage, note
 	}
 
 	entityID := order.ID
-	stageText := fmt.Sprintf("已进入「%s」阶段，请及时处理", tradeStageLabel(stage))
+	targetView := "orders"
+	if isTradeQuoteStage(stage) {
+		targetView = "quotes"
+	}
+	linkURL := fmt.Sprintf("/trade?view=%s&order=%d", targetView, order.ID)
 	notified := make([]int64, 0, len(userIDs))
 
 	if len(privilegedIDs) > 0 {
-		safeNote := note
-		// Never leak supplier/purchase notes to non-admin owners.
-		if stage == model.TradeStageSupplierQuote || stage == model.TradeStagePurchase {
-			safeNote = ""
-		}
-		detailParts := make([]string, 0, 4)
-		if customerLabel != "" {
-			detailParts = append(detailParts, "客户 "+customerLabel)
-		}
-		if skuHint != "" {
-			detailParts = append(detailParts, "型号 "+skuHint)
-		}
-		if order.TotalAmount > 0 {
-			detailParts = append(detailParts, fmt.Sprintf("%s %.2f", firstNonEmptyTrade(order.Currency, "USD"), order.TotalAmount))
-		}
-		detailParts = append(detailParts, firstNonEmptyTrade(safeNote, stageText))
-		metadata, _ := json.Marshal(map[string]any{
-			"order_id":      order.ID,
-			"order_no":      order.OrderNo,
-			"customer_name": customerLabel,
-			"sku_preview":   skuHint,
-			"stage":         stage,
-			"stage_label":   tradeStageLabel(stage),
-			"position":      position.Code,
-			"position_name": position.Name,
-			"currency":      firstNonEmptyTrade(order.Currency, "USD"),
-			"total_amount":  order.TotalAmount,
-		})
-		title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
-		if customerLabel != "" {
-			title = fmt.Sprintf("%s · %s (%s)", position.Name, order.OrderNo, customerLabel)
-		}
-		targetView := "orders"
-		if isTradeQuoteStage(stage) {
-			targetView = "quotes"
-		}
+		title, content, metadata := buildTradeStageNotificationPayload(
+			order, position, stage, note, opts,
+			actorName, actorPosition, userIDs, targetMemberNames, ownerName,
+			customerLabel, skuHint, true,
+		)
 		if createdFor, cErr := s.automationRepo.CreateNotifications(privilegedIDs, model.UserNotification{
 			NotificationType: "trade_workflow", Title: title,
-			Content: strings.Join(detailParts, " · "),
-			LinkURL: fmt.Sprintf("/trade?view=%s&order=%d", targetView, order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+			Content: content,
+			LinkURL: linkURL, EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
 		}); cErr == nil && len(createdFor) > 0 {
 			notified = append(notified, createdFor...)
 		}
 	}
 
 	if len(operationalIDs) > 0 {
-		detailParts := make([]string, 0, 2)
-		if skuHint != "" {
-			detailParts = append(detailParts, "型号 "+skuHint)
-		}
-		detailParts = append(detailParts, stageText)
-		metadata, _ := json.Marshal(map[string]any{
-			"order_id":      order.ID,
-			"order_no":      order.OrderNo,
-			"sku_preview":   skuHint,
-			"stage":         stage,
-			"stage_label":   tradeStageLabel(stage),
-			"position":      position.Code,
-			"position_name": position.Name,
-		})
-		title := fmt.Sprintf("%s · %s", position.Name, order.OrderNo)
-		targetView := "orders"
-		if isTradeQuoteStage(stage) {
-			targetView = "quotes"
-		}
+		title, content, metadata := buildTradeStageNotificationPayload(
+			order, position, stage, note, opts,
+			actorName, actorPosition, userIDs, targetMemberNames, "",
+			"", skuHint, false,
+		)
 		if createdFor, cErr := s.automationRepo.CreateNotifications(operationalIDs, model.UserNotification{
 			NotificationType: "trade_workflow", Title: title,
-			Content: strings.Join(detailParts, " · "),
-			LinkURL: fmt.Sprintf("/trade?view=%s&order=%d", targetView, order.ID), EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
+			Content: content,
+			LinkURL: linkURL, EntityType: "trade_order", EntityID: &entityID, Metadata: metadata,
 		}); cErr == nil && len(createdFor) > 0 {
 			notified = append(notified, createdFor...)
 		}

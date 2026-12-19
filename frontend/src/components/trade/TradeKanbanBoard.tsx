@@ -287,22 +287,28 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                             <span className="truncate">{order.owner_name || "负责人"}</span>
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenOrdoroLabel(order);
-                              }}
-                              className={`inline-flex h-6 items-center justify-center gap-1 rounded-md px-2 text-[10px] font-semibold leading-none transition ${
-                                hasOrdoro
-                                  ? "bg-[#2F567E] text-white hover:bg-[#254668]"
-                                  : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                              }`}
-                              title="打开面单与产品配货中心"
-                            >
-                              <Printer className="h-3 w-3" />
-                              <span>{hasOrdoro ? "面单" : "配货"}</span>
-                            </button>
+                            {Boolean(
+                              order.access?.can_view_shipment ||
+                                order.access?.can_view_packing ||
+                                order.access?.can_view_customer,
+                            ) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenOrdoroLabel(order);
+                                }}
+                                className={`inline-flex h-6 items-center justify-center gap-1 rounded-md px-2 text-[10px] font-semibold leading-none transition ${
+                                  hasOrdoro
+                                    ? "bg-[#2F567E] text-white hover:bg-[#254668]"
+                                    : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                                }`}
+                                title="打开面单与产品配货中心"
+                              >
+                                <Printer className="h-3 w-3" />
+                                <span>{hasOrdoro ? "面单" : "配货"}</span>
+                              </button>
+                            )}
                             <span className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition group-hover:bg-indigo-50 group-hover:text-indigo-600">
                               <ArrowRight className="h-3.5 w-3.5" />
                             </span>

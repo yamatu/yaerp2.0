@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import { MessageSquare } from 'lucide-react'
 import api from '@/lib/api'
-import { isAuthenticated } from '@/lib/auth'
+import { ACT_AS_CHANGED_EVENT, AUTH_CLEARED_EVENT, isAuthenticated } from '@/lib/auth'
 import { wsClient } from '@/lib/ws'
 import { useFloatingDrag, type FloatingDragPosition } from '@/hooks/useFloatingDrag'
 
@@ -124,6 +124,22 @@ export default function FloatingChannelWrapper() {
       }
     } catch {
       // ignore transient error
+    }
+  }, [])
+
+  useEffect(() => {
+    const resetFloatingState = () => {
+      setOpen(false)
+      setHasOpened(false)
+      setMinimized(false)
+      setRequestedChannelId(null)
+      setUnreadCount(0)
+    }
+    window.addEventListener(AUTH_CLEARED_EVENT, resetFloatingState)
+    window.addEventListener(ACT_AS_CHANGED_EVENT, resetFloatingState)
+    return () => {
+      window.removeEventListener(AUTH_CLEARED_EVENT, resetFloatingState)
+      window.removeEventListener(ACT_AS_CHANGED_EVENT, resetFloatingState)
     }
   }, [])
 

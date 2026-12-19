@@ -1103,7 +1103,7 @@ func aliMailMessageStarred(tags []string) bool {
 	return false
 }
 
-func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder string, uid uint32, forceMarkRead bool) (*model.MailMessageDetail, error) {
+func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder string, uid uint32, forceMarkRead, readOnly bool) (*model.MailMessageDetail, error) {
 	remoteID, storedFolder, err := s.repo.GetRemoteMessageRef(account.ID, uid)
 	if err != nil {
 		return nil, ErrMailMessageNotFound
@@ -1148,7 +1148,7 @@ func (s *MailService) aliMailGetMessage(account *model.MailAccount, folder strin
 	if detail.HTMLBody == "" && detail.TextBody == "" {
 		detail.TextBody = response.Message.Summary
 	}
-	if !detail.Read || forceMarkRead {
+	if !readOnly && (!detail.Read || forceMarkRead) {
 		if err := s.aliMailBatchRemote(account, []string{remoteID}, "read", ""); err == nil {
 			detail.Read = true
 			s.invalidateMailboxState(account, false, folder, uid)

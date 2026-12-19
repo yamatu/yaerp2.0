@@ -684,7 +684,7 @@ func (s *TradeService) SearchOrdoroOrders(userID int64, query string, realActorI
 	}
 	if err != nil {
 		allowShared := false
-		if access, accErr := s.loadTradeUserAccess(userID); accErr == nil && (access.profile.CanViewAllOrders || access.positionCodes["packing"] || access.positionCodes["logistics"] || access.positionCodes["warehouse"]) {
+		if access, accErr := s.loadTradeUserAccess(userID); accErr == nil && access.profile.CanViewAllOrders {
 			allowShared = true
 		}
 		if !allowShared && len(realActorID) > 0 && realActorID[0] > 0 {

@@ -68,8 +68,26 @@ func (s *TradeService) ReplaceTradeImage(userID, orderID, attachmentID int64, fi
 	if !allowed {
 		return fmt.Errorf("当前账号不能修改这张图片")
 	}
-	if _, err := s.uploadSvc.ReplaceImageContent(attachmentID, file, header); err != nil {
-		return err
+	isAdmin, adminErr := s.isAdmin(userID)
+	if adminErr != nil {
+		return adminErr
+	}
+	canInPlace, checkErr := s.uploadSvc.CanMutateAttachmentInPlace(attachmentID, userID, isAdmin)
+	if checkErr != nil {
+		return checkErr
+	}
+	if canInPlace {
+		if _, err := s.uploadSvc.ReplaceImageContent(attachmentID, file, header); err != nil {
+			return err
+		}
+	} else {
+		copied, copyErr := s.uploadSvc.UploadReplacementImageCopy(userID, attachmentID, file, header)
+		if copyErr != nil {
+			return copyErr
+		}
+		if err := s.repo.RebindTradeImageAttachment(orderID, attachmentID, copied.ID); err != nil {
+			return err
+		}
 	}
 	s.notifyOrderUpdated(orderID)
 	return nil

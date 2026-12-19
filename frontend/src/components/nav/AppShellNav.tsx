@@ -41,7 +41,7 @@ import {
   isRealAdmin,
   switchActAsUser,
 } from '@/lib/auth'
-import type { AuthUser, ImpersonationTarget } from '@/types'
+import type { AuthUser, ImpersonationTarget, TradeAccessProfile } from '@/types'
 import {
   ENTERPRISE_NAV_GROUPS,
   URL_QUERY_CHANGED_EVENT,
@@ -155,6 +155,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const [collapsed, setCollapsed] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [badges, setBadges] = useState<ShellBadges>({ tasks: 0, mail: 0, channels: 0 })
+  const [tradeAccess, setTradeAccess] = useState<TradeAccessProfile | null>(null)
 
   const impersonateRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
@@ -268,15 +269,28 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     } finally {
       setTargetsLoaded(true)
     }
+    try {
+      const accessRes = await api.get<TradeAccessProfile>('/trade/access')
+      if (accessRes.code === 0 && accessRes.data) {
+        setTradeAccess(accessRes.data)
+      }
+    } catch {
+      // ignore transient error
+    }
     void loadBadges()
   }, [loadBadges])
 
   useEffect(() => {
     void refreshShellState()
     const onActAsChanged = () => {
+      prevMailUnreadRef.current = null
+      setTradeAccess(null)
       setActAs(getActAsUser())
       void fetchCurrentUser().then((u) => u && setUser(u)).catch(() => undefined)
-      void loadBadges()
+      void api.get<TradeAccessProfile>('/trade/access').then((r) => {
+        if (r.code === 0 && r.data) setTradeAccess(r.data)
+      }).catch(() => undefined)
+      void loadBadges({ silentMail: true })
     }
     const onFocus = () => void loadBadges()
     const onRefreshBadges = (event: Event) => {
@@ -329,9 +343,21 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     () =>
       ENTERPRISE_NAV_GROUPS.filter((g) => !g.adminOnly || admin).map((g) => ({
         ...g,
-        items: g.items.filter((i) => !i.adminOnly || admin),
+        items: g.items.filter((i) => {
+          if (i.adminOnly && !admin) return false
+          if (i.id === 'trade-boss') {
+            return Boolean(tradeAccess?.can_view_boss_panel || tradeAccess?.can_view_all_orders)
+          }
+          if (i.id === 'trade-customers') {
+            return tradeAccess ? Boolean(tradeAccess.can_view_customers || tradeAccess.can_view_all_orders) : admin
+          }
+          if (i.id === 'trade-suppliers') {
+            return tradeAccess ? Boolean(tradeAccess.can_view_suppliers || tradeAccess.can_view_all_orders) : admin
+          }
+          return true
+        }),
       })),
-    [admin],
+    [admin, tradeAccess],
   )
 
   const breadcrumb = useMemo(
@@ -369,7 +395,11 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       // ignore
     } finally {
       clearTokens()
-      router.replace('/login')
+      if (typeof window !== 'undefined') {
+        window.location.assign('/login')
+      } else {
+        router.replace('/login')
+      }
     }
   }
 

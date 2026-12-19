@@ -79,7 +79,7 @@ function groupRecords(records: TradeQuoteHistoryRecord[]): ProductGroup[] {
   }
   return Array.from(groups.entries())
     .map(([key, list]) => {
-      const sorted = [...list].sort((left, right) => right.quoted_at.localeCompare(left.quoted_at));
+      const sorted = [...list].sort((left, right) => (right.quoted_at || "").localeCompare(left.quoted_at || ""));
       const latest = sorted[0];
       const currencies = new Set(sorted.map((record) => record.currency));
       const prices = sorted.filter((record) => record.currency === latest.currency).map((record) => record.unit_price);
@@ -106,13 +106,14 @@ function groupRecords(records: TradeQuoteHistoryRecord[]): ProductGroup[] {
         acceptedCount: sorted.filter((record) => record.status === "accepted" && !record.declined).length,
       };
     })
-    .sort((left, right) => right.latest.quoted_at.localeCompare(left.latest.quoted_at));
+    .sort((left, right) => (right.latest.quoted_at || "").localeCompare(left.latest.quoted_at || ""));
 }
 
 interface QuoteHistoryViewProps {
   customers: TradeCustomer[];
   suppliers?: TradeSupplier[];
   canViewSupplierPricing?: boolean;
+  isProcurementOnly?: boolean;
   onOpenOrder: (orderID: number) => void;
 }
 
@@ -120,9 +121,12 @@ export function QuoteHistoryView({
   customers,
   suppliers = [],
   canViewSupplierPricing = false,
+  isProcurementOnly = false,
   onOpenOrder,
 }: QuoteHistoryViewProps) {
-  const [libraryTab, setLibraryTab] = useState<"customer" | "supplier">("customer");
+  const [libraryTab, setLibraryTab] = useState<"customer" | "supplier">(
+    isProcurementOnly && canViewSupplierPricing ? "supplier" : "customer",
+  );
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [customerID, setCustomerID] = useState(0);
@@ -449,7 +453,12 @@ export function QuoteHistoryView({
           </>
         )}
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400">
-          {canViewProfit ? (
+          {libraryTab === "supplier" && canViewSupplierPricing ? (
+            <>
+              <Lock className="h-3.5 w-3.5 text-[#2F567E]" />
+              <span className="text-[#2F567E]">采购视图：仅显示供应商与历史采购价（已隐藏客户卖价与利润）</span>
+            </>
+          ) : canViewProfit ? (
             "管理员视图：含对客报价、采购成本与利润"
           ) : isBuyerCostOnly ? (
             <>

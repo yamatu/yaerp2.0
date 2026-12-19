@@ -222,7 +222,7 @@ import {
 } from "@/lib/tradeItems";
 import { WhatsAppAvatarImage } from "@/components/whatsapp/WhatsAppAvatarImage";
 import api from "@/lib/api";
-import { getStoredUser, isAdmin } from "@/lib/auth";
+import { getStoredUser, isAdmin, isReadOnlyImpersonation } from "@/lib/auth";
 import { setReturnTarget } from "@/lib/returnNavigation";
 import { wsClient } from "@/lib/ws";
 import type {
@@ -1170,10 +1170,23 @@ function calendarMonthKey() {
 }
 
 export default function TradeWorkspacePage() {
+  return (
+    <AuthGuard>
+      <TradeWorkspacePageContent />
+    </AuthGuard>
+  );
+}
+
+function TradeWorkspacePageContent() {
   const router = useRouter();
   const profile = getStoredUser();
   const adminMode = isAdmin(profile);
+  const readOnlyImpersonation = isReadOnlyImpersonation(profile);
   const detailOrderIDRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const settingsOpenRef = useRef(false);
+  const quotationEnabledRef = useRef(true);
   const realtimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restoredRef = useRef(false);
   const initialRestoredRef = useRef(false);
@@ -1313,6 +1326,9 @@ export default function TradeWorkspacePage() {
     useState<TradeCustomer | null>(null);
   const [customerDeleteReason, setCustomerDeleteReason] = useState("");
   const [deletingCustomer, setDeletingCustomer] = useState(false);
+  const [sessionCreatedCustomerIDs, setSessionCreatedCustomerIDs] = useState<
+    number[]
+  >([]);
   const [customerDeleteApprovalsOpen, setCustomerDeleteApprovalsOpen] =
     useState(false);
   const [decidingCustomerDeleteID, setDecidingCustomerDeleteID] = useState<
@@ -1394,6 +1410,7 @@ export default function TradeWorkspacePage() {
   const [deletingOrderItem, setDeletingOrderItem] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  settingsOpenRef.current = settingsOpen;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("modules");
   const [positionsDraft, setPositionsDraft] = useState<
     Record<string, number[]>
@@ -1490,17 +1507,22 @@ export default function TradeWorkspacePage() {
   }, []);
 
   const refreshOrdersAndDashboard = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
       const requestedMonth = orderMonthRef.current;
+      const shouldFetchQuotes = quotationEnabledRef.current;
       const [dashboardRes, ordersRes, quotesRes, monthsRes] = await Promise.all([
         api.get<TradeDashboard>("/trade/dashboard"),
         api.get<TradeOrder[]>(tradeOrdersPath(requestedMonth)),
-        api.get<TradeOrder[]>("/trade/orders?kind=quotes"),
+        shouldFetchQuotes
+          ? api.get<TradeOrder[]>("/trade/orders?kind=quotes")
+          : Promise.resolve({ code: 0, message: "", data: [] as TradeOrder[] }),
         api.get<TradeSettlementMonth[]>("/trade/settlement-months"),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       if (dashboardRes.code === 0 && dashboardRes.data) setDashboard(dashboardRes.data);
       if (ordersRes.code === 0 && orderMonthRef.current === requestedMonth) setOrders(ordersRes.data || []);
-      if (quotesRes.code === 0) setQuotes(quotesRes.data || []);
+      if (shouldFetchQuotes && quotesRes.code === 0) setQuotes(quotesRes.data || []);
       if (monthsRes.code === 0 && monthsRes.data) setSettlementMonths(monthsRes.data);
     } catch {
       // non-fatal background sync
@@ -1509,16 +1531,20 @@ export default function TradeWorkspacePage() {
 
   const loadData = useCallback(
     async (quiet = false) => {
+      const seq = ++loadSeqRef.current;
       if (quiet) setRefreshing(true);
       else setLoading(true);
       setError("");
       try {
+        const shouldFetchQuotes = quotationEnabledRef.current;
         const requests = [
           api.get<TradeAccessProfile>("/trade/access"),
           api.get<TradeDashboard>("/trade/dashboard"),
           api.get<TradeCustomer[]>("/trade/customers"),
           api.get<TradeOrder[]>(tradeOrdersPath(orderMonthRef.current)),
-          api.get<TradeOrder[]>("/trade/orders?kind=quotes"),
+          shouldFetchQuotes
+            ? api.get<TradeOrder[]>("/trade/orders?kind=quotes")
+            : Promise.resolve({ code: 0, message: "", data: [] as TradeOrder[] }),
           api.get<TradeSupplier[]>("/trade/suppliers"),
           api.get<TradePosition[]>("/trade/positions"),
           api.get<TradeSettings>("/trade/settings"),
@@ -1540,6 +1566,7 @@ export default function TradeWorkspacePage() {
           customerDeleteResponse,
           monthsResponse,
         ] = await Promise.all(requests);
+        if (seq !== loadSeqRef.current) return;
         const responses = [
           accessResponse,
           dashboardResponse,
@@ -1560,7 +1587,7 @@ export default function TradeWorkspacePage() {
         // The month may have changed while loading; that switch loads its own list.
         if (orderMonthRef.current === requestedMonth)
           setOrders(orderResponse.data || []);
-        setQuotes(quotesResponse.data || []);
+        if (shouldFetchQuotes) setQuotes(quotesResponse.data || []);
         setSettlementMonths(monthsResponse.data || []);
         setSuppliers(supplierResponse.data || []);
         setPositions(positionResponse.data || []);
@@ -1576,56 +1603,65 @@ export default function TradeWorkspacePage() {
         };
         loadedSettings.payment_record_permissions =
           loadedSettings.payment_record_permissions || [];
+        quotationEnabledRef.current = loadedSettings.modules?.quotation !== false;
         setSettings(loadedSettings);
-        setPaymentMethodsText(
-          (loadedSettings.payment_methods || []).join("\n"),
-        );
-        setPIProfileDraft(loadedSettings.pi_profile);
-        const configuredPaymentPermissions = Object.fromEntries(
-          loadedSettings.payment_record_permissions.map((permission) => [
-            permission.user_id,
-            permission.access,
-          ]),
-        ) as Record<number, TradePaymentRecordAccess>;
-        setPaymentRecordPermissionsDraft(configuredPaymentPermissions);
-        setPositionsDraft(
-          Object.fromEntries(
-            (positionResponse.data || []).map((position) => [
-              position.code,
-              position.members.map((member) => member.user_id),
+        if (!settingsOpenRef.current) {
+          setPaymentMethodsText(
+            (loadedSettings.payment_methods || []).join("\n"),
+          );
+          setPIProfileDraft(loadedSettings.pi_profile);
+          const configuredPaymentPermissions = Object.fromEntries(
+            loadedSettings.payment_record_permissions.map((permission) => [
+              permission.user_id,
+              permission.access,
             ]),
-          ),
-        );
+          ) as Record<number, TradePaymentRecordAccess>;
+          setPaymentRecordPermissionsDraft(configuredPaymentPermissions);
+          setPositionsDraft(
+            Object.fromEntries(
+              (positionResponse.data || []).map((position) => [
+                position.code,
+                position.members.map((member) => member.user_id),
+              ]),
+            ),
+          );
+        }
         if (adminMode) {
           const userResponse = await api.get<PageData<User>>("/users?page=1&size=1000");
+          if (seq !== loadSeqRef.current) return;
           if (userResponse.code === 0) {
             const availableUsers = (userResponse.data?.list || []).filter(
               (user) => user.status === 1,
             );
             setUsers(availableUsers);
-            setPaymentRecordPermissionsDraft((current) => {
-              const next: Record<number, TradePaymentRecordAccess> = {};
-              availableUsers.forEach((user) => {
-                next[user.id] =
-                  current[user.id] ??
-                  defaultPaymentRecordAccess(
-                    user.id,
-                    positionResponse.data || [],
-                  );
+            if (!settingsOpenRef.current) {
+              setPaymentRecordPermissionsDraft((current) => {
+                const next: Record<number, TradePaymentRecordAccess> = {};
+                availableUsers.forEach((user) => {
+                  next[user.id] =
+                    current[user.id] ??
+                    defaultPaymentRecordAccess(
+                      user.id,
+                      positionResponse.data || [],
+                    );
+                });
+                return next;
               });
-              return next;
-            });
+            }
           }
         }
       } catch (loadError) {
+        if (seq !== loadSeqRef.current) return;
         setError(
           loadError instanceof Error
             ? loadError.message
             : "加载外贸业务数据失败",
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [adminMode],
@@ -1635,12 +1671,12 @@ export default function TradeWorkspacePage() {
   const openOrderByIDRef = useRef<(orderID: number) => Promise<void>>(async () => {});
 
   const loadOrderDetail = useCallback(
-    async (orderID: number, showLoader = true, silentIfMissing = false) => {
+    async (orderID: number, showLoader = true, silentIfMissing = false): Promise<TradeOrder | null> => {
       const seq = ++detailSeqRef.current;
       if (showLoader) setDetailLoading(true);
       try {
         const response = await api.get<TradeOrder>(`/trade/orders/${orderID}`);
-        if (seq !== detailSeqRef.current) return;
+        if (seq !== detailSeqRef.current) return null;
         if (response.code !== 0 || !response.data) {
           if (silentIfMissing) {
             setDetailOrder(null);
@@ -1650,7 +1686,7 @@ export default function TradeWorkspacePage() {
               TRADE_STATE_KEY,
               JSON.stringify({ ...saved, detailOrderId: undefined }),
             );
-            return;
+            return null;
           }
           throw new Error(response.message || "加载业务单详情失败");
         }
@@ -1665,8 +1701,9 @@ export default function TradeWorkspacePage() {
         setInspectionItemID((current) =>
           resolveInspectionItemID(response.data!, current),
         );
+        return response.data;
       } catch (detailError) {
-        if (seq !== detailSeqRef.current) return;
+        if (seq !== detailSeqRef.current) return null;
         setDetailOrder(null);
         detailOrderIDRef.current = null;
         setError(
@@ -1674,6 +1711,7 @@ export default function TradeWorkspacePage() {
             ? detailError.message
             : "加载业务单详情失败",
         );
+        return null;
       } finally {
         if (showLoader && seq === detailSeqRef.current) setDetailLoading(false);
       }
@@ -2521,6 +2559,32 @@ export default function TradeWorkspacePage() {
     setError("");
   };
 
+  const isNewlyCreatedCustomer = useCallback(
+    (customer: TradeCustomer | null | undefined) => {
+      if (!customer) return false;
+      if (sessionCreatedCustomerIDs.includes(customer.id)) return true;
+      const createdAt = customer.created_at
+        ? new Date(customer.created_at).getTime()
+        : 0;
+      if (!createdAt || Number.isNaN(createdAt)) return false;
+      return Date.now() - createdAt <= 24 * 60 * 60 * 1000;
+    },
+    [sessionCreatedCustomerIDs],
+  );
+
+  const canDirectDeleteCustomer = useCallback(
+    (customer: TradeCustomer | null | undefined) => {
+      if (!customer || readOnlyImpersonation) return false;
+      if (tradeAccess?.is_admin) return true;
+      if (!tradeAccess?.can_create_customers) return false;
+      if (!profile?.id || customer.owner_id !== profile.id) return false;
+      if ((customer.order_count || 0) > 0) return false;
+      if ((customer.credit_balances?.length || 0) > 0) return false;
+      return isNewlyCreatedCustomer(customer);
+    },
+    [isNewlyCreatedCustomer, profile?.id, readOnlyImpersonation, tradeAccess],
+  );
+
   const saveCustomer = async (customerDraft: CustomerDraft) => {
     if (!customerDraft.name.trim()) return setError("请输入客户名称。");
     setSavingCustomer(true);
@@ -2552,13 +2616,16 @@ export default function TradeWorkspacePage() {
           : response.data.integration_warning ||
               `客户「${response.data.name}」已建档。`,
       );
+      const saved = response.data;
       if (!editingCustomer) {
         setOrderDraft((current) => ({
           ...current,
-          customer_id: response.data!.id,
+          customer_id: saved.id,
         }));
+        setSessionCreatedCustomerIDs((current) =>
+          current.includes(saved.id) ? current : [saved.id, ...current],
+        );
       }
-      const saved = response.data;
       setCustomers((current) =>
         editingCustomer
           ? current.map((item) => (item.id === saved.id ? saved : item))
@@ -2587,30 +2654,46 @@ export default function TradeWorkspacePage() {
 
   const submitCustomerDelete = async () => {
     if (!customerDeleteTarget) return;
-    if (!tradeAccess?.is_admin && !customerDeleteReason.trim()) {
+    const directDelete = canDirectDeleteCustomer(customerDeleteTarget);
+    if (!directDelete && !customerDeleteReason.trim()) {
       setError("请填写删除客户的原因，管理员审批时会看到这段说明。");
       return;
     }
     setDeletingCustomer(true);
     setError("");
     try {
-      const response = tradeAccess?.is_admin
+      const deletedID = customerDeleteTarget.id;
+      const deletedName = customerDeleteTarget.name;
+      const response = directDelete
         ? await api.delete<TradeCustomerDeleteRequest>(
-            `/trade/customers/${customerDeleteTarget.id}`,
+            `/trade/customers/${deletedID}`,
           )
         : await api.post<TradeCustomerDeleteRequest>(
-            `/trade/customers/${customerDeleteTarget.id}/delete-request`,
+            `/trade/customers/${deletedID}/delete-request`,
             { reason: customerDeleteReason.trim() },
           );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "提交客户删除操作失败");
       setNotice(
-        tradeAccess?.is_admin
-          ? `客户「${customerDeleteTarget.name}」已删除，历史订单和客户频道仍然保留。`
-          : `客户「${customerDeleteTarget.name}」的删除申请已提交，等待管理员审批。`,
+        directDelete
+          ? tradeAccess?.is_admin
+            ? `客户「${deletedName}」已删除，历史订单和客户频道仍然保留。`
+            : `刚新建的客户「${deletedName}」已删除。`
+          : `客户「${deletedName}」的删除申请已提交，等待管理员审批。`,
       );
-      if (tradeAccess?.is_admin) {
-        setCustomerFilter("all");
+      if (directDelete) {
+        setCustomers((current) => current.filter((item) => item.id !== deletedID));
+        setSessionCreatedCustomerIDs((current) =>
+          current.filter((id) => id !== deletedID),
+        );
+        setOrderDraft((current) =>
+          current.customer_id === deletedID
+            ? { ...current, customer_id: 0 }
+            : current,
+        );
+        if (customerFilter === String(deletedID)) {
+          setCustomerFilter("all");
+        }
       }
       setCustomerDeleteTarget(null);
       setCustomerDeleteReason("");
@@ -3346,7 +3429,7 @@ export default function TradeWorkspacePage() {
     }
   }, []);
 
-  const openOrderDetail = async (order: TradeOrder) => {
+  const openOrderDetail = useCallback(async (order: TradeOrder): Promise<TradeOrder | null> => {
     captureListScrollY();
     setDetailOrder(order);
     setDetailViewStage(safeDetailViewStage(order.stage));
@@ -3362,8 +3445,19 @@ export default function TradeWorkspacePage() {
         detailDrawerScrollRef.current.scrollTop = 0;
       }
     });
-    await loadOrderDetail(order.id);
-  };
+    return loadOrderDetail(order.id);
+  }, [captureListScrollY, loadOrderDetail, persistWorkspaceState]);
+
+  const handleKanbanOpenOrder = useCallback(
+    (order: TradeOrder) => {
+      void openOrderDetail(order);
+    },
+    [openOrderDetail],
+  );
+
+  const handleKanbanOpenOrdoroLabel = useCallback((order: TradeOrder) => {
+    setOrdoroLabelOrder(order);
+  }, []);
 
   const openOrderSupplement = async (order: TradeOrder, preferFull = false) => {
     const missing = getOrderProfitMissingFields(order);
@@ -4896,12 +4990,16 @@ export default function TradeWorkspacePage() {
   );
 
   // 「成交订单」tab focuses on fulfillment stages; pre-deal quotations live in 「客户报价」.
-  const visibleStages = STAGES.filter(
-    (stage) =>
-      !QUOTE_STAGES.includes(stage.key) &&
-      (tradeStageEnabled(stage.key, modules) ||
-        (modules.show_legacy_stages &&
-          (dashboard?.stage_counts?.[stage.key] || 0) > 0)),
+  const visibleStages = useMemo(
+    () =>
+      STAGES.filter(
+        (stage) =>
+          !QUOTE_STAGES.includes(stage.key) &&
+          (tradeStageEnabled(stage.key, modules) ||
+            (modules.show_legacy_stages &&
+              (dashboard?.stage_counts?.[stage.key] || 0) > 0)),
+      ),
+    [modules, dashboard?.stage_counts],
   );
   // Admins/managers edit prices and cost; the order's salesperson edits the
   // selling side only (the server ignores cost fields from them).
@@ -5321,7 +5419,6 @@ export default function TradeWorkspacePage() {
     : ["T/T 电汇"];
 
   return (
-    <AuthGuard>
       <div className="min-h-screen bg-[#F8F9FB] text-slate-900">
         <CurrencySearchEnhancer />
         <datalist id="trade-payment-options">
@@ -6883,8 +6980,8 @@ export default function TradeWorkspacePage() {
                         formatMoney={formatFinancialMoney}
                         priorityLabels={PRIORITY_LABELS}
                         priorityClass={priorityClass}
-                        onOpenOrder={(order) => void openOrderDetail(order)}
-                        onOpenOrdoroLabel={(order) => setOrdoroLabelOrder(order)}
+                        onOpenOrder={handleKanbanOpenOrder}
+                        onOpenOrdoroLabel={handleKanbanOpenOrdoroLabel}
                       />
                     )}
                   </div>
@@ -7810,14 +7907,17 @@ export default function TradeWorkspacePage() {
                   search={search}
                   onSearchChange={setSearch}
                   tradeAccess={tradeAccess}
+                  currentUserID={profile?.id}
+                  readOnly={readOnlyImpersonation}
                   onCreateQuote={() => openOrderModal()}
                   onOpenDetail={(quoteOrder) => void openOrderDetail(quoteOrder)}
                   onOpenSupplierQuote={(quoteOrder) => {
                     void (async () => {
-                      await openOrderDetail(quoteOrder);
+                      const loaded = await openOrderDetail(quoteOrder);
+                      if (!loaded || detailOrderIDRef.current !== quoteOrder.id) return;
                       setDetailViewStage("supplier_quote");
                       setQuoteDrafts(
-                        (quoteOrder.items || []).map((item) =>
+                        (loaded.items || []).map((item) =>
                           supplierQuoteDraftForItem(item.id),
                         ),
                       );
@@ -7836,11 +7936,12 @@ export default function TradeWorkspacePage() {
                 customers={tradeAccess?.can_view_customers ? customers : []}
                 suppliers={tradeAccess?.can_view_suppliers ? suppliers : []}
                 canViewSupplierPricing={Boolean(tradeAccess?.can_view_supplier_pricing)}
+                isProcurementOnly={Boolean(tradeAccess?.is_procurement_only)}
                 onOpenOrder={(orderID) => void openOrderByID(orderID)}
               />
             )}
 
-            {activeView === "boss" && (
+            {activeView === "boss" && tradeAccess?.can_view_all_orders && (
               <TradeBossPanel
                 settlementStartDay={settlementStartDay}
                 onOpenOrder={(orderID) => void openOrderByID(orderID)}
@@ -7851,7 +7952,7 @@ export default function TradeWorkspacePage() {
               />
             )}
 
-            {activeView === "customers" && (
+            {activeView === "customers" && tradeAccess?.can_view_customers && (
               <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
@@ -8096,7 +8197,7 @@ export default function TradeWorkspacePage() {
               </>
             )}
 
-            {activeView === "suppliers" && (
+            {activeView === "suppliers" && tradeAccess?.can_view_suppliers && (
               <div className="divide-y divide-slate-100 md:hidden">
                 {filteredSuppliers.length === 0 ? (
                   <div className="flex h-40 items-center justify-center text-sm text-slate-400">
@@ -8150,7 +8251,7 @@ export default function TradeWorkspacePage() {
               </div>
             )}
 
-            {activeView === "suppliers" && (
+            {activeView === "suppliers" && tradeAccess?.can_view_suppliers && (
               <div className="hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[900px] text-sm">
                   <thead className="bg-slate-50 text-left text-xs text-slate-500">
@@ -8255,6 +8356,7 @@ export default function TradeWorkspacePage() {
             editingCustomer={editingCustomer}
             initialMode={customerMode}
             saving={savingCustomer}
+            error={error}
             sourceLabels={SOURCE_LABELS}
             statusLabels={CUSTOMER_STATUS_LABELS}
             whatsAppAccount={whatsAppAccount}
@@ -8363,9 +8465,12 @@ export default function TradeWorkspacePage() {
           </div>
         )}
 
-        {customerDeleteTarget && (
+        {customerDeleteTarget && (() => {
+          const directDelete = canDirectDeleteCustomer(customerDeleteTarget);
+          const isSelfNewDelete = directDelete && !tradeAccess?.is_admin;
+          return (
           <div
-            data-movable-dialog className="fixed inset-0 z-[63] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
+            data-movable-dialog className="fixed inset-0 z-[76] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !deletingCustomer)
                 setCustomerDeleteTarget(null);
@@ -8375,9 +8480,11 @@ export default function TradeWorkspacePage() {
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="font-semibold">
-                    {tradeAccess?.is_admin
-                      ? "确认删除客户"
-                      : "申请删除客户"}
+                    {isSelfNewDelete
+                      ? "确认删除新建客户"
+                      : directDelete
+                        ? "确认删除客户"
+                        : "申请删除客户"}
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500">
                     {customerDeleteTarget.customer_code} ·{" "}
@@ -8395,10 +8502,17 @@ export default function TradeWorkspacePage() {
                 </button>
               </div>
               <div className="space-y-4 p-4">
+                {error && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {error}
+                  </div>
+                )}
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-sm leading-6 text-amber-900">
-                  {tradeAccess?.is_admin
-                    ? `删除后客户不会再出现在客户列表，也不能用于新建询价；已有 ${customerDeleteTarget.order_count} 个历史订单及客户频道会继续保留。`
-                    : "提交后不会立即删除，需要管理员查看原因并同意。审批前客户资料仍可正常使用。"}
+                  {isSelfNewDelete
+                    ? "该客户为你 24 小时内新建且尚无任何报价或订单记录，可直接删除。删除后不会再出现在客户列表中。"
+                    : directDelete
+                      ? `删除后客户不会再出现在客户列表，也不能用于新建询价；已有 ${customerDeleteTarget.order_count} 个历史订单及客户频道会继续保留。`
+                      : "提交后不会立即删除，需要管理员查看原因并同意。审批前客户资料仍可正常使用。"}
                 </div>
                 {tradeAccess?.is_admin &&
                   pendingCustomerDeleteByCustomer.get(
@@ -8417,7 +8531,7 @@ export default function TradeWorkspacePage() {
                       </div>
                     </div>
                   )}
-                {!tradeAccess?.is_admin && (
+                {!directDelete && (
                   <label className="block text-sm font-medium text-slate-700">
                     删除原因<span className="text-rose-500"> *</span>
                     <textarea
@@ -8445,7 +8559,7 @@ export default function TradeWorkspacePage() {
                   onClick={() => void submitCustomerDelete()}
                   disabled={
                     deletingCustomer ||
-                    (!tradeAccess?.is_admin && !customerDeleteReason.trim())
+                    (!directDelete && !customerDeleteReason.trim())
                   }
                   className="inline-flex h-9 items-center gap-2 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white disabled:opacity-40"
                 >
@@ -8454,12 +8568,13 @@ export default function TradeWorkspacePage() {
                   ) : (
                     <Trash2 className="h-4 w-4" />
                   )}
-                  {tradeAccess?.is_admin ? "确认删除" : "提交申请"}
+                  {directDelete ? "确认删除" : "提交申请"}
                 </button>
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {aiImportOpen && (
           <div
@@ -8587,19 +8702,21 @@ export default function TradeWorkspacePage() {
                         <Warehouse className="h-4 w-4" />
                         {stageDefinition(contractStage)?.label}
                       </div>
-                      <div className="mt-1 text-xs leading-5 text-cyan-700">
-                        <input
-                          type="checkbox"
-                          checked={paidContract}
-                          disabled={parsingAIImport || applyingAIImport}
-                          onChange={(e) => {
-                            setPaidContract(e.target.checked);
-                            setAIImportDraft(null);
-                            setError("");
-                          }}
-                        />{" "}
-                        已收款合同（取消勾选仅用于历史到货资料）
-                      </div>
+                      {tradeAccess?.can_view_supplier_pricing && (
+                        <div className="mt-1 text-xs leading-5 text-cyan-700">
+                          <input
+                            type="checkbox"
+                            checked={paidContract}
+                            disabled={parsingAIImport || applyingAIImport}
+                            onChange={(e) => {
+                              setPaidContract(e.target.checked);
+                              setAIImportDraft(null);
+                              setError("");
+                            }}
+                          />{" "}
+                          已收款合同（取消勾选仅用于历史到货资料）
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -9081,7 +9198,7 @@ export default function TradeWorkspacePage() {
           </div>
         )}
 
-        {orderModalOpen && (
+        {orderModalOpen && tradeAccess?.can_create_orders && !readOnlyImpersonation && (
           <div
             data-movable-dialog className="fixed inset-0 z-[62] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
             onMouseDown={(event) => {
@@ -9106,22 +9223,74 @@ export default function TradeWorkspacePage() {
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {error && !customerModalOpen && !customerDeleteTarget && (
+                  <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {error}
+                  </div>
+                )}
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="text-sm font-medium text-slate-700 sm:col-span-2">
-                    客户<span className="text-rose-500"> *</span>
-                    <div className="mt-1.5">
-                      <CustomerCombobox
-                        customers={customers}
-                        value={orderDraft.customer_id}
-                        onChange={(customerID) =>
-                          setOrderDraft((current) => ({
-                            ...current,
-                            customer_id: customerID,
-                          }))
-                        }
-                      />
-                    </div>
-                  </label>
+                  <div className="text-sm font-medium text-slate-700 sm:col-span-2">
+                    {(() => {
+                      const selectedQuoteCustomer = customers.find(
+                        (item) => item.id === orderDraft.customer_id,
+                      );
+                      const canDeleteSelected = canDirectDeleteCustomer(
+                        selectedQuoteCustomer,
+                      );
+                      const selectedIsNew = isNewlyCreatedCustomer(
+                        selectedQuoteCustomer,
+                      );
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              客户<span className="text-rose-500"> *</span>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {tradeAccess?.can_create_customers && (
+                                <button
+                                  type="button"
+                                  onClick={() => openCustomerModal("manual")}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/10"
+                                >
+                                  <UserPlus className="h-3.5 w-3.5" />
+                                  新建客户
+                                </button>
+                              )}
+                              {selectedQuoteCustomer && canDeleteSelected && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCustomerDelete(selectedQuoteCustomer)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+                                  title="删除当前选中的客户"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  {selectedIsNew ? "删除新建客户" : "删除客户"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-1.5">
+                            <CustomerCombobox
+                              customers={customers}
+                              value={orderDraft.customer_id}
+                              onChange={(customerID) =>
+                                setOrderDraft((current) => ({
+                                  ...current,
+                                  customer_id: customerID,
+                                }))
+                              }
+                              isRecentlyCreated={isNewlyCreatedCustomer}
+                              canDeleteCustomer={canDirectDeleteCustomer}
+                              onDeleteCustomer={openCustomerDelete}
+                            />
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
                   <label className="text-sm font-medium text-slate-700 sm:col-span-2">
                     报价主题 <span className="text-xs font-normal text-slate-400">（留空自动生成）</span>
                     <input
@@ -9534,21 +9703,22 @@ export default function TradeWorkspacePage() {
           />
         )}
 
-        {followupModalOrder && (
+        {followupModalOrder && !readOnlyImpersonation && (
           <TradeQuoteFollowupQuickModal
             order={followupModalOrder}
+            currentUserID={profile?.id}
+            isAdminOrManager={Boolean(tradeAccess?.can_view_all_orders)}
             onUpdated={(updated) => {
               patchOrderInList(updated);
               if (detailOrder?.id === updated.id) setDetailOrder(updated);
               setNotice("客户跟进记录已保存。");
-              void refreshOrdersAndDashboard();
             }}
             onClose={() => setFollowupModalOrder(null)}
             onError={setError}
           />
         )}
 
-        {convertModalOrder && (
+        {convertModalOrder && !readOnlyImpersonation && (
           <ConvertQuoteToOrderModal
             order={convertModalOrder}
             paymentMethods={paymentOptions}
@@ -9565,7 +9735,7 @@ export default function TradeWorkspacePage() {
           />
         )}
 
-        {quoteModalOpen && detailOrder && (
+        {quoteModalOpen && detailOrder && !readOnlyImpersonation && (
           <SupplierQuoteBatchModal
             order={detailOrder}
             suppliers={suppliers}
@@ -9573,6 +9743,7 @@ export default function TradeWorkspacePage() {
             onChange={setQuoteDrafts}
             editing={editingSupplierQuoteID !== null}
             saving={savingQuote}
+            error={error}
             canAddItems={Boolean(detailOrder.access?.can_add_items)}
             canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
             defaultCurrency={defaultSupplierQuoteCurrency}
@@ -9969,7 +10140,7 @@ export default function TradeWorkspacePage() {
           </div>
         )}
 
-        {confirmedOrderOpen && (
+        {confirmedOrderOpen && tradeAccess?.can_create_orders && !readOnlyImpersonation && (
           <ConfirmedOrderModal
             customers={customers}
             suppliers={suppliers}
@@ -9985,7 +10156,7 @@ export default function TradeWorkspacePage() {
           />
         )}
 
-        {sheetImportOpen && (
+        {sheetImportOpen && tradeAccess?.can_create_orders && !readOnlyImpersonation && (
           <OrderSheetImportModal
             customers={customers}
             users={users}
@@ -10000,7 +10171,7 @@ export default function TradeWorkspacePage() {
           />
         )}
 
-        {ordoroImportOpen && (
+        {ordoroImportOpen && tradeAccess?.can_create_orders && !readOnlyImpersonation && (
           <OrdoroImportModal
             users={users}
             canAssignOwner={Boolean(tradeAccess?.can_view_all_orders)}
@@ -12640,7 +12811,7 @@ export default function TradeWorkspacePage() {
                             orderId={detailOrder.id}
                             hasTrackingNumbers={hasOrderTrackingNumbers}
                             trackingKey={orderTrackingKey}
-                            isAdmin={Boolean(tradeAccess?.can_view_all_orders)}
+                            isAdmin={Boolean(tradeAccess?.is_admin)}
                             onOpenSettings={() => setTrackingSettingsOpen(true)}
                           />
                         )}
@@ -13531,14 +13702,15 @@ export default function TradeWorkspacePage() {
                         detailOrder.access?.can_view_customer && (
                         <div className="mt-6">
                           <TradeQuoteFollowupPanel
+                            key={detailOrder.id}
                             order={detailOrder}
                             currentUserID={profile?.id}
                             isAdminOrManager={Boolean(tradeAccess?.can_view_all_orders)}
+                            readOnly={readOnlyImpersonation}
                             onUpdated={(updated) => {
                               setDetailOrder(updated);
                               patchOrderInList(updated);
                               setNotice("跟进记录已更新。");
-                              void refreshOrdersAndDashboard();
                             }}
                             onOpenConvert={() => setConvertModalOrder(detailOrder)}
                             onError={setError}
@@ -13555,6 +13727,10 @@ export default function TradeWorkspacePage() {
                               detailOrder.required_position_name ||
                               "业务负责人"
                             }
+                            currentStageLabel={
+                              stageDefinition(detailOrder.stage, detailOrder)
+                                ?.label
+                            }
                             blockers={blockers}
                             note={advanceNote}
                             flowing={flowing || stagePending}
@@ -13566,6 +13742,47 @@ export default function TradeWorkspacePage() {
                                   )?.label
                                 : undefined
                             }
+                            returnTargetHint={(() => {
+                              const prev = previousStage(detailOrder);
+                              if (!prev) return undefined;
+                              if (prev === "inquiry") {
+                                return detailOrder.owner_name
+                                  ? `${detailOrder.owner_name}（业务员）`
+                                  : "业务员（订单负责人）";
+                              }
+                              const matchedPositions =
+                                prev === "supplier_quote"
+                                  ? positions.filter(
+                                      (p) =>
+                                        p.enabled &&
+                                        (p.stage === "supplier_quote" ||
+                                          p.stage === "purchase"),
+                                    )
+                                  : positions.filter(
+                                      (p) => p.enabled && p.stage === prev,
+                                    );
+                              const memberNames = Array.from(
+                                new Set(
+                                  matchedPositions.flatMap((p) =>
+                                    (p.members || [])
+                                      .map((m) => m.username)
+                                      .filter(Boolean),
+                                  ),
+                                ),
+                              );
+                              const posLabel =
+                                matchedPositions[0]?.name ||
+                                stageDefinition(prev, detailOrder)?.label ||
+                                "";
+                              if (memberNames.length > 0) {
+                                return posLabel
+                                  ? `${memberNames.join("、")}（${posLabel}）`
+                                  : memberNames.join("、");
+                              }
+                              return detailOrder.owner_name
+                                ? `${detailOrder.owner_name}${posLabel ? `（${posLabel}）` : ""}`
+                                : posLabel || undefined;
+                            })()}
                             advanceLabel={
                               nextStage(detailOrder)
                                 ? stageDefinition(
@@ -13586,9 +13803,10 @@ export default function TradeWorkspacePage() {
                             onReturn={
                               detailOrder.can_return &&
                               previousStage(detailOrder)
-                                ? () =>
+                                ? (reason) =>
                                     void flowOrder(
                                       previousStage(detailOrder)!,
+                                      reason,
                                     )
                                 : undefined
                             }
@@ -15329,6 +15547,7 @@ export default function TradeWorkspacePage() {
 
         {activeView === "customers" &&
           tradeAccess?.can_create_customers &&
+          !readOnlyImpersonation &&
           !detailOrder &&
           !mobileFilterOpen && (
           <button
@@ -15342,6 +15561,5 @@ export default function TradeWorkspacePage() {
           </button>
         )}
       </div>
-    </AuthGuard>
   );
 }

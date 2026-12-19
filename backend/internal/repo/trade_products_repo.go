@@ -209,6 +209,27 @@ func (r *TradeRepo) TradeImageSource(orderID, attachmentID int64) (string, int64
 	return source, uploadedBy, err
 }
 
+func (r *TradeRepo) RebindTradeImageAttachment(orderID, oldAttachmentID, newAttachmentID int64) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`UPDATE trade_item_images SET attachment_id = $3 WHERE order_id = $1 AND attachment_id = $2`,
+		orderID, oldAttachmentID, newAttachmentID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`UPDATE trade_inspection_photos SET attachment_id = $3 WHERE order_id = $1 AND attachment_id = $2`,
+		orderID, oldAttachmentID, newAttachmentID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *TradeRepo) ListParcels(orderID int64) ([]model.TradeParcel, error) {
 	rows, err := r.db.Query(
 		`SELECT id,order_id,parcel_no,COALESCE(forwarder_hub,''),carrier,tracking_no,shipping_status,ship_date,actual_freight_currency,

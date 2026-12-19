@@ -1882,6 +1882,31 @@ func (r *ChannelRepo) CountManageableGalleryImages(attachmentIDs []int64, userID
 	return count, err
 }
 
+func (r *ChannelRepo) UpdateMessageAttachmentID(messageID, newAttachmentID int64) error {
+	_, err := r.db.Exec(
+		`UPDATE channel_messages SET attachment_id = $2 WHERE id = $1`,
+		messageID, newAttachmentID,
+	)
+	return err
+}
+
+func (r *ChannelRepo) RebindGalleryImageForUser(oldAttachmentID, newAttachmentID, userID int64) error {
+	_, err := r.db.Exec(
+		`UPDATE gallery_images
+		    SET attachment_id = $2
+		  WHERE attachment_id = $1
+		    AND (
+		        saved_by = $3
+		        OR EXISTS (
+		            SELECT 1 FROM gallery_directories gd
+		             WHERE gd.id = gallery_images.directory_id AND gd.owner_id = $3
+		        )
+		    )`,
+		oldAttachmentID, newAttachmentID, userID,
+	)
+	return err
+}
+
 func (r *ChannelRepo) ListManageableGalleryImageIDs(attachmentIDs []int64, userID int64) (map[int64]bool, error) {
 	result := make(map[int64]bool, len(attachmentIDs))
 	if len(attachmentIDs) == 0 {

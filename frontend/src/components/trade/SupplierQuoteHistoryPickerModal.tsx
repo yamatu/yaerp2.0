@@ -93,11 +93,22 @@ export function SupplierQuoteHistoryPickerModal({
     }));
   }, [records]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       data-movable-dialog
       className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -164,7 +175,9 @@ export function SupplierQuoteHistoryPickerModal({
                 <span key={st.currency} className="rounded-md bg-white px-2 py-1 ring-1 ring-slate-200">
                   {st.currency} 区间{" "}
                   <strong className="tabular-nums text-slate-900">
-                    {st.min === st.max ? st.min : `${st.min} ~ ${st.max}`}
+                    {st.min === st.max
+                      ? st.min.toLocaleString("zh-CN", { maximumFractionDigits: 4 })
+                      : `${st.min.toLocaleString("zh-CN", { maximumFractionDigits: 4 })} ~ ${st.max.toLocaleString("zh-CN", { maximumFractionDigits: 4 })}`}
                   </strong>{" "}
                   ({st.count}条)
                 </span>

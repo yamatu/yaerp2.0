@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightCircle,
@@ -106,15 +106,30 @@ interface TradeQuoteFollowupPanelProps {
   order: TradeOrder;
   currentUserID?: number;
   isAdminOrManager?: boolean;
+  readOnly?: boolean;
   onUpdated: (order: TradeOrder) => void;
   onOpenConvert: () => void;
   onError?: (message: string) => void;
+}
+
+function isItemExcludedFromDeal(item: NonNullable<TradeOrder["items"]>[number]): boolean {
+  const wf = item.workflow_data as Record<string, unknown> | undefined;
+  if (wf?.supplier_unavailable === true || wf?.customer_declined === true) return true;
+  if (
+    item.quantity > 0 &&
+    (item.cancelled_quantity || 0) >= item.quantity &&
+    (item.cancel_settlement === "refunded" || item.cancel_settlement === "credit")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function TradeQuoteFollowupPanel({
   order,
   currentUserID,
   isAdminOrManager = false,
+  readOnly = false,
   onUpdated,
   onOpenConvert,
   onError,
@@ -130,12 +145,34 @@ export function TradeQuoteFollowupPanel({
   const [markLost, setMarkLost] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [deletingID, setDeletingID] = useState<number | null>(null);
+  const [localError, setLocalError] = useState("");
 
-  const canManage = Boolean(order.access?.can_manage_followups);
+  // Reset form state whenever the displayed order changes so draft text or
+  // `markLost = true` from one quote can NEVER carry over to another quote.
+  useEffect(() => {
+    setChannel("whatsapp");
+    setStatus(
+      (order.followup_status && order.followup_status !== "won" && order.followup_status !== "lost"
+        ? order.followup_status
+        : "following") as TradeQuoteFollowupStatus,
+    );
+    setNextDate(defaultDateInput(2));
+    setContent("");
+    setMarkLost(false);
+    setLocalError("");
+  }, [order.id, order.followup_status]);
+
+  const canManage = !readOnly && Boolean(order.access?.can_manage_followups);
+  const isOwnerOrManager = Boolean(isAdminOrManager || (currentUserID && order.owner_id === currentUserID));
   const isQuoteStage =
     order.stage === "inquiry" ||
     order.stage === "supplier_quote" ||
     order.stage === "quotation";
+  const canConvert =
+    !readOnly &&
+    isQuoteStage &&
+    Boolean(isAdminOrManager || (currentUserID && order.owner_id === currentUserID && order.access?.can_view_customer_pricing));
+  const canMarkLost = isQuoteStage && isOwnerOrManager;
   const followups = order.followups || [];
   const urgency = getFollowupUrgency(order);
   const currentStatusMeta =
@@ -144,8 +181,17 @@ export function TradeQuoteFollowupPanel({
       : null;
 
   const submitFollowup = async () => {
+    setLocalError("");
     if (!content.trim() && !markLost) {
-      onError?.("请填写客户跟进内容");
+      const msg = "请填写客户跟进内容";
+      setLocalError(msg);
+      onError?.(msg);
+      return;
+    }
+    if (markLost && !canMarkLost) {
+      const msg = "仅业务单负责人或管理员可将报价标记为丢单";
+      setLocalError(msg);
+      onError?.(msg);
       return;
     }
     setSubmitting(true);
@@ -165,13 +211,19 @@ export function TradeQuoteFollowupPanel({
       setMarkLost(false);
       onUpdated(res.data);
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : "保存跟进记录失败");
+      const msg = err instanceof Error ? err.message : "保存跟进记录失败";
+      setLocalError(msg);
+      onError?.(msg);
     } finally {
       setSubmitting(false);
     }
   };
 
   const deleteFollowup = async (followupID: number) => {
+    if (!window.confirm("确定要删除这条客户跟进记录吗？删除后无法恢复。")) {
+      return;
+    }
+    setLocalError("");
     setDeletingID(followupID);
     try {
       const res = await api.delete<TradeOrder>(`/trade/orders/${order.id}/followups/${followupID}`);
@@ -180,7 +232,9 @@ export function TradeQuoteFollowupPanel({
       }
       onUpdated(res.data);
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : "删除跟进记录失败");
+      const msg = err instanceof Error ? err.message : "删除跟进记录失败";
+      setLocalError(msg);
+      onError?.(msg);
     } finally {
       setDeletingID(null);
     }
@@ -215,7 +269,7 @@ export function TradeQuoteFollowupPanel({
             </span>
           )}
         </div>
-        {isQuoteStage && (order.access?.can_view_customer_pricing || isAdminOrManager) && (
+        {canConvert && (
           <button
             type="button"
             onClick={onOpenConvert}
@@ -226,6 +280,12 @@ export function TradeQuoteFollowupPanel({
           </button>
         )}
       </div>
+
+      {localError && (
+        <div role="alert" className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          {localError}
+        </div>
+      )}
 
       {canManage && order.stage !== "cancelled" && (
         <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
@@ -265,7 +325,7 @@ export function TradeQuoteFollowupPanel({
               <option value="negotiating">议价 / 砍价中</option>
               <option value="high_intent">高意向待付款</option>
               <option value="on_hold">客户暂缓</option>
-              {isQuoteStage && <option value="lost">客户未成交（丢单关闭）</option>}
+              {canMarkLost && <option value="lost">客户未成交（丢单关闭）</option>}
             </select>
             {!markLost && (
               <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-600">
@@ -340,7 +400,7 @@ export function TradeQuoteFollowupPanel({
                     <span className="tabular-nums text-slate-400">{formatDateTime(entry.created_at)}</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    {entry.next_followup_at && (
+                    {entry.next_followup_at && !Number.isNaN(new Date(entry.next_followup_at).getTime()) && (
                       <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
                         下次跟进：{new Date(entry.next_followup_at).toLocaleDateString("zh-CN")}
                       </span>
@@ -376,6 +436,8 @@ export function TradeQuoteFollowupPanel({
 
 interface TradeQuoteFollowupQuickModalProps {
   order: TradeOrder;
+  currentUserID?: number;
+  isAdminOrManager?: boolean;
   onUpdated: (order: TradeOrder) => void;
   onClose: () => void;
   onError?: (message: string) => void;
@@ -383,6 +445,8 @@ interface TradeQuoteFollowupQuickModalProps {
 
 export function TradeQuoteFollowupQuickModal({
   order,
+  currentUserID,
+  isAdminOrManager = false,
   onUpdated,
   onClose,
   onError,
@@ -397,10 +461,33 @@ export function TradeQuoteFollowupQuickModal({
   const [content, setContent] = useState("");
   const [markLost, setMarkLost] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [localError, setLocalError] = useState("");
+
+  const isQuoteStage =
+    order.stage === "inquiry" ||
+    order.stage === "supplier_quote" ||
+    order.stage === "quotation";
+  const canMarkLost =
+    isQuoteStage &&
+    Boolean(isAdminOrManager || !currentUserID || order.owner_id === currentUserID);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, submitting]);
 
   const submit = async () => {
+    setLocalError("");
     if (!content.trim() && !markLost) {
-      onError?.("请填写跟进内容");
+      const msg = "请填写跟进内容";
+      setLocalError(msg);
+      onError?.(msg);
       return;
     }
     setSubmitting(true);
@@ -419,7 +506,9 @@ export function TradeQuoteFollowupQuickModal({
       onUpdated(res.data);
       onClose();
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : "保存跟进失败");
+      const msg = err instanceof Error ? err.message : "保存跟进失败";
+      setLocalError(msg);
+      onError?.(msg);
     } finally {
       setSubmitting(false);
     }
@@ -429,8 +518,8 @@ export function TradeQuoteFollowupQuickModal({
     <div
       data-movable-dialog
       className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
       <div className="w-full max-w-lg overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
@@ -451,6 +540,11 @@ export function TradeQuoteFollowupQuickModal({
         </div>
 
         <div className="space-y-3 p-4">
+          {localError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {localError}
+            </div>
+          )}
           {order.last_followup_note && (
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
               <span className="font-semibold text-slate-700">上次跟进：</span>
@@ -499,7 +593,7 @@ export function TradeQuoteFollowupQuickModal({
                 <option value="negotiating">议价 / 砍价中</option>
                 <option value="high_intent">高意向待付款</option>
                 <option value="on_hold">客户暂缓</option>
-                <option value="lost">客户未成交（丢单）</option>
+                {canMarkLost && <option value="lost">客户未成交（丢单）</option>}
               </select>
             </label>
             {!markLost && (
@@ -587,6 +681,10 @@ export function ConvertQuoteToOrderModal({
     order.delivery_scope === "domestic" ? "domestic" : "international",
   );
   const [note, setNote] = useState("");
+  const activeItems = useMemo(
+    () => (order.items || []).filter((it) => !isItemExcludedFromDeal(it)),
+    [order.items],
+  );
   const [itemPrices, setItemPrices] = useState<Record<number, { sales: string; freight: string }>>(() => {
     const map: Record<number, { sales: string; freight: string }> = {};
     for (const it of order.items || []) {
@@ -598,21 +696,70 @@ export function ConvertQuoteToOrderModal({
     return map;
   });
   const [submitting, setSubmitting] = useState(false);
+  const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, submitting]);
 
   const submit = async () => {
+    setLocalError("");
+    const normalizedCur = currency.trim().toUpperCase() || "USD";
+    let parsedRate: number | undefined;
+    if (exchangeRate.trim() !== "") {
+      const fx = Number(exchangeRate);
+      if (!Number.isFinite(fx) || fx <= 0) {
+        const msg = "结汇汇率必须为大于 0 的数字";
+        setLocalError(msg);
+        onError?.(msg);
+        return;
+      }
+      parsedRate = fx;
+    }
+    let parsedFee: number | undefined;
+    if (paymentFee.trim() !== "") {
+      const fee = Number(paymentFee);
+      if (!Number.isFinite(fee) || fee < 0) {
+        const msg = "客户手续费必须为非负数字";
+        setLocalError(msg);
+        onError?.(msg);
+        return;
+      }
+      parsedFee = fee;
+    }
+    const itemsPayload: Array<{ order_item_id: number; sales_price?: number; freight_amount?: number }> = [];
+    for (const it of activeItems) {
+      const salesRaw = (itemPrices[it.id]?.sales ?? "").trim();
+      const freightRaw = (itemPrices[it.id]?.freight ?? "").trim();
+      const salesVal = salesRaw === "" ? it.quoted_price || 0 : Number(salesRaw);
+      const freightVal = freightRaw === "" ? it.freight_amount || 0 : Number(freightRaw);
+      if (!Number.isFinite(salesVal) || salesVal < 0 || !Number.isFinite(freightVal) || freightVal < 0) {
+        const msg = `产品「${it.sku || it.product_name}」的销售单价或报价运费必须为非负数字`;
+        setLocalError(msg);
+        onError?.(msg);
+        return;
+      }
+      itemsPayload.push({
+        order_item_id: it.id,
+        sales_price: salesVal,
+        freight_amount: freightVal,
+      });
+    }
     setSubmitting(true);
     try {
-      const itemsPayload = (order.items || []).map((it) => ({
-        order_item_id: it.id,
-        sales_price: Number(itemPrices[it.id]?.sales || it.quoted_price || 0),
-        freight_amount: Number(itemPrices[it.id]?.freight || it.freight_amount || 0),
-      }));
       const res = await api.post<TradeOrder>(`/trade/orders/${order.id}/convert-to-order`, {
         deal_date: dealDate,
-        currency: currency.trim().toUpperCase() || "USD",
-        exchange_rate_cny: exchangeRate.trim() ? Number(exchangeRate) : undefined,
+        currency: normalizedCur,
+        exchange_rate_cny: parsedRate,
         payment_method: paymentMethod.trim(),
-        payment_fee_amount: paymentFee.trim() ? Number(paymentFee) : undefined,
+        payment_fee_amount: parsedFee,
         delivery_scope: deliveryScope,
         note: note.trim(),
         items: itemsPayload,
@@ -623,7 +770,9 @@ export function ConvertQuoteToOrderModal({
       onConverted(res.data);
       onClose();
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : "转成交订单失败");
+      const msg = err instanceof Error ? err.message : "转成交订单失败";
+      setLocalError(msg);
+      onError?.(msg);
     } finally {
       setSubmitting(false);
     }
@@ -633,8 +782,8 @@ export function ConvertQuoteToOrderModal({
     <div
       data-movable-dialog
       className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
@@ -658,6 +807,11 @@ export function ConvertQuoteToOrderModal({
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+          {localError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {localError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <label className="text-xs font-medium text-slate-600">
               成交日期
@@ -677,6 +831,7 @@ export function ConvertQuoteToOrderModal({
                   const next = e.target.value.toUpperCase();
                   setCurrency(next);
                   if (next === "CNY") setExchangeRate("1");
+                  else if (exchangeRate.trim() === "1") setExchangeRate("");
                 }}
                 className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 text-sm uppercase outline-none focus:border-[#2F567E]"
               />
@@ -696,7 +851,7 @@ export function ConvertQuoteToOrderModal({
             <label className="text-xs font-medium text-slate-600">
               收款方式
               <input
-                list="trade-payment-method-options"
+                list="trade-payment-options"
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
                 placeholder="PayPal / T/T / 信用卡"
@@ -728,7 +883,7 @@ export function ConvertQuoteToOrderModal({
             </label>
           </div>
 
-          {(order.items || []).length > 0 && (
+          {activeItems.length > 0 && (
             <div>
               <div className="mb-1.5 text-xs font-semibold text-slate-700">
                 核对成交售价（可直接微调，留空则沿用报价单价）
@@ -744,7 +899,7 @@ export function ConvertQuoteToOrderModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {(order.items || []).map((item) => (
+                    {activeItems.map((item) => (
                       <tr key={item.id} className="border-t border-slate-100">
                         <td className="px-2.5 py-2 font-medium text-slate-800">
                           {item.sku || item.product_name}

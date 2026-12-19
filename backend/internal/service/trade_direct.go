@@ -135,7 +135,11 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 		})
 	}
 	if start != model.TradeStageCompleted {
-		s.notifyStageAssignees(order, start, "新的成交订单待处理")
+		s.notifyStageAssigneesWithContext(order, start, "新的成交订单待处理", tradeStageNotifyOptions{
+			ActorID:   userID,
+			FromStage: model.TradeStageInquiry,
+			Action:    "create",
+		})
 	}
 	s.notifyOrderUpdated(order.ID)
 	return s.GetOrder(userID, order.ID)

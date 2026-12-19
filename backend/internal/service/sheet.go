@@ -881,6 +881,16 @@ func (s *SheetService) updateSheetForUserWithSourceLocked(userID int64, existing
 	if err := s.ensureSheetModificationAllowed(existing, userID); err != nil {
 		return nil, err
 	}
+	if sheet.Name != existing.Name || sheet.SortOrder != existing.SortOrder {
+		canManage := false
+		if wb, wbErr := s.sheetRepo.GetWorkbook(existing.WorkbookID); wbErr == nil && wb != nil {
+			canManage, _ = s.CanManageWorkbook(userID, wb)
+		}
+		if !canManage {
+			sheet.Name = existing.Name
+			sheet.SortOrder = existing.SortOrder
+		}
+	}
 	remapped, err := s.ensureProtectedStructureMutationAllowed(userID, existing, sheet, ops)
 	if err != nil {
 		return nil, err
@@ -972,6 +982,19 @@ func (s *SheetService) loadForeignSheetCellLoader(workbookID, excludeSheetID int
 	}
 }
 
+func effectiveHiddenFormulaOwner(protections protectionMaps, rowIndex int, columnKey string, userID int64, departmentIDs map[int64]struct{}) (int64, bool) {
+	if info, ok := protections.Cells[fmt.Sprintf("%d:%s", rowIndex, columnKey)]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+		return info.OwnerID, true
+	}
+	if info, ok := protections.Rows[strconv.Itoa(rowIndex)]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+		return info.OwnerID, true
+	}
+	if info, ok := protections.Columns[columnKey]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+		return info.OwnerID, true
+	}
+	return 0, false
+}
+
 func (s *SheetService) recomputeHiddenFormulasForSave(userID int64, existing, next *model.Sheet) (*recomputedFormulaResult, error) {
 	protections, _, err := readSheetProtections(next.Config)
 	if err != nil || !hasHiddenFormulaProtection(protections) {
@@ -985,12 +1008,83 @@ func (s *SheetService) recomputeHiddenFormulasForSave(userID int64, existing, ne
 	if err != nil {
 		return nil, err
 	}
+	deptSet := int64Set(departmentIDs)
+	if !hidesFormulaFromUser(protections, userID, deptSet) {
+		return nil, nil
+	}
 	columnKeys, err := parseColumnKeys(next.Columns)
 	if err != nil {
 		return nil, err
 	}
-	loadForeign := s.loadForeignSheetCellLoader(existing.WorkbookID, existing.ID)
-	return recomputeHiddenFormulaResults(next.Config, next.Name, columnKeys, protections, userID, int64Set(departmentIDs), loadForeign)
+
+	// Collect each distinct protection owner whose hidden formulas apply to
+	// saving userID. Each owner's formulas are evaluated strictly under that
+	// owner's visibility scope so a non-admin cannot use HideFormula to read
+	// unauthorized sibling tabs or hidden cells on this sheet.
+	ownerIDs := make([]int64, 0, 2)
+	seenOwners := make(map[int64]struct{})
+	for _, group := range []map[string]protectionOwner{protections.Cells, protections.Rows, protections.Columns} {
+		for _, info := range group {
+			if !protectionInfoHidesFormula(info, userID, deptSet) {
+				continue
+			}
+			if _, ok := seenOwners[info.OwnerID]; !ok {
+				seenOwners[info.OwnerID] = struct{}{}
+				ownerIDs = append(ownerIDs, info.OwnerID)
+			}
+		}
+	}
+	if len(ownerIDs) == 0 {
+		return nil, nil
+	}
+
+	combined := &recomputedFormulaResult{}
+	var adminForeign foreignSheetLoader
+	for _, ownerID := range ownerIDs {
+		ownerIsAdmin, adminErr := s.permService.IsAdmin(ownerID)
+		if adminErr != nil {
+			return nil, adminErr
+		}
+		evalConfig := next.Config
+		var loadForeign foreignSheetLoader
+		if ownerIsAdmin {
+			if adminForeign == nil {
+				adminForeign = s.loadForeignSheetCellLoader(existing.WorkbookID, existing.ID)
+			}
+			loadForeign = adminForeign
+		} else {
+			maskedOwner, maskErr := s.maskSheetForUser(next, ownerID)
+			if maskErr != nil {
+				return nil, maskErr
+			}
+			evalConfig = maskedOwner.Config
+			loadForeign = s.loadForeignSheetCellLoaderForUser(ownerID, existing.WorkbookID, existing.ID)
+		}
+		targetOwner := ownerID
+		res, _, evalErr := evaluateSnapshotFormulaCells(evalConfig, next.Name, columnKeys, loadForeign, func(row int, colKey string) bool {
+			effOwner, hidden := effectiveHiddenFormulaOwner(protections, row, colKey, userID, deptSet)
+			return hidden && effOwner == targetOwner
+		}, false)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		if res != nil {
+			combined.values = append(combined.values, res.values...)
+			combined.formulas = append(combined.formulas, res.formulas...)
+		}
+	}
+	if len(combined.values) == 0 {
+		return nil, nil
+	}
+	patched, mutated, err := patchComputedValuesOntoConfig(next.Config, columnKeys, combined.values)
+	if err != nil {
+		return nil, err
+	}
+	if !mutated {
+		return nil, nil
+	}
+	combined.config = patched
+	return combined, nil
 }
 
 // loadForeignSheetCellLoaderForUser loads sibling sheet cells strictly scoped
@@ -1158,14 +1252,38 @@ func (s *SheetService) RecalculateSheetFormulas(userID, sheetID int64, targetFil
 		}
 		report.SheetID = sheetID
 		if recomputed != nil && len(recomputed.values) > 0 {
-			patched, mutated, patchErr := patchComputedValuesOntoConfig(sheet.Config, columnKeys, recomputed.values)
-			if patchErr != nil {
-				return nil, patchErr
+			// Only persist recomputed cached values for formula cells the caller
+			// is authorized to write and that are not protected or hidden-formula,
+			// so a restricted user evaluating on masked inputs can never overwrite
+			// read-only/protected formula results in storage.
+			accessCache, cacheErr := newSheetCellAccessCache(s.permService, userID, sheet.ID, sheet.Config, true)
+			if cacheErr != nil {
+				return nil, cacheErr
 			}
-			if mutated {
-				sheet.Config = patched
-				if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
-					return nil, err
+			writableValues := make([]model.CellUpdate, 0, len(recomputed.values))
+			for _, upd := range recomputed.values {
+				wsRow := upd.Row + 1
+				if !accessCache.allowsCell(upd.Col, wsRow, "write") {
+					continue
+				}
+				if protected, _ := accessCache.checkProtection(upd.Col, wsRow, userID); protected {
+					continue
+				}
+				if protectionHidesFormula(accessCache.protections, upd.Row, upd.Col, userID, false, accessCache.departmentIDs) {
+					continue
+				}
+				writableValues = append(writableValues, upd)
+			}
+			if len(writableValues) > 0 {
+				patched, mutated, patchErr := patchComputedValuesOntoConfig(sheet.Config, columnKeys, writableValues)
+				if patchErr != nil {
+					return nil, patchErr
+				}
+				if mutated {
+					sheet.Config = patched
+					if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -1822,9 +1940,14 @@ func (s *SheetService) PrepareSheetCellChanges(userID int64, existing, next *mod
 	if existing == nil || next == nil {
 		return &model.CellUpdateResult{AppliedChanges: changes}, nil
 	}
-	result := &model.CellUpdateResult{AppliedChanges: changes}
-	if len(changes) > 0 {
-		collapsed, err := collapseCellChanges(changes)
+	effectiveChanges := changes
+	if s.cellApprovalInterceptor != nil {
+		derived := deriveDiffCellUpdates(existing.ID, existing.Config, next.Config, existing.Columns, next.Columns)
+		effectiveChanges = mergeReportedAndDerivedChanges(changes, derived)
+	}
+	result := &model.CellUpdateResult{AppliedChanges: effectiveChanges}
+	if len(effectiveChanges) > 0 {
+		collapsed, err := collapseCellChanges(effectiveChanges)
 		if err != nil {
 			return nil, err
 		}
@@ -2179,6 +2302,9 @@ func (s *SheetService) InsertRowWithSource(userID, sheetID int64, rowIndex int, 
 	if err := s.ensureSheetModificationAllowed(sheet, userID); err != nil {
 		return err
 	}
+	if err := s.ensureRowInsertionAllowed(userID, sheet, rowIndex); err != nil {
+		return err
+	}
 
 	nextConfig, err := shiftProtectionRowsInConfig(sheet.Config, rowIndex, true)
 	if err != nil {
@@ -2289,6 +2415,15 @@ func (s *SheetService) UpdateProtection(sheetID, userID int64, username string, 
 	if err != nil {
 		return nil, nil, err
 	}
+	canManageWorkbook := isAdmin
+	if !isAdmin {
+		if wb, wbErr := s.sheetRepo.GetWorkbook(sheet.WorkbookID); wbErr == nil && wb != nil {
+			canManageWorkbook, _ = s.CanManageWorkbook(userID, wb)
+		}
+		if err := s.ensureProtectionTargetWritable(userID, sheet, req); err != nil {
+			return nil, nil, err
+		}
+	}
 	if req.Action == "lock" {
 		if err := s.permService.ValidateEditableUsers(protectionRequestUserIDs(*req)); err != nil {
 			return nil, nil, fmt.Errorf("%w: %v", ErrProtectionDenied, err)
@@ -2298,7 +2433,7 @@ func (s *SheetService) UpdateProtection(sheetID, userID int64, username string, 
 		}
 	}
 
-	if err := applyProtectionRequest(&protections, payload, legacyLocks, req, userID, username, isAdmin); err != nil {
+	if err := applyProtectionRequest(&protections, payload, legacyLocks, req, userID, username, isAdmin, canManageWorkbook); err != nil {
 		return nil, nil, err
 	}
 	finalizeProtectionPayload(payload, protections, legacyLocks)
@@ -2370,12 +2505,23 @@ func (s *SheetService) UpdateProtectionBatch(sheetID, userID int64, username str
 	if err != nil {
 		return nil, nil, err
 	}
+	canManageWorkbook := isAdmin
+	if !isAdmin {
+		if wb, wbErr := s.sheetRepo.GetWorkbook(sheet.WorkbookID); wbErr == nil && wb != nil {
+			canManageWorkbook, _ = s.CanManageWorkbook(userID, wb)
+		}
+	}
 
 	whitelistUserIDs := make([]int64, 0)
 	whitelistDepartmentIDs := make([]int64, 0)
 	seenWhitelistUserIDs := make(map[int64]struct{})
 	seenWhitelistDepartmentIDs := make(map[int64]struct{})
 	for index := range items {
+		if !isAdmin {
+			if err := s.ensureProtectionTargetWritable(userID, sheet, &items[index]); err != nil {
+				return nil, nil, err
+			}
+		}
 		if items[index].Action != "lock" {
 			continue
 		}
@@ -2402,7 +2548,7 @@ func (s *SheetService) UpdateProtectionBatch(sheetID, userID int64, username str
 	}
 
 	for index := range items {
-		if err := applyProtectionRequest(&protections, payload, legacyLocks, &items[index], userID, username, isAdmin); err != nil {
+		if err := applyProtectionRequest(&protections, payload, legacyLocks, &items[index], userID, username, isAdmin, canManageWorkbook); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -2817,7 +2963,95 @@ func int64Set(values []int64) map[int64]struct{} {
 	return result
 }
 
-func applyProtectionRequest(protections *protectionMaps, payload map[string]interface{}, legacyLocks map[string]bool, req *model.UpdateProtectionRequest, userID int64, username string, isAdmin bool) error {
+func (s *SheetService) ensureProtectionTargetWritable(userID int64, sheet *model.Sheet, req *model.UpdateProtectionRequest) error {
+	if req == nil || req.Action != "lock" {
+		return nil
+	}
+	accessCache, err := newSheetCellAccessCache(s.permService, userID, sheet.ID, sheet.Config, true)
+	if err != nil {
+		return err
+	}
+	if accessCache.isAdmin {
+		return nil
+	}
+	matrix := accessCache.matrix
+	if matrix == nil || !matrix.Sheet.CanEdit {
+		return fmt.Errorf("%w: 当前账号没有该工作表的编辑权限", ErrSheetPermissionDenied)
+	}
+	switch req.Scope {
+	case "cell":
+		if req.RowIndex == nil || *req.RowIndex < 0 || req.ColumnKey == nil || strings.TrimSpace(*req.ColumnKey) == "" {
+			return fmt.Errorf("%w: 无效的单元格保护目标", ErrProtectionDenied)
+		}
+		colKey := strings.TrimSpace(*req.ColumnKey)
+		wsRow := *req.RowIndex + 1
+		if !accessCache.allowsCell(colKey, wsRow, "write") {
+			return fmt.Errorf("%w: 您没有该单元格的编辑权限，无法设置保护", ErrSheetPermissionDenied)
+		}
+		if protected, reason := accessCache.checkProtection(colKey, wsRow, userID); protected {
+			return fmt.Errorf("%w: %s", ErrProtectionDenied, reason)
+		}
+	case "row":
+		if req.RowIndex == nil || *req.RowIndex < 0 {
+			return fmt.Errorf("%w: 无效的行保护目标", ErrProtectionDenied)
+		}
+		rowIdx := *req.RowIndex
+		if !permissionMatrixAllowsCell(matrix, "", rowIdx, "write") {
+			return fmt.Errorf("%w: 您没有第 %d 行的编辑权限，无法设置行保护", ErrSheetPermissionDenied, rowIdx+2)
+		}
+		colKeys, _ := parseColumnKeys(sheet.Columns)
+		for _, ck := range colKeys {
+			if ck != "" && !permissionMatrixAllowsCell(matrix, ck, rowIdx, "write") {
+				return fmt.Errorf("%w: 第 %d 行包含您无权编辑的列 %s，无法设置整行保护", ErrSheetPermissionDenied, rowIdx+2, ck)
+			}
+		}
+		for _, layer := range permissionMatrixScopedLayers(matrix) {
+			for ck := range layer.Columns {
+				if ck != "" && !permissionMatrixAllowsCell(matrix, ck, rowIdx, "write") {
+					return fmt.Errorf("%w: 第 %d 行包含您无权编辑的列 %s，无法设置整行保护", ErrSheetPermissionDenied, rowIdx+2, ck)
+				}
+			}
+			rowPrefix := fmt.Sprintf("%d:", rowIdx)
+			for key := range layer.Cells {
+				if strings.HasPrefix(key, rowPrefix) {
+					ck := strings.TrimPrefix(key, rowPrefix)
+					if !permissionMatrixAllowsCell(matrix, ck, rowIdx, "write") {
+						return fmt.Errorf("%w: 第 %d 行包含您无权编辑的单元格，无法设置整行保护", ErrSheetPermissionDenied, rowIdx+2)
+					}
+				}
+			}
+		}
+	case "column":
+		if req.ColumnKey == nil || strings.TrimSpace(*req.ColumnKey) == "" {
+			return fmt.Errorf("%w: 无效的列保护目标", ErrProtectionDenied)
+		}
+		ck := strings.TrimSpace(*req.ColumnKey)
+		if !permissionMatrixAllowsCell(matrix, ck, -1, "write") {
+			return fmt.Errorf("%w: 您没有列 %s 的编辑权限，无法设置列保护", ErrSheetPermissionDenied, ck)
+		}
+		for _, layer := range permissionMatrixScopedLayers(matrix) {
+			for rowStr, perm := range layer.Rows {
+				if perm != "write" {
+					if rIdx, convErr := strconv.Atoi(rowStr); convErr == nil && !permissionMatrixAllowsCell(matrix, ck, rIdx, "write") {
+						return fmt.Errorf("%w: 列 %s 包含您无权编辑的行，无法设置整列保护", ErrSheetPermissionDenied, ck)
+					}
+				}
+			}
+			suffix := ":" + ck
+			for key, perm := range layer.Cells {
+				if strings.HasSuffix(key, suffix) && perm != "write" {
+					parts := strings.SplitN(key, ":", 2)
+					if rIdx, convErr := strconv.Atoi(parts[0]); convErr == nil && !permissionMatrixAllowsCell(matrix, ck, rIdx, "write") {
+						return fmt.Errorf("%w: 列 %s 包含您无权编辑的单元格，无法设置整列保护", ErrSheetPermissionDenied, ck)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func applyProtectionRequest(protections *protectionMaps, payload map[string]interface{}, legacyLocks map[string]bool, req *model.UpdateProtectionRequest, userID int64, username string, isAdmin, canManageWorkbook bool) error {
 	mapRef, key, info, err := resolveProtectionTarget(req.Scope, req.RowIndex, req.ColumnKey, *protections)
 	if err != nil {
 		return err
@@ -2864,6 +3098,9 @@ func applyProtectionRequest(protections *protectionMaps, payload map[string]inte
 
 	if info.OwnerID != 0 && info.OwnerID != userID && !isAdmin {
 		return fmt.Errorf("%w: 仅管理员或保护创建者可以解除保护", ErrProtectionDenied)
+	}
+	if req.Scope == "cell" && legacyLocks[key] && info.OwnerID == 0 && !isAdmin && !canManageWorkbook {
+		return fmt.Errorf("%w: 仅管理员或工作簿管理者可以解除遗留锁定保护", ErrProtectionDenied)
 	}
 	delete(*mapRef, key)
 	if req.Scope == "cell" && legacyLocks[key] {
@@ -3093,6 +3330,44 @@ func (s *SheetService) ensureRowDeletionAllowed(userID int64, sheet *model.Sheet
 		}
 	}
 	return nil
+}
+
+func (s *SheetService) ensureRowInsertionAllowed(userID int64, sheet *model.Sheet, afterRow int) error {
+	if afterRow < -1 {
+		return fmt.Errorf("无效的行号")
+	}
+	isAdmin, err := s.permService.IsAdmin(userID)
+	if err != nil {
+		return err
+	}
+	if isAdmin {
+		return nil
+	}
+	matrix, err := s.permService.GetPermissionMatrix(sheet.ID, userID)
+	if err != nil {
+		return err
+	}
+	if !permissionMatrixAllowsStructureMutation(matrix) {
+		return fmt.Errorf("%w: 当前账号存在不可见或只读区域，不能插入行", ErrSheetPermissionDenied)
+	}
+	if err := ensureProtectionOwnership(sheet.Config, userID, "插入行"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *SheetService) EnsureRowInsertionAllowed(userID, sheetID int64, afterRow int) error {
+	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	if err != nil {
+		return err
+	}
+	if err := applySheetLifecycleState(sheet); err != nil {
+		return err
+	}
+	if err := s.ensureSheetModificationAllowed(sheet, userID); err != nil {
+		return err
+	}
+	return s.ensureRowInsertionAllowed(userID, sheet, afterRow)
 }
 
 func (s *SheetService) EnsureRowDeletionAllowed(userID, sheetID int64, rowIndex int) error {
@@ -3351,12 +3626,12 @@ func (s *SheetService) ensureCellMutationsAuthorized(userID int64, existing, nex
 		return nil
 	}
 
-	columnKeys, err := parseColumnKeys(next.Columns)
+	columnKeys, err := parseColumnKeys(existing.Columns)
 	if err != nil {
 		return err
 	}
 	if len(columnKeys) == 0 {
-		columnKeys, err = parseColumnKeys(existing.Columns)
+		columnKeys, err = parseColumnKeys(next.Columns)
 		if err != nil {
 			return err
 		}
@@ -3384,11 +3659,16 @@ func (s *SheetService) ensureCellMutationsAuthorized(userID int64, existing, nex
 			continue
 		}
 		columnIndex, err := strconv.Atoi(parts[1])
-		if err != nil || columnIndex < 0 || columnIndex >= len(columnKeys) {
+		if err != nil || columnIndex < 0 {
 			continue
 		}
 
-		columnKey := columnKeys[columnIndex]
+		var columnKey string
+		if columnIndex < len(columnKeys) {
+			columnKey = columnKeys[columnIndex]
+		} else {
+			columnKey = columnIndexToLetters(columnIndex)
+		}
 		if !accessCache.allowsCell(columnKey, worksheetRow, "write") {
 			return fmt.Errorf("%w: no write permission for %s%d", ErrSheetPermissionDenied, columnKey, worksheetRow+1)
 		}
@@ -3672,11 +3952,12 @@ func configHasProtectionFields(config json.RawMessage) bool {
 	var meta struct {
 		Protections json.RawMessage `json:"protections"`
 		LockedCells json.RawMessage `json:"lockedCells"`
+		SheetState  json.RawMessage `json:"sheetState"`
 	}
 	if err := json.Unmarshal(config, &meta); err != nil {
 		return true
 	}
-	return hasRawJSONContent(meta.Protections) || hasRawJSONContent(meta.LockedCells)
+	return hasRawJSONContent(meta.Protections) || hasRawJSONContent(meta.LockedCells) || hasRawJSONContent(meta.SheetState)
 }
 
 func hasRawJSONContent(raw json.RawMessage) bool {
@@ -3688,9 +3969,9 @@ func hasRawJSONContent(raw json.RawMessage) bool {
 }
 
 func mergeProtectionState(existingConfig, nextConfig json.RawMessage) (json.RawMessage, error) {
-	// Fast path: with no protection state on either side there is nothing to
-	// merge, so the snapshot can be forwarded untouched instead of being fully
-	// decoded and re-encoded.
+	// Fast path: with no protection or lifecycle state on either side there is
+	// nothing to merge, so the snapshot can be forwarded untouched instead of
+	// being fully decoded and re-encoded.
 	if !configHasProtectionFields(existingConfig) && !configHasProtectionFields(nextConfig) {
 		return nextConfig, nil
 	}
@@ -3699,7 +3980,7 @@ func mergeProtectionState(existingConfig, nextConfig json.RawMessage) (json.RawM
 		return nil, err
 	}
 
-	_, existingProtections, existingLegacyLocks, err := parseSheetConfigProtection(existingConfig)
+	existingPayload, existingProtections, existingLegacyLocks, err := parseSheetConfigProtection(existingConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -3714,6 +3995,14 @@ func mergeProtectionState(existingConfig, nextConfig json.RawMessage) (json.RawM
 		nextPayload["lockedCells"] = existingLegacyLocks
 	} else {
 		delete(nextPayload, "lockedCells")
+	}
+
+	// Preserve server-owned lifecycle state (locked/archived/hidden) so regular
+	// sheet saves can never forge or clear sheetState.
+	if existingState, exists := existingPayload["sheetState"]; exists && existingState != nil {
+		nextPayload["sheetState"] = existingState
+	} else {
+		delete(nextPayload, "sheetState")
 	}
 
 	mergedConfig, err := json.Marshal(nextPayload)

@@ -1079,7 +1079,356 @@ func (r *AutomationRepo) ListNotifications(userID int64, unreadOnly bool, catego
 		}
 		items = append(items, item)
 	}
-	return items, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	r.enrichTradeNotifications(items)
+	return items, total, nil
+}
+
+func tradeStageOrderIndex(stage string) int {
+	switch strings.TrimSpace(stage) {
+	case model.TradeStageInquiry:
+		return 0
+	case model.TradeStageSupplierQuote:
+		return 1
+	case model.TradeStageQuotation:
+		return 2
+	case model.TradeStagePurchase:
+		return 3
+	case model.TradeStageReceiving:
+		return 4
+	case model.TradeStageInspection:
+		return 5
+	case model.TradeStagePacking:
+		return 6
+	case model.TradeStageForwarder:
+		return 7
+	case model.TradeStageShipment:
+		return 8
+	case model.TradeStageCompleted:
+		return 9
+	default:
+		return -1
+	}
+}
+
+func tradeStageLabelWithScope(stage, deliveryScope string) string {
+	stage = strings.TrimSpace(stage)
+	if stage == model.TradeStageForwarder && strings.EqualFold(strings.TrimSpace(deliveryScope), "domestic") {
+		return "国内发货"
+	}
+	switch stage {
+	case model.TradeStageInquiry:
+		return "询价"
+	case model.TradeStageSupplierQuote:
+		return "供应商询价"
+	case model.TradeStageQuotation:
+		return "对客报价与议价"
+	case model.TradeStagePurchase:
+		return "采购"
+	case model.TradeStageReceiving:
+		return "仓库到货"
+	case model.TradeStageInspection:
+		return "质检"
+	case model.TradeStagePacking:
+		return "装箱"
+	case model.TradeStageForwarder:
+		return "发往货代"
+	case model.TradeStageShipment:
+		return "国际发货"
+	case model.TradeStageCompleted:
+		return "已完成"
+	case model.TradeStageCancelled:
+		return "已取消"
+	default:
+		return stage
+	}
+}
+
+func isAutoTradeStageNote(note string) bool {
+	trimmed := strings.TrimSpace(note)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "从") &&
+		(strings.Contains(trimmed, "退回到") || strings.Contains(trimmed, "推进到") || strings.Contains(trimmed, "恢复到")) {
+		return true
+	}
+	return false
+}
+
+// enrichTradeNotifications backfills actor, target member names, rollback
+// status, and explicit change details onto legacy trade_workflow notifications
+// whose metadata was persisted before structured rollback tracking existed.
+// It never adds restricted commercial fields (customer_name / total_amount).
+func (r *AutomationRepo) enrichTradeNotifications(items []model.UserNotification) {
+	if len(items) == 0 {
+		return
+	}
+	type pendingItem struct {
+		idx     int
+		orderID int64
+		meta    map[string]any
+	}
+	pending := make([]pendingItem, 0)
+	orderIDSet := make(map[int64]struct{})
+	for i := range items {
+		it := &items[i]
+		if it.NotificationType != "trade_workflow" && it.EntityType != "trade_order" {
+			continue
+		}
+		if it.EntityID == nil || *it.EntityID <= 0 {
+			continue
+		}
+		meta := map[string]any{}
+		if len(it.Metadata) > 0 {
+			_ = json.Unmarshal(it.Metadata, &meta)
+		}
+		actorName, _ := meta["actor_name"].(string)
+		fromStage, _ := meta["from_stage"].(string)
+		_, hasTargets := meta["target_member_names"]
+		if strings.TrimSpace(actorName) != "" && hasTargets && strings.TrimSpace(fromStage) != "" {
+			continue
+		}
+		pending = append(pending, pendingItem{idx: i, orderID: *it.EntityID, meta: meta})
+		orderIDSet[*it.EntityID] = struct{}{}
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	orderIDs := make([]int64, 0, len(orderIDSet))
+	for id := range orderIDSet {
+		orderIDs = append(orderIDs, id)
+	}
+
+	type orderOwnerInfo struct {
+		ownerID       int64
+		ownerName     string
+		deliveryScope string
+	}
+	ordersByID := make(map[int64]orderOwnerInfo, len(orderIDs))
+	if rows, err := r.db.Query(
+		`SELECT o.id, o.owner_id, COALESCE(u.username, ''), COALESCE(o.delivery_scope, 'international')
+		 FROM trade_orders o
+		 LEFT JOIN users u ON u.id = o.owner_id
+		 WHERE o.id = ANY($1)`,
+		pq.Array(orderIDs),
+	); err == nil {
+		for rows.Next() {
+			var id, ownerID int64
+			var ownerName, scope string
+			if scanErr := rows.Scan(&id, &ownerID, &ownerName, &scope); scanErr == nil {
+				ordersByID[id] = orderOwnerInfo{
+					ownerID:       ownerID,
+					ownerName:     strings.TrimSpace(ownerName),
+					deliveryScope: strings.TrimSpace(scope),
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	type stageEventRow struct {
+		fromStage string
+		toStage   string
+		actorID   int64
+		actorName string
+		note      string
+		createdAt time.Time
+	}
+	eventsByOrder := make(map[int64][]stageEventRow, len(orderIDs))
+	if rows, err := r.db.Query(
+		`SELECT e.order_id, COALESCE(e.from_stage, ''), COALESCE(e.to_stage, ''),
+		        COALESCE(e.actor_id, 0), COALESCE(u.username, ''), COALESCE(e.note, ''), e.created_at
+		 FROM trade_order_stage_events e
+		 LEFT JOIN users u ON u.id = e.actor_id
+		 WHERE e.order_id = ANY($1)
+		 ORDER BY e.created_at DESC, e.id DESC`,
+		pq.Array(orderIDs),
+	); err == nil {
+		for rows.Next() {
+			var orderID int64
+			var ev stageEventRow
+			if scanErr := rows.Scan(&orderID, &ev.fromStage, &ev.toStage, &ev.actorID, &ev.actorName, &ev.note, &ev.createdAt); scanErr == nil {
+				ev.actorName = strings.TrimSpace(ev.actorName)
+				ev.note = strings.TrimSpace(ev.note)
+				eventsByOrder[orderID] = append(eventsByOrder[orderID], ev)
+			}
+		}
+		rows.Close()
+	}
+
+	stageMembers := make(map[string][]string)
+	stageMemberSeen := make(map[string]map[int64]struct{})
+	actorPositions := make(map[int64][]string)
+	actorPosSeen := make(map[int64]map[string]struct{})
+	if rows, err := r.db.Query(
+		`SELECT p.stage, p.name, u.id, u.username
+		 FROM trade_positions p
+		 JOIN trade_user_positions up ON up.position_id = p.id
+		 JOIN users u ON u.id = up.user_id
+		 WHERE p.enabled = TRUE AND u.status = 1
+		 ORDER BY p.sort_order, u.id`,
+	); err == nil {
+		for rows.Next() {
+			var stage, posName, username string
+			var uid int64
+			if scanErr := rows.Scan(&stage, &posName, &uid, &username); scanErr == nil {
+				username = strings.TrimSpace(username)
+				posName = strings.TrimSpace(posName)
+				if username != "" {
+					if stageMemberSeen[stage] == nil {
+						stageMemberSeen[stage] = map[int64]struct{}{}
+					}
+					if _, dup := stageMemberSeen[stage][uid]; !dup {
+						stageMemberSeen[stage][uid] = struct{}{}
+						stageMembers[stage] = append(stageMembers[stage], username)
+					}
+				}
+				if posName != "" {
+					if actorPosSeen[uid] == nil {
+						actorPosSeen[uid] = map[string]struct{}{}
+					}
+					if _, dup := actorPosSeen[uid][posName]; !dup {
+						actorPosSeen[uid][posName] = struct{}{}
+						actorPositions[uid] = append(actorPositions[uid], posName)
+					}
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	for _, p := range pending {
+		item := &items[p.idx]
+		meta := p.meta
+		orderInfo := ordersByID[p.orderID]
+		toStage, _ := meta["stage"].(string)
+		toStage = strings.TrimSpace(toStage)
+
+		var matched *stageEventRow
+		bestDiff := time.Duration(1<<63 - 1)
+		events := eventsByOrder[p.orderID]
+		for j := range events {
+			ev := &events[j]
+			if toStage != "" && ev.toStage != toStage {
+				continue
+			}
+			diff := item.CreatedAt.Sub(ev.createdAt)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= 120*time.Second && diff < bestDiff {
+				bestDiff = diff
+				matched = ev
+			}
+		}
+		if matched == nil && toStage != "" {
+			for j := range events {
+				if events[j].toStage == toStage {
+					matched = &events[j]
+					break
+				}
+			}
+		}
+
+		fromStage, _ := meta["from_stage"].(string)
+		if fromStage == "" && matched != nil {
+			fromStage = matched.fromStage
+		}
+		if toStage == "" && matched != nil {
+			toStage = matched.toStage
+		}
+
+		fromIdx := tradeStageOrderIndex(fromStage)
+		toIdx := tradeStageOrderIndex(toStage)
+		isRollback, hasRollback := meta["is_rollback"].(bool)
+		if !hasRollback {
+			isRollback = (fromIdx >= 0 && toIdx >= 0 && toIdx < fromIdx) ||
+				strings.Contains(item.Content, "退回") ||
+				strings.Contains(item.Content, "采购异常") ||
+				(matched != nil && (strings.Contains(matched.note, "退回") || strings.Contains(matched.note, "采购异常")))
+		}
+		action, _ := meta["action"].(string)
+		if action == "" {
+			switch {
+			case strings.Contains(item.Content, "采购异常") || (matched != nil && strings.Contains(matched.note, "采购异常")):
+				action = "rework"
+				isRollback = true
+			case isRollback:
+				action = "return"
+			default:
+				action = "advance"
+			}
+		}
+
+		if fromStage != "" {
+			meta["from_stage"] = fromStage
+			meta["from_stage_label"] = tradeStageLabelWithScope(fromStage, orderInfo.deliveryScope)
+		}
+		if toStage != "" {
+			meta["stage"] = toStage
+			meta["stage_label"] = tradeStageLabelWithScope(toStage, orderInfo.deliveryScope)
+		}
+		meta["action"] = action
+		meta["is_rollback"] = isRollback
+
+		if curActor, _ := meta["actor_name"].(string); strings.TrimSpace(curActor) == "" && matched != nil && matched.actorName != "" {
+			meta["actor_id"] = matched.actorID
+			meta["actor_name"] = matched.actorName
+			if posList := actorPositions[matched.actorID]; len(posList) > 0 {
+				meta["actor_position"] = strings.Join(posList, "/")
+			}
+		}
+
+		if _, hasTargets := meta["target_member_names"]; !hasTargets {
+			var names []string
+			switch toStage {
+			case model.TradeStageInquiry:
+				if orderInfo.ownerName != "" {
+					names = []string{orderInfo.ownerName}
+				}
+			case model.TradeStageSupplierQuote:
+				seen := map[string]struct{}{}
+				for _, s := range []string{model.TradeStageSupplierQuote, model.TradeStagePurchase} {
+					for _, name := range stageMembers[s] {
+						if _, dup := seen[name]; !dup {
+							seen[name] = struct{}{}
+							names = append(names, name)
+						}
+					}
+				}
+				if len(names) == 0 && orderInfo.ownerName != "" {
+					names = []string{orderInfo.ownerName}
+				}
+			default:
+				names = append(names, stageMembers[toStage]...)
+				if len(names) == 0 && orderInfo.ownerName != "" {
+					names = []string{orderInfo.ownerName}
+				}
+			}
+			if len(names) > 0 {
+				meta["target_member_names"] = names
+			}
+		}
+
+		if curDetail, _ := meta["change_detail"].(string); strings.TrimSpace(curDetail) == "" && matched != nil && matched.note != "" {
+			_, hadCommercial := meta["customer_name"]
+			safeToExpose := isRollback || hadCommercial || (toStage != model.TradeStageSupplierQuote && toStage != model.TradeStagePurchase)
+			if safeToExpose && !isAutoTradeStageNote(matched.note) {
+				meta["change_detail"] = matched.note
+				if curNote, _ := meta["note"].(string); strings.TrimSpace(curNote) == "" {
+					meta["note"] = matched.note
+				}
+			}
+		}
+
+		if encoded, mErr := json.Marshal(meta); mErr == nil {
+			item.Metadata = encoded
+		}
+	}
 }
 
 func (r *AutomationRepo) MarkNotificationRead(userID, notificationID int64) error {

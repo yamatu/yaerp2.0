@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Loader2, Search } from "lucide-react";
+import { Check, ChevronDown, Loader2, Search, Trash2 } from "lucide-react";
 import api from "@/lib/api";
 import type { TradeCustomer } from "@/types";
 
@@ -9,12 +9,18 @@ interface CustomerComboboxProps {
   customers: TradeCustomer[];
   value: number;
   onChange: (customerID: number, customer: TradeCustomer) => void;
+  isRecentlyCreated?: (customer: TradeCustomer) => boolean;
+  canDeleteCustomer?: (customer: TradeCustomer) => boolean;
+  onDeleteCustomer?: (customer: TradeCustomer) => void;
 }
 
 export function CustomerCombobox({
   customers,
   value,
   onChange,
+  isRecentlyCreated,
+  canDeleteCustomer,
+  onDeleteCustomer,
 }: CustomerComboboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -47,7 +53,10 @@ export function CustomerCombobox({
     const customer = customers.find((item) => item.id === value);
     if (customer) setSelectedCache(customer);
     else if (!value) setSelectedCache(null);
-  }, [customers, value]);
+    else if (selectedCache && !customers.some((item) => item.id === selectedCache.id)) {
+      setSelectedCache(null);
+    }
+  }, [customers, selectedCache, value]);
 
   useEffect(() => {
     const keyword = query.trim();
@@ -148,37 +157,67 @@ export function CustomerCombobox({
                 没有匹配的客户
               </div>
             ) : (
-              filtered.map((customer) => (
-                <button
-                  key={customer.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCache(customer);
-                    onChange(customer.id, customer);
-                    setOpen(false);
-                    setQuery("");
-                  }}
-                  className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-slate-800">
-                      {customer.name}
-                    </span>
-                    <span className="block truncate text-xs text-slate-400">
-                      {[
-                        customer.customer_code,
-                        customer.company_name,
-                        customer.contact_name || customer.phone,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </span>
-                  {value === customer.id && (
-                    <Check className="h-4 w-4 shrink-0 text-emerald-600" />
-                  )}
-                </button>
-              ))
+              filtered.map((customer) => {
+                const isNew = Boolean(isRecentlyCreated?.(customer));
+                const deletable = Boolean(onDeleteCustomer && canDeleteCustomer?.(customer));
+                return (
+                  <div
+                    key={customer.id}
+                    className="flex w-full items-center gap-1 pr-2 hover:bg-slate-50"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCache(customer);
+                        onChange(customer.id, customer);
+                        setOpen(false);
+                        setQuery("");
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-slate-800">
+                            {customer.name}
+                          </span>
+                          {isNew && (
+                            <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200/80">
+                              新建
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-xs text-slate-400">
+                          {[
+                            customer.customer_code,
+                            customer.company_name,
+                            customer.contact_name || customer.phone,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </span>
+                      {value === customer.id && (
+                        <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+                      )}
+                    </button>
+                    {deletable && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setOpen(false);
+                          onDeleteCustomer?.(customer);
+                        }}
+                        title={isNew ? "删除刚新建的客户" : "删除客户"}
+                        aria-label={`删除客户 ${customer.name}`}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

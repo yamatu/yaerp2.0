@@ -66,6 +66,7 @@ type MailMessageListOptions struct {
 	EndDate     time.Time
 	SortBy      string
 	SortOrder   string
+	ReadOnly    bool
 }
 
 var mailHeaderWordDecoder = &mime.WordDecoder{
@@ -166,7 +167,7 @@ func (s *MailService) ListMessages(userID int64, folder string, page, pageSize i
 				return fetched[i].UID > fetched[j].UID
 			})
 			result.Messages = fetched
-			if page == 1 {
+			if page == 1 && !options.ReadOnly {
 				discovered := make([]model.MailAddress, 0, len(fetched)*2)
 				for _, m := range fetched {
 					discovered = append(discovered, m.From...)
@@ -406,6 +407,13 @@ func (s *MailService) GetMessage(userID int64, folder string, uid uint32) (*mode
 }
 
 func (s *MailService) GetMessageWithOptions(userID int64, folder string, uid uint32, forceMarkRead bool) (*model.MailMessageDetail, error) {
+	return s.GetMessageWithMode(userID, folder, uid, forceMarkRead, false)
+}
+
+func (s *MailService) GetMessageWithMode(userID int64, folder string, uid uint32, forceMarkRead, readOnly bool) (*model.MailMessageDetail, error) {
+	if readOnly {
+		forceMarkRead = false
+	}
 	if uid == 0 {
 		return nil, fmt.Errorf("无效的邮件标识")
 	}
@@ -414,14 +422,14 @@ func (s *MailService) GetMessageWithOptions(userID int64, folder string, uid uin
 		return nil, accountErr
 	}
 	if account.Provider == "alimail" {
-		return s.aliMailGetMessage(account, folder, uid, forceMarkRead)
+		return s.aliMailGetMessage(account, folder, uid, forceMarkRead, readOnly)
 	}
 	folder, err := validateMailFolderName(folder)
 	if err != nil {
 		return nil, err
 	}
 	if cached, ok := s.getCachedMessageDetail(account.ID, folder, uid); ok {
-		if !forceMarkRead && cached.Read {
+		if readOnly || (!forceMarkRead && cached.Read) {
 			return cached, nil
 		}
 		if forceMarkRead {
@@ -461,7 +469,7 @@ func (s *MailService) GetMessageWithOptions(userID int64, folder string, uid uin
 		return nil, err
 	}
 	defer func() { releaseIMAP(err) }()
-	if err = selectMailFolder(conn, folder, false); err != nil {
+	if err = selectMailFolder(conn, folder, readOnly); err != nil {
 		return nil, err
 	}
 	fetched, err := fetchMailForDisplay(conn, uid)
@@ -522,8 +530,8 @@ func (s *MailService) GetMessageWithOptions(userID int64, folder string, uid uin
 		item.URL = partURL(item.PartID)
 		detail.Attachments = append(detail.Attachments, item)
 	}
-	readChanged := fetched.wasUnread
-	if !summary.Read || (forceMarkRead && !fetched.wasUnread) {
+	readChanged := !readOnly && fetched.wasUnread
+	if !readOnly && (!summary.Read || (forceMarkRead && !fetched.wasUnread)) {
 		seqset := new(imap.SeqSet)
 		seqset.AddNum(uid)
 		if err := updateMailFlag(conn, seqset, imap.SeenFlag, true); err == nil {

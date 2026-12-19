@@ -300,6 +300,7 @@ export const ENTERPRISE_NAV_GROUPS: EnterpriseNavGroup[] = [
     dotColor: 'bg-indigo-400/70',
     items: [
       { id: 'trade-orders', label: '订单与履约', shortLabel: '订单', href: '/trade?view=orders', matchPath: '/trade', matchQuery: { view: 'orders' }, icon: BriefcaseBusiness, iconColor: 'text-indigo-500/80', activeClass: 'bg-indigo-50/90 text-indigo-900 ring-1 ring-inset ring-indigo-200/70' },
+      { id: 'trade-quotes', label: '客户报价', shortLabel: '报价', href: '/trade?view=quotes', matchPath: '/trade', matchQuery: { view: 'quotes' }, icon: ScrollText, iconColor: 'text-sky-600/75', activeClass: 'bg-indigo-50/90 text-indigo-900 ring-1 ring-inset ring-indigo-200/70' },
       { id: 'trade-customers', label: '客户管理 CRM', shortLabel: '客户', href: '/trade?view=customers', matchPath: '/trade', matchQuery: { view: 'customers' }, icon: Building2, iconColor: 'text-sky-600/75', activeClass: 'bg-indigo-50/90 text-indigo-900 ring-1 ring-inset ring-indigo-200/70' },
       { id: 'trade-suppliers', label: '供应商管理 SRM', shortLabel: '供应商', href: '/trade?view=suppliers', matchPath: '/trade', matchQuery: { view: 'suppliers' }, icon: Factory, iconColor: 'text-cyan-600/75', activeClass: 'bg-indigo-50/90 text-indigo-900 ring-1 ring-inset ring-indigo-200/70' },
       { id: 'trade-products', label: '产品报价库', shortLabel: '报价库', href: '/trade?view=products', matchPath: '/trade', matchQuery: { view: 'products' }, icon: History, iconColor: 'text-violet-500/75', activeClass: 'bg-indigo-50/90 text-indigo-900 ring-1 ring-inset ring-indigo-200/70' },
@@ -361,6 +362,7 @@ export function resolveEnterpriseBreadcrumb(pathname: string, search: string): E
     const view = params.get('view') || 'orders'
     const viewMap: Record<string, string> = {
       orders: '订单与履约',
+      quotes: '客户报价',
       customers: '客户管理 CRM',
       suppliers: '供应商管理 SRM',
       products: '产品报价库',

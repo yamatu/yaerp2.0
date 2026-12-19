@@ -107,13 +107,16 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 	if err != nil {
 		return err
 	}
+	canSeeImportedOrder := func(order model.TradeImportedOrder) bool {
+		return access.profile.CanViewAllOrders || order.OwnerID == userID
+	}
 	for i := range rows {
 		row := &rows[i]
 		if customer := index.match(row.CustomerLabel, row.CustomerName); customer != nil {
 			row.MatchedCustomerID = customer.ID
 			row.MatchedCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
 		}
-		if order, ok := byKey[row.ImportKey]; ok {
+		if order, ok := byKey[row.ImportKey]; ok && canSeeImportedOrder(order) {
 			row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 			if order.Deleted {
 				row.ExistingInTrash = true
@@ -133,7 +136,7 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 		}
 		matchedRef := false
 		for _, ref := range tradeSheetRowRefs(*row) {
-			if order, ok := byKey[tradeSheetOrdoroKey(ref)]; ok && !order.Deleted {
+			if order, ok := byKey[tradeSheetOrdoroKey(ref)]; ok && !order.Deleted && canSeeImportedOrder(order) {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.MatchType = "ordoro_ref"
 				row.MatchReason = fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s）", order.OrderNo, ref)
@@ -143,7 +146,7 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 				matchedRef = true
 				break
 			}
-			if order, ok := byOrdoroNo["1-"+ref]; ok && !order.Deleted {
+			if order, ok := byOrdoroNo["1-"+ref]; ok && !order.Deleted && canSeeImportedOrder(order) {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.MatchType = "ordoro_ref"
 				row.MatchReason = fmt.Sprintf("已关联 Ordoro 单号 1-%s（%s）", ref, order.OrderNo)
@@ -162,7 +165,7 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 			if norm == "" {
 				continue
 			}
-			if order, ok := byTracking[norm]; ok {
+			if order, ok := byTracking[norm]; ok && canSeeImportedOrder(order) {
 				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.MatchType = "tracking"
 				row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", tracking, order.OrderNo)

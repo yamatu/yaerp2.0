@@ -40,6 +40,27 @@ func (r *UserRepo) GetByID(id int64) (*model.User, error) {
 	return &u, nil
 }
 
+func (r *UserRepo) GetUsernamesByIDs(ids []int64) (map[int64]string, error) {
+	result := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(`SELECT id, username FROM users WHERE id = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("get usernames by ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var username string
+		if err := rows.Scan(&id, &username); err != nil {
+			return nil, fmt.Errorf("scan username: %w", err)
+		}
+		result[id] = strings.TrimSpace(username)
+	}
+	return result, rows.Err()
+}
+
 func (r *UserRepo) GetByUsername(username string) (*model.User, error) {
 	var u model.User
 	err := r.db.QueryRow(

@@ -1520,7 +1520,11 @@ export default function HomePage() {
       // Ignore logout API failures and clear local state anyway.
     } finally {
       clearTokens();
-      router.push("/login");
+      if (typeof window !== "undefined") {
+        window.location.assign("/login");
+      } else {
+        router.push("/login");
+      }
       setLoggingOut(false);
     }
   };

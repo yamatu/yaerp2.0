@@ -43,16 +43,18 @@ type PresenceEntry struct {
 }
 
 type Client struct {
-	Hub      *Hub
-	UserID   int64
-	Username string
-	ClientID string
-	ReadOnly bool
-	SheetID  int64
-	State    string
-	Row      *int
-	Col      string
-	Send     chan []byte
+	Hub           *Hub
+	UserID        int64
+	RealUserID    int64
+	Impersonating bool
+	Username      string
+	ClientID      string
+	ReadOnly      bool
+	SheetID       int64
+	State         string
+	Row           *int
+	Col           string
+	Send          chan []byte
 
 	closeOnce sync.Once
 	closed    bool // guarded by Hub.mu
@@ -189,6 +191,52 @@ func (h *Hub) Unregister(client *Client) {
 		return
 	}
 	h.removeClient(client)
+}
+
+// DisconnectUser immediately closes all active WebSocket sessions belonging to
+// userID (either as the effective session user or as the underlying real actor),
+// used when an account is disabled, deleted, or has its password/roles reset.
+func (h *Hub) DisconnectUser(userID int64) int {
+	if h == nil || userID <= 0 {
+		return 0
+	}
+	var targets []*Client
+	h.mu.RLock()
+	for client := range h.clients {
+		if client.UserID == userID || client.RealUserID == userID {
+			targets = append(targets, client)
+		}
+	}
+	h.mu.RUnlock()
+	for _, client := range targets {
+		h.removeClient(client)
+	}
+	return len(targets)
+}
+
+// DisconnectImpersonation immediately closes active impersonating WebSocket
+// sessions for operatorID (optionally narrowed to targetUserID when > 0), used
+// when a delegation is revoked or downgraded.
+func (h *Hub) DisconnectImpersonation(operatorID, targetUserID int64) int {
+	if h == nil || operatorID <= 0 {
+		return 0
+	}
+	var targets []*Client
+	h.mu.RLock()
+	for client := range h.clients {
+		if !client.Impersonating || client.RealUserID != operatorID {
+			continue
+		}
+		if targetUserID > 0 && client.UserID != targetUserID {
+			continue
+		}
+		targets = append(targets, client)
+	}
+	h.mu.RUnlock()
+	for _, client := range targets {
+		h.removeClient(client)
+	}
+	return len(targets)
 }
 
 func (h *Hub) Run() {

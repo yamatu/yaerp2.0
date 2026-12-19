@@ -267,6 +267,83 @@ func (s *UploadService) GetThumbnailURL(id int64, size int) string {
 	return s.thumbnailAccessURL(attachment, size)
 }
 
+// CanMutateAttachmentInPlace reports whether actorUserID may safely mutate
+// attachmentID in place without overwriting or destroying another user's
+// shared file. Admins may always edit in place; non-admins may only edit in
+// place when they uploaded the file and no other user references it.
+func (s *UploadService) CanMutateAttachmentInPlace(attachmentID, actorUserID int64, isAdmin bool) (bool, error) {
+	if isAdmin {
+		return true, nil
+	}
+	attachment, err := s.attachmentRepo.GetByID(attachmentID)
+	if err != nil {
+		return false, err
+	}
+	if attachment.UploaderID != actorUserID {
+		return false, nil
+	}
+	shared, err := s.attachmentRepo.HasOtherUserReferences(attachmentID, actorUserID)
+	if err != nil {
+		return false, err
+	}
+	return !shared, nil
+}
+
+// UploadReplacementImageCopy creates a brand-new attachments row and MinIO
+// object owned by actorUserID (copy-on-write), leaving baseAttachmentID and
+// its MinIO object completely untouched for all other references.
+func (s *UploadService) UploadReplacementImageCopy(actorUserID, baseAttachmentID int64, file multipart.File, header *multipart.FileHeader) (*AttachmentWithURL, error) {
+	base, err := s.attachmentRepo.GetByID(baseAttachmentID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(strings.ToLower(base.MimeType), "image/") {
+		return nil, fmt.Errorf("attachment is not an image")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxReplacementImageBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read replacement image: %w", err)
+	}
+	if int64(len(data)) > maxReplacementImageBytes {
+		return nil, fmt.Errorf("图片不能超过 40MB")
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("图片内容不能为空")
+	}
+	contentType := http.DetectContentType(data)
+	if !isSupportedReplacementImageType(contentType) {
+		return nil, fmt.Errorf("仅支持 JPEG、PNG、WebP 或 GIF 图片")
+	}
+	filename := normalizedReplacementImageFilename(header.Filename, base.Filename, contentType)
+	contentHash := sha256.Sum256(data)
+	objectKey := fmt.Sprintf("uploads/%d/%d%s", actorUserID, time.Now().UnixNano(), filepath.Ext(filename))
+	ctx := context.Background()
+	if err := s.minioClient.Upload(ctx, objectKey, bytes.NewReader(data), int64(len(data)), contentType); err != nil {
+		return nil, fmt.Errorf("failed to upload replacement image copy: %w", err)
+	}
+	created := &model.Attachment{
+		Filename:    filename,
+		MimeType:    contentType,
+		Size:        int64(len(data)),
+		Bucket:      base.Bucket,
+		ObjectKey:   objectKey,
+		ContentHash: hex.EncodeToString(contentHash[:]),
+		UploaderID:  actorUserID,
+	}
+	if err := s.attachmentRepo.Create(created); err != nil {
+		_ = s.minioClient.Delete(ctx, objectKey)
+		return nil, fmt.Errorf("failed to create replacement attachment: %w", err)
+	}
+	loaded, err := s.attachmentRepo.GetByID(created.ID)
+	if err != nil {
+		return nil, err
+	}
+	if s.onGalleryImageSave != nil {
+		s.onGalleryImageSave(loaded.ID)
+	}
+	return s.attachmentWithURLs(loaded), nil
+}
+
 func (s *UploadService) RenameAttachment(id int64, filename string) (*AttachmentWithURL, error) {
 	if err := s.attachmentRepo.UpdateFilename(id, filename); err != nil {
 		return nil, err

@@ -344,6 +344,17 @@ func (s *TradeService) GetOrderTracking(ctx context.Context, userID, orderID int
 		return nil, fmt.Errorf("当前岗位无权访问该业务单的物流轨迹")
 	}
 
+	// Load shipment & parcel rows explicitly because repo.GetOrder only selects
+	// trade_orders header columns.
+	if shipment, sErr := s.repo.GetShipment(orderID); sErr == nil && shipment != nil {
+		order.Shipment = shipment
+	}
+	if orderAccess.CanViewShipment && !order.IsDomestic() {
+		if parcels, pErr := s.repo.ListParcels(orderID); pErr == nil {
+			order.Parcels = parcels
+		}
+	}
+
 	creds, _ := s.loadTrackingCreds()
 	phoneCandidates := []string{phoneTailOverride}
 	if orderAccess.CanViewCustomerContact || orderAccess.CanViewShipment {
@@ -400,6 +411,9 @@ func (s *TradeService) GetOrderTracking(ctx context.Context, userID, orderID int
 	if orderAccess.CanViewShipment && !order.IsDomestic() {
 		for _, p := range order.Parcels {
 			addLeg("parcel", p.ParcelNo, p.Carrier, p.TrackingNo)
+		}
+		if len(order.Parcels) == 0 && order.Shipment != nil && strings.TrimSpace(order.Shipment.BookingNo) != "" {
+			addLeg("parcel", 1, order.Shipment.Carrier, order.Shipment.BookingNo)
 		}
 	}
 

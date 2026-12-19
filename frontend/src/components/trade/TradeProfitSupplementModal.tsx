@@ -128,7 +128,7 @@ export function TradeProfitSupplementModal({
           Math.abs(nextRate - origRate) > 1e-6 ||
           nextNotes !== origNotes;
 
-        if (freightChanged || !canEditCustomerSide) {
+        if (freightChanged) {
           payload.actual_freight_currency = nextCur;
           payload.actual_freight_amount = amt;
           payload.actual_freight_to_cny_rate = nextRate;
@@ -192,13 +192,12 @@ export function TradeProfitSupplementModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
-      onClick={() => {
-        if (!saving) onClose();
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-5 py-4">
           <div className="min-w-0">
@@ -253,7 +252,7 @@ export function TradeProfitSupplementModal({
             <div className="space-y-2.5 rounded-xl border border-slate-200/90 bg-slate-50/50 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-800">
-                  {isDomestic ? "国内快递 / 物流费（CNY）" : "货代报给我的实际运费（CNY）"}
+                  {isDomestic ? `国内快递 / 物流费（${freightCurrency}）` : `货代报给我的实际运费（${freightCurrency}）`}
                 </label>
                 {isDomestic ? (
                   <button
@@ -354,7 +353,7 @@ export function TradeProfitSupplementModal({
             </div>
           )}
 
-          {canEditCustomerSide && (isForeignCurrency || (!isDomestic && !isOrdoroBundled)) && (
+          {canEditCustomerSide && (
             <div className="space-y-3 rounded-xl border border-slate-200/90 bg-white p-3.5">
               <div className="text-xs font-semibold text-slate-800">收款汇率与对客运费</div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -446,7 +445,7 @@ export function TradeProfitSupplementModal({
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || (!canEditFreight && !canEditCustomerSide)}
               onClick={() => void handleSave()}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#254668] disabled:opacity-50"
             >

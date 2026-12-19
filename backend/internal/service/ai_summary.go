@@ -401,7 +401,9 @@ func (s *AIService) canAccessSharedAISummary(userID, pageID int64) (bool, error)
 			SELECT 1 FROM channel_messages m
 			JOIN channels c ON c.id = m.channel_id
 			LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
-			WHERE m.linked_summary_id = $2 AND (c.owner_id = $1 OR cm.user_id IS NOT NULL)
+			WHERE m.linked_summary_id = $2
+			  AND m.recalled_at IS NULL
+			  AND (c.owner_id = $1 OR cm.user_id IS NOT NULL)
 		)`,
 		userID,
 		pageID,

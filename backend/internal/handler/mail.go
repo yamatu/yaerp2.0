@@ -247,10 +247,12 @@ func (h *MailHandler) ListMessages(c *gin.Context) {
 		response.BadRequest(c, "结束日期不能早于开始日期")
 		return
 	}
+	readOnly := c.GetBool("impersonating") && !c.GetBool("impersonation_can_edit")
 	options := service.MailMessageListOptions{
 		Query: c.Query("query"), UnreadOnly: unread, Participant: c.Query("participant"),
 		Filter: c.DefaultQuery("filter", "all"), StartDate: startDate, EndDate: endDate,
 		SortBy: c.DefaultQuery("sort_by", "date"), SortOrder: c.DefaultQuery("sort_order", "desc"),
+		ReadOnly: readOnly,
 	}
 	var result *model.MailMessagePage
 	if c.Query("scope") == "all" && strings.TrimSpace(options.Query) != "" {
@@ -281,10 +283,11 @@ func (h *MailHandler) GetMessage(c *gin.Context) {
 	if !ok {
 		return
 	}
-	forceMarkRead := strings.EqualFold(strings.TrimSpace(c.Query("unread")), "1") ||
+	readOnly := c.GetBool("impersonating") && !c.GetBool("impersonation_can_edit")
+	forceMarkRead := !readOnly && (strings.EqualFold(strings.TrimSpace(c.Query("unread")), "1") ||
 		strings.EqualFold(strings.TrimSpace(c.Query("unread")), "true") ||
-		strings.EqualFold(strings.TrimSpace(c.Query("mark_read")), "1")
-	message, err := h.service.GetMessageWithOptions(c.GetInt64("user_id"), c.DefaultQuery("folder", "INBOX"), uid, forceMarkRead)
+		strings.EqualFold(strings.TrimSpace(c.Query("mark_read")), "1"))
+	message, err := h.service.GetMessageWithMode(c.GetInt64("user_id"), c.DefaultQuery("folder", "INBOX"), uid, forceMarkRead, readOnly)
 	if err != nil {
 		handleMailError(c, err)
 		return
@@ -325,6 +328,10 @@ func (h *MailHandler) DownloadAttachment(c *gin.Context) {
 // browser can then render it directly (progressive images, seekable PDFs)
 // instead of downloading every byte through the JSON API.
 func (h *MailHandler) AttachmentLink(c *gin.Context) {
+	if c.GetBool("impersonating") && !c.GetBool("impersonation_can_edit") {
+		response.Forbidden(c, "当前附着模式为只读查看权限，不能生成持久化附件链接，请直接使用附件预览或下载")
+		return
+	}
 	uid, ok := mailUID(c)
 	if !ok {
 		return

@@ -70,6 +70,7 @@ interface Props {
   editingCustomer: TradeCustomer | null;
   initialMode: "manual" | "whatsapp";
   saving: boolean;
+  error?: string;
   sourceLabels: Record<TradeCustomer["source"], string>;
   statusLabels: Record<TradeCustomer["status"], string>;
   whatsAppAccount: WhatsAppAccount | null;
@@ -91,6 +92,7 @@ export function CustomerFormModal({
   editingCustomer,
   initialMode,
   saving,
+  error,
   sourceLabels,
   statusLabels,
   whatsAppAccount,
@@ -152,9 +154,20 @@ export function CustomerFormModal({
     </label>
   );
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, saving]);
+
   return (
     <div
-      data-movable-dialog className="fixed inset-0 z-[62] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
+      data-movable-dialog className="fixed inset-0 z-[75] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving) onClose();
       }}
@@ -180,6 +193,11 @@ export function CustomerFormModal({
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {error && (
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
           {!editingCustomer && (
             <div className="mb-4 flex border-b border-slate-200">
               <button

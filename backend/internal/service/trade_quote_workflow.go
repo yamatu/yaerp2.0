@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"yaerp/internal/model"
+	"yaerp/internal/repo"
 )
 
 var (
@@ -156,7 +157,14 @@ func (s *TradeService) CreateQuoteFollowup(userID, orderID int64, request *model
 	}
 	content := strings.TrimSpace(request.Content)
 	lostReason := strings.TrimSpace(request.LostReason)
-	if request.MarkLost || status == "lost" {
+	markingLost := request.MarkLost || status == "lost"
+	if markingLost {
+		if !isTradeQuoteStage(order.Stage) {
+			return nil, fmt.Errorf("当前业务单已处于「%s」阶段，不能再标记为报价丢单", tradeStageLabelForOrder(order, order.Stage))
+		}
+		if !access.profile.CanViewAllOrders && order.OwnerID != userID {
+			return nil, fmt.Errorf("只有业务单负责人、业务负责人或管理员可以将报价标记为丢单取消")
+		}
 		status = "lost"
 		nextAt = nil
 		if lostReason == "" {
@@ -176,17 +184,19 @@ func (s *TradeService) CreateQuoteFollowup(userID, orderID int64, request *model
 	if len([]rune(content)) > 2000 {
 		return nil, fmt.Errorf("跟进内容不能超过 2000 字")
 	}
-	if _, err := s.repo.CreateQuoteFollowup(orderID, userID, request.QuoteRoundID, channel, status, content, nextAt, lostReason); err != nil {
-		return nil, err
-	}
-	if request.MarkLost && isTradeQuoteStage(order.Stage) {
-		cancelNote := "报价丢单"
+	cancelQuote := request.MarkLost && isTradeQuoteStage(order.Stage)
+	cancelNote := ""
+	if cancelQuote {
+		cancelNote = "报价丢单"
 		if lostReason != "" {
 			cancelNote += "：" + lostReason
 		}
-		if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, model.TradeStageCancelled, cancelNote); err != nil {
-			return nil, err
-		}
+	}
+	if _, err := s.repo.CreateQuoteFollowupWithCancel(
+		orderID, userID, request.QuoteRoundID, channel, status, content, nextAt, lostReason,
+		cancelQuote, order.Stage, cancelNote,
+	); err != nil {
+		return nil, err
 	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
@@ -251,6 +261,12 @@ func (s *TradeService) ConvertQuoteToOrder(userID, orderID int64, request *model
 	if !isTradeQuoteStage(order.Stage) {
 		return nil, fmt.Errorf("当前业务单已处于「%s」阶段，只有客户报价阶段的单据可以转为成交订单", tradeStageLabelForOrder(order, order.Stage))
 	}
+	if order.Source == "ai_import" && order.DataStatus == "importing" {
+		return nil, fmt.Errorf("AI 导入仍在处理中，请等待系统完成导入后再转为成交订单")
+	}
+	if order.Source == "ai_import" && len(order.AIMissingFields) > 0 {
+		return nil, fmt.Errorf("AI 导入订单仍有待补字段（%s），请先补全后再转为成交订单", strings.Join(order.AIMissingFields, "、"))
+	}
 	if request == nil {
 		request = &model.ConvertTradeQuoteToOrderRequest{}
 	}
@@ -297,74 +313,93 @@ func (s *TradeService) ConvertQuoteToOrder(userID, orderID int64, request *model
 	}
 	overrides := make(map[int64]model.ConvertTradeQuoteItemInput, len(request.Items))
 	for _, it := range request.Items {
-		if it.SalesPrice < 0 || it.FreightAmount < 0 {
+		if (it.SalesPrice != nil && *it.SalesPrice < 0) || (it.FreightAmount != nil && *it.FreightAmount < 0) {
 			return nil, fmt.Errorf("产品销售价或运费不能小于零")
 		}
 		if it.OrderItemID > 0 {
 			overrides[it.OrderItemID] = it
 		}
 	}
+	itemUpdates := make([]repo.ConvertQuoteToOrderItemUpdate, 0, len(items))
 	for index := range items {
 		item := &items[index]
 		if tradeItemExcluded(item) {
 			continue
 		}
-		if item.WorkflowData == nil {
-			item.WorkflowData = map[string]any{}
+		wf := make(map[string]any, len(item.WorkflowData)+1)
+		for k, v := range item.WorkflowData {
+			wf[k] = v
 		}
-		item.WorkflowData["paid_contract"] = true
+		wf["paid_contract"] = true
+		quotedPrice := item.QuotedPrice
+		freightAmount := item.FreightAmount
 		if ov, ok := overrides[item.ID]; ok {
-			if ov.SalesPrice >= 0 {
-				item.QuotedPrice = ov.SalesPrice
+			if ov.SalesPrice != nil {
+				quotedPrice = *ov.SalesPrice
 			}
-			if ov.FreightAmount >= 0 {
-				item.FreightAmount = ov.FreightAmount
+			if ov.FreightAmount != nil {
+				freightAmount = *ov.FreightAmount
 			}
 		}
-		if item.Status == "" || item.Status == "pending" || item.Status == "待询价" || item.Status == "待供应商报价" || item.Status == "待报价" || item.Status == "已报价" {
-			item.Status = "客户确认"
+		status := item.Status
+		if status == "" || status == "pending" || status == "待询价" || status == "待供应商报价" || status == "待报价" || status == "已报价" {
+			status = "客户确认"
 		}
-		if err := s.repo.SaveOrderItem(item); err != nil {
-			return nil, err
-		}
+		itemUpdates = append(itemUpdates, repo.ConvertQuoteToOrderItemUpdate{
+			ItemID:        item.ID,
+			QuotedPrice:   quotedPrice,
+			FreightAmount: freightAmount,
+			Status:        status,
+			WorkflowData:  wf,
+		})
 	}
 
+	effectiveOrder := *order
 	if scope := strings.TrimSpace(request.DeliveryScope); scope != "" {
-		if err := s.repo.UpdateOrderDeliveryScope(orderID, scope); err != nil {
-			return nil, err
-		}
-		order.DeliveryScope = model.NormalizeTradeDeliveryScope(scope)
+		effectiveOrder.DeliveryScope = model.NormalizeTradeDeliveryScope(scope)
 	}
-	if err := s.repo.UpdateOrderDeal(orderID, dealDate, settlementMonth, nil); err != nil {
-		return nil, err
-	}
-	if err := s.repo.UpdateOrderPricingHeader(orderID, currency, rate, paymentFee, paymentMethodPtr); err != nil {
-		return nil, err
-	}
-	if err := s.repo.RecalculateOrderTotal(orderID); err != nil {
-		return nil, err
-	}
-
-	targetStage := confirmedOrderStartStageForOrder(order, s.Modules())
+	targetStage := confirmedOrderStartStageForOrder(&effectiveOrder, s.Modules())
 	note := strings.TrimSpace(request.Note)
 	if note == "" {
 		note = fmt.Sprintf("报价成交转入订单（成交日期 %s）", dealDate.Format("2006-01-02"))
 	}
-	if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, note); err != nil {
+	if err := s.repo.ConvertQuoteToOrderTx(repo.ConvertQuoteToOrderParams{
+		OrderID:         orderID,
+		UserID:          userID,
+		ExpectedStage:   order.Stage,
+		TargetStage:     targetStage,
+		DeliveryScope:   request.DeliveryScope,
+		DealDate:        dealDate,
+		SettlementMonth: settlementMonth,
+		Currency:        currency,
+		ExchangeRateCNY: rate,
+		PaymentFee:      paymentFee,
+		PaymentMethod:   paymentMethodPtr,
+		Note:            note,
+		ItemUpdates:     itemUpdates,
+	}); err != nil {
 		return nil, err
 	}
-	_, _ = s.repo.CreateQuoteFollowup(orderID, userID, nil, "other", "won", note, nil, "")
 	if order.ChannelID != nil {
 		_, _ = s.channelSvc.CreateMessage(userID, *order.ChannelID, ChannelMessageInput{
-			Content:      fmt.Sprintf("客户报价 %s 已成交转为正式订单，进入【%s】阶段。", order.OrderNo, tradeStageLabelForOrder(order, targetStage)),
+			Content:      fmt.Sprintf("客户报价 %s 已成交转为正式订单，进入【%s】阶段。", order.OrderNo, tradeStageLabelForOrder(&effectiveOrder, targetStage)),
 			InternalOnly: true,
 		})
 	}
-	order.Stage = targetStage
-	order.DealDate = dealDate
-	order.SettlementMonth = settlementMonth
+	notifyOrder := &effectiveOrder
+	notifyOrder.Stage = targetStage
+	notifyOrder.DealDate = dealDate
+	notifyOrder.SettlementMonth = settlementMonth
+	if fresh, freshErr := s.repo.GetOrder(orderID, userID, true); freshErr == nil && fresh != nil {
+		notifyOrder = fresh
+	}
 	if targetStage != model.TradeStageCompleted {
-		s.notifyStageAssignees(order, targetStage, "报价已成交转订单，请及时处理")
+		s.notifyStageAssigneesWithContext(notifyOrder, targetStage, "报价已成交转订单，请及时处理", tradeStageNotifyOptions{
+			ActorID:      userID,
+			FromStage:    order.Stage,
+			Action:       "convert",
+			ChangeDetail: strings.TrimSpace(request.Note),
+		})
 	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
@@ -424,6 +459,9 @@ func (s *TradeService) authorizeSupplierQuoteWrite(userID int64, order *model.Tr
 	if err != nil {
 		return err
 	}
+	if !s.canViewTradeOrder(userID, order, access) {
+		return fmt.Errorf("业务单不存在或无权访问")
+	}
 	orderAccess, err := s.orderAccessForUser(userID, order, access)
 	if err != nil {
 		return err
@@ -456,6 +494,9 @@ func (s *TradeService) autoSelectMissingSupplierQuotes(orderID, userID int64) {
 	for _, q := range quotes {
 		if q.IsSelected {
 			hasSelected[q.OrderItemID] = true
+		}
+		if q.UnitPrice <= 0 {
+			continue
 		}
 		if _, exists := latestByItem[q.OrderItemID]; !exists {
 			latestByItem[q.OrderItemID] = q.ID

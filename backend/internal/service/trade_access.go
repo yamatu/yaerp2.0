@@ -78,10 +78,10 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 	canManageCustomerData := admin || manager || codes["sales"]
 	// Supplier directory and supplier identities are strictly hidden from sales
 	// and customer-quotation seats; only admins, managers, and dedicated
-	// procurement roles (sourcing / purchasing without sales) may view/manage them.
-	canManageSupplierData := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
+	// procurement roles (sourcing / purchasing without sales or quotation) may view/manage them.
+	canManageSupplierData := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"])
 	canViewCustomerPricing := admin || manager || codes["sales"] || codes["quotation"]
-	canViewSupplierPricing := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"])
+	canViewSupplierPricing := admin || manager || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"])
 	isProcurementOnly := !admin && !manager && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]
 	scopeLabel := "未分配外贸岗位（仅本人历史业务单可见）"
 	switch {
@@ -291,7 +291,7 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	result.CanEditFreightCost = order.Stage != model.TradeStageCancelled && (full || owner || codes["forwarder"] || codes["logistics"])
 	result.CanSupplementProfit = order.Stage != model.TradeStageCancelled && (full || codes["forwarder"] || codes["logistics"] || (owner && canViewCustomerPricing))
 	result.CanManageFollowups = order.Stage != model.TradeStageCancelled && (full || (owner && canViewCustomer) || (canViewCustomer && codes["quotation"]))
-	result.CanEditSupplierQuotes = earlyStage && (full || ((codes["sourcing"] || codes["purchasing"]) && !codes["sales"]))
+	result.CanEditSupplierQuotes = earlyStage && (full || (canViewSupplierPricing && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]))
 	if !full && (result.CanViewInspection || result.CanViewPacking) {
 		lookup := access.stageLookup
 		if lookup == nil {
@@ -578,12 +578,16 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		order.SupplierQuoteCount = 0
 		// Also scrub supplier-stage timeline snapshots/notes so order owners
 		// (salespersons) cannot infer supplier names from workflow history.
+		// Keep explicit rollback instructions when an order is returned back to
+		// inquiry so the salesperson knows what needs to be modified.
 		for index := range order.Events {
 			ev := &order.Events[index]
 			if ev.FromStage == model.TradeStageSupplierQuote || ev.ToStage == model.TradeStageSupplierQuote ||
 				ev.FromStage == model.TradeStagePurchase || ev.ToStage == model.TradeStagePurchase {
 				ev.Snapshot = map[string]any{}
-				ev.Note = ""
+				if !(ev.FromStage == model.TradeStageSupplierQuote && ev.ToStage == model.TradeStageInquiry) {
+					ev.Note = ""
+				}
 			}
 		}
 	} else if !orderAccess.CanViewSupplierPricing {

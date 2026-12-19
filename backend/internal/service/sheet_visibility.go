@@ -297,6 +297,12 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 	if nextCells == nil {
 		return nextConfig, nil
 	}
+	resolveColKey := func(columnIndex int) string {
+		if columnIndex >= 0 && columnIndex < len(columnKeys) {
+			return columnKeys[columnIndex]
+		}
+		return columnIndexToLetters(columnIndex)
+	}
 	for worksheetRowKey, existingRowValue := range existingCells {
 		worksheetRow, err := strconv.Atoi(worksheetRowKey)
 		if err != nil || worksheetRow < 0 {
@@ -314,12 +320,15 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 		dataRowIndex := worksheetRow - 1
 		for columnIndexKey, original := range existingRow {
 			columnIndex, err := strconv.Atoi(columnIndexKey)
-			if err != nil || columnIndex < 0 || columnIndex >= len(columnKeys) ||
-				!cellIsRestored(protections, matrix, dataRowIndex, columnKeys[columnIndex], userID, departmentSet) {
+			if err != nil || columnIndex < 0 {
+				continue
+			}
+			colKey := resolveColKey(columnIndex)
+			if !cellIsRestored(protections, matrix, dataRowIndex, colKey, userID, departmentSet) {
 				continue
 			}
 			nextValue, nextExists := nextRow[columnIndexKey]
-			if !protectionPreventsCellEdit(protections, dataRowIndex, columnKeys[columnIndex], userID, departmentSet) &&
+			if !protectionPreventsCellEdit(protections, dataRowIndex, colKey, userID, departmentSet) &&
 				nextExists && !isMaskedPlaceholderCell(nextValue) {
 				continue
 			}
@@ -338,11 +347,14 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 		dataRowIndex := worksheetRow - 1
 		for columnIndexKey := range nextRow {
 			columnIndex, err := strconv.Atoi(columnIndexKey)
-			if err != nil || columnIndex < 0 || columnIndex >= len(columnKeys) ||
-				!cellIsRestored(protections, matrix, dataRowIndex, columnKeys[columnIndex], userID, departmentSet) {
+			if err != nil || columnIndex < 0 {
 				continue
 			}
-			if !protectionPreventsCellEdit(protections, dataRowIndex, columnKeys[columnIndex], userID, departmentSet) &&
+			colKey := resolveColKey(columnIndex)
+			if !cellIsRestored(protections, matrix, dataRowIndex, colKey, userID, departmentSet) {
+				continue
+			}
+			if !protectionPreventsCellEdit(protections, dataRowIndex, colKey, userID, departmentSet) &&
 				!isMaskedPlaceholderCell(nextRow[columnIndexKey]) {
 				continue
 			}

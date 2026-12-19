@@ -1,5 +1,6 @@
 import type { CellUpdate, CellUpdateResult } from '@/types'
 import { api } from './api'
+import { ACT_AS_CHANGED_EVENT, AUTH_CLEARED_EVENT } from './auth'
 import { wsClient } from './ws'
 
 type SaveCallback = (success: boolean, error?: string) => void
@@ -10,6 +11,24 @@ class AutoSave {
   private debounceMs = 500
   private saving = false
   private callback: SaveCallback | null = null
+  private sessionEpoch = 0
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      const discard = () => this.clearPending()
+      window.addEventListener(AUTH_CLEARED_EVENT, discard)
+      window.addEventListener(ACT_AS_CHANGED_EVENT, discard)
+    }
+  }
+
+  clearPending() {
+    this.sessionEpoch += 1
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
+    this.pendingChanges.clear()
+  }
 
   onSave(cb: SaveCallback) {
     this.callback = cb
@@ -32,6 +51,7 @@ class AutoSave {
     if (this.saving || this.pendingChanges.size === 0) return
 
     this.saving = true
+    const flushEpoch = this.sessionEpoch
     const changes = Array.from(this.pendingChanges.values())
     this.pendingChanges.clear()
 
@@ -47,10 +67,12 @@ class AutoSave {
 
     try {
       for (; nextUnsavedIndex < remainingEntries.length; nextUnsavedIndex++) {
+        if (flushEpoch !== this.sessionEpoch) return
         const [sheetId, sheetChanges] = remainingEntries[nextUnsavedIndex]
         const res = await api.post<CellUpdateResult>(`/sheets/${sheetId}/cells`, {
           changes: sheetChanges,
         })
+        if (flushEpoch !== this.sessionEpoch) return
         if (res.code !== 0) {
           throw new Error(res.message)
         }
@@ -67,6 +89,7 @@ class AutoSave {
       }
       this.callback?.(true)
     } catch (e) {
+      if (flushEpoch !== this.sessionEpoch) return
       // Re-add only unsaved sheet changes so newer edits to those keys still win.
       for (let i = nextUnsavedIndex; i < remainingEntries.length; i++) {
         for (const c of remainingEntries[i][1]) {

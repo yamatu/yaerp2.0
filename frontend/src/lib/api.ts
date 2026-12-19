@@ -4,6 +4,7 @@ import { getRealtimeClientId } from './realtimeClient'
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api'
 const ACT_AS_USER_KEY = 'yaerp:act_as_user'
 const ACT_AS_CHANGED_EVENT = 'yaerp:act-as-changed'
+const AUTH_CLEARED_EVENT = 'yaerp:auth-cleared'
 
 function readActAsUserId(): string | null {
   if (typeof window === 'undefined') return null
@@ -209,10 +210,23 @@ class ApiClient {
         const currentPath = window.location.pathname || ''
         if (!currentPath.startsWith('/login')) {
           this.redirectingToLogin = true
+          this.clearReadCache()
           localStorage.removeItem('access_token')
           localStorage.removeItem('refresh_token')
           localStorage.removeItem('current_user')
           localStorage.removeItem(ACT_AS_USER_KEY)
+          for (const k of [
+            'yaerp:sheet-clipboard-meta',
+            'yaerp:trade:workspace-state:v3',
+            'yaerp:command-recent',
+            'yaerp:mail:custom-templates:v1',
+            'yaerp:visual-label-last-scene:v2',
+            'yaerp:visual-label-templates:v2',
+            'yaerp:floating-channel-last-id',
+          ]) {
+            try { localStorage.removeItem(k) } catch { /* ignore */ }
+          }
+          window.dispatchEvent(new CustomEvent(AUTH_CLEARED_EVENT))
           window.location.href = '/login'
         }
       }
@@ -341,10 +355,14 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      window.addEventListener(ACT_AS_CHANGED_EVENT, () => {
+      const resetSessionCache = () => {
         this.inflightGets.clear()
         this.clearReadCache()
-      })
+        this.rateLimitUntil = 0
+        this.refreshInFlight = null
+      }
+      window.addEventListener(AUTH_CLEARED_EVENT, resetSessionCache)
+      window.addEventListener(ACT_AS_CHANGED_EVENT, resetSessionCache)
     }
   }
 

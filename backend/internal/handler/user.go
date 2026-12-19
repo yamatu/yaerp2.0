@@ -11,6 +11,7 @@ import (
 	"yaerp/internal/model"
 	"yaerp/internal/repo"
 	"yaerp/internal/service"
+	"yaerp/internal/ws"
 	"yaerp/pkg/response"
 
 	"github.com/gin-gonic/gin"
@@ -20,10 +21,15 @@ type UserHandler struct {
 	userRepo      *repo.UserRepo
 	authService   *service.AuthService
 	uploadService *service.UploadService
+	hub           *ws.Hub
 }
 
 func NewUserHandler(userRepo *repo.UserRepo, authService *service.AuthService, uploadService *service.UploadService) *UserHandler {
 	return &UserHandler{userRepo: userRepo, authService: authService, uploadService: uploadService}
+}
+
+func (h *UserHandler) SetHub(hub *ws.Hub) {
+	h.hub = hub
 }
 
 func (h *UserHandler) UpdateOwnAvatar(c *gin.Context) {
@@ -252,6 +258,9 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 			response.ServerError(c, err.Error())
 			return
 		}
+		if h.hub != nil {
+			h.hub.DisconnectUser(id)
+		}
 	}
 
 	if err := h.userRepo.Update(id, &req); err != nil {
@@ -297,6 +306,9 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 	if err := h.authService.RevokeUserSessions(id); err != nil {
 		response.ServerError(c, err.Error())
 		return
+	}
+	if h.hub != nil {
+		h.hub.DisconnectUser(id)
 	}
 	if err := h.userRepo.DeleteAndTransfer(id, currentUserID); err != nil {
 		response.ServerError(c, err.Error())
@@ -385,6 +397,9 @@ func (h *UserHandler) AssignRoles(c *gin.Context) {
 		response.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if h.hub != nil {
+		h.hub.DisconnectUser(id)
+	}
 
 	response.OKMsg(c, "roles assigned")
 }
@@ -405,6 +420,9 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 	if err := h.authService.RevokeUserSessions(id); err != nil {
 		response.ServerError(c, err.Error())
 		return
+	}
+	if h.hub != nil {
+		h.hub.DisconnectUser(id)
 	}
 	if err := h.authService.ResetPassword(id, req.NewPassword); err != nil {
 		response.ServerError(c, err.Error())

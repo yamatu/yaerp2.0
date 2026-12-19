@@ -452,6 +452,15 @@ func (s *ChannelService) AskAI(userID, channelID int64, req *model.ChannelAIAskR
 		}
 	}
 
+	var firstSheetID *int64
+	if len(req.SheetIDs) > 0 {
+		sheetID := req.SheetIDs[0]
+		firstSheetID = &sheetID
+	}
+	if err := s.validateLinkedSpreadsheet(userID, req.WorkbookID, firstSheetID); err != nil {
+		return nil, err
+	}
+
 	userMessage := &model.ChannelMessage{
 		ChannelID:        channelID,
 		SenderID:         userID,
@@ -460,10 +469,7 @@ func (s *ChannelService) AskAI(userID, channelID int64, req *model.ChannelAIAskR
 		ReplyToMessageID: req.ReplyToMessageID,
 		AttachmentID:     req.AttachmentID,
 		LinkedWorkbookID: req.WorkbookID,
-	}
-	if len(req.SheetIDs) > 0 {
-		sheetID := req.SheetIDs[0]
-		userMessage.LinkedSheetID = &sheetID
+		LinkedSheetID:    firstSheetID,
 	}
 	if err := s.channelRepo.CreateMessage(userMessage); err != nil {
 		return nil, err
@@ -710,14 +716,28 @@ func (s *ChannelService) BatchForwardMessages(userID, sourceChannelID int64, req
 		}
 		for _, src := range sources {
 			forwardedFrom := src.ID
+			linkedWb := src.LinkedWorkbookID
+			linkedSheet := src.LinkedSheetID
+			if linkedWb != nil || linkedSheet != nil {
+				if err := s.validateLinkedSpreadsheet(userID, linkedWb, linkedSheet); err != nil {
+					linkedWb = nil
+					linkedSheet = nil
+				}
+			}
+			linkedSummary := src.LinkedSummaryID
+			if linkedSummary != nil && s.aiSvc != nil {
+				if _, err := s.aiSvc.GetAISummaryPage(userID, *linkedSummary); err != nil {
+					linkedSummary = nil
+				}
+			}
 			msg := &model.ChannelMessage{
 				ChannelID:              targetID,
 				SenderID:               userID,
 				Content:                src.Content,
 				AttachmentID:           src.AttachmentID,
-				LinkedWorkbookID:       src.LinkedWorkbookID,
-				LinkedSheetID:          src.LinkedSheetID,
-				LinkedSummaryID:        src.LinkedSummaryID,
+				LinkedWorkbookID:       linkedWb,
+				LinkedSheetID:          linkedSheet,
+				LinkedSummaryID:        linkedSummary,
 				ForwardedFromMessageID: &forwardedFrom,
 			}
 			if err := s.channelRepo.CreateMessage(msg); err != nil {
@@ -1078,14 +1098,28 @@ func (s *ChannelService) ForwardMessage(userID, sourceChannelID, messageID int64
 		content = source.Content
 	}
 	forwardedFrom := source.ID
+	linkedWb := source.LinkedWorkbookID
+	linkedSheet := source.LinkedSheetID
+	if linkedWb != nil || linkedSheet != nil {
+		if err := s.validateLinkedSpreadsheet(userID, linkedWb, linkedSheet); err != nil {
+			linkedWb = nil
+			linkedSheet = nil
+		}
+	}
+	linkedSummary := source.LinkedSummaryID
+	if linkedSummary != nil && s.aiSvc != nil {
+		if _, err := s.aiSvc.GetAISummaryPage(userID, *linkedSummary); err != nil {
+			linkedSummary = nil
+		}
+	}
 	message := &model.ChannelMessage{
 		ChannelID:              req.TargetChannelID,
 		SenderID:               userID,
 		Content:                content,
 		AttachmentID:           source.AttachmentID,
-		LinkedWorkbookID:       source.LinkedWorkbookID,
-		LinkedSheetID:          source.LinkedSheetID,
-		LinkedSummaryID:        source.LinkedSummaryID,
+		LinkedWorkbookID:       linkedWb,
+		LinkedSheetID:          linkedSheet,
+		LinkedSummaryID:        linkedSummary,
 		ForwardedFromMessageID: &forwardedFrom,
 	}
 	if err := s.channelRepo.CreateMessage(message); err != nil {
@@ -1208,7 +1242,7 @@ func (s *ChannelService) SaveMessageImage(userID, channelID, messageID int64, di
 	if err != nil {
 		return err
 	}
-	if message.ChannelID != channelID || message.AttachmentID == nil || message.AttachmentMimeType == nil || !isImageMimeType(*message.AttachmentMimeType) {
+	if message.ChannelID != channelID || message.RecalledAt != nil || message.AttachmentID == nil || message.AttachmentMimeType == nil || !isImageMimeType(*message.AttachmentMimeType) {
 		return fmt.Errorf("该消息不包含可保存的图片")
 	}
 	if directoryID == nil {
@@ -1229,6 +1263,17 @@ func (s *ChannelService) RenameGalleryImage(userID, attachmentID int64, filename
 	attachment, err := s.uploadSvc.GetAttachment(attachmentID)
 	if err != nil {
 		return nil, err
+	}
+	isAdmin, err := s.permSvc.IsAdmin(userID)
+	if err != nil {
+		return nil, err
+	}
+	canInPlace, err := s.uploadSvc.CanMutateAttachmentInPlace(attachmentID, userID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if !canInPlace {
+		return nil, ErrGalleryImageRenameDenied
 	}
 	cleaned := path.Base(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
@@ -1251,7 +1296,25 @@ func (s *ChannelService) ReplaceGalleryImage(userID, attachmentID int64, file mu
 	if err := s.requireGalleryImageManage(userID, attachmentID, ErrGalleryImageEditDenied); err != nil {
 		return nil, err
 	}
-	result, err := s.uploadSvc.ReplaceImageContent(attachmentID, file, header)
+	isAdmin, err := s.permSvc.IsAdmin(userID)
+	if err != nil {
+		return nil, err
+	}
+	canInPlace, err := s.uploadSvc.CanMutateAttachmentInPlace(attachmentID, userID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	var result *AttachmentWithURL
+	if canInPlace {
+		result, err = s.uploadSvc.ReplaceImageContent(attachmentID, file, header)
+	} else {
+		result, err = s.uploadSvc.UploadReplacementImageCopy(userID, attachmentID, file, header)
+		if err == nil && result != nil {
+			if rebindErr := s.channelRepo.RebindGalleryImageForUser(attachmentID, result.ID, userID); rebindErr != nil {
+				return nil, rebindErr
+			}
+		}
+	}
 	if result != nil {
 		result.CanManage = true
 	}
@@ -1292,8 +1355,22 @@ func (s *ChannelService) ReplaceMessageImage(userID, channelID, messageID int64,
 		return nil, ErrMessageImageEditDenied
 	}
 
-	if _, err := s.uploadSvc.ReplaceImageContent(*message.AttachmentID, file, header); err != nil {
+	canInPlace, err := s.uploadSvc.CanMutateAttachmentInPlace(*message.AttachmentID, userID, isAdmin)
+	if err != nil {
 		return nil, err
+	}
+	if canInPlace {
+		if _, err := s.uploadSvc.ReplaceImageContent(*message.AttachmentID, file, header); err != nil {
+			return nil, err
+		}
+	} else {
+		copied, copyErr := s.uploadSvc.UploadReplacementImageCopy(userID, *message.AttachmentID, file, header)
+		if copyErr != nil {
+			return nil, copyErr
+		}
+		if err := s.channelRepo.UpdateMessageAttachmentID(message.ID, copied.ID); err != nil {
+			return nil, err
+		}
 	}
 	updated, err := s.channelRepo.GetMessage(message.ID)
 	if err != nil {

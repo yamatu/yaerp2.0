@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightCircle,
@@ -63,6 +63,8 @@ interface TradeQuotesWorkspaceProps {
   search: string;
   onSearchChange: (val: string) => void;
   tradeAccess: TradeAccessProfile | null;
+  currentUserID?: number;
+  readOnly?: boolean;
   onCreateQuote: () => void;
   onOpenDetail: (order: TradeOrder) => void;
   onOpenSupplierQuote: (order: TradeOrder) => void;
@@ -76,6 +78,8 @@ export function TradeQuotesWorkspace({
   search,
   onSearchChange,
   tradeAccess,
+  currentUserID,
+  readOnly = false,
   onCreateQuote,
   onOpenDetail,
   onOpenSupplierQuote,
@@ -85,6 +89,18 @@ export function TradeQuotesWorkspace({
   const [subFilter, setSubFilter] = useState<QuoteSubFilter>("all");
   const [expandedIDs, setExpandedIDs] = useState<Set<number>>(new Set());
   const [zoomPhoto, setZoomPhoto] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoomPhoto) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setZoomPhoto(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomPhoto]);
 
   const stats = useMemo(() => {
     let active = 0;
@@ -146,9 +162,33 @@ export function TradeQuotesWorkspace({
     });
   };
 
-  const canCreate = Boolean(tradeAccess?.can_create_orders);
-  const canViewCustomer = Boolean(tradeAccess?.can_view_customers || tradeAccess?.can_view_all_orders);
-  const canViewSupplier = Boolean(tradeAccess?.can_view_supplier_pricing || tradeAccess?.can_view_all_orders);
+  const quoteMetaById = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        photos: Array<{ id: number; url: string; thumb: string; sku: string }>;
+        urgency: ReturnType<typeof getFollowupUrgency>;
+      }
+    >();
+    for (const q of filtered) {
+      map.set(q.id, {
+        photos: collectQuotePhotos(q),
+        urgency: getFollowupUrgency(q),
+      });
+    }
+    return map;
+  }, [filtered]);
+
+  const canCreate = !readOnly && Boolean(tradeAccess?.can_create_orders);
+  const canViewAnyCustomer = useMemo(
+    () =>
+      Boolean(
+        tradeAccess?.can_view_customers ||
+          tradeAccess?.can_view_all_orders ||
+          quotes.some((q) => q.access?.can_view_customer),
+      ),
+    [tradeAccess, quotes],
+  );
 
   return (
     <div className="space-y-3">
@@ -287,29 +327,36 @@ export function TradeQuotesWorkspace({
                   <tr>
                     <th className="w-10 px-2.5 py-2.5" />
                     <th className="min-w-[200px] px-3 py-2.5">报价单 / 产品图</th>
-                    {canViewCustomer && <th className="min-w-[130px] px-3 py-2.5">客户 / 业务员</th>}
+                    {canViewAnyCustomer && <th className="min-w-[130px] px-3 py-2.5">客户 / 业务员</th>}
                     <th className="min-w-[200px] px-3 py-2.5">询价型号</th>
                     <th className="w-36 px-3 py-2.5">报价进度</th>
-                    {canViewCustomer && <th className="min-w-[200px] px-3 py-2.5">业务员跟进 / 下次提醒</th>}
+                    {canViewAnyCustomer && <th className="min-w-[200px] px-3 py-2.5">业务员跟进 / 下次提醒</th>}
                     <th className="w-64 px-3 py-2.5 text-right">快捷操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((q) => {
                     const expanded = expandedIDs.has(q.id);
-                    const photos = collectQuotePhotos(q);
+                    const meta = quoteMetaById.get(q.id);
+                    const photos = meta?.photos || [];
                     const stageMeta = STAGE_BADGE[q.stage] || STAGE_BADGE.inquiry;
-                    const urgency = getFollowupUrgency(q);
+                    const urgency = meta?.urgency || getFollowupUrgency(q);
                     const fMeta =
                       q.followup_status && FOLLOWUP_STATUS_META[q.followup_status]
                         ? FOLLOWUP_STATUS_META[q.followup_status]
                         : null;
                     const isActiveQuote = q.stage !== "cancelled";
-                    const canEditSupplier = Boolean(q.access?.can_edit_supplier_quotes);
-                    const canManageFollowup = Boolean(q.access?.can_manage_followups);
+                    const rowCanViewCustomer = Boolean(q.access?.can_view_customer);
+                    const rowCanViewSupplierPricing = Boolean(q.access?.can_view_supplier_pricing);
+                    const canEditSupplier = !readOnly && Boolean(q.access?.can_edit_supplier_quotes);
+                    const canManageFollowup = !readOnly && Boolean(q.access?.can_manage_followups);
                     const canConvert =
+                      !readOnly &&
                       isActiveQuote &&
-                      Boolean(q.access?.can_view_customer_pricing || tradeAccess?.can_view_all_orders);
+                      Boolean(
+                        tradeAccess?.can_view_all_orders ||
+                          (currentUserID && q.owner_id === currentUserID && q.access?.can_view_customer_pricing),
+                      );
                     const pricedItemCount = (q.items || []).filter((i) => (i.purchase_price || 0) > 0).length;
                     const totalItems = (q.items || []).length;
 
@@ -373,11 +420,17 @@ export function TradeQuotesWorkspace({
                             </div>
                           </div>
                         </td>
-                        {canViewCustomer && (
+                        {canViewAnyCustomer && (
                           <td className="px-3 py-3">
-                            <div className="text-xs font-semibold text-slate-800">{q.customer_name}</div>
-                            {q.customer_company && q.customer_company !== q.customer_name && (
-                              <div className="max-w-[150px] truncate text-[11px] text-slate-400">{q.customer_company}</div>
+                            {rowCanViewCustomer ? (
+                              <>
+                                <div className="text-xs font-semibold text-slate-800">{q.customer_name}</div>
+                                {q.customer_company && q.customer_company !== q.customer_name && (
+                                  <div className="max-w-[150px] truncate text-[11px] text-slate-400">{q.customer_company}</div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="text-xs text-slate-400">受限客户</div>
                             )}
                             <div className="mt-0.5 text-[11px] text-slate-500">业务员：{q.owner_name || "-"}</div>
                           </td>
@@ -391,7 +444,7 @@ export function TradeQuotesWorkspace({
                               >
                                 <span className="font-medium">{item.sku || item.product_name}</span>
                                 <span className="text-[11px] text-slate-400">×{item.quantity}</span>
-                                {canViewSupplier && (item.purchase_price || 0) > 0 && (
+                                {rowCanViewSupplierPricing && (item.purchase_price || 0) > 0 && (
                                   <span className="rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700 tabular-nums">
                                     {item.purchase_currency || "CNY"} {item.purchase_price}
                                   </span>
@@ -430,7 +483,7 @@ export function TradeQuotesWorkspace({
                             {stageMeta.label}
                           </span>
                           <div className="mt-1 space-y-0.5 text-[11px] text-slate-500">
-                            {canViewSupplier && (
+                            {rowCanViewSupplierPricing && (
                               <div>
                                 采购报价：
                                 <strong className={pricedItemCount > 0 ? "text-emerald-700" : "text-amber-700"}>
@@ -445,7 +498,7 @@ export function TradeQuotesWorkspace({
                             )}
                           </div>
                         </td>
-                        {canViewCustomer && (
+                        {canViewAnyCustomer && (
                           <td className="px-3 py-3">
                             <div className="flex flex-wrap items-center gap-1">
                               {fMeta ? (
@@ -540,19 +593,26 @@ export function TradeQuotesWorkspace({
           {/* Mobile Cards */}
           <div className="space-y-2.5 lg:hidden">
             {filtered.map((q) => {
-              const photos = collectQuotePhotos(q);
+              const meta = quoteMetaById.get(q.id);
+              const photos = meta?.photos || [];
               const stageMeta = STAGE_BADGE[q.stage] || STAGE_BADGE.inquiry;
-              const urgency = getFollowupUrgency(q);
+              const urgency = meta?.urgency || getFollowupUrgency(q);
               const fMeta =
                 q.followup_status && FOLLOWUP_STATUS_META[q.followup_status]
                   ? FOLLOWUP_STATUS_META[q.followup_status]
                   : null;
               const isActiveQuote = q.stage !== "cancelled";
-              const canEditSupplier = Boolean(q.access?.can_edit_supplier_quotes);
-              const canManageFollowup = Boolean(q.access?.can_manage_followups);
+              const rowCanViewCustomer = Boolean(q.access?.can_view_customer);
+              const rowCanViewSupplierPricing = Boolean(q.access?.can_view_supplier_pricing);
+              const canEditSupplier = !readOnly && Boolean(q.access?.can_edit_supplier_quotes);
+              const canManageFollowup = !readOnly && Boolean(q.access?.can_manage_followups);
               const canConvert =
+                !readOnly &&
                 isActiveQuote &&
-                Boolean(q.access?.can_view_customer_pricing || tradeAccess?.can_view_all_orders);
+                Boolean(
+                  tradeAccess?.can_view_all_orders ||
+                    (currentUserID && q.owner_id === currentUserID && q.access?.can_view_customer_pricing),
+                );
 
               return (
                 <div
@@ -572,25 +632,25 @@ export function TradeQuotesWorkspace({
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${stageMeta.cls}`}>
                           {stageMeta.label}
                         </span>
-                        {fMeta && (
+                        {fMeta && rowCanViewCustomer && (
                           <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${fMeta.badge}`}>
                             {fMeta.label}
                           </span>
                         )}
                       </div>
-                      {canViewCustomer && (
+                      {rowCanViewCustomer && (
                         <div className="mt-1 text-sm font-semibold text-slate-900">
                           {q.customer_name}
                           <span className="ml-1.5 text-xs font-normal text-slate-400">· {q.owner_name}</span>
                         </div>
                       )}
                     </div>
-                    {urgency.level === "overdue" && (
+                    {rowCanViewCustomer && urgency.level === "overdue" && (
                       <span className="shrink-0 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
                         {urgency.label}
                       </span>
                     )}
-                    {urgency.level === "today" && (
+                    {rowCanViewCustomer && urgency.level === "today" && (
                       <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                         {urgency.label}
                       </span>
@@ -606,6 +666,11 @@ export function TradeQuotesWorkspace({
                       >
                         <span className="font-medium">{item.sku || item.product_name}</span>
                         <span className="text-slate-400">×{item.quantity}</span>
+                        {rowCanViewSupplierPricing && (item.purchase_price || 0) > 0 && (
+                          <span className="rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                            {item.purchase_currency || "CNY"} {item.purchase_price}
+                          </span>
+                        )}
                       </span>
                     ))}
                   </div>
@@ -626,10 +691,15 @@ export function TradeQuotesWorkspace({
                     </div>
                   )}
 
-                  {q.last_followup_note && canViewCustomer && (
+                  {q.last_followup_note && rowCanViewCustomer && (
                     <div className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
                       <Sparkles className="mr-1 inline h-3 w-3 text-[#2F567E]" />
                       {q.last_followup_note}
+                    </div>
+                  )}
+                  {q.stage === "cancelled" && q.lost_reason && rowCanViewCustomer && (
+                    <div className="mt-1.5 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700">
+                      丢单原因：{q.lost_reason}
                     </div>
                   )}
 

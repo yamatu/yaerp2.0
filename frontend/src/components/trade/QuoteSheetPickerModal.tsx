@@ -69,9 +69,19 @@ export function QuoteSheetPickerModal({
   const [error, setError] = useState("");
   const [data, setData] = useState<TradeQuoteSheetSearchResponse | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const searchSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runSearch = useCallback(
     async (q: string, sort: string, supplier: string, bindingId: number) => {
+      const seq = ++searchSeqRef.current;
       setLoading(true);
       setError("");
       try {
@@ -85,13 +95,19 @@ export function QuoteSheetPickerModal({
         const res = await api.get<TradeQuoteSheetSearchResponse>(
           `/trade/quote-sheets/search?${params.toString()}`,
         );
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
         if (res.code !== 0 || !res.data) {
           setError(res.message || "查询关联报价表失败");
           return;
         }
         setData(res.data);
+      } catch (err) {
+        if (!mountedRef.current || seq !== searchSeqRef.current) return;
+        setError(err instanceof Error ? err.message : "查询关联报价表失败");
       } finally {
-        setLoading(false);
+        if (mountedRef.current && seq === searchSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [],

@@ -20,6 +20,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  RotateCcw,
   ScrollText,
   Search,
   SlidersHorizontal,
@@ -150,6 +151,109 @@ function isERPNotification(notification: UserNotification) {
     notification.notification_type === "trade_workflow" ||
     notification.entity_type === "trade_order"
   );
+}
+
+interface ParsedERPTaskMeta {
+  isRollback: boolean;
+  isRework: boolean;
+  action: string;
+  orderNo: string;
+  customerName: string;
+  skuPreview: string;
+  fromStageLabel: string;
+  stageLabel: string;
+  positionName: string;
+  actorName: string;
+  actorPosition: string;
+  targetMemberNames: string[];
+  changeDetail: string;
+}
+
+function readMetaString(meta: Record<string, unknown> | undefined, key: string): string {
+  const raw = meta?.[key];
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+function readMetaStringArray(meta: Record<string, unknown> | undefined, key: string): string[] {
+  const raw = meta?.[key];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter(Boolean);
+}
+
+function isBoilerplateStageNote(note: string): boolean {
+  const trimmed = note.trim();
+  if (!trimmed) return true;
+  return (
+    trimmed.startsWith("从") &&
+    (trimmed.includes("退回到") ||
+      trimmed.includes("推进到") ||
+      trimmed.includes("恢复到"))
+  );
+}
+
+function parseERPTaskMeta(notification: UserNotification): ParsedERPTaskMeta {
+  const meta =
+    notification.metadata && typeof notification.metadata === "object"
+      ? (notification.metadata as Record<string, unknown>)
+      : undefined;
+  const action = readMetaString(meta, "action");
+  const isRework =
+    action === "rework" ||
+    notification.content.includes("采购异常") ||
+    notification.title.includes("采购异常");
+  const isRollback =
+    meta?.is_rollback === true ||
+    action === "return" ||
+    isRework ||
+    notification.content.includes("退回") ||
+    notification.title.includes("退回");
+
+  const orderNo = readMetaString(meta, "order_no");
+  const customerName = readMetaString(meta, "customer_name");
+  const skuPreview = readMetaString(meta, "sku_preview");
+  let fromStageLabel = readMetaString(meta, "from_stage_label");
+  let stageLabel = readMetaString(meta, "stage_label");
+  const positionName =
+    readMetaString(meta, "target_position_name") ||
+    readMetaString(meta, "position_name");
+  const actorName = readMetaString(meta, "actor_name");
+  const actorPosition = readMetaString(meta, "actor_position");
+  const targetMemberNames = readMetaStringArray(meta, "target_member_names");
+
+  // Fallback parse stage flow from legacy text like "从供应商询价退回到询价"
+  if (!fromStageLabel && notification.content) {
+    const match = notification.content.match(/从([^\s·]+?)(?:退回到|推进到)([^\s·]+)/);
+    if (match) {
+      fromStageLabel = match[1];
+      if (!stageLabel) stageLabel = match[2];
+    }
+  }
+
+  let changeDetail = readMetaString(meta, "change_detail");
+  if (!changeDetail) {
+    const rawNote = readMetaString(meta, "note");
+    if (rawNote && !isBoilerplateStageNote(rawNote)) {
+      changeDetail = rawNote;
+    }
+  }
+
+  return {
+    isRollback,
+    isRework,
+    action,
+    orderNo,
+    customerName,
+    skuPreview,
+    fromStageLabel,
+    stageLabel,
+    positionName,
+    actorName,
+    actorPosition,
+    targetMemberNames,
+    changeDetail,
+  };
 }
 
 function sheetHrefForRun(run?: AutomationRun) {
@@ -527,14 +631,33 @@ function TaskCenterContent() {
 
   const visibleNotifications = useMemo(
     () =>
-      notifications.filter(
-        (notification) =>
-          (readFilter === "all" ||
-            (readFilter === "unread"
-              ? !notification.read_at
-              : Boolean(notification.read_at))) &&
-          matchesKeyword(notification.title, notification.content),
-      ),
+      notifications.filter((notification) => {
+        if (
+          readFilter !== "all" &&
+          (readFilter === "unread"
+            ? Boolean(notification.read_at)
+            : !notification.read_at)
+        ) {
+          return false;
+        }
+        const meta = isERPNotification(notification)
+          ? parseERPTaskMeta(notification)
+          : null;
+        return matchesKeyword(
+          notification.title,
+          notification.content,
+          meta?.orderNo,
+          meta?.customerName,
+          meta?.skuPreview,
+          meta?.actorName,
+          meta?.actorPosition,
+          meta?.positionName,
+          meta?.fromStageLabel,
+          meta?.stageLabel,
+          meta?.changeDetail,
+          ...(meta?.targetMemberNames || []),
+        );
+      }),
     [matchesKeyword, notifications, readFilter],
   );
 
@@ -977,7 +1100,9 @@ function TaskCenterContent() {
                         ? "搜索审批规则、工作簿、提交人或变更值..."
                         : tab === "runs"
                           ? "搜索规则名称、工作簿或触发人..."
-                          : "搜索通知标题或任务内容..."
+                          : tab === "erpTasks"
+                            ? "搜索订单号、成员姓名、修改内容或型号..."
+                            : "搜索通知标题或任务内容..."
                     }
                     className="h-full min-w-0 flex-1 bg-transparent px-2 text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-xs"
                   />
@@ -1826,30 +1951,64 @@ function NotificationList({
     <div className={LIST_CLASS}>
       {notifications.map((notification) => {
         const erp = isERPNotification(notification);
-        const Icon = erp ? BriefcaseBusiness : Bell;
+        const erpMeta = erp ? parseERPTaskMeta(notification) : null;
+        const isRollback = Boolean(erpMeta?.isRollback);
+        const isRework = Boolean(erpMeta?.isRework);
+        const Icon = isRollback
+          ? RotateCcw
+          : erp
+            ? BriefcaseBusiness
+            : Bell;
         const unread = !notification.read_at;
         const hasActionTarget = Boolean(
           notification.link_url ||
             (notification.entity_type === "automation_run" &&
               notification.entity_id),
         );
+        const hasStructuredERP = Boolean(
+          erpMeta &&
+            (erpMeta.actorName ||
+              erpMeta.targetMemberNames.length > 0 ||
+              erpMeta.fromStageLabel ||
+              erpMeta.stageLabel ||
+              erpMeta.changeDetail ||
+              erpMeta.customerName ||
+              erpMeta.skuPreview),
+        );
+        const targetMembersLabel =
+          erpMeta && erpMeta.targetMemberNames.length > 0
+            ? `${erpMeta.targetMemberNames.join("、")}${erpMeta.positionName ? `（${erpMeta.positionName}）` : ""}`
+            : erpMeta?.positionName || "";
+        const actorLabel = erpMeta?.actorName
+          ? `${erpMeta.actorName}${erpMeta.actorPosition ? `（${erpMeta.actorPosition}）` : ""}`
+          : "";
         return (
           <div
             key={notification.id}
             className={`group flex flex-col gap-3 px-4 py-3.5 transition sm:flex-row sm:items-start md:px-5 ${CARD_CLASS} ${
               unread
-                ? erp
-                  ? "border-l-[3px] border-l-emerald-500 bg-emerald-50/35 hover:bg-emerald-50/55"
-                  : "border-l-[3px] border-l-[#2F567E] bg-[#2F567E]/[0.03] hover:bg-[#2F567E]/[0.06]"
-                : "hover:bg-slate-50/80"
+                ? isRework
+                  ? "border-l-[3px] border-l-rose-500 bg-rose-50/35 hover:bg-rose-50/55"
+                  : isRollback
+                    ? "border-l-[3px] border-l-amber-500 bg-amber-50/35 hover:bg-amber-50/55"
+                    : erp
+                      ? "border-l-[3px] border-l-emerald-500 bg-emerald-50/35 hover:bg-emerald-50/55"
+                      : "border-l-[3px] border-l-[#2F567E] bg-[#2F567E]/[0.03] hover:bg-[#2F567E]/[0.06]"
+                : isRollback
+                  ? "border-l-[3px] border-l-amber-300/80 hover:bg-slate-50/80"
+                  : "hover:bg-slate-50/80"
             }`}
           >
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <span
                 className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
-                  erp
-                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70"
-                    : "bg-sky-50 text-[#2F567E] ring-1 ring-sky-200/70"
+                  isRework
+                    ? "bg-rose-50 text-rose-600 ring-1 ring-rose-200/80"
+                    : isRollback
+                      ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200/80"
+                      : erp
+                        ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70"
+                        : "bg-sky-50 text-[#2F567E] ring-1 ring-sky-200/70"
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -1862,18 +2021,39 @@ function NotificationList({
                     {notification.title}
                   </h2>
                   <span
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                      erp
-                        ? "bg-emerald-100/80 text-emerald-700"
-                        : "bg-slate-100 text-slate-600"
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isRework
+                        ? "bg-rose-100 text-rose-700"
+                        : isRollback
+                          ? "bg-amber-100 text-amber-800"
+                          : erp
+                            ? "bg-emerald-100/80 text-emerald-700"
+                            : "bg-slate-100 text-slate-600"
                     }`}
                   >
-                    {erp
-                      ? "ERP 流程"
-                      : notification.notification_type === "approval"
-                        ? "审批动态"
-                        : "系统通知"}
+                    {isRework
+                      ? "采购异常退回"
+                      : isRollback
+                        ? "退回修改"
+                        : erp
+                          ? "ERP 流程"
+                          : notification.notification_type === "approval"
+                            ? "审批动态"
+                            : "系统通知"}
                   </span>
+                  {erpMeta && erpMeta.fromStageLabel && erpMeta.stageLabel && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                        isRollback
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      {erpMeta.fromStageLabel}
+                      <ArrowRight className="h-2.5 w-2.5" />
+                      {erpMeta.stageLabel}
+                    </span>
+                  )}
                   {unread && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-600">
                       <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
@@ -1881,10 +2061,95 @@ function NotificationList({
                     </span>
                   )}
                 </div>
-                {notification.content && (
-                  <p className="mt-1 break-words text-xs leading-5 text-slate-600">
-                    {notification.content}
-                  </p>
+
+                {hasStructuredERP && erpMeta ? (
+                  <>
+                    {/* Member & order context pills */}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                      {targetMembersLabel && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium ${
+                            isRollback
+                              ? "border-amber-200/90 bg-amber-50 text-amber-900"
+                              : "border-emerald-200/80 bg-emerald-50/70 text-emerald-900"
+                          }`}
+                        >
+                          <UserRound className="h-3 w-3 shrink-0" />
+                          <span className="opacity-75">
+                            {isRollback ? "需回退处理成员：" : "待处理成员："}
+                          </span>
+                          <span className="font-semibold">{targetMembersLabel}</span>
+                        </span>
+                      )}
+                      {actorLabel && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 text-slate-700">
+                          <UserRound className="h-3 w-3 shrink-0 text-slate-400" />
+                          <span className="text-slate-500">
+                            {isRollback ? "发起退回：" : "操作成员："}
+                          </span>
+                          <span className="font-medium text-slate-800">{actorLabel}</span>
+                        </span>
+                      )}
+                      {erpMeta.customerName && (
+                        <span className="inline-flex items-center rounded-md border border-slate-200/70 bg-white px-2 py-0.5 text-slate-600">
+                          客户：{erpMeta.customerName}
+                        </span>
+                      )}
+                      {erpMeta.skuPreview && (
+                        <span className="inline-flex items-center rounded-md border border-slate-200/70 bg-white px-2 py-0.5 text-slate-600">
+                          型号：{erpMeta.skuPreview}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Modification / rollback reason box */}
+                    {erpMeta.changeDetail ? (
+                      <div
+                        className={`mt-2.5 rounded-lg border px-3 py-2 text-xs leading-5 ${
+                          isRework
+                            ? "border-rose-200/80 bg-rose-50/60 text-rose-900"
+                            : isRollback
+                              ? "border-amber-200/80 bg-amber-50/60 text-amber-950"
+                              : "border-slate-200/80 bg-slate-50/80 text-slate-700"
+                        }`}
+                      >
+                        <div
+                          className={`mb-0.5 text-[11px] font-semibold ${
+                            isRework
+                              ? "text-rose-700"
+                              : isRollback
+                                ? "text-amber-800"
+                                : "text-slate-500"
+                          }`}
+                        >
+                          {isRework
+                            ? "异常原因 / 需修改内容"
+                            : isRollback
+                              ? "需要修改的内容 / 退回说明"
+                              : "交接说明"}
+                        </div>
+                        <p className="whitespace-pre-wrap break-words">
+                          {erpMeta.changeDetail}
+                        </p>
+                      </div>
+                    ) : isRollback ? (
+                      <div className="mt-2.5 rounded-lg border border-dashed border-amber-200/90 bg-amber-50/40 px-3 py-1.5 text-xs text-amber-800/80">
+                        退回修改内容：发起人未填写具体修改说明，请点击「前往处理」核对本单资料。
+                      </div>
+                    ) : (
+                      notification.content && (
+                        <p className="mt-1.5 break-words text-xs leading-5 text-slate-600">
+                          {notification.content}
+                        </p>
+                      )
+                    )}
+                  </>
+                ) : (
+                  notification.content && (
+                    <p className="mt-1 break-words text-xs leading-5 text-slate-600">
+                      {notification.content}
+                    </p>
+                  )
                 )}
                 <p
                   className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-slate-400"
