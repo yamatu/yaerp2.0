@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { useFloatingDrag, type FloatingDragPosition } from '@/hooks/useFloatingDrag'
 import { getStoredUser, isAuthenticated, isRealAdmin } from '@/lib/auth'
+import { acquirePageScrollLock } from '@/lib/scrollLock'
 import api from '@/lib/api'
 import type { Workbook } from '@/types'
 import {
@@ -290,11 +291,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
 
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return acquirePageScrollLock()
   }, [open])
 
   const recordRecent = useCallback((entry: RecentEntry) => {

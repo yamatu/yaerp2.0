@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -211,12 +212,14 @@ export default function FloatingChannelWindow({
 
   const windowRef = useRef<HTMLDivElement>(null)
   const messagesViewportRef = useRef<HTMLDivElement>(null)
+  const messagesContentRef = useRef<HTMLDivElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const emojiRef = useRef<HTMLDivElement>(null)
   const activeChannelIdRef = useRef<number | null>(null)
   const shouldStickBottomRef = useRef(true)
+  const pendingBottomSnapRef = useRef(true)
   const loadSeqRef = useRef(0)
   const markReadTimerRef = useRef<number | null>(null)
   const wasDraggingRef = useRef(false)
@@ -413,6 +416,7 @@ export default function FloatingChannelWindow({
         setMessages(list)
         setHasOlder(total > list.length)
         shouldStickBottomRef.current = true
+        pendingBottomSnapRef.current = true
       } catch {
         if (seq === loadSeqRef.current && !silent) setMessages([])
       } finally {
@@ -486,23 +490,53 @@ export default function FloatingChannelWindow({
     }
     setReplyTo(null)
     setError('')
+    shouldStickBottomRef.current = true
+    pendingBottomSnapRef.current = true
+    setShowScrollBottom(false)
     void loadMessages(activeChannelId, false)
     void markChannelRead(activeChannelId)
   }, [open, minimized, activeChannelId, loadMessages, markChannelRead])
 
-  // Scroll to bottom when messages arrive & stick-to-bottom is active
+  // Position synchronously BEFORE browser paint so opening or switching channels
+  // in the floating window always lands directly on the newest bottom messages.
   const lastMsgId = messages[messages.length - 1]?.id ?? 0
-  useEffect(() => {
+  const hasLoadedMessages = messages.length > 0
+  useLayoutEffect(() => {
     if (!open || minimized || loadingMessages) return
     const vp = messagesViewportRef.current
     if (!vp) return
-    if (shouldStickBottomRef.current) {
+    if (shouldStickBottomRef.current || pendingBottomSnapRef.current) {
       vp.scrollTop = vp.scrollHeight
+      shouldStickBottomRef.current = true
+      pendingBottomSnapRef.current = false
       setShowScrollBottom(false)
+      const frame = window.requestAnimationFrame(() => {
+        if (shouldStickBottomRef.current && messagesViewportRef.current) {
+          messagesViewportRef.current.scrollTop = messagesViewportRef.current.scrollHeight
+        }
+      })
+      return () => window.cancelAnimationFrame(frame)
     } else {
       setShowScrollBottom(true)
     }
-  }, [open, minimized, loadingMessages, activeChannelId, lastMsgId])
+  }, [open, minimized, loadingMessages, activeChannelId, lastMsgId, sidebarOpen, isDesktop])
+
+  // Keep pinned to bottom while async images/attachments finish decoding or window resizes.
+  useLayoutEffect(() => {
+    if (!open || minimized || loadingMessages) return
+    const vp = messagesViewportRef.current
+    const content = messagesContentRef.current || vp?.firstElementChild
+    if (!vp || !content || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (shouldStickBottomRef.current) {
+        vp.scrollTop = vp.scrollHeight
+        setShowScrollBottom(false)
+      }
+    })
+    observer.observe(content)
+    observer.observe(vp)
+    return () => observer.disconnect()
+  }, [open, minimized, loadingMessages, activeChannelId, hasLoadedMessages, sidebarOpen, isDesktop])
 
   // Real-time WebSocket subscriptions while open (even when minimized so badge stays live!)
   useEffect(() => {
@@ -1126,11 +1160,19 @@ export default function FloatingChannelWindow({
                     <div
                       ref={messagesViewportRef}
                       onScroll={(e) => {
+                        if (loadingMessages || pendingBottomSnapRef.current) return
                         const el = e.currentTarget
                         const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90
                         shouldStickBottomRef.current = nearBottom
                         if (nearBottom) setShowScrollBottom(false)
                       }}
+                      onLoadCapture={() => {
+                        const vp = messagesViewportRef.current
+                        if (vp && shouldStickBottomRef.current && !loadingMessages) {
+                          vp.scrollTop = vp.scrollHeight
+                        }
+                      }}
+                      style={{ overflowAnchor: 'none' }}
                       className="app-scroll h-full overflow-y-auto px-3 py-3"
                     >
                       {hasOlder && (
@@ -1157,7 +1199,7 @@ export default function FloatingChannelWindow({
                           暂无消息，发一条打个招呼吧
                         </div>
                       ) : (
-                        <div className="space-y-2.5">
+                        <div ref={messagesContentRef} className="space-y-2.5">
                           {messages.map((msg, idx) => {
                             const prev = idx > 0 ? messages[idx - 1] : null
                             const showDate = !prev || !sameDay(prev.created_at, msg.created_at)

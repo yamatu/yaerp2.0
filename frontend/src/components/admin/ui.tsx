@@ -20,6 +20,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react'
+import { acquirePageScrollLock } from '@/lib/scrollLock'
 import {
   forwardRef,
   useEffect,
@@ -839,18 +840,17 @@ export function Modal({ open, onClose, title, description, icon: Icon, iconTone 
 
   useEffect(() => {
     if (!open) return
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    const releaseScrollLock = acquirePageScrollLock()
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !busyRef.current) closeRef.current()
     }
     window.addEventListener('keydown', onKey)
     const focusTimer = window.setTimeout(() => {
       const target = panelRef.current?.querySelector<HTMLElement>('[data-autofocus], input:not([type=hidden]):not([disabled]), select, textarea')
-      if (target && window.matchMedia('(pointer: fine)').matches) target.focus()
+      if (target && window.matchMedia('(pointer: fine)').matches) target.focus({ preventScroll: true })
     }, 30)
     return () => {
-      document.body.style.overflow = previousOverflow
+      releaseScrollLock()
       window.removeEventListener('keydown', onKey)
       window.clearTimeout(focusTimer)
     }

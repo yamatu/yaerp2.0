@@ -526,6 +526,7 @@ export default function ChannelsPage() {
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const messagesViewportRef = useRef<HTMLDivElement | null>(null)
+  const messagesContentRef = useRef<HTMLDivElement | null>(null)
   const channelListRef = useRef<HTMLDivElement | null>(null)
   const shouldStickToBottomRef = useRef(true)
   const suppressImageClickRef = useRef(false)
@@ -572,7 +573,6 @@ export default function ChannelsPage() {
   const prevChannelIdRef = useRef<number | null>(null)
   const draftsByChannelRef = useRef<Map<number, string>>(new Map())
   const messageTextRef = useRef(messageText)
-  const scrollPersistTimerRef = useRef<number | null>(null)
   const channelListScrollTimerRef = useRef<number | null>(null)
   const markReadTimerRef = useRef<number | null>(null)
   const highlightPendingRef = useRef<number | null>(null)
@@ -1098,22 +1098,13 @@ export default function ChannelsPage() {
     loadedMessagesChannelIdRef.current = null
     setHasOlderMessages(false)
     const pendingHighlight = highlightPendingRef.current
-    const rawStored = activeChannelId && currentUserId
-      ? localStorage.getItem(channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`))
-      : null
-    const isAiPrivate = activeChannel?.channel_type === 'ai_private'
-    const storedScroll = (!isAiPrivate && rawStored && rawStored !== 'bottom')
-      ? Number(rawStored)
-      : null
-    const validStored = storedScroll !== null && Number.isFinite(storedScroll) && storedScroll > 0
-      ? storedScroll
-      : null
     if (pendingHighlight) {
       pendingMessageScrollRef.current = null
       shouldStickToBottomRef.current = false
     } else {
-      pendingMessageScrollRef.current = validStored ?? 'bottom'
-      shouldStickToBottomRef.current = validStored === null
+      // Always open/switch channels directly at the newest bottom messages.
+      pendingMessageScrollRef.current = 'bottom'
+      shouldStickToBottomRef.current = true
     }
     setShowScrollToLatest(false)
     setSelectedDirectoryId('')
@@ -1177,13 +1168,21 @@ export default function ChannelsPage() {
   // Keep the newest message in view while images finish loading, the composer
   // grows or the on-screen keyboard shrinks the viewport.
   const hasLoadedMessages = messages.length > 0
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = messagesViewportRef.current
-    const content = viewport?.firstElementChild
+    const content = messagesContentRef.current || viewport?.firstElementChild
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      if (shouldStickToBottomRef.current && !highlightPendingRef.current) viewport.scrollTop = viewport.scrollHeight
-    })
+    const snapBottom = () => {
+      if (
+        shouldStickToBottomRef.current
+        && !highlightPendingRef.current
+        && loadedMessagesChannelIdRef.current === activeChannelId
+      ) {
+        viewport.scrollTop = viewport.scrollHeight
+        setShowScrollToLatest(false)
+      }
+    }
+    const observer = new ResizeObserver(snapBottom)
     observer.observe(content)
     observer.observe(viewport)
     return () => observer.disconnect()
@@ -1228,16 +1227,6 @@ export default function ChannelsPage() {
     const persistChannelPosition = () => {
       if (activeChannelId) {
         localStorage.setItem(channelStorageKey(currentUserId, 'active-channel'), String(activeChannelId))
-        const viewport = messagesViewportRef.current
-        // Only persist scroll position when the conversation viewport is actually
-        // visible and loaded; when hidden on mobile (display:none), scrollTop is 0!
-        if (viewport && viewport.offsetParent !== null && loadedMessagesChannelIdRef.current === activeChannelId) {
-          const atBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
-          localStorage.setItem(
-            channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-            atBottom ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
-          )
-        }
       }
       if (channelListRef.current) {
         localStorage.setItem(
@@ -1489,7 +1478,12 @@ export default function ChannelsPage() {
       shouldStickToBottomRef.current = true
       setShowScrollToLatest(false)
       pendingMessageScrollRef.current = null
-      return
+      const frame = window.requestAnimationFrame(() => {
+        if (shouldStickToBottomRef.current && !highlightPendingRef.current && messagesViewportRef.current) {
+          messagesViewportRef.current.scrollTop = messagesViewportRef.current.scrollHeight
+        }
+      })
+      return () => window.cancelAnimationFrame(frame)
     }
     if (typeof pendingScroll === 'number') {
       viewport.scrollTop = Math.min(pendingScroll, Math.max(0, viewport.scrollHeight - viewport.clientHeight))
@@ -1504,7 +1498,7 @@ export default function ChannelsPage() {
     } else {
       setShowScrollToLatest(true)
     }
-  }, [activeChannelId, loadingMessages, lastLoadedMessageId])
+  }, [activeChannelId, conversationVisible, loadingMessages, lastLoadedMessageId])
 
   useEffect(() => {
     if (!highlightMessageId || loadedMessagesChannelIdRef.current !== activeChannelId) return
@@ -3144,19 +3138,18 @@ export default function ChannelsPage() {
   const handleMessagesScroll = () => {
     const viewport = messagesViewportRef.current
     if (!viewport || viewport.offsetParent === null) return
+    if (
+      loadingMessages
+      || loadedMessagesChannelIdRef.current !== activeChannelId
+      || pendingMessageScrollRef.current === 'bottom'
+    ) {
+      return
+    }
     const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
     shouldStickToBottomRef.current = nearBottom
     setShowScrollToLatest(!nearBottom)
     if (viewport.scrollTop < 120 && hasOlderMessages && !loadingOlderMessages) {
       void loadOlderMessages()
-    }
-    if (activeChannelId && currentUserId && loadedMessagesChannelIdRef.current === activeChannelId) {
-      const chId = activeChannelId
-      const scrollVal = nearBottom ? 'bottom' : String(Math.max(0, Math.round(viewport.scrollTop)))
-      if (scrollPersistTimerRef.current) window.clearTimeout(scrollPersistTimerRef.current)
-      scrollPersistTimerRef.current = window.setTimeout(() => {
-        localStorage.setItem(channelStorageKey(currentUserId, `message-scroll:${chId}`), scrollVal)
-      }, 250)
     }
   }
 
@@ -3166,12 +3159,6 @@ export default function ChannelsPage() {
     shouldStickToBottomRef.current = true
     setShowScrollToLatest(false)
     viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
-    if (activeChannelId && currentUserId) {
-      localStorage.setItem(
-        channelStorageKey(currentUserId, `message-scroll:${activeChannelId}`),
-        'bottom'
-      )
-    }
   }
 
   const handleChannelListScroll = () => {
@@ -3763,9 +3750,21 @@ export default function ChannelsPage() {
                   <div
                     ref={messagesViewportRef}
                     onScroll={handleMessagesScroll}
+                    onLoadCapture={() => {
+                      const vp = messagesViewportRef.current
+                      if (
+                        vp
+                        && shouldStickToBottomRef.current
+                        && !highlightPendingRef.current
+                        && loadedMessagesChannelIdRef.current === activeChannelId
+                      ) {
+                        vp.scrollTop = vp.scrollHeight
+                      }
+                    }}
                     style={{
                       backgroundImage: 'radial-gradient(rgba(36, 129, 204, 0.06) 1px, transparent 1px)',
                       backgroundSize: '20px 20px',
+                      overflowAnchor: 'none',
                     }}
                     className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#E9EFF5] px-3 py-3 [scrollbar-gutter:stable] sm:px-5 lg:px-7"
                   >
@@ -3779,7 +3778,7 @@ export default function ChannelsPage() {
                         <span className="font-medium text-slate-500">发送第一条消息，开启高效团队协作</span>
                       </div>
                     ) : (
-                      <div className="w-full space-y-2.5">
+                      <div ref={messagesContentRef} className="w-full space-y-2.5">
                         {hasOlderMessages && (
                           <div className="flex justify-center py-1">
                             <button

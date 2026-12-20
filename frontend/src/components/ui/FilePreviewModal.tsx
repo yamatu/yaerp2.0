@@ -22,6 +22,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { useHistoryLayer } from "@/hooks/useMobileGestures";
+import { acquirePageScrollLock } from "@/lib/scrollLock";
 
 export type FilePreviewKind = "image" | "pdf" | "other";
 
@@ -197,12 +198,15 @@ export function FilePreviewModal({
   // The phone back button closes the viewer instead of leaving the page.
   useHistoryLayer(active, onClose);
 
-  // Keep the page behind the viewer from scrolling while it is open.
+  // Keep the page behind the viewer from scrolling while preserving exact scrollY on close.
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const releaseScrollLock = acquirePageScrollLock();
     return () => {
-      document.body.style.overflow = previousOverflow;
+      releaseScrollLock();
+      if (previousFocus && document.contains(previousFocus)) {
+        previousFocus.focus?.({ preventScroll: true });
+      }
     };
   }, []);
 

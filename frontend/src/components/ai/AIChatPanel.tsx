@@ -9,6 +9,7 @@ import { useWorkbooks } from '@/hooks/useSheet'
 import { useAIConversations } from '@/hooks/useAIConversations'
 import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPreference } from '@/hooks/useUserPreference'
 import api from '@/lib/api'
+import { acquirePageScrollLock } from '@/lib/scrollLock'
 import { ACT_AS_CHANGED_EVENT, getActAsUserId, getStoredUser } from '@/lib/auth'
 import { AI_CONTEXT_DROP_EVENT, getActiveSelection, getActiveSheet, isContextDrag, prepareDataMutation, publishAIPanelOpen, readContextDrag, subscribeActiveSelection, subscribeActiveSheet, subscribeDataChanged, type ActiveSelectionDetail, type ActiveSheetDetail, type AIContextDragPayload } from '@/lib/dataEvents'
 import type { AIAssistant, AIChatToolTrace, AIERPPendingPlan, AISpreadsheetOperation, Sheet, Workbook } from '@/types'
@@ -1124,11 +1125,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
   // The phone layout is a full-screen sheet: keep the page underneath still.
   useEffect(() => {
     if (!open || isDesktopViewport) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return acquirePageScrollLock()
   }, [isDesktopViewport, open])
 
   useEffect(() => {

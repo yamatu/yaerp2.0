@@ -3,6 +3,7 @@
 import { X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { acquirePageScrollLock } from "@/lib/scrollLock";
 
 interface ResponsiveDialogProps {
   open: boolean;
@@ -24,8 +25,6 @@ const SIZE_CLASS = {
   md: "md:max-w-md",
   lg: "md:max-w-2xl",
 };
-
-let openDialogCount = 0;
 
 /**
  * Bottom sheet on phones, centered modal from `md` up. Rendered in a portal so
@@ -59,8 +58,7 @@ export function ResponsiveDialog({
   useEffect(() => {
     if (!open) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    openDialogCount += 1;
-    document.body.style.overflow = "hidden";
+    const releaseScrollLock = acquirePageScrollLock();
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busyRef.current) {
         event.stopPropagation();
@@ -73,13 +71,12 @@ export function ResponsiveDialog({
       if (!panel) return;
       if (panel.contains(document.activeElement)) return;
       const autofocus = panel.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
-      (autofocus || panel).focus();
+      (autofocus || panel).focus({ preventScroll: true });
     });
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener("keydown", handleKey);
-      openDialogCount = Math.max(0, openDialogCount - 1);
-      if (openDialogCount === 0) document.body.style.overflow = "";
+      releaseScrollLock();
       if (previousFocus && document.contains(previousFocus))
         previousFocus.focus?.({ preventScroll: true });
     };

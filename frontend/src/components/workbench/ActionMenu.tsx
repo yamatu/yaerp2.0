@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { acquirePageScrollLock } from "@/lib/scrollLock";
 import { createPortal } from "react-dom";
 import type { MenuPoint, WorkbenchAction } from "./types";
 
@@ -213,11 +214,10 @@ function ActionSheet({
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const releaseScrollLock = acquirePageScrollLock();
     return () => {
       window.removeEventListener("keydown", handleKey);
-      document.body.style.overflow = previousOverflow;
+      releaseScrollLock();
     };
   }, [onClose]);
 

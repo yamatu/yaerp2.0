@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { getLockedPageScroll } from '@/lib/scrollLock'
 
 /** Phones and small tablets: the layout the bottom tab bar is shown for. */
 export const MOBILE_QUERY = '(max-width: 767px)'
@@ -43,6 +44,51 @@ let historyListenerInstalled = false
 let pendingEntryDelta = 0
 let entryFlushTimer: number | null = null
 let releaseHref = ''
+let savedHistoryScroll: { x: number; y: number } | null = null
+let savedScrollRestoration: ScrollRestoration | null = null
+let scrollRestorationTimer: number | null = null
+
+function restoreScrollRestorationLater() {
+  if (typeof window === 'undefined') return
+  if (scrollRestorationTimer !== null) window.clearTimeout(scrollRestorationTimer)
+  scrollRestorationTimer = window.setTimeout(() => {
+    scrollRestorationTimer = null
+    if (savedScrollRestoration !== null && 'scrollRestoration' in window.history) {
+      try {
+        window.history.scrollRestoration = savedScrollRestoration
+      } catch {
+        // ignore unsupported browsers
+      }
+      savedScrollRestoration = null
+    }
+  }, 120)
+}
+
+function guardHistoryScroll(target: { x: number; y: number } | null) {
+  if (!target || typeof window === 'undefined') return
+  let userMoved = false
+  const onUserInput = () => {
+    userMoved = true
+  }
+  const restore = () => {
+    if (userMoved) return
+    if (Math.abs(window.scrollY - target.y) > 2 || Math.abs(window.scrollX - target.x) > 2) {
+      window.scrollTo({ left: target.x, top: target.y, behavior: 'instant' as ScrollBehavior })
+    }
+  }
+  window.addEventListener('wheel', onUserInput, { passive: true })
+  window.addEventListener('touchstart', onUserInput, { passive: true })
+  window.addEventListener('keydown', onUserInput, { passive: true })
+  restore()
+  const frame = window.requestAnimationFrame(restore)
+  window.setTimeout(() => {
+    restore()
+    window.cancelAnimationFrame(frame)
+    window.removeEventListener('wheel', onUserInput)
+    window.removeEventListener('touchstart', onUserInput)
+    window.removeEventListener('keydown', onUserInput)
+  }, 90)
+}
 
 function scheduleEntryChange(delta: number) {
   pendingEntryDelta += delta
@@ -52,11 +98,30 @@ function scheduleEntryChange(delta: number) {
     const change = pendingEntryDelta
     pendingEntryDelta = 0
     if (change > 0) {
-      for (let index = 0; index < change; index += 1) window.history.pushState(window.history.state, '')
+      for (let index = 0; index < change; index += 1) {
+        const baseState =
+          window.history.state && typeof window.history.state === 'object'
+            ? { ...(window.history.state as Record<string, unknown>), __yaerpHistoryLayer: true }
+            : { __yaerpHistoryLayer: true }
+        window.history.pushState(baseState, '')
+      }
     } else if (change < 0) {
       // The layer closed because the app navigated elsewhere (a link inside a
       // sheet): going back now would undo that navigation.
       if (releaseHref && window.location.href !== releaseHref) return
+      const locked = getLockedPageScroll()
+      savedHistoryScroll = locked ?? { x: window.scrollX, y: window.scrollY }
+      if ('scrollRestoration' in window.history) {
+        if (savedScrollRestoration === null) {
+          savedScrollRestoration = window.history.scrollRestoration
+        }
+        try {
+          window.history.scrollRestoration = 'manual'
+        } catch {
+          // ignore
+        }
+        restoreScrollRestorationLater()
+      }
       ignoredPops += 1
       window.history.go(change)
     }
@@ -69,20 +134,40 @@ function claimEntry() {
 
 function releaseEntry(href: string) {
   releaseHref = href
+  // Capture current scroll immediately before unmount effects settle.
+  const locked = getLockedPageScroll()
+  savedHistoryScroll = locked ?? { x: window.scrollX, y: window.scrollY }
   scheduleEntryChange(-1)
 }
 
 function installHistoryListener() {
   if (historyListenerInstalled || typeof window === 'undefined') return
   historyListenerInstalled = true
-  window.addEventListener('popstate', () => {
-    if (ignoredPops > 0) {
-      ignoredPops -= 1
-      return
-    }
-    const layer = historyLayers.pop()
-    layer?.close()
-  })
+  // Capture phase so closing a UI layer never triggers Next.js App Router's
+  // bubble-phase popstate scroll-to-top handler.
+  window.addEventListener(
+    'popstate',
+    (event) => {
+      if (ignoredPops > 0) {
+        ignoredPops -= 1
+        event.stopImmediatePropagation()
+        const target = savedHistoryScroll
+        savedHistoryScroll = null
+        guardHistoryScroll(target)
+        restoreScrollRestorationLater()
+        return
+      }
+      if (historyLayers.length > 0) {
+        event.stopImmediatePropagation()
+        const locked = getLockedPageScroll()
+        const target = locked ?? { x: window.scrollX, y: window.scrollY }
+        const layer = historyLayers.pop()
+        layer?.close()
+        guardHistoryScroll(target)
+      }
+    },
+    true,
+  )
 }
 
 /**
