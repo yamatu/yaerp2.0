@@ -36,6 +36,7 @@ const (
 var (
 	ErrInvalidAPKFile        = errors.New("上传的文件不是有效的 Android APK 安装包（缺少 AndroidManifest.xml）")
 	ErrInvalidReleaseZip     = errors.New("上传的 ZIP 压缩包中未包含有效的 Android .apk 安装包")
+	ErrInvalidReleaseMeta    = errors.New("客户端版本元数据无效")
 	ErrUploadSessionNotFound = errors.New("上传会话不存在或已过期，请重新选择文件上传")
 	ErrUploadIncomplete      = errors.New("安装包分片不完整，请重新上传")
 	ErrReleaseNotFound       = errors.New("未找到对应的客户端版本")
@@ -323,7 +324,7 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 	}
 	versionName := strings.TrimSpace(req.VersionName)
 	if len(versionName) > 64 {
-		return nil, errors.New("版本号不能超过 64 个字符")
+		return nil, fmt.Errorf("%w：版本号不能超过 64 个字符", ErrInvalidReleaseMeta)
 	}
 
 	s.mu.Lock()
@@ -379,13 +380,15 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		return nil, fmt.Errorf("合并后的安装包大小无效：%d", totalBytes)
 	}
 
-	// Validate the archive and extract authoritative AndroidManifest.xml metadata in ONE pass.
-	// This avoids decompressing 100-350 MB inner APKs twice and prevents forced-update loops
-	// caused by filename-guessed version_code differing from Android PackageManager's versionCode.
-	manifest, err := ValidateAndExtractReleasePackage(assembledPath, sess.FileName)
+	// Validate the archive, auto-extract any .zip wrapper to its ready-to-install
+	// .apk, compute the deliverable .apk's SHA-256, and read authoritative
+	// AndroidManifest.xml metadata in ONE decompression pass.
+	extractedAPKPath := filepath.Join(sess.TempDir, "deliverable.apk")
+	prepared, err := PrepareReleaseAPK(assembledPath, sess.FileName, extractedAPKPath)
 	if err != nil {
 		return nil, err
 	}
+	manifest := prepared.Manifest
 	versionCode := req.VersionCode
 	if manifest != nil {
 		if manifest.VersionCode > 0 {
@@ -399,25 +402,34 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		}
 	}
 	if versionName == "" {
-		return nil, errors.New("版本号不能为空且无法从 APK 自动识别")
+		return nil, fmt.Errorf("%w：版本号不能为空且无法从 APK 自动识别", ErrInvalidReleaseMeta)
 	}
 	if versionCode <= 0 {
-		return nil, errors.New("内部版本码（version_code）必须为正整数")
+		return nil, fmt.Errorf("%w：内部版本码（version_code）必须为正整数", ErrInvalidReleaseMeta)
 	}
 
-	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	deliverPath := prepared.APKPath
+	deliverFileName := sanitizeAPKFilename(prepared.FileName)
+	deliverSize := prepared.FileSize
+	shaHex := prepared.SHA256
+	if deliverPath == assembledPath && pkgExt == ".apk" {
+		// Reuse the hash & byte count already computed while merging chunks.
+		shaHex = hex.EncodeToString(hasher.Sum(nil))
+		deliverSize = totalBytes
+	}
+
 	platform := normalizePlatform(req.Platform)
 	channel := normalizeChannel(req.Channel)
-	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d%s", platform, channel, versionCode, time.Now().Unix(), pkgExt)
+	objectKey := fmt.Sprintf("app-releases/%s/%s/v%d-%d.apk", platform, channel, versionCode, time.Now().Unix())
 
-	f, err := os.Open(assembledPath)
+	f, err := os.Open(deliverPath)
 	if err != nil {
-		return nil, fmt.Errorf("reopen assembled package: %w", err)
+		return nil, fmt.Errorf("reopen deliverable apk: %w", err)
 	}
 	defer f.Close()
 
 	ctx := context.Background()
-	if err := s.minioClient.Upload(ctx, objectKey, f, totalBytes, releaseContentType(sess.FileName)); err != nil {
+	if err := s.minioClient.Upload(ctx, objectKey, f, deliverSize, releaseContentType(deliverFileName)); err != nil {
 		return nil, fmt.Errorf("upload release package to storage: %w", err)
 	}
 
@@ -444,8 +456,8 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 		ForceUpdate:    req.ForceUpdate,
 		Title:          title,
 		ReleaseNotes:   strings.TrimSpace(req.ReleaseNotes),
-		FileName:       sanitizeAPKFilename(sess.FileName),
-		FileSize:       totalBytes,
+		FileName:       deliverFileName,
+		FileSize:       deliverSize,
 		SHA256:         shaHex,
 		ObjectKey:      objectKey,
 		IsActive:       isActive,

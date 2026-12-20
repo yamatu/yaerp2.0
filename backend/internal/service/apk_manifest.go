@@ -3,7 +3,9 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,16 @@ type APKManifestInfo struct {
 	PackageName string
 	VersionName string
 	VersionCode int
+}
+
+// PreparedReleaseAPK describes the ready-to-serve Android APK artifact produced
+// from either a direct .apk upload or a .zip release archive wrapping an .apk.
+type PreparedReleaseAPK struct {
+	Manifest *APKManifestInfo
+	APKPath  string
+	FileName string
+	FileSize int64
+	SHA256   string
 }
 
 const (
@@ -39,44 +51,127 @@ const (
 	maxAPKArchiveEntryCount    = 100000
 )
 
-// ValidateAndExtractReleasePackage validates either a direct .apk file or a .zip
-// bundle wrapping an .apk (with zip-slip, entry-count, and size guards) and
-// extracts its authoritative binary AndroidManifest.xml metadata in ONE single
-// decompression pass instead of extracting a 100-350 MB APK twice.
-func ValidateAndExtractReleasePackage(path, filename string) (*APKManifestInfo, error) {
-	if releaseFileExt(filename) != ".zip" {
-		return ExtractAPKManifestInfo(path)
+func isZipIgnoredResourcePath(cleanEntry string) bool {
+	if strings.HasPrefix(cleanEntry, "__MACOSX/") || strings.Contains(cleanEntry, "/__MACOSX/") {
+		return true
 	}
-	zr, err := zip.OpenReader(path)
+	base := filepath.Base(cleanEntry)
+	return strings.HasPrefix(base, "._")
+}
+
+func computeFileSHA256AndSize(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 512*1024)
+	n, err := io.CopyBuffer(h, f, buf)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func deriveAPKFileNameFromZip(zipFileName, innerEntryName string) string {
+	innerBase := sanitizeUploadFilename(filepath.Base(strings.ReplaceAll(innerEntryName, "\\", "/")))
+	if strings.HasSuffix(strings.ToLower(innerBase), ".apk") && len(innerBase) > 4 {
+		return innerBase
+	}
+	cleanZip := sanitizeUploadFilename(zipFileName)
+	if strings.HasSuffix(strings.ToLower(cleanZip), ".zip") && len(cleanZip) > 4 {
+		return cleanZip[:len(cleanZip)-4] + ".apk"
+	}
+	return sanitizeAPKFilename(cleanZip)
+}
+
+// PrepareReleaseAPK validates an uploaded .apk or .zip release package and,
+// when given a .zip wrapping an inner .apk, extracts that inner .apk into
+// destAPKPath in a single decompression pass (computing its SHA-256 and exact
+// size at the same time). Serving the verified .apk directly lets admins enjoy
+// half-size .zip uploads while ensuring every mobile client (including older
+// installed builds) and browser/WeChat direct links install cleanly without
+// mobile-side decompression failures.
+func PrepareReleaseAPK(srcPath, srcFileName, destAPKPath string) (*PreparedReleaseAPK, error) {
+	if releaseFileExt(srcFileName) != ".zip" {
+		manifest, err := ExtractAPKManifestInfo(srcPath)
+		if err != nil {
+			if errors.Is(err, ErrInvalidAPKFile) {
+				return nil, err
+			}
+			// APK structure exists (AndroidManifest.xml present) even if AXML had an exotic edge case.
+			if vErr := ValidateAPKFile(srcPath); vErr != nil {
+				return nil, vErr
+			}
+			manifest = nil
+		}
+		shaHex, size, err := computeFileSHA256AndSize(srcPath)
+		if err != nil {
+			return nil, fmt.Errorf("hash apk: %w", err)
+		}
+		return &PreparedReleaseAPK{
+			Manifest: manifest,
+			APKPath:  srcPath,
+			FileName: sanitizeAPKFilename(srcFileName),
+			FileSize: size,
+			SHA256:   shaHex,
+		}, nil
+	}
+
+	zr, err := zip.OpenReader(srcPath)
 	if err != nil {
 		return nil, ErrInvalidReleaseZip
 	}
 	defer zr.Close()
-	if len(zr.File) == 0 || len(zr.File) > MaxZipEntryCount {
+	if len(zr.File) == 0 {
+		return nil, ErrInvalidReleaseZip
+	}
+
+	// Fast-path: directly renamed APK archive with .zip extension.
+	// Check before MaxZipEntryCount so large APKs with >1000 entries aren't misrejected.
+	for _, f := range zr.File {
+		if f.Name == "AndroidManifest.xml" {
+			if len(zr.File) > maxAPKArchiveEntryCount {
+				return nil, ErrInvalidAPKFile
+			}
+			info, parseErr := parseManifestZipFile(f)
+			if parseErr != nil {
+				info = nil
+			}
+			shaHex, size, hashErr := computeFileSHA256AndSize(srcPath)
+			if hashErr != nil {
+				return nil, fmt.Errorf("hash direct apk zip: %w", hashErr)
+			}
+			return &PreparedReleaseAPK{
+				Manifest: info,
+				APKPath:  srcPath,
+				FileName: deriveAPKFileNameFromZip(srcFileName, ""),
+				FileSize: size,
+				SHA256:   shaHex,
+			}, nil
+		}
+	}
+
+	if len(zr.File) > MaxZipEntryCount {
 		return nil, ErrInvalidReleaseZip
 	}
 
 	var bestAPK *zip.File
 	var totalUncompressed uint64
 	for _, f := range zr.File {
-		cleanEntry := filepath.ToSlash(f.Name)
+		cleanEntry := filepath.ToSlash(strings.ReplaceAll(f.Name, "\\", "/"))
 		if strings.HasPrefix(cleanEntry, "/") || strings.Contains(cleanEntry, "..") {
-			return nil, errors.New("压缩包包含不安全的路径条目")
+			return nil, fmt.Errorf("%w：压缩包包含不安全的路径条目", ErrInvalidReleaseZip)
 		}
 		totalUncompressed += f.UncompressedSize64
 		if totalUncompressed > MaxZipInnerAPKBytes*2 {
-			return nil, errors.New("压缩包解压体积超过安全上限")
+			return nil, fmt.Errorf("%w：压缩包解压体积超过安全上限", ErrInvalidReleaseZip)
 		}
-		if f.Name == "AndroidManifest.xml" {
-			// Directly renamed APK archive with .zip extension.
-			info, parseErr := parseManifestZipFile(f)
-			if parseErr != nil {
-				// Valid APK structure exists; let caller fall back to form metadata if AXML is exotic.
-				return nil, nil
-			}
-			return info, nil
+		if isZipIgnoredResourcePath(cleanEntry) {
+			continue
 		}
-		if !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(f.Name), ".apk") && !strings.HasPrefix(filepath.Base(f.Name), "._") {
+		if !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(cleanEntry), ".apk") {
 			if bestAPK == nil || f.UncompressedSize64 > bestAPK.UncompressedSize64 {
 				bestAPK = f
 			}
@@ -92,31 +187,70 @@ func ValidateAndExtractReleasePackage(path, filename string) (*APKManifestInfo, 
 	}
 	defer rc.Close()
 
-	tmpAPK, err := os.CreateTemp("", "yaerp-release-inner-*.apk")
-	if err != nil {
-		return nil, fmt.Errorf("create temp verify apk: %w", err)
+	var outFile *os.File
+	var outPath string
+	removeOnReturn := false
+	if destAPKPath != "" {
+		outFile, err = os.Create(destAPKPath)
+		outPath = destAPKPath
+	} else {
+		outFile, err = os.CreateTemp("", "yaerp-release-inner-*.apk")
+		if err == nil {
+			outPath = outFile.Name()
+			removeOnReturn = true
+		}
 	}
-	tmpPath := tmpAPK.Name()
-	defer os.Remove(tmpPath)
+	if err != nil {
+		return nil, fmt.Errorf("create extracted apk: %w", err)
+	}
+	cleanupOut := func() {
+		_ = os.Remove(outPath)
+	}
+	if removeOnReturn {
+		defer cleanupOut()
+	}
 
+	hasher := sha256.New()
 	buf := make([]byte, 512*1024)
-	n, copyErr := io.CopyBuffer(tmpAPK, io.LimitReader(rc, MaxZipInnerAPKBytes+1), buf)
-	closeErr := tmpAPK.Close()
+	n, copyErr := io.CopyBuffer(io.MultiWriter(outFile, hasher), io.LimitReader(rc, MaxZipInnerAPKBytes+1), buf)
+	closeErr := outFile.Close()
 	if copyErr != nil || closeErr != nil || n <= 0 || n > MaxZipInnerAPKBytes {
+		cleanupOut()
 		return nil, ErrInvalidReleaseZip
 	}
-	info, manifestErr := ExtractAPKManifestInfo(tmpPath)
+
+	info, manifestErr := ExtractAPKManifestInfo(outPath)
 	if manifestErr != nil {
 		if errors.Is(manifestErr, ErrInvalidAPKFile) {
+			cleanupOut()
 			return nil, ErrInvalidReleaseZip
 		}
-		// Inner file IS an APK with AndroidManifest.xml; keep validation passing even if AXML parsing had an edge case.
-		if err := ValidateAPKFile(tmpPath); err != nil {
+		if err := ValidateAPKFile(outPath); err != nil {
+			cleanupOut()
 			return nil, ErrInvalidReleaseZip
 		}
-		return nil, nil
+		info = nil
 	}
-	return info, nil
+
+	return &PreparedReleaseAPK{
+		Manifest: info,
+		APKPath:  outPath,
+		FileName: deriveAPKFileNameFromZip(srcFileName, bestAPK.Name),
+		FileSize: n,
+		SHA256:   hex.EncodeToString(hasher.Sum(nil)),
+	}, nil
+}
+
+// ValidateAndExtractReleasePackage validates either a direct .apk file or a .zip
+// bundle wrapping an .apk (with zip-slip, entry-count, and size guards) and
+// extracts its authoritative binary AndroidManifest.xml metadata in ONE single
+// decompression pass instead of extracting a 100-350 MB APK twice.
+func ValidateAndExtractReleasePackage(path, filename string) (*APKManifestInfo, error) {
+	prepared, err := PrepareReleaseAPK(path, filename, "")
+	if err != nil {
+		return nil, err
+	}
+	return prepared.Manifest, nil
 }
 
 // ExtractReleaseManifestInfo extracts AndroidManifest.xml metadata from either

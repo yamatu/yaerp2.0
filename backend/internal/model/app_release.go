@@ -42,8 +42,8 @@ type InitAppReleaseUploadRequest struct {
 type CompleteAppReleaseUploadRequest struct {
 	Platform       string `json:"platform"`
 	Channel        string `json:"channel"`
-	VersionName    string `json:"version_name" binding:"required"`
-	VersionCode    int    `json:"version_code" binding:"required"`
+	VersionName    string `json:"version_name"`
+	VersionCode    int    `json:"version_code"`
 	MinVersionCode int    `json:"min_version_code"`
 	ForceUpdate    bool   `json:"force_update"`
 	Title          string `json:"title"`

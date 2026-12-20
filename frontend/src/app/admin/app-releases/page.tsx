@@ -409,7 +409,7 @@ export default function AdminAppReleasesPage() {
       await Promise.all(workers)
       updateProgressUi(true)
 
-      setUploadStage('服务端正在合并文件、校验 APK 签名结构并写入存储…')
+      setUploadStage('服务端正在合并文件、自动解包校验 APK 清单并写入存储…')
       setUploadPercent(95)
 
       const completeRes = await api.post<AppRelease>(
@@ -749,7 +749,7 @@ export default function AdminAppReleasesPage() {
         }}
         busy={uploading}
         title="上传并发布 Android 客户端"
-        description="采用 8 MB 分片上传并校验 APK 完整性，支持上传大型安装包"
+        description="采用 2 MB × 3 并发分片上传，支持 .zip 自动服务端解包为直装 .apk 并自动读取清单版本码"
         icon={Upload}
         size="lg"
         footer={
@@ -811,7 +811,7 @@ export default function AdminAppReleasesPage() {
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-semibold text-slate-900">{selectedFile.name}</span>
                       <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                        {selectedFile.name.toLowerCase().endsWith('.zip') ? 'ZIP 自动解压' : 'APK 直装'}
+                        {selectedFile.name.toLowerCase().endsWith('.zip') ? 'ZIP 服务端自动解包' : 'APK 直装'}
                       </span>
                     </div>
                     <div className="text-xs text-slate-500">
@@ -837,7 +837,7 @@ export default function AdminAppReleasesPage() {
               <div className="space-y-1.5">
                 <Upload className="mx-auto h-7 w-7 text-slate-400" />
                 <div className="text-sm font-semibold text-slate-700">点击选择或拖拽 .zip 更新压缩包 / .apk 安装包到此处</div>
-                <div className="text-xs text-slate-400">推荐上传 YaERP-2.4.0.zip（App 下载后自动校验、解压并调起安装，最大 300 MB）</div>
+                <div className="text-xs text-slate-400">支持上传 .zip（上传体积减半，服务端自动解压校验为直装 .apk）或 .apk 安装包（最大 300 MB）</div>
               </div>
             )}
           </div>

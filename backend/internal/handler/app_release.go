@@ -46,15 +46,32 @@ func (h *AppReleaseHandler) CheckLatest(c *gin.Context) {
 	response.OK(c, res)
 }
 
+func asciiHeaderFilename(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != ';' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "YaERP.apk"
+	}
+	return out
+}
+
 func streamAPKResponse(c *gin.Context, rel *model.AppRelease, obj io.ReadCloser) {
 	defer obj.Close()
 	encodedName := url.PathEscape(rel.FileName)
+	asciiName := asciiHeaderFilename(rel.FileName)
 	contentType := "application/vnd.android.package-archive"
 	if strings.HasSuffix(strings.ToLower(rel.FileName), ".zip") {
 		contentType = "application/zip"
 	}
 	c.Header("Content-Type", contentType)
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, rel.FileName, encodedName))
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, encodedName))
 	c.Header("Content-Length", strconv.FormatInt(rel.FileSize, 10))
 	c.Header("X-APK-SHA256", rel.SHA256)
 	c.Header("X-APK-Version-Name", rel.VersionName)
@@ -155,7 +172,7 @@ func (h *AppReleaseHandler) CompleteUpload(c *gin.Context) {
 	uploadID := c.Param("uploadId")
 	var req model.CompleteAppReleaseUploadRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "请填写完整的版本号与版本码")
+		response.BadRequest(c, "发布参数格式无效")
 		return
 	}
 	rel, err := h.svc.CompleteChunkedUpload(uploadID, actorUserID(c), &req)
@@ -163,7 +180,10 @@ func (h *AppReleaseHandler) CompleteUpload(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrUploadSessionNotFound):
 			response.NotFound(c, err.Error())
-		case errors.Is(err, service.ErrInvalidAPKFile), errors.Is(err, service.ErrUploadIncomplete):
+		case errors.Is(err, service.ErrInvalidAPKFile),
+			errors.Is(err, service.ErrInvalidReleaseZip),
+			errors.Is(err, service.ErrInvalidReleaseMeta),
+			errors.Is(err, service.ErrUploadIncomplete):
 			response.BadRequest(c, err.Error())
 		default:
 			response.ServerError(c, err.Error())
