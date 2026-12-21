@@ -706,14 +706,20 @@ export function resolveOrderCountryAndCustomer(order: TradeOrder | null): {
   };
 }
 
-export function labelItems(order?:TradeOrder|null) {
-  return tradeActiveItems(order?.items || []).filter(it=>it.quantity>(it.cancelled_quantity||0));
+export function orderItemLabelQty(item?: TradeOrderItem | null): number {
+  if (!item) return 0;
+  const rawQty = Number(item.quantity);
+  const cancelled = Math.max(0, Number(item.cancelled_quantity) || 0);
+  if (!Number.isFinite(rawQty)) return 0;
+  return Math.max(0, rawQty - cancelled);
 }
 
-function labelQty(item?:TradeOrderItem|null) {
-  if(!item)return 0;
-  const effective=Math.max(0,item.quantity-(item.cancelled_quantity||0));
-  return Math.min(item.packed_quantity || effective, effective);
+export function labelItems(order?: TradeOrder | null) {
+  return tradeActiveItems(order?.items || []).filter((it) => orderItemLabelQty(it) > 0);
+}
+
+function labelQty(item?: TradeOrderItem | null) {
+  return orderItemLabelQty(item);
 }
 
 export function buildOrderBindContext(
@@ -990,29 +996,407 @@ export function buildPhotoPackingPreset(_ctx?: LabelBindContext): LabelSceneDoc 
   };
 }
 
-export function expandLabelRows(scene:LabelSceneDoc,ctx:LabelBindContext):LabelSceneDoc {
-  return {...scene,elements:scene.elements.map(el=>{
-    if(el.type!=="table" || !el.autoBindItems || el.id!=="carton-grid" || !ctx.items.length)return el;
-    const start=el.dataStartRow??2;
-    if(start>=el.rowHeights.length)return el;
-    const cells:CanvasTableElement["cells"]={};
-    const rowHeights:number[]=[];
-    el.rowHeights.forEach((weight,r)=>{
-      const repeat=r===start?ctx.items.length:1;
-      for(let n=0;n<repeat;n++){
-        const row=rowHeights.length;
-        rowHeights.push(weight/repeat);
-        el.colWidths.forEach((_,c)=>{
-          const cell=el.cells[cellKey(r,c)];
-          if(!cell)return;
-          const it=ctx.items[n];
-          const binding=r===start?{...ctx,...it,qty:formatQtyNumber(it.qty)}:ctx;
-          cells[cellKey(row,c)]={...cell,text:resolveTemplateText(cell.text.replace(/\{\{index\}\}/g,String((ctx.rowOffset||0)+n+1)),binding)};
-        });
+function rebalanceExpandedRowHeights(
+  baseRowHeights: number[],
+  startRow: number,
+  repeatCount: number,
+): number[] {
+  const normalizedBase = normalizeFractions(baseRowHeights);
+  const repeat = Math.max(1, repeatCount);
+  const dataWeight = normalizedBase[startRow] ?? 0.34;
+  const otherWeight = Math.max(0, 1 - dataWeight);
+
+  // When a 1-row template expands into multiple SKUs, keep header rows compact
+  // enough so item rows & QTY values stay clearly readable without clipping.
+  const desiredDataTotal =
+    repeat > 1 && otherWeight > 0.01
+      ? Math.min(0.72, Math.max(dataWeight, repeat / (repeat + 1.6)))
+      : dataWeight;
+  const otherScale =
+    otherWeight > 0.01 ? (1 - desiredDataTotal) / otherWeight : 1;
+
+  const result: number[] = [];
+  normalizedBase.forEach((weight, r) => {
+    if (r === startRow) {
+      for (let n = 0; n < repeat; n += 1) {
+        result.push(desiredDataTotal / repeat);
       }
+    } else {
+      result.push(weight * otherScale);
+    }
+  });
+  return normalizeFractions(result);
+}
+
+export function expandLabelRows(scene: LabelSceneDoc, ctx: LabelBindContext): LabelSceneDoc {
+  return {
+    ...scene,
+    elements: scene.elements.map((el) => {
+      if (el.type !== "table" || !el.autoBindItems || el.id !== "carton-grid" || !ctx.items.length) {
+        return el;
+      }
+      const start = el.dataStartRow ?? 2;
+      if (start >= el.rowHeights.length) return el;
+      const cells: CanvasTableElement["cells"] = {};
+      let rowCursor = 0;
+      el.rowHeights.forEach((_, r) => {
+        const repeat = r === start ? ctx.items.length : 1;
+        for (let n = 0; n < repeat; n += 1) {
+          const row = rowCursor;
+          rowCursor += 1;
+          el.colWidths.forEach((_, c) => {
+            const cell = el.cells[cellKey(r, c)];
+            if (!cell) return;
+            const it = ctx.items[n];
+            const binding = r === start ? { ...ctx, ...it, qty: formatQtyNumber(it.qty) } : ctx;
+            cells[cellKey(row, c)] = {
+              ...cell,
+              text: resolveTemplateText(
+                cell.text.replace(/\{\{\s*index\s*\}\}/gi, String((ctx.rowOffset || 0) + n + 1)),
+                binding,
+              ),
+            };
+          });
+        }
+      });
+      return {
+        ...el,
+        cells,
+        rowHeights: rebalanceExpandedRowHeights(el.rowHeights, start, ctx.items.length),
+      };
+    }),
+  };
+}
+
+interface DetectedStandardTable {
+  headerRow: number;
+  dataStartRow: number;
+  indexCol: number | null;
+  skuCol: number;
+  qtyCol: number;
+  countryRow: number | null;
+}
+
+const SKU_HEADER_RE = /^(?:part\s*number|part\s*no\.?|p\/n|sku|item|型号|品名|产品型号)$/i;
+const QTY_HEADER_RE = /^(?:qty\.?|quantity|数量|件数)$/i;
+const INDEX_HEADER_RE = /^(?:no\.?|#|序号|项次)$/i;
+const COUNTRY_LABEL_RE = /^(?:国家|country)\s*[:：]?$/i;
+
+function detectStandardItemTableStructure(table: CanvasTableElement): DetectedStandardTable | null {
+  const rows = table.rowHeights.length;
+  const cols = table.colWidths.length;
+  if (rows < 2 || cols < 2) return null;
+
+  for (let r = 0; r < rows; r += 1) {
+    let skuCol = -1;
+    let qtyCol = -1;
+    let indexCol: number | null = null;
+    for (let c = 0; c < cols; c += 1) {
+      const txt = (table.cells[cellKey(r, c)]?.text || "").trim();
+      if (!txt) continue;
+      if (skuCol < 0 && SKU_HEADER_RE.test(txt)) skuCol = c;
+      else if (qtyCol < 0 && QTY_HEADER_RE.test(txt)) qtyCol = c;
+      else if (indexCol === null && INDEX_HEADER_RE.test(txt)) indexCol = c;
+    }
+    if (skuCol >= 0 && qtyCol >= 0 && r + 1 < rows) {
+      let countryRow: number | null = null;
+      for (let cr = 0; cr < r; cr += 1) {
+        const leftTxt = (table.cells[cellKey(cr, 0)]?.text || "").trim();
+        if (COUNTRY_LABEL_RE.test(leftTxt)) {
+          countryRow = cr;
+          break;
+        }
+      }
+      return {
+        headerRow: r,
+        dataStartRow: r + 1,
+        indexCol,
+        skuCol,
+        qtyCol,
+        countryRow,
+      };
+    }
+  }
+  return null;
+}
+
+function normalizeSkuMatchKey(raw?: string | null): string {
+  return labelPartNumber(raw || "").trim().toLowerCase();
+}
+
+function makeDefaultDataCellStyle(sample?: CanvasTableCell): Omit<CanvasTableCell, "text"> {
+  return {
+    fontFamily: sample?.fontFamily || "arial",
+    fontSizePt: sample?.fontSizePt || 10,
+    bold: sample?.bold ?? true,
+    align: sample?.align || "center",
+    vAlign: sample?.vAlign || "middle",
+    color: sample?.color,
+    bgColor: sample?.bgColor,
+  };
+}
+
+/**
+ * Synchronizes a saved order scene or legacy static template with the live
+ * order item quantities (and added/removed items) while preserving all custom
+ * dimensions, borders, fonts, column widths, headers, and A4 layout settings.
+ */
+export function syncSceneWithOrderItems(
+  scene: LabelSceneDoc,
+  ctx: LabelBindContext,
+  options?: {
+    mode?: "saved_order" | "template";
+    singleItemOnly?: boolean;
+  },
+): {
+  scene: LabelSceneDoc;
+  detectedSingleItemIndex: number | null;
+  changed: boolean;
+} {
+  const mode = options?.mode ?? "saved_order";
+  const targetItems =
+    options?.singleItemOnly
+      ? [{ sku: ctx.sku, productName: ctx.productName, spec: ctx.spec, qty: Number(ctx.qty) || 0, unit: ctx.unit }]
+      : ctx.items;
+
+  if (!targetItems.length || !Array.isArray(scene.elements)) {
+    return { scene, detectedSingleItemIndex: null, changed: false };
+  }
+
+  let detectedSingleItemIndex: number | null = null;
+  let changed = false;
+
+  const nextElements = scene.elements.map((el) => {
+    if (el.type !== "table") return el;
+    // Dynamic tables already bind live order items at render/print time via expandLabelRows.
+    if (el.autoBindItems) return el;
+
+    const structure = detectStandardItemTableStructure(el);
+    if (!structure) return el;
+
+    const { headerRow, dataStartRow, indexCol, skuCol, qtyCol, countryRow } = structure;
+    const cols = el.colWidths.length;
+    const rows = el.rowHeights.length;
+
+    const nextCells: Record<string, CanvasTableCell> = {};
+    Object.entries(el.cells).forEach(([k, cell]) => {
+      nextCells[k] = { ...cell };
     });
-    return {...el,cells,rowHeights};
-  })};
+
+    // Update country/customer row when applying a template or when saved order cell is blank
+    if (countryRow !== null && cols > 1 && ctx.countryCustomer) {
+      const ck = cellKey(countryRow, 1);
+      const curCountryCell = nextCells[ck];
+      const curText = (curCountryCell?.text || "").trim();
+      if (mode === "template" || !curText) {
+        if (curText !== ctx.countryCustomer) {
+          nextCells[ck] = {
+            ...(curCountryCell || {
+              fontFamily: "songti",
+              fontSizePt: 12,
+              bold: false,
+              align: "center",
+              vAlign: "middle",
+              colSpan: Math.max(1, cols - 1),
+            }),
+            text: ctx.countryCustomer,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    const rebuildAllDataRows = (itemsToFill: typeof targetItems) => {
+      const rebuiltCells: Record<string, CanvasTableCell> = {};
+      for (let r = 0; r <= headerRow; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const k = cellKey(r, c);
+          if (nextCells[k]) rebuiltCells[k] = { ...nextCells[k] };
+        }
+      }
+
+      const indexStyle = makeDefaultDataCellStyle(
+        indexCol !== null ? el.cells[cellKey(dataStartRow, indexCol)] : undefined,
+      );
+      const skuStyle = makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, skuCol)]);
+      const qtyStyle = makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, qtyCol)]);
+
+      itemsToFill.forEach((it, idx) => {
+        const r = dataStartRow + idx;
+        for (let c = 0; c < cols; c += 1) {
+          const sample = el.cells[cellKey(dataStartRow, c)];
+          if (c === indexCol) {
+            rebuiltCells[cellKey(r, c)] = { ...indexStyle, text: String((ctx.rowOffset || 0) + idx + 1) };
+          } else if (c === skuCol) {
+            rebuiltCells[cellKey(r, c)] = { ...skuStyle, text: it.sku };
+          } else if (c === qtyCol) {
+            rebuiltCells[cellKey(r, c)] = { ...qtyStyle, text: formatQtyNumber(it.qty) };
+          } else if (sample) {
+            rebuiltCells[cellKey(r, c)] = { ...sample, text: resolveTemplateText(sample.text, { ...ctx, ...it, qty: formatQtyNumber(it.qty) }) };
+          }
+        }
+      });
+
+      const headerHeights = el.rowHeights.slice(0, dataStartRow);
+      const dataTotal = Math.max(0.25, el.rowHeights.slice(dataStartRow).reduce((a, b) => a + b, 0));
+      const collapsedBase = [...headerHeights, dataTotal];
+      const nextRowHeights = rebalanceExpandedRowHeights(collapsedBase, dataStartRow, itemsToFill.length);
+
+      changed = true;
+      return {
+        ...el,
+        dataStartRow,
+        cells: rebuiltCells,
+        rowHeights: nextRowHeights,
+      };
+    };
+
+    if (mode === "template") {
+      return rebuildAllDataRows(targetItems);
+    }
+
+    // saved_order mode: inspect existing concrete data rows
+    const existingDataRows: Array<{ row: number; skuKey: string }> = [];
+    for (let r = dataStartRow; r < rows; r += 1) {
+      const skuRaw = (el.cells[cellKey(r, skuCol)]?.text || "").trim();
+      const qtyRaw = (el.cells[cellKey(r, qtyCol)]?.text || "").trim();
+      if (skuRaw || qtyRaw) {
+        existingDataRows.push({ row: r, skuKey: normalizeSkuMatchKey(skuRaw) });
+      }
+    }
+
+    // Single-SKU saved label on a multi-SKU order: sync that matched item's QTY
+    if (existingDataRows.length === 1 && targetItems.length > 1) {
+      const onlyRow = existingDataRows[0];
+      const matchedIdx = targetItems.findIndex(
+        (it) => onlyRow.skuKey && normalizeSkuMatchKey(it.sku) === onlyRow.skuKey,
+      );
+      if (matchedIdx >= 0) {
+        detectedSingleItemIndex = matchedIdx;
+        const expectedQty = formatQtyNumber(targetItems[matchedIdx].qty);
+        const qk = cellKey(onlyRow.row, qtyCol);
+        const curQty = (nextCells[qk]?.text || "").trim();
+        if (curQty !== expectedQty) {
+          nextCells[qk] = {
+            ...(nextCells[qk] || makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, qtyCol)])),
+            text: expectedQty,
+          };
+          changed = true;
+        }
+        return { ...el, cells: nextCells };
+      }
+    }
+
+    // Check if existing rows match the current order items (exact multiset of SKUs)
+    if (existingDataRows.length === targetItems.length) {
+      const pool = new Map<string, number[]>();
+      targetItems.forEach((it, idx) => {
+        const k = normalizeSkuMatchKey(it.sku);
+        const list = pool.get(k) || [];
+        list.push(idx);
+        pool.set(k, list);
+      });
+
+      const matchedOrderIndices: number[] = [];
+      let allMatched = true;
+      for (const rowInfo of existingDataRows) {
+        const list = pool.get(rowInfo.skuKey);
+        if (!list || list.length === 0) {
+          allMatched = false;
+          break;
+        }
+        matchedOrderIndices.push(list.shift()!);
+      }
+
+      if (allMatched) {
+        existingDataRows.forEach((rowInfo, idx) => {
+          const item = targetItems[matchedOrderIndices[idx]];
+          const expectedQty = formatQtyNumber(item.qty);
+          const qk = cellKey(rowInfo.row, qtyCol);
+          const curQty = (nextCells[qk]?.text || "").trim();
+          if (curQty !== expectedQty) {
+            nextCells[qk] = {
+              ...(nextCells[qk] || makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, qtyCol)])),
+              text: expectedQty,
+            };
+            changed = true;
+          }
+        });
+        return { ...el, cells: nextCells };
+      }
+    }
+
+    // Order items were added, removed, or renamed since this label was saved -> resync rows
+    return rebuildAllDataRows(targetItems);
+  });
+
+  return {
+    scene: changed ? { ...scene, elements: nextElements } : scene,
+    detectedSingleItemIndex,
+    changed,
+  };
+}
+
+/**
+ * Converts a concrete order label scene into a reusable dynamic template
+ * (autoBindItems: true, {{country_customer}}, {{index}}, {{sku}}, {{qty}})
+ * so saving a template from any order never bakes that order's literal SKUs
+ * or "1" quantities onto future orders.
+ */
+export function templatizeSceneForReuse(scene: LabelSceneDoc): LabelSceneDoc {
+  const cloned = JSON.parse(JSON.stringify(scene)) as LabelSceneDoc;
+  if (isReusableDynamicLabelScene(cloned)) return cloned;
+
+  return {
+    ...cloned,
+    elements: cloned.elements.map((el) => {
+      if (el.type !== "table") return el;
+      const structure = detectStandardItemTableStructure(el);
+      if (!structure) return el;
+
+      const { headerRow, dataStartRow, indexCol, skuCol, qtyCol, countryRow } = structure;
+      const cols = el.colWidths.length;
+      const cells: Record<string, CanvasTableCell> = {};
+
+      for (let r = 0; r <= headerRow; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const k = cellKey(r, c);
+          if (!el.cells[k]) continue;
+          const copied = { ...el.cells[k] };
+          if (r === countryRow && c === 1 && !copied.text.includes("{{")) {
+            copied.text = "{{country_customer}}";
+          }
+          cells[k] = copied;
+        }
+      }
+
+      for (let c = 0; c < cols; c += 1) {
+        const sample = el.cells[cellKey(dataStartRow, c)];
+        const style = makeDefaultDataCellStyle(sample);
+        if (c === indexCol) {
+          cells[cellKey(dataStartRow, c)] = { ...style, text: "{{index}}" };
+        } else if (c === skuCol) {
+          cells[cellKey(dataStartRow, c)] = { ...style, text: "{{sku}}" };
+        } else if (c === qtyCol) {
+          cells[cellKey(dataStartRow, c)] = { ...style, text: "{{qty}}" };
+        } else if (sample) {
+          cells[cellKey(dataStartRow, c)] = { ...sample };
+        }
+      }
+
+      const headerHeights = el.rowHeights.slice(0, dataStartRow);
+      const dataTotal = Math.max(0.28, el.rowHeights.slice(dataStartRow).reduce((a, b) => a + b, 0));
+
+      return {
+        ...el,
+        id: "carton-grid",
+        autoBindItems: true,
+        dataStartRow,
+        cells,
+        rowHeights: normalizeFractions([...headerHeights, dataTotal]),
+      };
+    }),
+  };
 }
 
 export function buildBlankCanvasPreset(): LabelSceneDoc {

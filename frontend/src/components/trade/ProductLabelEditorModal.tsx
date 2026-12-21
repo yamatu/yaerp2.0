@@ -35,10 +35,14 @@ import {
   computeA4GridMetrics,
   computeA4SizeForGrid,
   expandLabelRows,
+  isReusableDynamicLabelScene,
   labelItems,
   normalizeA4Layout,
+  orderItemLabelQty,
   resizeSceneProportionally,
   resolveOrderCountryAndCustomer,
+  syncSceneWithOrderItems,
+  templatizeSceneForReuse,
   type A4LayoutConfig,
   type LabelSceneDoc,
   type LabelTemplateCategory,
@@ -222,8 +226,21 @@ export function ProductLabelEditorModal({
         const initialCtx = buildOrderBindContext(resolvedOrder, active[0] || null);
         const pinnedId = readDefaultTemplateId();
         let initialScene: LabelSceneDoc;
+        let nextMode: "combined" | "single" = "combined";
+        let nextActiveIdx = 0;
+        let syncedFromOrder = false;
         if (isValidLabelScene(resolvedOrder.sku_label_scene)) {
-          initialScene = cloneScene(resolvedOrder.sku_label_scene);
+          const synced = syncSceneWithOrderItems(
+            cloneScene(resolvedOrder.sku_label_scene),
+            initialCtx,
+            { mode: "saved_order" },
+          );
+          initialScene = synced.scene;
+          syncedFromOrder = synced.changed;
+          if (synced.detectedSingleItemIndex !== null && active.length > 1) {
+            nextMode = "single";
+            nextActiveIdx = synced.detectedSingleItemIndex;
+          }
           setHasSavedOrderScene(true);
           setActiveTemplateId(null);
         } else {
@@ -234,7 +251,12 @@ export function ProductLabelEditorModal({
               )
             : undefined;
           if (pinned && isValidLabelScene(pinned.scene_json)) {
-            initialScene = cloneScene(pinned.scene_json);
+            const rawPinned = cloneScene(pinned.scene_json);
+            initialScene = isReusableDynamicLabelScene(rawPinned)
+              ? rawPinned
+              : syncSceneWithOrderItems(rawPinned, initialCtx, {
+                  mode: "template",
+                }).scene;
             setActiveTemplateId(pinned.id);
           } else {
             // Default directly to the clean 3-column warehouse label (国家+客户 / No. / Part number / QTY)
@@ -243,11 +265,16 @@ export function ProductLabelEditorModal({
             setActiveTemplateId(null);
           }
         }
+        setLabelMode(nextMode);
+        setActiveItemIndex(nextActiveIdx);
         setScene(initialScene);
         setA4Layout(normalizeA4Layout(initialScene.a4Layout));
         setPast([]);
         setFuture([]);
         setDirty(false);
+        if (syncedFromOrder) {
+          flash("ok", "已自动同步本单最新产品与数量");
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -255,7 +282,7 @@ export function ProductLabelEditorModal({
     return () => {
       cancelled = true;
     };
-  }, [order.id]);
+  }, [flash, order.id]);
 
   // Close dropdown popovers on outside click
   useEffect(() => {
@@ -357,24 +384,85 @@ export function ProductLabelEditorModal({
     setDirty(true);
   }, []);
 
+  const materializeDynamicSceneForEdit = useCallback(
+    (
+      source: LabelSceneDoc,
+      modeOverride?: "combined" | "single",
+      idxOverride?: number,
+    ): LabelSceneDoc => {
+      if (!isReusableDynamicLabelScene(source)) return source;
+      const mode = modeOverride ?? labelMode;
+      const idx = idxOverride ?? activeItemIndex;
+      const targetItem = items[idx] || items[0] || null;
+      const editCtx =
+        mode === "single" && targetItem
+          ? buildOrderBindContext(
+              { ...fullOrder, items: [targetItem] },
+              targetItem,
+              `${Math.min(idx + 1, Math.max(1, items.length))}/${Math.max(1, items.length)}`,
+            )
+          : bindCtx;
+      const expanded = expandLabelRows(source, editCtx);
+      return {
+        ...expanded,
+        elements: expanded.elements.map((el) =>
+          el.type === "table" && el.autoBindItems
+            ? { ...el, autoBindItems: false }
+            : el,
+        ),
+      };
+    },
+    [activeItemIndex, bindCtx, fullOrder, items, labelMode],
+  );
+
   const handleSwitchLabelMode = useCallback(
     (nextMode: "combined" | "single", nextIdx?: number) => {
       const idx = nextIdx ?? activeItemIndex;
       setLabelMode(nextMode);
       if (nextIdx !== undefined) setActiveItemIndex(nextIdx);
       const targetItem = items[idx] || items[0] || null;
-      const nextCtx = buildOrderBindContext(fullOrder, targetItem);
-      const rebuilt = buildStandardTradeLabelScene(nextCtx, {
-        widthMM: scene.widthMM,
+      const nextCtx =
+        nextMode === "single" && targetItem
+          ? buildOrderBindContext(
+              { ...fullOrder, items: [targetItem] },
+              targetItem,
+              `${Math.min(idx + 1, Math.max(1, items.length))}/${Math.max(1, items.length)}`,
+            )
+          : buildOrderBindContext(fullOrder, targetItem);
+      if (isReusableDynamicLabelScene(scene)) {
+        if (workspaceView === "label") {
+          const materialized = materializeDynamicSceneForEdit(scene, nextMode, idx);
+          setPast((p) => [...p.slice(-49), scene]);
+          setFuture([]);
+          setScene(materialized);
+        }
+        return;
+      }
+      const synced = syncSceneWithOrderItems(scene, nextCtx, {
+        mode: "template",
         singleItemOnly: nextMode === "single",
       });
+      const rebuilt = synced.changed
+        ? synced.scene
+        : buildStandardTradeLabelScene(nextCtx, {
+            widthMM: scene.widthMM,
+            singleItemOnly: nextMode === "single",
+          });
       rebuilt.a4Layout = a4Layout;
       setPast((p) => [...p.slice(-49), scene]);
       setFuture([]);
       setScene(rebuilt);
       setDirty(true);
     },
-    [a4Layout, activeItemIndex, fullOrder, items, scene],
+    [
+      a4Layout,
+      activeItemIndex,
+      fullOrder,
+      items,
+      materializeDynamicSceneForEdit,
+      scene,
+      workspaceView,
+    ],
   );
 
   const handleSaveOrderScene = useCallback(async () => {
@@ -478,16 +566,44 @@ export function ProductLabelEditorModal({
       setPast((p) => [...p.slice(-49), scene]);
       setFuture([]);
       const cloned = cloneScene(nextScene);
-      setScene(cloned);
-      if (cloned.a4Layout) {
-        setA4Layout(normalizeA4Layout(cloned.a4Layout));
+      const modeCtx =
+        labelMode === "single" && activeItem
+          ? buildOrderBindContext(
+              { ...fullOrder, items: [activeItem] },
+              activeItem,
+              `${Math.min(activeItemIndex + 1, Math.max(1, items.length))}/${Math.max(1, items.length)}`,
+            )
+          : bindCtx;
+      let prepared = isReusableDynamicLabelScene(cloned)
+        ? cloned
+        : syncSceneWithOrderItems(cloned, modeCtx, {
+            mode: "template",
+            singleItemOnly: labelMode === "single",
+          }).scene;
+      if (workspaceView === "label" && isReusableDynamicLabelScene(prepared)) {
+        prepared = materializeDynamicSceneForEdit(prepared);
+      }
+      setScene(prepared);
+      if (prepared.a4Layout) {
+        setA4Layout(normalizeA4Layout(prepared.a4Layout));
       }
       setActiveTemplateId(templateId);
       setDirty(true);
       setTemplateMenuOpen(false);
       flash("ok", toastMsg);
     },
-    [flash, scene],
+    [
+      activeItem,
+      activeItemIndex,
+      bindCtx,
+      flash,
+      fullOrder,
+      items.length,
+      labelMode,
+      materializeDynamicSceneForEdit,
+      scene,
+      workspaceView,
+    ],
   );
 
   const handleSaveTemplate = useCallback(
@@ -499,12 +615,17 @@ export function ProductLabelEditorModal({
       }
       setSavingTpl(true);
       try {
+        const reusableScene = templatizeSceneForReuse({
+          ...scene,
+          category: tplCategory,
+          a4Layout,
+        });
         const payload = {
           name: cleanName,
           category: tplCategory,
-          width_mm: scene.widthMM,
-          height_mm: scene.heightMM,
-          scene_json: { ...scene, category: tplCategory, a4Layout },
+          width_mm: reusableScene.widthMM,
+          height_mm: reusableScene.heightMM,
+          scene_json: reusableScene,
           is_shared: tplShared,
         };
         let saved: RemoteLabelTemplate;
@@ -611,17 +732,32 @@ export function ProductLabelEditorModal({
     }
 
     const jobs: A4PrintJob[] = [];
+    const dynamicScene = isReusableDynamicLabelScene(scene);
     items.forEach((item, idx) => {
       const copies = Math.max(1, Math.min(120, copiesByItem[item.id || idx] ?? 1));
-      const itemCtx = buildOrderBindContext(fullOrder, item, `${idx + 1}/${items.length}`);
-      const itemScene =
-        idx === activeItemIndex
-          ? expandLabelRows(scene, itemCtx)
+      const itemCtx = buildOrderBindContext(
+        { ...fullOrder, items: [item] },
+        item,
+        `${idx + 1}/${items.length}`,
+      );
+      let itemScene: LabelSceneDoc;
+      if (dynamicScene) {
+        itemScene = expandLabelRows(scene, itemCtx);
+      } else if (idx === activeItemIndex) {
+        itemScene = expandLabelRows(scene, itemCtx);
+      } else {
+        const synced = syncSceneWithOrderItems(scene, itemCtx, {
+          mode: "template",
+          singleItemOnly: true,
+        });
+        itemScene = synced.changed
+          ? synced.scene
           : buildStandardTradeLabelScene(itemCtx, {
               widthMM: scene.widthMM,
               heightMM: scene.heightMM,
               singleItemOnly: true,
             });
+      }
       const skuLabel = labelPartNumber(item.sku || item.product_name || fullOrder.order_no);
       for (let c = 0; c < copies; c += 1) {
         jobs.push({
@@ -770,9 +906,22 @@ export function ProductLabelEditorModal({
     }
   };
 
+  const enterSingleLabelEdit = useCallback(() => {
+    if (isReusableDynamicLabelScene(sceneRef.current)) {
+      const expanded = materializeDynamicSceneForEdit(sceneRef.current);
+      sceneRef.current = expanded;
+      setScene(expanded);
+    }
+    setWorkspaceView("label");
+  }, [materializeDynamicSceneForEdit]);
+
   const handleSelectPaperMode = (mode: "thermal" | "a4") => {
     setPaperMode(mode);
-    setWorkspaceView(mode === "a4" ? "a4" : "label");
+    if (mode === "a4") {
+      setWorkspaceView("a4");
+    } else {
+      enterSingleLabelEdit();
+    }
   };
 
   return (
@@ -1170,10 +1319,7 @@ export function ProductLabelEditorModal({
                   const code = labelPartNumber(
                     it.sku || it.product_name || `#${idx + 1}`,
                   );
-                  const qty = Math.max(
-                    0,
-                    it.quantity - (it.cancelled_quantity || 0),
-                  );
+                  const qty = orderItemLabelQty(it);
                   return (
                     <button
                       key={it.id || idx}
@@ -1332,7 +1478,7 @@ export function ProductLabelEditorModal({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWorkspaceView("label")}
+                    onClick={enterSingleLabelEdit}
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
                       workspaceView === "label"
                         ? "bg-white text-[#2F567E] shadow-2xs"
@@ -1364,7 +1510,7 @@ export function ProductLabelEditorModal({
                 setCurrentCopies(count);
                 flash("ok", `已将份数设为 ${count} 张，正好铺满当前 A4 纸`);
               }}
-              onEditSingleLabel={() => setWorkspaceView("label")}
+              onEditSingleLabel={enterSingleLabelEdit}
             />
           ) : (
             <VisualLabelEditor

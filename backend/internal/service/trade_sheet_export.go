@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -546,13 +547,19 @@ func buildOrderPackingExcelSheet(f *excelize.File, order *model.TradeOrder) ([]s
 	_ = f.SetCellStyle(sheet, "A2", "E2", colHeadStyle)
 	_ = f.SetRowHeight(sheet, 2, 28)
 
-	for idx, item := range order.Items {
-		r := idx + 3
-		qty := item.PackedQuantity
-		if qty <= 0 {
-			qty = item.Quantity
+	rowNum := 0
+	for i := range order.Items {
+		item := &order.Items[i]
+		if tradeItemExcluded(item) {
+			continue
 		}
-		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", r), idx+1)
+		qty := math.Max(0, item.Quantity-item.CancelledQuantity)
+		if qty <= 0 {
+			continue
+		}
+		rowNum++
+		r := rowNum + 2
+		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", r), rowNum)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("B%d", r), firstNonEmptyTrade(item.SKU, item.ProductName))
 		_ = f.SetCellValue(sheet, fmt.Sprintf("C%d", r), strings.TrimSpace(strings.Join(nonEmptyOrdoroParts(item.ProductName, item.Specification), " · ")))
 		_ = f.SetCellValue(sheet, fmt.Sprintf("D%d", r), qty)
@@ -560,8 +567,8 @@ func buildOrderPackingExcelSheet(f *excelize.File, order *model.TradeOrder) ([]s
 		_ = f.SetCellStyle(sheet, fmt.Sprintf("A%d", r), fmt.Sprintf("E%d", r), cellCenterStyle)
 		_ = f.SetRowHeight(sheet, r, 32)
 	}
-	if len(order.Items) > 0 {
-		tr := len(order.Items) + 3
+	if rowNum > 0 {
+		tr := rowNum + 3
 		last := tr - 1
 		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", tr), "Total")
 		_ = f.SetCellValue(sheet, fmt.Sprintf("B%d", tr), fmt.Sprintf("PO: %s", order.OrderNo))

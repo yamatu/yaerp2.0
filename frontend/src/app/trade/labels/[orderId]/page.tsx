@@ -34,8 +34,10 @@ import {
   loadLastScene,
   loadLocalTemplates,
   normalizeA4Layout,
+  orderItemLabelQty,
   saveLastScene,
   saveLocalTemplates,
+  templatizeSceneForReuse,
   type A4LayoutConfig,
   type LabelBindContext,
   type LabelSceneDoc,
@@ -236,7 +238,14 @@ export default function TradeLabelStudioPage() {
         const grpItems = (grp.items || [])
           .map((gi) => {
             const matched = activeItems.find((it) => it.id === gi.order_item_id);
-            return matched ? { ...matched, packed_quantity: gi.quantity } : null;
+            return matched
+              ? {
+                  ...matched,
+                  quantity: gi.quantity,
+                  cancelled_quantity: 0,
+                  packed_quantity: gi.quantity,
+                }
+              : null;
           })
           .filter(Boolean) as TradeOrderItem[];
         if (!grpItems.length) return;
@@ -294,11 +303,12 @@ export default function TradeLabelStudioPage() {
 
   const applySavedTemplate = (tpl: RemoteLabelTemplate) => {
     if (!tpl.scene_json || !Array.isArray(tpl.scene_json.elements)) return;
-    const loadedScene: LabelSceneDoc = {
+    const rawScene: LabelSceneDoc = {
       ...tpl.scene_json,
       widthMM: tpl.width_mm || tpl.scene_json.widthMM || 95,
       heightMM: tpl.height_mm || tpl.scene_json.heightMM || 53,
     };
+    const loadedScene = templatizeSceneForReuse(rawScene);
     if (loadedScene.a4Layout) {
       setA4Layout(normalizeA4Layout(loadedScene.a4Layout));
     }
@@ -326,12 +336,13 @@ export default function TradeLabelStudioPage() {
     setSavingTemplate(true);
     setError("");
     try {
+      const reusableScene = templatizeSceneForReuse({ ...scene, category: saveCategory });
       const payload = {
         name: trimmed,
         category: saveCategory,
-        width_mm: Math.round(scene.widthMM),
-        height_mm: Math.round(scene.heightMM),
-        scene_json: { ...scene, category: saveCategory },
+        width_mm: Math.round(reusableScene.widthMM),
+        height_mm: Math.round(reusableScene.heightMM),
+        scene_json: reusableScene,
         is_shared: saveShared,
       };
       const res = await api.post<RemoteLabelTemplate>("/trade/label-templates", payload);
@@ -363,12 +374,13 @@ export default function TradeLabelStudioPage() {
     setSavingTemplate(true);
     setError("");
     try {
+      const reusableScene = templatizeSceneForReuse(scene);
       const res = await api.put<RemoteLabelTemplate>(`/trade/label-templates/${activeTemplateId}`, {
         name: activeTemplateName || "自定义模板",
-        category: scene.category || "sku",
-        width_mm: Math.round(scene.widthMM),
-        height_mm: Math.round(scene.heightMM),
-        scene_json: scene,
+        category: reusableScene.category || "sku",
+        width_mm: Math.round(reusableScene.widthMM),
+        height_mm: Math.round(reusableScene.heightMM),
+        scene_json: reusableScene,
         is_shared: true,
       });
       if (res.code !== 0 || !res.data) {
@@ -868,7 +880,7 @@ export default function TradeLabelStudioPage() {
                         >
                           <span className="font-mono font-semibold">{item.sku || item.product_name}</span>
                           <span className={active ? "text-sky-100" : "text-slate-400"}>
-                            ×{item.packed_quantity || item.quantity}
+                            ×{orderItemLabelQty(item)}
                           </span>
                         </button>
                       );
@@ -1013,7 +1025,7 @@ export default function TradeLabelStudioPage() {
                           onClick={() =>
                             setItemCopies(
                               Object.fromEntries(
-                                activeItems.map((it) => [it.id, Math.max(1, Math.round(it.packed_quantity || it.quantity || 1))]),
+                                activeItems.map((it) => [it.id, Math.max(1, Math.round(orderItemLabelQty(it) || 1))]),
                               ),
                             )
                           }
@@ -1049,7 +1061,7 @@ export default function TradeLabelStudioPage() {
                                   {item.sku || item.product_name}
                                 </div>
                                 <div className="truncate text-[10.5px] text-slate-500">
-                                  数量 {item.packed_quantity || item.quantity} {item.unit || ""}
+                                  数量 {orderItemLabelQty(item)} {item.unit || ""}
                                 </div>
                               </button>
                               <input
