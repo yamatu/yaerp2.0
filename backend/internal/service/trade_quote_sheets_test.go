@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"yaerp/internal/model"
 	"yaerp/internal/repo"
@@ -79,7 +80,7 @@ func TestTradeQuoteSheet_ParseDetectAndSearchRealLayout(t *testing.T) {
 		CellData:     rawCellData,
 	}
 
-	grid, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
+	grid, links, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
 	headerRow, headers, colMap := detectQuoteHeaderAndColumns(grid, maxRow, -1, model.TradeQuoteSheetColumnMap{})
 
 	if headerRow != 1 {
@@ -113,7 +114,7 @@ func TestTradeQuoteSheet_ParseDetectAndSearchRealLayout(t *testing.T) {
 		salesCurrency:    "USD",
 		defaultYear:      2026,
 	}
-	indexed := extractQuoteSheetRows(grid, merges, maxRow, headerRow, colMap, meta)
+	indexed := extractQuoteSheetRows(grid, links, merges, maxRow, headerRow, colMap, meta)
 	if len(indexed) != 5 {
 		t.Fatalf("expected 5 indexed quote rows, got %d", len(indexed))
 	}
@@ -262,4 +263,339 @@ func TestQuoteSheetNegativeProfitAndFullBatchSummary(t *testing.T) {
 	if len(summary.TopMatches) != 3 {
 		t.Fatalf("expected TopMatches capped at 3, got %d", len(summary.TopMatches))
 	}
+}
+
+func TestQuoteSheetHyperlinkExtractionAndAppendOnlyAutoGrow(t *testing.T) {
+	// 1. Verify Univer customRanges hyperlink & =HYPERLINK() extraction + XSS rejection
+	hlDoc := buildUniverHyperlinkDocument("CIPR-GA70C4031BBAA-BAAAAA_闲鱼", "https://www.goofish.com/item?id=12345", "闲鱼商品")
+	xssDoc := buildUniverHyperlinkDocument("恶意链接", "javascript:alert(1)", "")
+	cellDataMap := map[string]any{
+		"0": map[string]any{
+			"0":  map[string]any{"v": "询价日期"},
+			"1":  map[string]any{"v": "客户"},
+			"2":  map[string]any{"v": "型号"},
+			"3":  map[string]any{"v": "物品数量"},
+			"4":  map[string]any{"v": "报价"},
+			"6":  map[string]any{"v": "供应商报价"},
+			"8":  map[string]any{"v": "单件重量(kg)"},
+			"11": map[string]any{"v": "供应商名字"},
+			"12": map[string]any{"v": "备注"},
+			"13": map[string]any{"v": "利润"},
+		},
+		"1": map[string]any{
+			"0":  map[string]any{"v": "2026-10-29"},
+			"2":  map[string]any{"v": "CIPR-GA70C4075BBAA-BAAAAA"},
+			"3":  map[string]any{"v": 1},
+			"4":  map[string]any{"v": 1197.92},
+			"6":  map[string]any{"v": 7500},
+			"11": map[string]any{"p": hlDoc, "v": "CIPR-GA70C4031BBAA-BAAAAA_闲鱼", "t": 1},
+		},
+		"2": map[string]any{
+			"2":  map[string]any{"v": "XSS-TEST-001"},
+			"6":  map[string]any{"v": 100},
+			"11": map[string]any{"p": xssDoc, "v": "恶意链接", "t": 1},
+		},
+	}
+	rawCellData, _ := json.Marshal(cellDataMap)
+	src := &repo.QuoteSheetRawSource{
+		WorkbookID:   10,
+		WorkbookName: "测试报价表",
+		SheetID:      20,
+		SheetName:    "询价表",
+		HasUniver:    true,
+		CellData:     rawCellData,
+	}
+	grid, links, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
+	headerRow, _, colMap := detectQuoteHeaderAndColumns(grid, maxRow, -1, model.TradeQuoteSheetColumnMap{})
+	meta := quoteSheetSourceMeta{
+		bindingID: 1, bindingLabel: "测试报价表", workbookID: 10, sheetID: 20,
+		supplierCurrency: "CNY", salesCurrency: "USD", defaultYear: 2026,
+	}
+	indexed := extractQuoteSheetRows(grid, links, merges, maxRow, headerRow, colMap, meta)
+	if len(indexed) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(indexed))
+	}
+	if indexed[0].match.SupplierLink != "https://www.goofish.com/item?id=12345" {
+		t.Fatalf("expected extracted Univer hyperlink, got %q", indexed[0].match.SupplierLink)
+	}
+	if indexed[1].match.SupplierLink != "" {
+		t.Fatalf("expected javascript: XSS hyperlink to be stripped, got %q", indexed[1].match.SupplierLink)
+	}
+
+	// 2. Verify Append-Only Auto-Grow (existing rowCount=3 -> grows automatically to 200+, row 1 & 2 untouched!)
+	worksheet := map[string]any{
+		"rowCount":    3,
+		"columnCount": 14,
+		"cellData":    cellDataMap,
+	}
+	binding := &model.TradeQuoteSheetBinding{
+		ID:               1,
+		HeaderRow:        -1,
+		SupplierCurrency: "CNY",
+		SalesCurrency:    "USD",
+	}
+	syncedRows, err := appendQuotesToUniverWorksheet(worksheet, binding, []quoteSheetAppendEntry{
+		{
+			Quote: model.TradeSupplierQuote{
+				ID:              501,
+				SKU:             "NEW-SKU-888",
+				SupplierName:    "淘宝精选工控店",
+				SupplierLink:    "https://item.taobao.com/item.htm?id=998877",
+				Currency:        "CNY",
+				UnitPrice:       6800,
+				QuoteCurrency:   "USD",
+				ExchangeRate:    7.2,
+				MarkupPercent:   26.84,
+				QuotedUnitPrice: 1197.92,
+				ProfitUnitCNY:   1825.02,
+				ProfitTotalCNY:  3650.04,
+				WeightKG:        2.5,
+				LeadTimeDays:    5,
+				RoundNo:         2,
+				AdjustMode:      model.TradeQuoteAdjustSupplierBargainKeepPrice,
+				Notes:           "砍价成功",
+			},
+			ItemQuantity: 2,
+			OrderNo:      "FT-20261221-000153",
+			CustomerName: "Acme Corp",
+		},
+	}, mustParseTestDate("2026-12-21"))
+	if err != nil {
+		t.Fatalf("appendQuotesToUniverWorksheet error: %v", err)
+	}
+	// Existing rows were 0, 1, 2 -> new row must be index 3 (display row 4)
+	if syncedRows[501] != 4 {
+		t.Fatalf("expected appended display row 4, got %d", syncedRows[501])
+	}
+	// rowCount must have expanded well beyond 3
+	if rc, ok := worksheet["rowCount"].(int); !ok || rc < 200 {
+		t.Fatalf("expected rowCount auto-expanded >= 200, got %#v", worksheet["rowCount"])
+	}
+	// Existing row 1 must be 100% untouched
+	afterCD := worksheet["cellData"].(map[string]any)
+	row1 := afterCD["1"].(map[string]any)
+	if row1["6"].(map[string]any)["v"] != 7500 {
+		t.Fatalf("existing historical row 1 was modified: %#v", row1)
+	}
+	// Newly appended row 3 must have clickable Univer hyperlink + live profit formula + cached value
+	row3 := afterCD["3"].(map[string]any)
+	supCell := row3["11"].(map[string]any)
+	if hl := extractCellHyperlink(supCell); hl == nil || hl.URL != "https://item.taobao.com/item.htm?id=998877" {
+		t.Fatalf("expected native Univer hyperlink on appended row, got %#v", supCell)
+	}
+	profitCell := row3["13"].(map[string]any)
+	if profitCell["f"] != "=ROUND((E4*7.2-G4)*D4,2)" {
+		t.Fatalf("unexpected live profit formula: %#v", profitCell["f"])
+	}
+	if profitCell["v"] != 3650.04 {
+		t.Fatalf("unexpected cached profit value: %#v", profitCell["v"])
+	}
+}
+
+func TestQuoteSheetAntiDumpAndSalesSpecificSKUCostReference(t *testing.T) {
+	rows := []quoteSheetIndexedRow{
+		{
+			match: model.TradeQuoteSheetMatch{
+				WorkbookID:       57,
+				WorkbookName:     "博睿凯总表",
+				SheetID:          307,
+				SheetName:        "询价表",
+				RowNumber:        15,
+				SKU:              "MDS-B-V2-2020",
+				SupplierPrice:    4150,
+				SupplierCurrency: "CNY",
+				SalesPrice:       890,
+				SalesCurrency:    "USD",
+				SupplierName:     "鑫达工控",
+				SupplierLink:     "https://item.taobao.com/item.htm?id=1",
+				CustomerName:     "德国Klaus",
+				Notes:            "秘密底价备注",
+				Profit:           "2258",
+				WeightKG:         "3.2",
+			},
+			skuLower:      "mds-b-v2-2020",
+			skuNorm:       "MDSBV22020",
+			supplierLower: "鑫达工控",
+			notesLower:    "秘密底价备注",
+			customerLower: "德国klaus",
+			dateSortKey:   "2026-08-04",
+		},
+	}
+
+	// 1. Procurement cannot browse empty or 2-char queries and NEVER sees master workbook/sheet IDs
+	procScope, _ := resolveQuoteSheetAccessScope(model.TradeAccessProfile{CanViewSupplierPricing: true})
+	emptyMatches, _, _ := searchQuoteSheetIndexedRows(rows, "", "", 0, "newest", 50, procScope)
+	if len(emptyMatches) != 0 {
+		t.Fatalf("procurement must not dump full sheet with empty query, got %d", len(emptyMatches))
+	}
+	shortMatches, _, _ := searchQuoteSheetIndexedRows(rows, "MD", "", 0, "newest", 50, procScope)
+	if len(shortMatches) != 0 {
+		t.Fatalf("procurement must not dump with <3 char query, got %d", len(shortMatches))
+	}
+	skuMatches, _, _ := searchQuoteSheetIndexedRows(rows, "MDS-B-V2", "", 0, "newest", 50, procScope)
+	if len(skuMatches) != 1 {
+		t.Fatalf("procurement targeted SKU lookup failed, got %d", len(skuMatches))
+	}
+	if skuMatches[0].WorkbookID != 0 || skuMatches[0].SheetID != 0 || skuMatches[0].SheetName != "" {
+		t.Fatalf("procurement leaked master sheet identifiers: %+v", skuMatches[0])
+	}
+	if skuMatches[0].SupplierLink != "https://item.taobao.com/item.htm?id=1" {
+		t.Fatalf("procurement should keep clickable supplier link, got %q", skuMatches[0].SupplierLink)
+	}
+
+	// 2. Salesperson with allowSalesCostRef=true searching a SPECIFIC SKU sees BOTH historical cost & marked-up selling price,
+	//    while NEVER seeing master sheet, supplier name, supplier link, customer name, or notes!
+	salesScope, _ := resolveQuoteSheetAccessScope(model.TradeAccessProfile{CanViewCustomerPricing: true})
+	salesScope.allowSalesCostRef = true
+	if m, _, _ := searchQuoteSheetIndexedRows(rows, "", "", 0, "newest", 50, salesScope); len(m) != 0 {
+		t.Fatalf("salesperson must not dump full sheet with empty query, got %d", len(m))
+	}
+	if m, _, _ := searchQuoteSheetIndexedRows(rows, "鑫达工控", "", 0, "newest", 50, salesScope); len(m) != 0 {
+		t.Fatalf("salesperson must not search by supplier name, got %d", len(m))
+	}
+	sMatches, sSups, _ := searchQuoteSheetIndexedRows(rows, "MDS-B-V2-2020", "", 0, "newest", 50, salesScope)
+	if len(sMatches) != 1 || len(sSups) != 0 {
+		t.Fatalf("expected 1 sales specific SKU match and 0 suppliers, got len=%d sups=%v", len(sMatches), sSups)
+	}
+	got := sMatches[0]
+	if got.SupplierPrice != 4150 || got.SalesPrice != 890 || got.WeightKG != "3.2" {
+		t.Fatalf("expected sales SKU lookup to see cost ref + sales price + weight, got %+v", got)
+	}
+	if got.SupplierName != "" || got.SupplierLink != "" || got.CustomerName != "" || got.Notes != "" || got.WorkbookID != 0 || got.SheetID != 0 {
+		t.Fatalf("sales SKU lookup leaked restricted fields: %+v", got)
+	}
+}
+
+func TestComputeSupplierQuotePricing_AllFourBargainScenarios(t *testing.T) {
+	cfg := model.TradePricingConfig{
+		DefaultUSDCNYRate:    7.20,
+		DefaultMarkupPercent: 15,
+		MonthlyExchangeRates: map[string]map[string]float64{
+			"2026-12": {"USD": 7.20, "EUR": 7.80},
+		},
+		AllowSalesSKULookup: true,
+	}
+
+	// Round 1 (Initial): 7500 CNY / 7.20 * 1.15 = 1197.92 USD
+	r1, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 7500,
+		QuoteCurrency: "USD",
+		MarkupPercent: 15,
+		Quantity:      2,
+		AdjustMode:    model.TradeQuoteAdjustInitial,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("round 1 error: %v", err)
+	}
+	if r1.QuotedUnitPrice != 1197.92 || r1.ExchangeRate != 7.2 || r1.ProfitUnitCNY != 1125.02 || r1.ProfitTotalCNY != 2250.04 {
+		t.Fatalf("unexpected round 1 result: %+v", r1)
+	}
+	parentQuote := &model.TradeSupplierQuote{
+		Currency:        r1.CostCurrency,
+		UnitPrice:       7500,
+		QuoteCurrency:   r1.QuoteCurrency,
+		ExchangeRate:    r1.ExchangeRate,
+		MarkupPercent:   r1.MarkupPercent,
+		QuotedUnitPrice: r1.QuotedUnitPrice,
+	}
+
+	// Scenario 1: Supplier bargained 7500 -> 6800, KEEP quoted price $1,197.92 -> extra +700 CNY/unit profit!
+	s1, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 6800,
+		QuoteCurrency: "USD",
+		Quantity:      2,
+		AdjustMode:    model.TradeQuoteAdjustSupplierBargainKeepPrice,
+		ParentQuote:   parentQuote,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("scenario 1 error: %v", err)
+	}
+	if s1.QuotedUnitPrice != 1197.92 || s1.ProfitUnitCNY != 1825.02 || s1.ProfitTotalCNY != 3650.04 || s1.MarkupPercent != 26.84 {
+		t.Fatalf("unexpected scenario 1 result: %+v", s1)
+	}
+
+	// Scenario 2: Customer thinks it's expensive; supplier stays 7500, cut margin 15% -> 8% -> $1,125.00
+	s2, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 7500,
+		QuoteCurrency: "USD",
+		MarkupPercent: 8,
+		Quantity:      2,
+		AdjustMode:    model.TradeQuoteAdjustCutMarginOnly,
+		ParentQuote:   parentQuote,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("scenario 2 error: %v", err)
+	}
+	if s2.QuotedUnitPrice != 1125 || s2.ProfitUnitCNY != 600 || s2.ProfitTotalCNY != 1200 {
+		t.Fatalf("unexpected scenario 2 result: %+v", s2)
+	}
+
+	// Scenario 3: Customer thinks it's expensive; bargain supplier 7500 -> 6800, KEEP 15% margin -> $1,086.11
+	s3, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 6800,
+		QuoteCurrency: "USD",
+		Quantity:      2,
+		AdjustMode:    model.TradeQuoteAdjustSupplierBargainKeepMargin,
+		ParentQuote:   parentQuote,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("scenario 3 error: %v", err)
+	}
+	if s3.QuotedUnitPrice != 1086.11 || s3.MarkupPercent != 15 || s3.ProfitUnitCNY != 1019.99 {
+		t.Fatalf("unexpected scenario 3 result: %+v", s3)
+	}
+
+	// Scenario 4: Large gap — bargain supplier 7500 -> 6800 AND cut margin 15% -> 10% -> $1,038.89
+	s4, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 6800,
+		QuoteCurrency: "USD",
+		MarkupPercent: 10,
+		Quantity:      2,
+		AdjustMode:    model.TradeQuoteAdjustBothCut,
+		ParentQuote:   parentQuote,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("scenario 4 error: %v", err)
+	}
+	if s4.QuotedUnitPrice != 1038.89 || s4.MarkupPercent != 10 || s4.ProfitUnitCNY != 680.01 {
+		t.Fatalf("unexpected scenario 4 result: %+v", s4)
+	}
+
+	// CNY -> CNY direct quote (rate=1, +15%)
+	cnyRes, err := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:  "CNY",
+		CostUnitPrice: 7500,
+		QuoteCurrency: "CNY",
+		MarkupPercent: 15,
+		Quantity:      1,
+		AdjustMode:    model.TradeQuoteAdjustInitial,
+		PricingConfig: cfg,
+		Month:         "2026-12",
+	})
+	if err != nil {
+		t.Fatalf("CNY->CNY error: %v", err)
+	}
+	if cnyRes.ExchangeRate != 1 || cnyRes.QuotedUnitPrice != 8625 || cnyRes.ProfitUnitCNY != 1125 {
+		t.Fatalf("unexpected CNY->CNY result: %+v", cnyRes)
+	}
+}
+
+func mustParseTestDate(s string) (res time.Time) {
+	res, _ = time.Parse("2006-01-02", s)
+	return res
 }

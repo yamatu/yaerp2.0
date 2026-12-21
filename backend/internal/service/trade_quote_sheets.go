@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"yaerp/internal/model"
 	"yaerp/internal/repo"
@@ -29,6 +30,11 @@ type tradeQuoteSheetCache struct {
 	mu      sync.RWMutex
 	entries map[int64]*cachedQuoteSheetIndex
 	shards  [64]sync.Mutex
+	writeShards [64]sync.Mutex
+}
+
+func (c *tradeQuoteSheetCache) writeLockForSheet(sheetID int64) *sync.Mutex {
+	return &c.writeShards[uint64(sheetID)%uint64(len(c.writeShards))]
 }
 
 type cachedQuoteSheetIndex struct {
@@ -69,42 +75,64 @@ type quoteSheetSourceMeta struct {
 
 type quoteSheetAccessScope struct {
 	canManageBindings      bool
+	canBrowseFullSheet     bool
+	requireSpecificSKU     bool
 	canViewSupplierPricing bool
+	canViewSupplierDetails bool
 	canViewCustomerPricing bool
+	allowSalesCostRef      bool
 	canViewProfit          bool
 	canViewCustomerName    bool
 	canViewNotes           bool
 	salesOnly              bool
 }
 
+const quoteSheetMinSpecificSKUChars = 3
+const quoteSheetNonAdminMaxResults = 12
+
 func resolveQuoteSheetAccessScope(profile model.TradeAccessProfile) (quoteSheetAccessScope, error) {
 	if profile.CanViewAllOrders {
 		return quoteSheetAccessScope{
 			canManageBindings:      true,
+			canBrowseFullSheet:     true,
+			requireSpecificSKU:     false,
 			canViewSupplierPricing: true,
+			canViewSupplierDetails: true,
 			canViewCustomerPricing: true,
+			allowSalesCostRef:      true,
 			canViewProfit:          true,
 			canViewCustomerName:    true,
 			canViewNotes:           true,
 		}, nil
 	}
 	if profile.CanViewSupplierPricing {
-		// Non-managers must never see both supplier cost and customer selling
-		// price side-by-side (which exposes profit margins).
+		// Procurement: targeted SKU lookup ONLY (cannot browse/dump the master sheet,
+		// and never sees boss historical selling price / customer / profit from master sheet).
 		return quoteSheetAccessScope{
 			canManageBindings:      false,
+			canBrowseFullSheet:     false,
+			requireSpecificSKU:     true,
 			canViewSupplierPricing: true,
+			canViewSupplierDetails: true,
 			canViewCustomerPricing: false,
+			allowSalesCostRef:      false,
 			canViewProfit:          false,
 			canViewCustomerName:    false,
 			canViewNotes:           true,
 		}, nil
 	}
 	if profile.CanViewCustomerPricing {
+		// Salesperson: targeted SKU lookup ONLY (cannot browse/dump the master sheet,
+		// never sees supplier names/links/customer names/notes/profit).
+		// Historical supplier cost reference is enabled only when binding + global settings permit it.
 		return quoteSheetAccessScope{
 			canManageBindings:      false,
+			canBrowseFullSheet:     false,
+			requireSpecificSKU:     true,
 			canViewSupplierPricing: false,
+			canViewSupplierDetails: false,
 			canViewCustomerPricing: true,
+			allowSalesCostRef:      false,
 			canViewProfit:          false,
 			canViewCustomerName:    false,
 			canViewNotes:           false,
@@ -320,42 +348,63 @@ func parseQuoteSheetDate(raw string, defaultYear int) (display string, sortKey s
 }
 
 func extractUniverCellString(raw json.RawMessage) string {
+	text, _ := extractUniverCellStringAndLink(raw)
+	return text
+}
+
+func extractUniverCellStringAndLink(raw json.RawMessage) (string, string) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return ""
+		return "", ""
 	}
 	if trimmed[0] != '{' {
 		var scalar any
 		if err := json.Unmarshal(raw, &scalar); err == nil {
-			return formatQuoteCellAny(scalar)
+			text := formatQuoteCellAny(scalar)
+			return text, extractSafeURLFromText(text)
 		}
-		return ""
+		return "", ""
 	}
-	var cell struct {
-		V any    `json:"v"`
-		F string `json:"f"`
-		P *struct {
-			Body *struct {
-				DataStream string `json:"dataStream"`
-			} `json:"body"`
-		} `json:"p"`
+	var cellMap map[string]any
+	if err := json.Unmarshal(raw, &cellMap); err != nil || cellMap == nil {
+		return "", ""
 	}
-	if err := json.Unmarshal(raw, &cell); err != nil {
-		return ""
+
+	var linkURL string
+	var linkText string
+	if hl := extractCellHyperlink(cellMap); hl != nil {
+		linkURL = sanitizeSupplierLinkOrEmpty(hl.URL)
+		linkText = strings.TrimSpace(hl.Text)
 	}
-	if cell.V != nil {
-		if s := formatQuoteCellAny(cell.V); s != "" {
-			return s
-		}
-	}
-	if cell.P != nil && cell.P.Body != nil {
-		ds := strings.TrimRight(cell.P.Body.DataStream, "\r\n")
-		ds = strings.TrimSpace(ds)
-		if ds != "" {
-			return ds
+
+	var text string
+	if v, ok := cellMap["v"]; ok && v != nil {
+		if s := formatQuoteCellAny(v); s != "" {
+			text = s
 		}
 	}
-	return ""
+	if text == "" {
+		if rawDoc, ok := cellMap["p"].(map[string]any); ok && rawDoc != nil {
+			if body, ok := rawDoc["body"].(map[string]any); ok && body != nil {
+				if ds, ok := body["dataStream"].(string); ok {
+					ds = strings.TrimSpace(strings.TrimRight(ds, "\r\n"))
+					if ds != "" {
+						text = ds
+					}
+				}
+			}
+		}
+	}
+	if text == "" && linkText != "" {
+		text = linkText
+	}
+	if linkURL == "" && text != "" {
+		linkURL = extractSafeURLFromText(text)
+	}
+	if text == "" && linkURL != "" {
+		text = linkURL
+	}
+	return text, linkURL
 }
 
 func formatQuoteCellAny(v any) string {
@@ -389,14 +438,15 @@ type univerMergeRange struct {
 	EndColumn   int `json:"endColumn"`
 }
 
-func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]string, []univerMergeRange, int, int) {
+func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]string, map[int]map[int]string, []univerMergeRange, int, int) {
 	grid := make(map[int]map[int]string)
+	links := make(map[int]map[int]string)
 	var merges []univerMergeRange
 	maxRow := -1
 	maxCol := -1
 
 	if src == nil {
-		return grid, merges, maxRow, maxCol
+		return grid, links, merges, maxRow, maxCol
 	}
 
 	if src.HasUniver && len(src.CellData) > 0 {
@@ -412,14 +462,22 @@ func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]
 					if err != nil || cIdx < 0 {
 						continue
 					}
-					val := extractUniverCellString(cellRaw)
-					if val == "" {
+					val, linkURL := extractUniverCellStringAndLink(cellRaw)
+					if val == "" && linkURL == "" {
 						continue
 					}
-					if grid[rIdx] == nil {
-						grid[rIdx] = make(map[int]string)
+					if val != "" {
+						if grid[rIdx] == nil {
+							grid[rIdx] = make(map[int]string)
+						}
+						grid[rIdx][cIdx] = val
 					}
-					grid[rIdx][cIdx] = val
+					if linkURL != "" {
+						if links[rIdx] == nil {
+							links[rIdx] = make(map[int]string)
+						}
+						links[rIdx][cIdx] = linkURL
+					}
 					if rIdx > maxRow {
 						maxRow = rIdx
 					}
@@ -432,7 +490,7 @@ func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]
 		if len(src.MergeData) > 0 {
 			_ = json.Unmarshal(src.MergeData, &merges)
 		}
-		return grid, merges, maxRow, maxCol
+		return grid, links, merges, maxRow, maxCol
 	}
 
 	// Fallback for legacy sheets without Univer snapshot
@@ -487,6 +545,12 @@ func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]
 				continue
 			}
 			grid[rIdx][cIdx] = s
+			if u := extractSafeURLFromText(s); u != "" {
+				if links[rIdx] == nil {
+					links[rIdx] = make(map[int]string)
+				}
+				links[rIdx][cIdx] = u
+			}
 			if rIdx > maxRow {
 				maxRow = rIdx
 			}
@@ -495,7 +559,7 @@ func parseQuoteSheetGridFromRaw(src *repo.QuoteSheetRawSource) (map[int]map[int]
 			}
 		}
 	}
-	return grid, merges, maxRow, maxCol
+	return grid, links, merges, maxRow, maxCol
 }
 
 func matchQuoteHeaderField(rawTitle string) (field string, score int) {
@@ -526,13 +590,23 @@ func matchQuoteHeaderField(rawTitle string) (field string, score int) {
 		return "supplier_price", 85
 	}
 
-	// 3. Supplier Name (after supplier_price so "供应商报价" doesn't hit this)
+	// 2.5 Supplier Link / Product URL (check before supplier_name!)
+	switch compact {
+	case "供应商链接", "商品链接", "采购链接", "物品链接", "货源链接", "产品链接", "链接", "url", "link", "supplierlink", "productlink", "itemlink":
+		return "supplier_link", 100
+	}
+	if (strings.Contains(compact, "链接") || strings.Contains(compact, "网址") || strings.Contains(compact, "url") || strings.Contains(compact, "link")) &&
+		!strings.Contains(compact, "客户") {
+		return "supplier_link", 85
+	}
+
+	// 3. Supplier Name (after supplier_price and supplier_link)
 	switch compact {
 	case "供应商名字", "供应商名称", "供应商", "货源", "厂家", "供货商", "supplier", "suppliername", "vendor", "vendorname":
 		return "supplier_name", 100
 	}
 	if (strings.Contains(compact, "供应商") || strings.Contains(compact, "供货商") || strings.Contains(compact, "货源") || strings.Contains(compact, "vendor") || strings.Contains(compact, "supplier")) &&
-		!strings.Contains(compact, "价") && !strings.Contains(compact, "金额") && !strings.Contains(compact, "币") && !strings.Contains(compact, "price") {
+		!strings.Contains(compact, "价") && !strings.Contains(compact, "金额") && !strings.Contains(compact, "币") && !strings.Contains(compact, "price") && !strings.Contains(compact, "链接") && !strings.Contains(compact, "link") {
 		return "supplier_name", 85
 	}
 
@@ -594,22 +668,58 @@ func matchQuoteHeaderField(rawTitle string) (field string, score int) {
 		return "notes", 75
 	}
 
-	// 9. Profit
+	// 9. Markup Percent vs Profit (check markup_percent before profit)
 	switch compact {
-	case "利润", "毛利", "净利润", "单件利润", "综合利润", "profit", "margin":
+	case "加价率", "加价比例", "加价%", "加价(%)", "利润率", "利润%", "markup", "markup%", "markuppercent":
+		return "markup_percent", 95
+	}
+	if strings.Contains(compact, "加价") || strings.Contains(compact, "markup") {
+		return "markup_percent", 85
+	}
+
+	// 9.5 Exchange Rate
+	switch compact {
+	case "汇率", "本月汇率", "结汇汇率", "报价汇率", "exchangerate", "rate", "fxrate":
+		return "exchange_rate", 95
+	}
+	if strings.Contains(compact, "汇率") || strings.Contains(compact, "exchangerate") {
+		return "exchange_rate", 85
+	}
+
+	// 10. Profit
+	switch compact {
+	case "利润", "毛利", "净利润", "单件利润", "综合利润", "总利润", "profit", "margin":
 		return "profit", 90
 	}
 	if strings.Contains(compact, "利润") || strings.Contains(compact, "profit") {
 		return "profit", 70
 	}
 
-	// 10. Weight
+	// 11. Weight
 	if strings.Contains(compact, "重量") || strings.Contains(compact, "weight") || compact == "kg" || strings.Contains(compact, "(kg)") {
 		return "weight_kg", 80
 	}
 
-	// 11. Order Status / Lead Time
-	if strings.Contains(compact, "下单情况") || strings.Contains(compact, "成交情况") || strings.Contains(compact, "状态") || strings.Contains(compact, "leadtime") || compact == "status" {
+	// 12. Lead Time
+	switch compact {
+	case "交期", "货期", "交货期", "交期(天)", "交期天", "leadtime", "leadtimedays":
+		return "lead_time", 90
+	}
+	if strings.Contains(compact, "交期") || strings.Contains(compact, "货期") || strings.Contains(compact, "leadtime") {
+		return "lead_time", 80
+	}
+
+	// 13. Quote Round
+	switch compact {
+	case "轮次", "报价轮次", "第几轮", "round", "roundno", "quoteround":
+		return "quote_round", 90
+	}
+	if strings.Contains(compact, "轮次") {
+		return "quote_round", 80
+	}
+
+	// 14. Order Status
+	if strings.Contains(compact, "下单情况") || strings.Contains(compact, "成交情况") || strings.Contains(compact, "状态") || compact == "status" {
 		return "order_status", 75
 	}
 
@@ -711,6 +821,7 @@ func detectQuoteHeaderAndColumns(
 		SupplierPrice: pick(manualMap.SupplierPrice, "supplier_price"),
 		SalesPrice:    pick(manualMap.SalesPrice, "sales_price"),
 		SupplierName:  pick(manualMap.SupplierName, "supplier_name"),
+		SupplierLink:  pick(manualMap.SupplierLink, "supplier_link"),
 		QuoteDate:     pick(manualMap.QuoteDate, "quote_date"),
 		OrderDate:     pick(manualMap.OrderDate, "order_date"),
 		CustomerName:  pick(manualMap.CustomerName, "customer_name"),
@@ -719,6 +830,10 @@ func detectQuoteHeaderAndColumns(
 		Profit:        pick(manualMap.Profit, "profit"),
 		WeightKG:      pick(manualMap.WeightKG, "weight_kg"),
 		OrderStatus:   pick(manualMap.OrderStatus, "order_status"),
+		ExchangeRate:  pick(manualMap.ExchangeRate, "exchange_rate"),
+		MarkupPercent: pick(manualMap.MarkupPercent, "markup_percent"),
+		LeadTime:      pick(manualMap.LeadTime, "lead_time"),
+		QuoteRound:    pick(manualMap.QuoteRound, "quote_round"),
 	}
 
 	return headerRow, headers, resolved
@@ -749,6 +864,7 @@ func applyVerticalMergeLookup(grid map[int]map[int]string, merges []univerMergeR
 
 func extractQuoteSheetRows(
 	grid map[int]map[int]string,
+	links map[int]map[int]string,
 	merges []univerMergeRange,
 	maxRow int,
 	headerRow int,
@@ -767,6 +883,12 @@ func extractQuoteSheetRows(
 			return ""
 		}
 		return strings.TrimSpace(rowCells[*col])
+	}
+	linkAt := func(rowLinks map[int]string, col *int) string {
+		if col == nil || rowLinks == nil {
+			return ""
+		}
+		return strings.TrimSpace(rowLinks[*col])
 	}
 
 	rows := make([]quoteSheetIndexedRow, 0, maxRow-headerRow)
@@ -841,6 +963,14 @@ func extractQuoteSheetRows(
 		salesPrice, salesPriceRaw, hasSalesPrice := parseQuoteSheetPrice(rawSalesPrice)
 
 		supplierName := cellAt(rowCells, colMap.SupplierName)
+		rowLinks := links[r]
+		supplierLink := firstNonEmptyTrade(
+			linkAt(rowLinks, colMap.SupplierLink),
+			extractSafeURLFromText(cellAt(rowCells, colMap.SupplierLink)),
+			linkAt(rowLinks, colMap.SupplierName),
+			extractSafeURLFromText(supplierName),
+			linkAt(rowLinks, colMap.SKU),
+		)
 		qty := cellAt(rowCells, colMap.Quantity)
 		notes := cellAt(rowCells, colMap.Notes)
 		profit := cellAt(rowCells, colMap.Profit)
@@ -848,10 +978,14 @@ func extractQuoteSheetRows(
 			profit = strconv.FormatFloat(pf, 'f', -1, 64)
 		}
 		weightKG := cellAt(rowCells, colMap.WeightKG)
+		exchangeRate := cellAt(rowCells, colMap.ExchangeRate)
+		markupPercent := cellAt(rowCells, colMap.MarkupPercent)
+		leadTime := cellAt(rowCells, colMap.LeadTime)
+		quoteRound := cellAt(rowCells, colMap.QuoteRound)
 		orderStatus := cellAt(rowCells, colMap.OrderStatus)
 
-		// Keep rows that have at least one quote attribute (price, supplier, or note)
-		if !hasSupPrice && !hasSalesPrice && supplierName == "" && notes == "" {
+		// Keep rows that have at least one quote attribute (price, supplier, link, or note)
+		if !hasSupPrice && !hasSalesPrice && supplierName == "" && supplierLink == "" && notes == "" {
 			continue
 		}
 
@@ -880,11 +1014,16 @@ func extractQuoteSheetRows(
 			SalesPriceRaw:    salesPriceRaw,
 			SalesCurrency:    salesCur,
 			SupplierName:     supplierName,
+			SupplierLink:     supplierLink,
 			QuoteDate:        dateDisplay,
 			DateInherited:    dateInherited,
 			CustomerName:     customer,
 			Quantity:         qty,
 			WeightKG:         weightKG,
+			ExchangeRate:     exchangeRate,
+			MarkupPercent:    markupPercent,
+			LeadTime:         leadTime,
+			QuoteRound:       quoteRound,
 			Profit:           profit,
 			OrderStatus:      orderStatus,
 			Notes:            notes,
@@ -905,11 +1044,23 @@ func extractQuoteSheetRows(
 }
 
 func redactQuoteSheetMatch(m model.TradeQuoteSheetMatch, scope quoteSheetAccessScope) model.TradeQuoteSheetMatch {
-	if !scope.canViewSupplierPricing {
+	if !scope.canBrowseFullSheet {
+		// Prevent non-admin / non-manager roles from discovering or opening the master spreadsheet.
+		m.WorkbookID = 0
+		m.WorkbookName = ""
+		m.SheetID = 0
+		m.SheetName = ""
+		m.BindingLabel = "历史报价库"
+		m.RowNumber = 0
+	}
+	if !scope.canViewSupplierPricing && !scope.allowSalesCostRef {
 		m.SupplierPrice = 0
 		m.SupplierPriceRaw = ""
 		m.SupplierCurrency = ""
+	}
+	if !scope.canViewSupplierDetails {
 		m.SupplierName = ""
+		m.SupplierLink = ""
 	}
 	if !scope.canViewCustomerPricing {
 		m.SalesPrice = 0
@@ -918,6 +1069,7 @@ func redactQuoteSheetMatch(m model.TradeQuoteSheetMatch, scope quoteSheetAccessS
 	}
 	if !scope.canViewProfit {
 		m.Profit = ""
+		m.MarkupPercent = ""
 	}
 	if !scope.canViewCustomerName {
 		m.CustomerName = ""
@@ -929,8 +1081,18 @@ func redactQuoteSheetMatch(m model.TradeQuoteSheetMatch, scope quoteSheetAccessS
 	return m
 }
 
+func hasSpecificQuoteSKUQuery(qTrim, qNorm string) bool {
+	if len(qNorm) >= quoteSheetMinSpecificSKUChars {
+		return true
+	}
+	return utf8.RuneCountInString(strings.TrimSpace(qTrim)) >= quoteSheetMinSpecificSKUChars
+}
+
 func scoreQuoteSheetEntry(entry *quoteSheetIndexedRow, qLower, qNorm string, tokens []string, scope quoteSheetAccessScope) (matchType string, score int) {
 	if qLower == "" {
+		if scope.requireSpecificSKU {
+			return "", 0
+		}
 		return "recent", 10
 	}
 	// Exact match
@@ -948,12 +1110,28 @@ func scoreQuoteSheetEntry(entry *quoteSheetIndexedRow, qLower, qNorm string, tok
 	if strings.Contains(entry.skuLower, qLower) || (qNorm != "" && len(qNorm) >= 3 && strings.Contains(entry.skuNorm, qNorm)) {
 		return "contains", 50
 	}
-	// Multi-token search (strictly scoped to fields visible to this role, zero string concat allocations!)
+	// Non-admin roles must ONLY match by product SKU (blocks dumping the table by supplier name / generic note words)
+	if scope.requireSpecificSKU {
+		if len(tokens) > 1 {
+			allInSKU := true
+			for _, tok := range tokens {
+				if !strings.Contains(entry.skuLower, tok) {
+					allInSKU = false
+					break
+				}
+			}
+			if allInSKU {
+				return "contains", 40
+			}
+		}
+		return "", 0
+	}
+	// Multi-token search (admins / managers only)
 	if len(tokens) > 0 {
 		allFound := true
 		for _, tok := range tokens {
 			found := strings.Contains(entry.skuLower, tok) ||
-				(scope.canViewSupplierPricing && strings.Contains(entry.supplierLower, tok)) ||
+				(scope.canViewSupplierDetails && strings.Contains(entry.supplierLower, tok)) ||
 				(scope.canViewNotes && strings.Contains(entry.notesLower, tok)) ||
 				(scope.canViewCustomerName && strings.Contains(entry.customerLower, tok))
 			if !found {
@@ -1027,10 +1205,19 @@ func searchQuoteSheetIndexes(
 	qTrim := strings.TrimSpace(query)
 	qLower := strings.ToLower(qTrim)
 	qNorm := normalizeQuoteSKU(qTrim)
+	if scope.requireSpecificSKU {
+		// Strictly prohibit full-table browsing or 1-2 character dumps by procurement or sales.
+		if !hasSpecificQuoteSKUQuery(qTrim, qNorm) {
+			return []model.TradeQuoteSheetMatch{}, []string{}, 0
+		}
+		if limit > quoteSheetNonAdminMaxResults {
+			limit = quoteSheetNonAdminMaxResults
+		}
+	}
 	tokens := strings.Fields(qLower)
 
 	supFilterLower := strings.ToLower(strings.TrimSpace(supplierFilter))
-	if !scope.canViewSupplierPricing {
+	if !scope.canViewSupplierDetails {
 		supFilterLower = ""
 	}
 
@@ -1048,15 +1235,15 @@ func searchQuoteSheetIndexes(
 			if bindingIDFilter > 0 && e.match.BindingID != bindingIDFilter {
 				continue
 			}
-			// For sales-only users, hide rows without a selling price
-			if scope.salesOnly && e.match.SalesPrice <= 0 {
+			// For sales-only users, keep rows that have a selling price (or cost ref when permitted)
+			if scope.salesOnly && e.match.SalesPrice <= 0 && !(scope.allowSalesCostRef && e.match.SupplierPrice > 0) {
 				continue
 			}
 			mType, sc := scoreQuoteSheetEntry(e, qLower, qNorm, tokens, scope)
 			if sc == 0 {
 				continue
 			}
-			if scope.canViewSupplierPricing && e.match.SupplierName != "" {
+			if scope.canViewSupplierDetails && e.match.SupplierName != "" {
 				if _, exists := supplierSet[e.match.SupplierName]; !exists {
 					supplierSet[e.match.SupplierName] = struct{}{}
 					suppliers = append(suppliers, e.match.SupplierName)
@@ -1065,8 +1252,8 @@ func searchQuoteSheetIndexes(
 			if supFilterLower != "" && !strings.Contains(e.supplierLower, supFilterLower) {
 				continue
 			}
-			hasPrice := (scope.canViewSupplierPricing && e.match.SupplierPrice > 0) ||
-				(!scope.canViewSupplierPricing && e.match.SalesPrice > 0)
+			hasPrice := ((scope.canViewSupplierPricing || scope.allowSalesCostRef) && e.match.SupplierPrice > 0) ||
+				(scope.canViewCustomerPricing && e.match.SalesPrice > 0)
 			matched = append(matched, scoredQuoteSheetItem{
 				entry:     e,
 				matchType: mType,
@@ -1139,7 +1326,7 @@ func (s *TradeService) loadQuoteSheetIndex(binding *model.TradeQuoteSheetBinding
 	if err != nil {
 		return nil, err
 	}
-	grid, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
+	grid, links, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
 	headerRow, headers, resolvedMap := detectQuoteHeaderAndColumns(grid, maxRow, binding.HeaderRow, binding.ColumnMap)
 	label := strings.TrimSpace(binding.Label)
 	if label == "" {
@@ -1157,7 +1344,7 @@ func (s *TradeService) loadQuoteSheetIndex(binding *model.TradeQuoteSheetBinding
 		salesCurrency:    normalizeQuoteCurrency(binding.SalesCurrency, "USD"),
 		defaultYear:      extractYearHint(src.WorkbookName, src.SheetName),
 	}
-	indexed := extractQuoteSheetRows(grid, merges, maxRow, headerRow, resolvedMap, meta)
+	indexed := extractQuoteSheetRows(grid, links, merges, maxRow, headerRow, resolvedMap, meta)
 	entry := &cachedQuoteSheetIndex{
 		signature:        sig,
 		sheetUpdatedAt:   binding.SheetUpdatedAt,
@@ -1258,7 +1445,7 @@ func (s *TradeService) PreviewQuoteSheet(userID int64, req *model.TradeQuoteShee
 		}
 		return nil, err
 	}
-	grid, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
+	grid, links, merges, maxRow, _ := parseQuoteSheetGridFromRaw(src)
 	manualHeader := -1
 	if req.HeaderRow != nil {
 		manualHeader = *req.HeaderRow
@@ -1274,7 +1461,7 @@ func (s *TradeService) PreviewQuoteSheet(userID int64, req *model.TradeQuoteShee
 		salesCurrency:    normalizeQuoteCurrency(req.SalesCurrency, "USD"),
 		defaultYear:      extractYearHint(src.WorkbookName, src.SheetName),
 	}
-	indexed := extractQuoteSheetRows(grid, merges, maxRow, headerRow, resolvedMap, meta)
+	indexed := extractQuoteSheetRows(grid, links, merges, maxRow, headerRow, resolvedMap, meta)
 
 	// Return up to 8 diverse samples (newest / tail rows + head rows so user sees real recent quotes!)
 	samples := make([]model.TradeQuoteSheetMatch, 0, 8)
@@ -1326,21 +1513,36 @@ func (s *TradeService) ListQuoteSheetBindings(userID int64) ([]model.TradeQuoteS
 	if err != nil {
 		return nil, err
 	}
+	pricingCfg := s.getPricingConfig()
 	out := make([]model.TradeQuoteSheetBinding, 0, len(bindings))
 	for i := range bindings {
 		b := bindings[i]
-		if scope.salesOnly && !b.AllowSalesSellPrice {
-			continue
+		if scope.salesOnly {
+			salesAllowed := b.AllowSalesSellPrice || (b.AllowSalesCostRef && pricingCfg.AllowSalesSKULookup)
+			if !salesAllowed {
+				continue
+			}
 		}
-		if b.Enabled {
-			if idx, idxErr := s.loadQuoteSheetIndex(&b); idxErr == nil && idx != nil {
-				b.IndexedRowCount = len(idx.rows)
+		if scope.canManageBindings {
+			if b.Enabled {
+				if idx, idxErr := s.loadQuoteSheetIndex(&b); idxErr == nil && idx != nil {
+					b.IndexedRowCount = len(idx.rows)
+				}
+			} else {
+				// Avoid eagerly loading and parsing disabled sheets from DB; use cached count if warm.
+				if cached := s.quoteSheetCache.get(b.ID, quoteSheetBindingSignature(&b), b.SheetUpdatedAt, b.UpdatedAt); cached != nil {
+					b.IndexedRowCount = len(cached.rows)
+				}
 			}
 		} else {
-			// Avoid eagerly loading and parsing disabled sheets from DB; use cached count if warm.
-			if cached := s.quoteSheetCache.get(b.ID, quoteSheetBindingSignature(&b), b.SheetUpdatedAt, b.UpdatedAt); cached != nil {
-				b.IndexedRowCount = len(cached.rows)
-			}
+			// Mask master workbook/sheet identifiers from non-admin/non-manager users.
+			b.WorkbookID = 0
+			b.WorkbookName = ""
+			b.SheetID = 0
+			b.SheetName = ""
+			b.Label = "历史报价库"
+			b.ColumnMap = model.TradeQuoteSheetColumnMap{}
+			b.IndexedRowCount = 0
 		}
 		out = append(out, b)
 	}
@@ -1383,9 +1585,17 @@ func (s *TradeService) SaveQuoteSheetBinding(userID int64, bindingID int64, req 
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	allowSales := false
+	allowSales := true
 	if req.AllowSalesSellPrice != nil {
 		allowSales = *req.AllowSalesSellPrice
+	}
+	allowSalesCostRef := true
+	if req.AllowSalesCostRef != nil {
+		allowSalesCostRef = *req.AllowSalesCostRef
+	}
+	autoAppend := true
+	if req.AutoAppendEnabled != nil {
+		autoAppend = *req.AutoAppendEnabled
 	}
 	label := strings.TrimSpace(req.Label)
 	if label == "" {
@@ -1404,6 +1614,8 @@ func (s *TradeService) SaveQuoteSheetBinding(userID int64, bindingID int64, req 
 		Priority:            priority,
 		Enabled:             enabled,
 		AllowSalesSellPrice: allowSales,
+		AllowSalesCostRef:   allowSalesCostRef,
+		AutoAppendEnabled:   autoAppend,
 		CreatedBy:           &userID,
 	}
 
@@ -1444,17 +1656,25 @@ func (s *TradeService) DeleteQuoteSheetBinding(userID int64, bindingID int64) er
 	return nil
 }
 
-func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([]*cachedQuoteSheetIndex, int, error) {
+func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([]*cachedQuoteSheetIndex, int, bool, error) {
 	bindings, err := s.repo.ListQuoteSheetBindings(true)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
+	pricingCfg := s.getPricingConfig()
 	activeCount := 0
+	anySalesCostRef := false
 	indexes := make([]*cachedQuoteSheetIndex, 0, len(bindings))
 	for i := range bindings {
 		b := bindings[i]
-		if scope.salesOnly && !b.AllowSalesSellPrice {
-			continue
+		if scope.salesOnly {
+			canCostRef := b.AllowSalesCostRef && pricingCfg.AllowSalesSKULookup
+			if !b.AllowSalesSellPrice && !canCostRef {
+				continue
+			}
+			if canCostRef {
+				anySalesCostRef = true
+			}
 		}
 		activeCount++
 		idx, idxErr := s.loadQuoteSheetIndex(&b)
@@ -1463,7 +1683,7 @@ func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([
 		}
 		indexes = append(indexes, idx)
 	}
-	return indexes, activeCount, nil
+	return indexes, activeCount, anySalesCostRef, nil
 }
 
 func (s *TradeService) SearchQuoteSheetMatches(
@@ -1483,20 +1703,39 @@ func (s *TradeService) SearchQuoteSheetMatches(
 		return nil, err
 	}
 
-	indexes, bindingCount, err := s.collectActiveQuoteIndexes(scope)
+	indexes, bindingCount, salesCostRefEnabled, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
 	}
+	if scope.salesOnly && salesCostRefEnabled {
+		scope.allowSalesCostRef = true
+	}
+
+	qTrim := strings.TrimSpace(query)
+	qNorm := normalizeQuoteSKU(qTrim)
+	notice := ""
+	if scope.requireSpecificSKU && !hasSpecificQuoteSKUQuery(qTrim, qNorm) {
+		if scope.salesOnly {
+			notice = "请输入至少 3 位具体产品型号（SKU）查询该型号的历史采购参考价与历史对客报价（不支持浏览整张总表）"
+		} else {
+			notice = "请输入至少 3 位具体产品型号（SKU）查询该型号的历史报价（为保护总表数据，不支持空搜索浏览整张报价表）"
+		}
+	}
+
 	matches, suppliers, total := searchQuoteSheetIndexes(indexes, query, supplierFilter, bindingIDFilter, sortBy, limit, scope)
 	if sortBy == "" {
 		sortBy = "newest"
 	}
 	return &model.TradeQuoteSheetSearchResponse{
-		Query:                  strings.TrimSpace(query),
+		Query:                  qTrim,
 		Sort:                   sortBy,
-		CanViewSupplierPricing: scope.canViewSupplierPricing,
+		CanViewSupplierPricing: scope.canViewSupplierPricing || scope.allowSalesCostRef,
 		CanViewCustomerPricing: scope.canViewCustomerPricing,
+		CanViewSupplierDetails: scope.canViewSupplierDetails,
 		CanManageBindings:      scope.canManageBindings,
+		RequireSpecificSKU:     scope.requireSpecificSKU,
+		MinQueryLength:         quoteSheetMinSpecificSKUChars,
+		Notice:                 notice,
 		BindingCount:           bindingCount,
 		Total:                  total,
 		Suppliers:              suppliers,
@@ -1518,17 +1757,17 @@ func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, s
 	suppliers := make([]string, 0)
 
 	appendEntry := func(e *quoteSheetIndexedRow, mType string, sc int) {
-		if scope.salesOnly && e.match.SalesPrice <= 0 {
+		if scope.salesOnly && e.match.SalesPrice <= 0 && !(scope.allowSalesCostRef && e.match.SupplierPrice > 0) {
 			return
 		}
-		if scope.canViewSupplierPricing && e.match.SupplierName != "" {
+		if scope.canViewSupplierDetails && e.match.SupplierName != "" {
 			if _, exists := supplierSet[e.match.SupplierName]; !exists {
 				supplierSet[e.match.SupplierName] = struct{}{}
 				suppliers = append(suppliers, e.match.SupplierName)
 			}
 		}
-		hasPrice := (scope.canViewSupplierPricing && e.match.SupplierPrice > 0) ||
-			(!scope.canViewSupplierPricing && e.match.SalesPrice > 0)
+		hasPrice := ((scope.canViewSupplierPricing || scope.allowSalesCostRef) && e.match.SupplierPrice > 0) ||
+			(scope.canViewCustomerPricing && e.match.SalesPrice > 0)
 		matched = append(matched, scoredQuoteSheetItem{
 			entry:     e,
 			matchType: mType,
@@ -1588,7 +1827,7 @@ func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, s
 		if item.matchType == "exact" {
 			summary.ExactCount++
 		}
-		if scope.canViewSupplierPricing && m.SupplierPrice > 0 {
+		if (scope.canViewSupplierPricing || scope.allowSalesCostRef) && m.SupplierPrice > 0 {
 			if summary.MinSupplierPrice == 0 || m.SupplierPrice < summary.MinSupplierPrice {
 				summary.MinSupplierPrice = m.SupplierPrice
 			}
@@ -1598,9 +1837,15 @@ func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, s
 			if summary.LatestSupplierPrice == 0 {
 				summary.LatestSupplierPrice = m.SupplierPrice
 				summary.LatestSupplierCurrency = m.SupplierCurrency
-				summary.LatestSupplierName = m.SupplierName
+				if scope.canViewSupplierDetails {
+					summary.LatestSupplierName = m.SupplierName
+					summary.LatestSupplierLink = m.SupplierLink
+				}
 				summary.LatestQuoteDate = m.QuoteDate
 			}
+		}
+		if m.WeightKG != "" && summary.LatestWeightKG == "" {
+			summary.LatestWeightKG = m.WeightKG
 		}
 		if scope.canViewCustomerPricing && m.SalesPrice > 0 && summary.LatestSalesPrice == 0 {
 			summary.LatestSalesPrice = m.SalesPrice
@@ -1629,9 +1874,12 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 		return nil, err
 	}
 
-	indexes, bindingCount, err := s.collectActiveQuoteIndexes(scope)
+	indexes, bindingCount, salesCostRefEnabled, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
+	}
+	if scope.salesOnly && salesCostRefEnabled {
+		scope.allowSalesCostRef = true
 	}
 
 	results := make(map[string]model.TradeQuoteSheetBatchSummary)
@@ -1640,6 +1888,9 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 		for _, rawSKU := range req.SKUs {
 			sku := strings.TrimSpace(rawSKU)
 			if sku == "" {
+				continue
+			}
+			if scope.requireSpecificSKU && !hasSpecificQuoteSKUQuery(sku, normalizeQuoteSKU(sku)) {
 				continue
 			}
 			key := strings.ToLower(sku)
@@ -1659,9 +1910,373 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 
 	return &model.TradeQuoteSheetBatchMatchResponse{
 		BindingCount:           bindingCount,
-		CanViewSupplierPricing: scope.canViewSupplierPricing,
+		CanViewSupplierPricing: scope.canViewSupplierPricing || scope.allowSalesCostRef,
 		CanViewCustomerPricing: scope.canViewCustomerPricing,
 		CanManageBindings:      scope.canManageBindings,
 		Results:                results,
 	}, nil
+}
+
+// quoteSheetAppendEntry carries one newly created ERP supplier quote to append
+// strictly as a brand-new row at the bottom of the primary auto-append bound quote sheet.
+type quoteSheetAppendEntry struct {
+	Quote        model.TradeSupplierQuote
+	ItemQuantity float64
+	OrderNo      string
+	CustomerName string
+}
+
+// appendQuotesToUniverWorksheet mutates worksheet/cellData IN MEMORY strictly by
+// appending brand-new rows after maxNonEmptyRow (NEVER touching or deleting any
+// existing row) and automatically expanding `rowCount` & `columnCount` when rows
+// approach the bottom of the sheet.
+func appendQuotesToUniverWorksheet(
+	worksheet map[string]any,
+	binding *model.TradeQuoteSheetBinding,
+	entries []quoteSheetAppendEntry,
+	now time.Time,
+) (map[int64]int, error) {
+	if worksheet == nil {
+		return nil, fmt.Errorf("工作表未初始化 Univer 数据")
+	}
+	if len(entries) == 0 {
+		return map[int64]int{}, nil
+	}
+
+	cellData, _ := worksheet["cellData"].(map[string]any)
+	if cellData == nil {
+		cellData = make(map[string]any)
+		worksheet["cellData"] = cellData
+	}
+
+	// Build light string grid from current cellData to detect header row & find exact maxNonEmptyRow.
+	grid := make(map[int]map[int]string)
+	maxRow := -1
+	maxCol := 0
+	for rk, rawRow := range cellData {
+		rIdx, err := strconv.Atoi(rk)
+		if err != nil || rIdx < 0 {
+			continue
+		}
+		rowMap, ok := rawRow.(map[string]any)
+		if !ok || len(rowMap) == 0 {
+			continue
+		}
+		rowHasContent := false
+		for ck, rawCell := range rowMap {
+			cIdx, err := strconv.Atoi(ck)
+			if err != nil || cIdx < 0 {
+				continue
+			}
+			cellBytes, _ := json.Marshal(rawCell)
+			val, linkURL := extractUniverCellStringAndLink(cellBytes)
+			if val == "" && linkURL == "" {
+				continue
+			}
+			rowHasContent = true
+			if grid[rIdx] == nil {
+				grid[rIdx] = make(map[int]string)
+			}
+			grid[rIdx][cIdx] = firstNonEmptyTrade(val, linkURL)
+			if cIdx > maxCol {
+				maxCol = cIdx
+			}
+		}
+		if rowHasContent && rIdx > maxRow {
+			maxRow = rIdx
+		}
+	}
+
+	headerRow, _, colMap := detectQuoteHeaderAndColumns(grid, maxRow, binding.HeaderRow, binding.ColumnMap)
+	if maxRow < headerRow {
+		maxRow = headerRow
+	}
+
+	setTextCell := func(rowMap map[string]any, col *int, val string) {
+		if col == nil || *col < 0 || strings.TrimSpace(val) == "" {
+			return
+		}
+		rowMap[strconv.Itoa(*col)] = map[string]any{
+			"v": strings.TrimSpace(val),
+			"t": 1,
+		}
+		if *col > maxCol {
+			maxCol = *col
+		}
+	}
+	setNumCell := func(rowMap map[string]any, col *int, val float64) {
+		if col == nil || *col < 0 {
+			return
+		}
+		rowMap[strconv.Itoa(*col)] = map[string]any{
+			"v": val,
+			"t": 2,
+		}
+		if *col > maxCol {
+			maxCol = *col
+		}
+	}
+	setHyperlinkCell := func(rowMap map[string]any, col *int, displayText, linkURL string) {
+		if col == nil || *col < 0 {
+			return
+		}
+		text := strings.TrimSpace(displayText)
+		safeURL := sanitizeSupplierLinkOrEmpty(linkURL)
+		if text == "" && safeURL == "" {
+			return
+		}
+		if safeURL != "" {
+			if text == "" {
+				text = safeURL
+			}
+			rowMap[strconv.Itoa(*col)] = map[string]any{
+				"p": buildUniverHyperlinkDocument(text, safeURL, "点击打开商品/供应商链接"),
+				"v": text,
+				"t": 1,
+			}
+		} else {
+			rowMap[strconv.Itoa(*col)] = map[string]any{
+				"v": text,
+				"t": 1,
+			}
+		}
+		if *col > maxCol {
+			maxCol = *col
+		}
+	}
+
+	dateText := now.Format("2006-01-02")
+	syncedRows := make(map[int64]int, len(entries))
+
+	for _, entry := range entries {
+		q := entry.Quote
+		// STRICT APPEND-ONLY: always write to maxRow+1, never overwrite existing historical rows!
+		targetRow := maxRow + 1
+		maxRow = targetRow
+		displayRow := targetRow + 1 // 1-based Excel row number
+
+		rowMap := make(map[string]any)
+		setTextCell(rowMap, colMap.QuoteDate, dateText)
+		setTextCell(rowMap, colMap.CustomerName, entry.CustomerName)
+		setTextCell(rowMap, colMap.SKU, firstNonEmptyTrade(q.SKU, q.ProductName))
+
+		qty := entry.ItemQuantity
+		if qty <= 0 {
+			qty = q.Quantity
+		}
+		if qty <= 0 {
+			qty = 1
+		}
+		setNumCell(rowMap, colMap.Quantity, qty)
+
+		if q.UnitPrice > 0 {
+			setNumCell(rowMap, colMap.SupplierPrice, q.UnitPrice)
+		}
+		if q.QuotedUnitPrice > 0 {
+			setNumCell(rowMap, colMap.SalesPrice, q.QuotedUnitPrice)
+		}
+
+		// Supplier cell: embeds clickable Univer hyperlink directly when SupplierLink is present!
+		setHyperlinkCell(rowMap, colMap.SupplierName, q.SupplierName, q.SupplierLink)
+		if colMap.SupplierLink != nil && q.SupplierLink != "" {
+			setHyperlinkCell(rowMap, colMap.SupplierLink, q.SupplierLink, q.SupplierLink)
+		}
+
+		if q.WeightKG > 0 {
+			setNumCell(rowMap, colMap.WeightKG, q.WeightKG)
+		}
+		if q.ExchangeRate > 0 {
+			setNumCell(rowMap, colMap.ExchangeRate, q.ExchangeRate)
+		}
+		if q.MarkupPercent != 0 {
+			setNumCell(rowMap, colMap.MarkupPercent, q.MarkupPercent)
+		}
+		if q.LeadTimeDays > 0 {
+			setTextCell(rowMap, colMap.LeadTime, fmt.Sprintf("%d天", q.LeadTimeDays))
+		}
+		if q.RoundNo > 0 {
+			setTextCell(rowMap, colMap.QuoteRound, fmt.Sprintf("第%d轮", q.RoundNo))
+		}
+
+		// Live profit formula + cached calculated value so BOTH Univer spreadsheet and ERP display exact profit!
+		if colMap.Profit != nil && *colMap.Profit >= 0 && q.QuotedUnitPrice > 0 {
+			profitCell := map[string]any{
+				"v": q.ProfitTotalCNY,
+				"t": 2,
+			}
+			if colMap.SalesPrice != nil && colMap.SupplierPrice != nil {
+				salesRef := fmt.Sprintf("%s%d", quoteSheetColLabel(*colMap.SalesPrice), displayRow)
+				costRef := fmt.Sprintf("%s%d", quoteSheetColLabel(*colMap.SupplierPrice), displayRow)
+				qtyPart := ""
+				if colMap.Quantity != nil {
+					qtyPart = fmt.Sprintf("*%s%d", quoteSheetColLabel(*colMap.Quantity), displayRow)
+				} else if qty != 1 {
+					qtyPart = fmt.Sprintf("*%s", strconv.FormatFloat(qty, 'f', -1, 64))
+				}
+				var ratePart string
+				if strings.EqualFold(q.QuoteCurrency, "CNY") || q.ExchangeRate <= 0 {
+					ratePart = ""
+				} else if colMap.ExchangeRate != nil {
+					ratePart = fmt.Sprintf("*%s%d", quoteSheetColLabel(*colMap.ExchangeRate), displayRow)
+				} else {
+					ratePart = fmt.Sprintf("*%s", strconv.FormatFloat(q.ExchangeRate, 'f', -1, 64))
+				}
+				costCur := strings.ToUpper(strings.TrimSpace(q.Currency))
+				if costCur == "" || costCur == "CNY" {
+					profitCell["f"] = fmt.Sprintf("=ROUND((%s%s-%s)%s,2)", salesRef, ratePart, costRef, qtyPart)
+				} else if strings.EqualFold(costCur, q.QuoteCurrency) && ratePart != "" {
+					profitCell["f"] = fmt.Sprintf("=ROUND(((%s-%s)%s)%s,2)", salesRef, costRef, ratePart, qtyPart)
+				}
+			}
+			rowMap[strconv.Itoa(*colMap.Profit)] = profitCell
+			if *colMap.Profit > maxCol {
+				maxCol = *colMap.Profit
+			}
+		}
+
+		// Structured audit notes (order no, round, bargain scenario, currency/rate/markup, lead time, user notes)
+		noteParts := make([]string, 0, 6)
+		if entry.OrderNo != "" {
+			noteParts = append(noteParts, fmt.Sprintf("ERP %s", entry.OrderNo))
+		}
+		if q.RoundNo > 1 || (q.AdjustMode != "" && q.AdjustMode != model.TradeQuoteAdjustInitial) {
+			noteParts = append(noteParts, fmt.Sprintf("第%d轮·%s", max(q.RoundNo, 1), tradeQuoteAdjustModeLabel(q.AdjustMode)))
+		}
+		if q.QuotedUnitPrice > 0 {
+			rateInfo := ""
+			if !strings.EqualFold(q.QuoteCurrency, "CNY") && q.ExchangeRate > 0 {
+				rateInfo = fmt.Sprintf(" 汇率%s", strconv.FormatFloat(q.ExchangeRate, 'f', -1, 64))
+			}
+			noteParts = append(noteParts, fmt.Sprintf("加价%s%%%s", strconv.FormatFloat(q.MarkupPercent, 'f', -1, 64), rateInfo))
+		}
+		if q.LeadTimeDays > 0 && colMap.LeadTime == nil {
+			noteParts = append(noteParts, fmt.Sprintf("交期%d天", q.LeadTimeDays))
+		}
+		if trimmedNote := strings.TrimSpace(q.Notes); trimmedNote != "" {
+			noteParts = append(noteParts, trimmedNote)
+		}
+		if len(noteParts) > 0 {
+			setTextCell(rowMap, colMap.Notes, strings.Join(noteParts, " | "))
+		}
+
+		cellData[strconv.Itoa(targetRow)] = rowMap
+		syncedRows[q.ID] = displayRow
+	}
+
+	// Auto-grow rowCount & columnCount so the spreadsheet NEVER runs out of rows!
+	existingRowCount := 0
+	switch v := worksheet["rowCount"].(type) {
+	case float64:
+		existingRowCount = int(v)
+	case int:
+		existingRowCount = v
+	case json.Number:
+		if parsed, err := v.Int64(); err == nil {
+			existingRowCount = int(parsed)
+		}
+	}
+	requiredRows := maxRow + 1
+	if existingRowCount < requiredRows+20 {
+		newRowCount := requiredRows + 200
+		if newRowCount < 200 {
+			newRowCount = 200
+		}
+		worksheet["rowCount"] = newRowCount
+	}
+
+	existingColCount := 0
+	switch v := worksheet["columnCount"].(type) {
+	case float64:
+		existingColCount = int(v)
+	case int:
+		existingColCount = v
+	case json.Number:
+		if parsed, err := v.Int64(); err == nil {
+			existingColCount = int(parsed)
+		}
+	}
+	if existingColCount < maxCol+5 {
+		newColCount := maxCol + 10
+		if newColCount < 26 {
+			newColCount = 26
+		}
+		worksheet["columnCount"] = newColCount
+	}
+
+	worksheet["cellData"] = cellData
+	return syncedRows, nil
+}
+
+// AppendQuotesToBoundSheet appends newly created ERP procurement quotes to the
+// highest-priority enabled quote sheet binding that has auto_append_enabled=true.
+// Existing historical rows in the sheet are NEVER modified or deleted.
+func (s *TradeService) AppendQuotesToBoundSheet(userID int64, order *model.TradeOrder, entries []quoteSheetAppendEntry) (int, string, error) {
+	if s.sheetSvc == nil || s.repo == nil || len(entries) == 0 {
+		return 0, "", nil
+	}
+	bindings, err := s.repo.ListQuoteSheetBindings(true)
+	if err != nil {
+		return 0, "", err
+	}
+	var target *model.TradeQuoteSheetBinding
+	for i := range bindings {
+		if bindings[i].Enabled && bindings[i].AutoAppendEnabled {
+			b := bindings[i]
+			target = &b
+			break
+		}
+	}
+	if target == nil {
+		return 0, "", nil
+	}
+
+	mu := s.quoteSheetCache.writeLockForSheet(target.SheetID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sheet, err := s.sheetSvc.sheetRepo.GetSheet(target.SheetID)
+	if err != nil {
+		return 0, fmt.Sprintf("读取关联报价表失败（%v），报价已在 ERP 中保存成功", err), nil
+	}
+
+	var configPayload map[string]any
+	if len(sheet.Config) > 0 {
+		_ = json.Unmarshal(sheet.Config, &configPayload)
+	}
+	if configPayload == nil {
+		configPayload = map[string]any{}
+	}
+	worksheet, _ := configPayload["univerSheetData"].(map[string]any)
+	if worksheet == nil {
+		return 0, "关联报价表不是在线表格格式，暂未自动自增写入", nil
+	}
+
+	syncedRows, err := appendQuotesToUniverWorksheet(worksheet, target, entries, time.Now())
+	if err != nil {
+		return 0, fmt.Sprintf("同步至关联报价表失败（%v），报价已在 ERP 中保存成功", err), nil
+	}
+
+	configPayload["univerSheetData"] = worksheet
+	nextConfig, err := json.Marshal(configPayload)
+	if err != nil {
+		return 0, fmt.Sprintf("序列化报价表失败（%v）", err), nil
+	}
+	sheet.Config = nextConfig
+
+	orderNo := ""
+	if order != nil {
+		orderNo = order.OrderNo
+	}
+	summary := fmt.Sprintf("ERP %s 自动自增写入 %d 条报价记录", orderNo, len(syncedRows))
+	if err := s.sheetSvc.UpdateSheetWithSource(userID, sheet, "erp_quote_sync", "trade.quote.append", summary, false); err != nil {
+		return 0, fmt.Sprintf("保存关联报价表失败（%v），报价已在 ERP 中保存成功", err), nil
+	}
+
+	for quoteID, rowNum := range syncedRows {
+		if quoteID > 0 && rowNum > 0 {
+			_ = s.repo.MarkSupplierQuoteSheetSynced(quoteID, target.ID, rowNum)
+		}
+	}
+	s.quoteSheetCache.invalidate(target.ID)
+	return len(syncedRows), "", nil
 }

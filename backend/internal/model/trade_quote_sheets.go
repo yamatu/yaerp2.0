@@ -9,6 +9,7 @@ type TradeQuoteSheetColumnMap struct {
 	SupplierPrice *int `json:"supplier_price,omitempty"`
 	SalesPrice    *int `json:"sales_price,omitempty"`
 	SupplierName  *int `json:"supplier_name,omitempty"`
+	SupplierLink  *int `json:"supplier_link,omitempty"`
 	QuoteDate     *int `json:"quote_date,omitempty"`
 	OrderDate     *int `json:"order_date,omitempty"`
 	CustomerName  *int `json:"customer_name,omitempty"`
@@ -17,6 +18,10 @@ type TradeQuoteSheetColumnMap struct {
 	Profit        *int `json:"profit,omitempty"`
 	WeightKG      *int `json:"weight_kg,omitempty"`
 	OrderStatus   *int `json:"order_status,omitempty"`
+	ExchangeRate  *int `json:"exchange_rate,omitempty"`
+	MarkupPercent *int `json:"markup_percent,omitempty"`
+	LeadTime      *int `json:"lead_time,omitempty"`
+	QuoteRound    *int `json:"quote_round,omitempty"`
 }
 
 type TradeQuoteSheetBinding struct {
@@ -33,6 +38,8 @@ type TradeQuoteSheetBinding struct {
 	Priority            int                      `json:"priority"`
 	Enabled             bool                     `json:"enabled"`
 	AllowSalesSellPrice bool                     `json:"allow_sales_sell_price"`
+	AllowSalesCostRef   bool                     `json:"allow_sales_cost_ref"`
+	AutoAppendEnabled   bool                     `json:"auto_append_enabled"`
 	IndexedRowCount     int                      `json:"indexed_row_count"`
 	SheetUpdatedAt      time.Time                `json:"sheet_updated_at"`
 	CreatedBy           *int64                   `json:"created_by,omitempty"`
@@ -51,6 +58,8 @@ type SaveTradeQuoteSheetBindingRequest struct {
 	Priority            *int                     `json:"priority"`
 	Enabled             *bool                    `json:"enabled"`
 	AllowSalesSellPrice *bool                    `json:"allow_sales_sell_price"`
+	AllowSalesCostRef   *bool                    `json:"allow_sales_cost_ref"`
+	AutoAppendEnabled   *bool                    `json:"auto_append_enabled"`
 }
 
 type TradeQuoteSheetCandidateSheet struct {
@@ -113,11 +122,16 @@ type TradeQuoteSheetMatch struct {
 	SalesPriceRaw    string  `json:"sales_price_raw,omitempty"`
 	SalesCurrency    string  `json:"sales_currency,omitempty"`
 	SupplierName     string  `json:"supplier_name,omitempty"`
+	SupplierLink     string  `json:"supplier_link,omitempty"`
 	QuoteDate        string  `json:"quote_date,omitempty"`
 	DateInherited    bool    `json:"date_inherited,omitempty"`
 	CustomerName     string  `json:"customer_name,omitempty"`
 	Quantity         string  `json:"quantity,omitempty"`
 	WeightKG         string  `json:"weight_kg,omitempty"`
+	ExchangeRate     string  `json:"exchange_rate,omitempty"`
+	MarkupPercent    string  `json:"markup_percent,omitempty"`
+	LeadTime         string  `json:"lead_time,omitempty"`
+	QuoteRound       string  `json:"quote_round,omitempty"`
 	Profit           string  `json:"profit,omitempty"`
 	OrderStatus      string  `json:"order_status,omitempty"`
 	Notes            string  `json:"notes,omitempty"`
@@ -130,7 +144,11 @@ type TradeQuoteSheetSearchResponse struct {
 	Sort                   string                 `json:"sort"`
 	CanViewSupplierPricing bool                   `json:"can_view_supplier_pricing"`
 	CanViewCustomerPricing bool                   `json:"can_view_customer_pricing"`
+	CanViewSupplierDetails bool                   `json:"can_view_supplier_details"`
 	CanManageBindings      bool                   `json:"can_manage_bindings"`
+	RequireSpecificSKU     bool                   `json:"require_specific_sku"`
+	MinQueryLength         int                    `json:"min_query_length,omitempty"`
+	Notice                 string                 `json:"notice,omitempty"`
 	BindingCount           int                    `json:"binding_count"`
 	Total                  int                    `json:"total"`
 	Suppliers              []string               `json:"suppliers"`
@@ -150,8 +168,10 @@ type TradeQuoteSheetBatchSummary struct {
 	LatestSupplierPrice    float64                `json:"latest_supplier_price,omitempty"`
 	LatestSupplierCurrency string                 `json:"latest_supplier_currency,omitempty"`
 	LatestSupplierName     string                 `json:"latest_supplier_name,omitempty"`
+	LatestSupplierLink     string                 `json:"latest_supplier_link,omitempty"`
 	LatestSalesPrice       float64                `json:"latest_sales_price,omitempty"`
 	LatestSalesCurrency    string                 `json:"latest_sales_currency,omitempty"`
+	LatestWeightKG         string                 `json:"latest_weight_kg,omitempty"`
 	LatestQuoteDate        string                 `json:"latest_quote_date,omitempty"`
 	Suppliers              []string               `json:"suppliers,omitempty"`
 	TopMatches             []TradeQuoteSheetMatch `json:"top_matches,omitempty"`

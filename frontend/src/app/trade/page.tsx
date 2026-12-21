@@ -28,6 +28,7 @@ import {
   Compass,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -119,6 +120,21 @@ const QuoteSheetPickerModal = dynamic(
   () => import("@/components/trade/QuoteSheetPickerModal").then((m) => m.QuoteSheetPickerModal),
   { ssr: false },
 );
+const SupplierRequoteModal = dynamic(
+  () => import("@/components/trade/SupplierRequoteModal").then((m) => m.SupplierRequoteModal),
+  { ssr: false },
+);
+const TradePricingConfigPanel = dynamic(
+  () => import("@/components/trade/TradePricingConfigPanel").then((m) => m.TradePricingConfigPanel),
+  { ssr: false },
+);
+import {
+  DEFAULT_TRADE_PRICING_CONFIG,
+  currentYearMonth,
+  resolveMonthlyExchangeRate,
+  safeExternalHttpUrl,
+  tradeQuoteAdjustModeLabel,
+} from "@/lib/tradeQuotePricing";
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { TradeOrderTrackingSection } from "@/components/trade/TradeTrackingCard";
 const TradeTrackingSettingsModal = dynamic(
@@ -265,6 +281,7 @@ import type {
   TradeSettlementMonth,
   TradeStage,
   TradeSupplier,
+  TradeSupplierQuote,
   User,
   WhatsAppAccount,
   WhatsAppChat,
@@ -361,6 +378,7 @@ interface UploadedAttachment {
 type TradeView = "orders" | "quotes" | "products" | "customers" | "suppliers" | "boss";
 type SettingsTab =
   | "modules"
+  | "pricing"
   | "positions"
   | "payment_permissions"
   | "payments"
@@ -1408,6 +1426,8 @@ function TradeWorkspacePageContent() {
   const [editingSupplierQuoteID, setEditingSupplierQuoteID] = useState<
     number | null
   >(null);
+  const [requoteParentQuote, setRequoteParentQuote] =
+    useState<TradeSupplierQuote | null>(null);
   const [savingQuote, setSavingQuote] = useState(false);
   const [customerQuoteModalOpen, setCustomerQuoteModalOpen] = useState(false);
   const [customerQuoteSource, setCustomerQuoteSource] = useState<
@@ -3038,7 +3058,9 @@ function TradeWorkspacePageContent() {
       if (quoteModalOpen && addedItems.length > 0) {
         setQuoteDrafts((current) => [
           ...current,
-          ...addedItems.map((item) => supplierQuoteDraftForItem(item.id)),
+          ...addedItems.map((item) =>
+            supplierQuoteDraftForItem(item.id, settings.pricing_config, detailOrder?.currency || "USD"),
+          ),
         ]);
       }
       setNotice(
@@ -3204,6 +3226,8 @@ function TradeWorkspacePageContent() {
             sales_price: item.quoted_price,
             freight_amount: item.freight_amount || 0,
             supplier_name: item.supplier_name,
+            supplier_link: item.supplier_link ?? "",
+            weight_kg: item.weight_kg ?? 0,
             purchase_currency: item.purchase_currency || "CNY",
             purchase_price: item.purchase_price,
             ...patch,
@@ -4236,6 +4260,7 @@ function TradeWorkspacePageContent() {
 
   const saveSupplierQuote = async (
     availability: TradeItemAvailabilityChange[] = [],
+    syncToSheet = true,
   ) => {
     if (!detailOrder) return;
     const unavailableIDs = new Set(
@@ -4256,16 +4281,45 @@ function TradeWorkspacePageContent() {
       return setError("请至少为一个产品填写供应商和单价，或标记无法报价。");
     if (editingSupplierQuoteID && !filledDrafts[0]?.supplier_id)
       return setError("修改报价时请从列表中选择已有供应商。");
+    for (let idx = 0; idx < filledDrafts.length; idx += 1) {
+      const d = filledDrafts[idx];
+      const lead = Number.parseInt(d.lead_time_days, 10);
+      if (!Number.isFinite(lead) || lead <= 0) {
+        return setError(`第 ${idx + 1} 条报价请填写确切的交期天数（正整数，如 3、7、14）。`);
+      }
+      if (d.supplier_link.trim() && !safeExternalHttpUrl(d.supplier_link)) {
+        return setError(`第 ${idx + 1} 条报价的供应商/商品链接无效，请填写 http:// 或 https:// 网址。`);
+      }
+    }
     setSavingQuote(true);
     setError("");
     try {
-      const quotes = filledDrafts.map((draft) => ({
-        ...draft,
-        supplier_name: draft.supplier_id ? "" : draft.supplier_name.trim(),
-        unit_price: Number(draft.unit_price || 0),
-        moq: Number(draft.moq || 0),
-        lead_time_days: Number(draft.lead_time_days || 0),
-      }));
+      const quotes = filledDrafts.map((draft) => {
+        const quoteCur = (draft.quote_currency || "USD").trim().toUpperCase();
+        const rateNum =
+          quoteCur === "CNY"
+            ? 1
+            : Number(draft.exchange_rate) > 0
+              ? Number(draft.exchange_rate)
+              : resolveMonthlyExchangeRate(settings.pricing_config, quoteCur);
+        return {
+          order_item_id: draft.order_item_id,
+          supplier_id: draft.supplier_id,
+          supplier_name: draft.supplier_id ? "" : draft.supplier_name.trim(),
+          supplier_link: safeExternalHttpUrl(draft.supplier_link),
+          currency: (draft.currency || "CNY").trim().toUpperCase(),
+          unit_price: Number(draft.unit_price || 0),
+          quote_currency: quoteCur,
+          exchange_rate: rateNum,
+          markup_percent: Number(draft.markup_percent || 0),
+          quoted_unit_price: Number(draft.quoted_unit_price || 0),
+          weight_kg: draft.weight_kg.trim() ? Math.max(0, Number(draft.weight_kg) || 0) : 0,
+          moq: Number(draft.moq || 0),
+          lead_time_days: Number.parseInt(draft.lead_time_days, 10) || 1,
+          valid_until: draft.valid_until,
+          notes: draft.notes,
+        };
+      });
       let message = "供应商报价已更新。";
       if (editingSupplierQuoteID) {
         const response = await api.put<TradeOrder>(
@@ -4281,9 +4335,12 @@ function TradeWorkspacePageContent() {
           saved_quotes: number;
           created_suppliers: TradeSupplier[];
           unavailable_items: number;
+          synced_sheet_rows?: number;
+          sync_warning?: string;
         }>(`/trade/orders/${detailOrder.id}/supplier-quotes/entry`, {
           quotes,
           availability,
+          sync_to_sheet: syncToSheet,
         });
         if (response.code !== 0 || !response.data)
           throw new Error(response.message || "保存供应商报价失败");
@@ -4292,7 +4349,10 @@ function TradeWorkspacePageContent() {
         message =
           [
             response.data.saved_quotes > 0 &&
-              `已保存 ${response.data.saved_quotes} 条供应商报价`,
+              `已保存 ${response.data.saved_quotes} 条采购报价`,
+            (response.data.synced_sheet_rows || 0) > 0 &&
+              `已自增写入关联报价表 ${response.data.synced_sheet_rows} 行`,
+            response.data.sync_warning && response.data.sync_warning,
             created.length > 0 &&
               `自动新增供应商 ${created.map((supplier) => supplier.name).join("、")}`,
             availability.length > 0 &&
@@ -5208,14 +5268,19 @@ function TradeWorkspacePageContent() {
     const nextPrice = match.supplier_price && match.supplier_price > 0 ? match.supplier_price : item.purchase_price;
     const nextCurrency = (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase();
     const nextSupplier = (match.supplier_name || "").trim() || item.supplier_name || "";
+    const nextLink = safeExternalHttpUrl(match.supplier_link) || item.supplier_link || "";
+    const parsedMatchWeight = match.weight_kg ? Number(match.weight_kg.replace(/[^\d.]/g, "")) : 0;
+    const nextWeight = Number.isFinite(parsedMatchWeight) && parsedMatchWeight > 0 ? parsedMatchWeight : item.weight_kg || 0;
     if (canEditCost) {
       await savePricingCell(item, {
         supplier_name: nextSupplier,
+        supplier_link: nextLink,
+        weight_kg: nextWeight,
         purchase_currency: nextCurrency,
         purchase_price: nextPrice,
       });
       setNotice(
-        `已从报价表同步第 ${item.line_no} 行：${nextSupplier ? `${nextSupplier} · ` : ""}${nextCurrency} ${nextPrice}`,
+        `已从报价表同步第 ${item.line_no} 行：${nextSupplier ? `${nextSupplier} · ` : ""}${nextCurrency} ${nextPrice}${nextLink ? "（已关联商品链接）" : ""}`,
       );
       return;
     }
@@ -5231,8 +5296,13 @@ function TradeWorkspacePageContent() {
         if (detailOrder.stage === "purchase" && nextPrice > 0 && draft.purchase_status === "待采购") {
           draft.purchase_status = "已采购";
         }
+        const stagePayload = {
+          ...stagePayloadForItem(detailOrder.stage, item, draft),
+          supplier_link: nextLink,
+          weight_kg: nextWeight,
+        };
         const response = await api.put<TradeOrder>(`/trade/orders/${detailOrder.id}/stage-data`, {
-          items: [stagePayloadForItem(detailOrder.stage, item, draft)],
+          items: [stagePayload],
         });
         if (response.code !== 0 || !response.data) {
           throw new Error(response.message || "同步采购单价失败");
@@ -5328,6 +5398,11 @@ function TradeWorkspacePageContent() {
             sales_price: item.quoted_price,
             freight_amount: item.freight_amount || 0,
             supplier_name: (match.supplier_name || "").trim() || item.supplier_name || "",
+            supplier_link: safeExternalHttpUrl(match.supplier_link) || item.supplier_link || "",
+            weight_kg:
+              match.weight_kg && Number(match.weight_kg.replace(/[^\d.]/g, "")) > 0
+                ? Number(match.weight_kg.replace(/[^\d.]/g, ""))
+                : item.weight_kg || 0,
             purchase_currency: (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase(),
             purchase_price: match.supplier_price || item.purchase_price,
           })),
@@ -5344,7 +5419,14 @@ function TradeWorkspacePageContent() {
             if (detailOrder.stage === "purchase" && draft.purchase_status === "待采购") {
               draft.purchase_status = "已采购";
             }
-            return stagePayloadForItem(detailOrder.stage, item, draft);
+            return {
+              ...stagePayloadForItem(detailOrder.stage, item, draft),
+              supplier_link: safeExternalHttpUrl(match.supplier_link) || item.supplier_link || "",
+              weight_kg:
+                match.weight_kg && Number(match.weight_kg.replace(/[^\d.]/g, "")) > 0
+                  ? Number(match.weight_kg.replace(/[^\d.]/g, ""))
+                  : item.weight_kg || 0,
+            };
           }),
         });
       }
@@ -5581,15 +5663,37 @@ function TradeWorkspacePageContent() {
                   className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                 />
               </button>
-              {tradeAccess?.can_view_supplier_pricing && (
+              {(tradeAccess?.can_view_supplier_pricing || tradeAccess?.can_view_customer_pricing) && (
                 <button
                   type="button"
                   onClick={() => setQuoteSheetLookupOpen(true)}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-2 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 sm:px-2.5"
-                  title="在已关联的历史报价表中按型号速查不同时间与供应商价格"
+                  title={
+                    adminMode
+                      ? "在已关联的历史报价表中按型号速查不同时间与供应商价格"
+                      : "输入具体产品型号（≥3位）速查历史采购参考价与历史对客报价"
+                  }
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">查报价表</span>
+                  <span className="hidden sm:inline">
+                    {adminMode ? "查报价表" : "查型号参考价"}
+                  </span>
+                </button>
+              )}
+              {(adminMode || canManageTradeAll) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab("pricing");
+                    setSettingsOpen(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 px-2 text-xs font-semibold text-[#2F567E] hover:bg-sky-100 sm:px-2.5"
+                  title="点击设置全局本月汇率与默认加价利润比例"
+                >
+                  <Calculator className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">
+                    本月汇率 $1=¥{resolveMonthlyExchangeRate(settings.pricing_config, "USD", currentYearMonth())}
+                  </span>
                 </button>
               )}
               {adminMode && (
@@ -7920,9 +8024,22 @@ function TradeWorkspacePageContent() {
                                                               : "—"}
                                                           </div>
                                                         )}
-                                                        {order.access?.can_view_supplier && item.supplier_name && (
+                                                        {order.access?.can_view_supplier && (item.supplier_name || item.supplier_link) && (
                                                           <div className="text-[11px] text-slate-400">
-                                                            {item.supplier_name}
+                                                            {safeExternalHttpUrl(item.supplier_link) ? (
+                                                              <a
+                                                                href={safeExternalHttpUrl(item.supplier_link)}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="inline-flex items-center gap-1 font-medium text-[#2F567E] hover:underline"
+                                                                title={`打开供应商/商品链接：${item.supplier_link}`}
+                                                              >
+                                                                <span>{item.supplier_name || "打开商品链接"}</span>
+                                                                <ExternalLink className="h-3 w-3 shrink-0" />
+                                                              </a>
+                                                            ) : (
+                                                              item.supplier_name
+                                                            )}
                                                           </div>
                                                         )}
                                                       </td>
@@ -9881,11 +9998,35 @@ function TradeWorkspacePageContent() {
             error={error}
             canAddItems={Boolean(detailOrder.access?.can_add_items)}
             canManageQuoteSheets={adminMode}
+            pricingConfig={settings.pricing_config || DEFAULT_TRADE_PRICING_CONFIG}
+            onOpenPricingSettings={
+              adminMode || canManageTradeAll
+                ? () => {
+                    setSettingsTab("pricing");
+                    setSettingsOpen(true);
+                  }
+                : undefined
+            }
             defaultCurrency={defaultSupplierQuoteCurrency}
             onAddItems={openAddItems}
             onCreateSupplier={() => openNewSupplierModal(paymentOptions[0])}
             onClose={() => setQuoteModalOpen(false)}
-            onSave={(availability) => void saveSupplierQuote(availability)}
+            onSave={(availability, syncToSheet) => void saveSupplierQuote(availability, syncToSheet)}
+          />
+        )}
+
+        {requoteParentQuote && detailOrder && !readOnlyImpersonation && (
+          <SupplierRequoteModal
+            order={detailOrder}
+            parentQuote={requoteParentQuote}
+            pricingConfig={settings.pricing_config || DEFAULT_TRADE_PRICING_CONFIG}
+            onSaved={(updatedOrder, msg) => {
+              setDetailOrder(updatedOrder);
+              setRequoteParentQuote(null);
+              setNotice(msg);
+              void loadData(true);
+            }}
+            onClose={() => setRequoteParentQuote(null)}
           />
         )}
 
@@ -9897,6 +10038,7 @@ function TradeWorkspacePageContent() {
             canUsePurchasePricing={Boolean(
               detailOrder.access?.can_view_supplier_pricing,
             )}
+            pricingConfig={settings.pricing_config || DEFAULT_TRADE_PRICING_CONFIG}
             saving={savingCustomerQuote}
             onClose={() => setCustomerQuoteModalOpen(false)}
             onSave={(payload) => void saveCustomerQuoteRound(payload)}
@@ -10555,6 +10697,13 @@ function TradeWorkspacePageContent() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setSettingsTab("pricing")}
+                  className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "pricing" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
+                >
+                  本月汇率与报价
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSettingsTab("positions")}
                   className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "positions" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
                 >
@@ -10916,6 +11065,14 @@ function TradeWorkspacePageContent() {
                       )}
                     </div>
                   </div>
+                ) : settingsTab === "pricing" ? (
+                  <TradePricingConfigPanel
+                    pricingConfig={settings.pricing_config || DEFAULT_TRADE_PRICING_CONFIG}
+                    onSaved={(nextSettings) => {
+                      setSettings(nextSettings);
+                      setNotice("全局本月汇率与报价策略已保存。");
+                    }}
+                  />
                 ) : settingsTab === "company_packing" ? (
                   <CompanyPackingListConfigPanel />
                 ) : settingsTab === "ordoro" ? (
@@ -11133,7 +11290,7 @@ function TradeWorkspacePageContent() {
                 >
                   关闭
                 </button>
-                {settingsTab !== "modules" && settingsTab !== "ordoro" && settingsTab !== "company_packing" && <button
+                {settingsTab !== "modules" && settingsTab !== "pricing" && settingsTab !== "ordoro" && settingsTab !== "company_packing" && <button
                   type="button"
                   onClick={() =>
                     void (settingsTab === "positions"
@@ -12844,6 +13001,23 @@ function TradeWorkspacePageContent() {
                                           : saveStageCell(item, "supplier_name", value)
                                       }
                                     />
+                                    {safeExternalHttpUrl(item.supplier_link) && (
+                                      <a
+                                        href={safeExternalHttpUrl(item.supplier_link)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="mt-1 inline-flex items-center gap-1 rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-[#2F567E] hover:bg-sky-100 hover:underline"
+                                        title={`打开供应商/商品链接：${item.supplier_link}`}
+                                      >
+                                        <span>商品链接</span>
+                                        <ExternalLink className="h-3 w-3 shrink-0" />
+                                      </a>
+                                    )}
+                                    {(item.weight_kg || 0) > 0 && (
+                                      <div className="mt-0.5 text-[11px] text-slate-400">
+                                        单重 {item.weight_kg} kg
+                                      </div>
+                                    )}
                                   </td>
                                 )}
                                 {showPurchaseColumn && (
@@ -13549,7 +13723,11 @@ function TradeWorkspacePageContent() {
                                   onClick={() => {
                                     setQuoteDrafts(
                                       (detailOrder.items || []).map((item) =>
-                                        supplierQuoteDraftForItem(item.id),
+                                        supplierQuoteDraftForItem(
+                                          item.id,
+                                          settings.pricing_config,
+                                          detailOrder.currency || "USD",
+                                        ),
                                       ),
                                     );
                                     setEditingSupplierQuoteID(null);
@@ -13580,16 +13758,16 @@ function TradeWorkspacePageContent() {
                             </div>
                           )}
                           <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
-                            <table className="w-full min-w-[850px] text-sm">
+                            <table className="w-full min-w-[1040px] text-sm">
                               <thead className="bg-slate-50 text-left text-xs text-slate-500">
                                 <tr>
-                                  <th className="px-3 py-2">产品</th>
-                                  <th className="px-3 py-2">供应商</th>
-                                  <th className="px-3 py-2 text-right">单价</th>
-                                  <th className="px-3 py-2 text-right">MOQ</th>
-                                  <th className="px-3 py-2 text-right">交期</th>
-                                  <th className="px-3 py-2">有效期</th>
-                                  <th className="px-3 py-2">备注</th>
+                                  <th className="px-3 py-2">产品 / 轮次</th>
+                                  <th className="px-3 py-2">供应商 & 商品链接</th>
+                                  <th className="px-3 py-2 text-right">供应商底价</th>
+                                  <th className="px-3 py-2 text-right">加价 → 对客报价</th>
+                                  <th className="px-3 py-2 text-right">实时利润 (CNY)</th>
+                                  <th className="px-3 py-2 text-right">交期 / 重量</th>
+                                  <th className="px-3 py-2">备注 / 表联动</th>
                                   <th className="px-3 py-2 text-right">操作</th>
                                 </tr>
                               </thead>
@@ -13606,56 +13784,148 @@ function TradeWorkspacePageContent() {
                                   </tr>
                                 ) : (
                                   (detailOrder.supplier_quotes || []).map(
-                                    (quote) => (
+                                    (quote) => {
+                                      const safeLink = safeExternalHttpUrl(quote.supplier_link);
+                                      const qRound = quote.round_no || 1;
+                                      const qQuoteCur = (quote.quote_currency || "USD").toUpperCase();
+                                      const hasMarkupPricing = (quote.quoted_unit_price || 0) > 0;
+                                      return (
                                       <tr
                                         key={quote.id}
                                         className={`border-t border-slate-100 ${quote.is_selected ? "bg-emerald-50/70" : ""}`}
                                       >
-                                        <td className="px-3 py-2">
-                                          <div className="font-medium">
-                                            {itemSKU(quote)}
+                                        <td className="px-3 py-2 align-top">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-medium text-slate-900">
+                                              {itemSKU(quote)}
+                                            </span>
+                                            <span className="rounded bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#2F567E]">
+                                              第 {qRound} 轮
+                                            </span>
                                           </div>
+                                          {quote.adjust_mode && quote.adjust_mode !== "initial" && (
+                                            <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                                              {tradeQuoteAdjustModeLabel(quote.adjust_mode)}
+                                            </div>
+                                          )}
                                           {itemExtraName(quote) && (
                                             <div className="text-xs text-slate-400">
                                               {itemExtraName(quote)}
                                             </div>
                                           )}
                                         </td>
-                                        <td className="px-3 py-2">
-                                          <div className="font-medium">
-                                            {quote.supplier_name}
-                                          </div>
-                                          <div className="text-xs text-slate-400">
-                                            {quote.supplier_code}
+                                        <td className="px-3 py-2 align-top">
+                                          {safeLink ? (
+                                            <a
+                                              href={safeLink}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex max-w-[260px] items-center gap-1 font-semibold text-[#2F567E] hover:underline"
+                                              title={`点击打开供应商/商品链接：${safeLink}`}
+                                            >
+                                              <span className="truncate">{quote.supplier_name || "打开商品链接"}</span>
+                                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                                            </a>
+                                          ) : (
+                                            <div className="font-medium text-slate-900">
+                                              {quote.supplier_name}
+                                            </div>
+                                          )}
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                                            <span>{quote.supplier_code}</span>
+                                            {safeLink && (
+                                              <span className="rounded bg-sky-50 px-1 py-0.2 text-[10px] font-medium text-[#2F567E]">
+                                                可直达商品链接
+                                              </span>
+                                            )}
                                           </div>
                                         </td>
-                                        <td className="px-3 py-2 text-right font-medium">
-                                          {formatMoney(
-                                            quote.currency,
-                                            quote.unit_price,
+                                        <td className="px-3 py-2 text-right align-top font-mono font-medium">
+                                          <div>
+                                            {formatMoney(
+                                              quote.currency,
+                                              quote.unit_price,
+                                            )}
+                                          </div>
+                                          {(quote.moq || 0) > 0 && (
+                                            <div className="text-[11px] text-slate-400">
+                                              MOQ {quote.moq}
+                                            </div>
                                           )}
                                         </td>
-                                        <td className="px-3 py-2 text-right">
-                                          {quote.moq || "-"}
+                                        <td className="px-3 py-2 text-right align-top font-mono">
+                                          {hasMarkupPricing ? (
+                                            <>
+                                              <div className="font-bold text-[#2F567E]">
+                                                {formatMoney(qQuoteCur, quote.quoted_unit_price || 0)}
+                                              </div>
+                                              <div className="mt-0.5 text-[11px] text-slate-500">
+                                                +{Number((quote.markup_percent || 0).toFixed(2))}%
+                                                {qQuoteCur !== "CNY" && (quote.exchange_rate || 0) > 0
+                                                  ? ` · 汇率 ${quote.exchange_rate}`
+                                                  : ""}
+                                              </div>
+                                            </>
+                                          ) : (
+                                            <span className="text-xs text-slate-400">未加价</span>
+                                          )}
                                         </td>
-                                        <td className="px-3 py-2 text-right">
-                                          {quote.lead_time_days
-                                            ? `${quote.lead_time_days} 天`
-                                            : "-"}
+                                        <td className="px-3 py-2 text-right align-top font-mono">
+                                          {hasMarkupPricing ? (
+                                            <>
+                                              <div
+                                                className={`font-bold ${
+                                                  (quote.profit_total_cny || 0) >= 0
+                                                    ? "text-emerald-700"
+                                                    : "text-rose-600"
+                                                }`}
+                                              >
+                                                {(quote.profit_total_cny || 0) >= 0 ? "+" : ""}
+                                                ¥{(quote.profit_total_cny || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                              </div>
+                                              <div className="mt-0.5 text-[11px] text-slate-500">
+                                                单件 ¥{(quote.profit_unit_cny || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                              </div>
+                                            </>
+                                          ) : (
+                                            <span className="text-xs text-slate-400">-</span>
+                                          )}
                                         </td>
-                                        <td className="px-3 py-2">
-                                          {formatDate(quote.valid_until)}
+                                        <td className="px-3 py-2 text-right align-top">
+                                          <div className="font-medium text-slate-800">
+                                            {quote.lead_time_days
+                                              ? `${quote.lead_time_days} 天`
+                                              : "-"}
+                                          </div>
+                                          {(quote.weight_kg || 0) > 0 && (
+                                            <div className="mt-0.5 text-[11px] text-slate-500">
+                                              {quote.weight_kg} kg
+                                            </div>
+                                          )}
+                                          {quote.valid_until && (
+                                            <div className="mt-0.5 text-[10px] text-slate-400">
+                                              至 {formatDate(quote.valid_until)}
+                                            </div>
+                                          )}
                                         </td>
-                                        <td className="max-w-48 truncate px-3 py-2 text-slate-500">
-                                          {quote.notes || "-"}
+                                        <td className="max-w-52 px-3 py-2 align-top text-xs text-slate-500">
+                                          <div className="truncate" title={quote.notes || ""}>
+                                            {quote.notes || "-"}
+                                          </div>
+                                          {(quote.sheet_synced_row || 0) > 0 && (
+                                            <div className="mt-1 inline-flex items-center gap-1 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
+                                              <FileSpreadsheet className="h-2.5 w-2.5" />
+                                              已自增写入报价表第 {quote.sheet_synced_row} 行
+                                            </div>
+                                          )}
                                         </td>
-                                        <td className="px-3 py-2 text-right">
+                                        <td className="px-3 py-2 text-right align-top">
                                           {detailOrder.access?.can_edit_supplier_quotes &&
                                           QUOTE_STAGES.includes(detailOrder.stage) ? (
-                                            <div className="flex items-center justify-end gap-1.5">
+                                            <div className="flex flex-wrap items-center justify-end gap-1">
                                               {quote.is_selected ? (
-                                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                                                  <Check className="h-3.5 w-3.5" />
+                                                <span className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                                  <Check className="h-3 w-3" />
                                                   已采用
                                                 </span>
                                               ) : (
@@ -13666,15 +13936,29 @@ function TradeWorkspacePageContent() {
                                                       quote.id,
                                                     )
                                                   }
-                                                  className="h-7 rounded-md border border-slate-200 px-2 text-xs font-semibold hover:bg-slate-50"
+                                                  className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs font-semibold hover:bg-slate-50"
                                                 >
                                                   采用
                                                 </button>
                                               )}
                                               <button
                                                 type="button"
-                                                title="编辑供应商报价"
+                                                onClick={() => setRequoteParentQuote(quote)}
+                                                className="inline-flex h-7 items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 text-[11px] font-semibold text-[#2F567E] hover:bg-sky-100"
+                                                title="按 4 种砍价/调利润方案发起新一轮报价，并自动自增写入报价表"
+                                              >
+                                                <Calculator className="h-3 w-3" />
+                                                新一轮/砍价
+                                              </button>
+                                              <button
+                                                type="button"
+                                                title="编辑当前条供应商报价（不改历史报价表）"
                                                 onClick={() => {
+                                                  const qCur = (quote.quote_currency || detailOrder.currency || "USD").toUpperCase();
+                                                  const qRate =
+                                                    (quote.exchange_rate || 0) > 0
+                                                      ? quote.exchange_rate!
+                                                      : resolveMonthlyExchangeRate(settings.pricing_config, qCur);
                                                   setQuoteDrafts([
                                                     {
                                                       order_item_id:
@@ -13682,13 +13966,25 @@ function TradeWorkspacePageContent() {
                                                       supplier_id:
                                                         quote.supplier_id || 0,
                                                       supplier_name: "",
+                                                      supplier_link: quote.supplier_link || "",
                                                       currency: quote.currency,
                                                       unit_price: String(
                                                         quote.unit_price,
                                                       ),
-                                                      moq: String(quote.moq),
+                                                      quote_currency: qCur,
+                                                      exchange_rate: String(qRate),
+                                                      markup_percent: String(
+                                                        quote.markup_percent ?? (settings.pricing_config?.default_markup_percent ?? 15),
+                                                      ),
+                                                      quoted_unit_price: quote.quoted_unit_price
+                                                        ? String(quote.quoted_unit_price)
+                                                        : "",
+                                                      weight_kg: quote.weight_kg
+                                                        ? String(quote.weight_kg)
+                                                        : "",
+                                                      moq: quote.moq ? String(quote.moq) : "",
                                                       lead_time_days: String(
-                                                        quote.lead_time_days,
+                                                        quote.lead_time_days || 3,
                                                       ),
                                                       valid_until:
                                                         quote.valid_until?.slice(
@@ -13712,7 +14008,7 @@ function TradeWorkspacePageContent() {
                                               </button>
                                               <button
                                                 type="button"
-                                                title="删除供应商报价"
+                                                title="删除 ERP 报价记录（不删除关联报价表历史行）"
                                                 onClick={() =>
                                                   void deleteSupplierQuote(
                                                     quote.id,
@@ -13734,7 +14030,8 @@ function TradeWorkspacePageContent() {
                                           )}
                                         </td>
                                       </tr>
-                                    ),
+                                      );
+                                    },
                                   )
                                 )}
                               </tbody>

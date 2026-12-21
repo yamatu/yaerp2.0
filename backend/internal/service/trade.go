@@ -1199,6 +1199,16 @@ func applyTradeStageItemUpdate(stage string, item *model.TradeOrderItem, input *
 		item.Status = inquiryStatus
 	case model.TradeStagePurchase:
 		item.SupplierName = strings.TrimSpace(input.SupplierName)
+		if input.SupplierLink != nil {
+			cleanLink, linkErr := sanitizeSupplierLink(*input.SupplierLink)
+			if linkErr != nil {
+				return linkErr
+			}
+			item.SupplierLink = cleanLink
+		}
+		if input.WeightKG != nil {
+			item.WeightKG = nonNegativeTradeValue(*input.WeightKG)
+		}
 		currency, err := normalizeTradePurchaseCurrency(input.PurchaseCurrency)
 		if err != nil {
 			return err
@@ -1631,12 +1641,21 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 	if request.UnitPrice <= 0 {
 		return nil, fmt.Errorf("供应商报价单价必须大于零")
 	}
-	if request.MOQ < 0 || request.LeadTimeDays < 0 {
-		return nil, fmt.Errorf("MOQ 或交期不能小于零")
+	if request.MOQ < 0 || request.LeadTimeDays < 0 || request.WeightKG < 0 {
+		return nil, fmt.Errorf("MOQ、交期或重量不能小于零")
 	}
+	cleanLink, linkErr := sanitizeSupplierLink(request.SupplierLink)
+	if linkErr != nil {
+		return nil, linkErr
+	}
+	request.SupplierLink = cleanLink
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
 		return nil, fmt.Errorf("供应商不存在")
+	}
+	item, err := s.repo.GetOrderItem(orderID, request.OrderItemID)
+	if err != nil {
+		return nil, fmt.Errorf("产品不属于该业务单")
 	}
 	validUntil, err := parseTradeDate(request.ValidUntil)
 	if err != nil {
@@ -1647,10 +1666,46 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 		request.Currency = defaultTradeSupplierQuoteCurrency(supplier)
 	}
 	request.Notes = strings.TrimSpace(request.Notes)
-	if _, err := s.repo.CreateSupplierQuote(orderID, userID, request, validUntil); err != nil {
+	computed, compErr := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:    request.Currency,
+		CostUnitPrice:   request.UnitPrice,
+		QuoteCurrency:   request.QuoteCurrency,
+		ExchangeRate:    request.ExchangeRate,
+		MarkupPercent:   request.MarkupPercent,
+		QuotedUnitPrice: request.QuotedUnitPrice,
+		Quantity:        item.Quantity,
+		AdjustMode:      request.AdjustMode,
+		PricingConfig:   s.getPricingConfig(),
+		Month:           time.Now().Format("2006-01"),
+	})
+	if compErr != nil {
+		return nil, compErr
+	}
+	request.Currency = computed.CostCurrency
+	request.QuoteCurrency = computed.QuoteCurrency
+	request.ExchangeRate = computed.ExchangeRate
+	request.MarkupPercent = computed.MarkupPercent
+	request.QuotedUnitPrice = computed.QuotedUnitPrice
+	request.ProfitUnitCNY = computed.ProfitUnitCNY
+	request.ProfitTotalCNY = computed.ProfitTotalCNY
+	request.AdjustMode = computed.AdjustMode
+
+	createdQuote, err := s.repo.CreateSupplierQuote(orderID, userID, request, validUntil)
+	if err != nil {
 		return nil, err
 	}
+	if request.AutoSelect != nil && *request.AutoSelect {
+		_ = s.repo.SelectSupplierQuote(orderID, createdQuote.ID, userID)
+	}
 	s.autoSelectMissingSupplierQuotes(orderID, userID)
+	if request.SyncToSheet == nil || *request.SyncToSheet {
+		_, _, _ = s.AppendQuotesToBoundSheet(userID, order, []quoteSheetAppendEntry{{
+			Quote:        *createdQuote,
+			ItemQuantity: item.Quantity,
+			OrderNo:      order.OrderNo,
+			CustomerName: order.CustomerName,
+		}})
+	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -1666,6 +1721,16 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 	if request == nil || len(request.Quotes) == 0 {
 		return nil, fmt.Errorf("请至少填写一条供应商报价")
 	}
+	pricingCfg := s.getPricingConfig()
+	currentMonth := time.Now().Format("2006-01")
+	items, err := s.repo.ListOrderItems(orderID)
+	if err != nil {
+		return nil, err
+	}
+	itemByID := make(map[int64]*model.TradeOrderItem, len(items))
+	for i := range items {
+		itemByID[items[i].ID] = &items[i]
+	}
 	validUntils := make([]*time.Time, len(request.Quotes))
 	for index := range request.Quotes {
 		quote := &request.Quotes[index]
@@ -1675,9 +1740,14 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 		if quote.UnitPrice <= 0 {
 			return nil, fmt.Errorf("第 %d 条报价的单价必须大于零", index+1)
 		}
-		if quote.MOQ < 0 || quote.LeadTimeDays < 0 {
-			return nil, fmt.Errorf("第 %d 条报价的 MOQ 或交期不能小于零", index+1)
+		if quote.MOQ < 0 || quote.LeadTimeDays < 0 || quote.WeightKG < 0 {
+			return nil, fmt.Errorf("第 %d 条报价的 MOQ、交期或重量不能小于零", index+1)
 		}
+		cleanLink, linkErr := sanitizeSupplierLink(quote.SupplierLink)
+		if linkErr != nil {
+			return nil, fmt.Errorf("第 %d 条报价：%w", index+1, linkErr)
+		}
+		quote.SupplierLink = cleanLink
 		supplier, err := s.repo.GetSupplier(quote.SupplierID)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条报价的供应商不存在", index+1)
@@ -1689,11 +1759,60 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 		validUntils[index] = validUntil
 		quote.Currency = strings.ToUpper(firstNonEmptyTrade(strings.TrimSpace(quote.Currency), defaultTradeSupplierQuoteCurrency(supplier)))
 		quote.Notes = strings.TrimSpace(quote.Notes)
+		qty := 1.0
+		if it := itemByID[quote.OrderItemID]; it != nil && it.Quantity > 0 {
+			qty = it.Quantity
+		}
+		computed, compErr := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+			CostCurrency:    quote.Currency,
+			CostUnitPrice:   quote.UnitPrice,
+			QuoteCurrency:   quote.QuoteCurrency,
+			ExchangeRate:    quote.ExchangeRate,
+			MarkupPercent:   quote.MarkupPercent,
+			QuotedUnitPrice: quote.QuotedUnitPrice,
+			Quantity:        qty,
+			AdjustMode:      quote.AdjustMode,
+			PricingConfig:   pricingCfg,
+			Month:           currentMonth,
+		})
+		if compErr != nil {
+			return nil, fmt.Errorf("第 %d 条报价：%w", index+1, compErr)
+		}
+		quote.Currency = computed.CostCurrency
+		quote.QuoteCurrency = computed.QuoteCurrency
+		quote.ExchangeRate = computed.ExchangeRate
+		quote.MarkupPercent = computed.MarkupPercent
+		quote.QuotedUnitPrice = computed.QuotedUnitPrice
+		quote.ProfitUnitCNY = computed.ProfitUnitCNY
+		quote.ProfitTotalCNY = computed.ProfitTotalCNY
+		quote.AdjustMode = computed.AdjustMode
 	}
-	if err := s.repo.CreateSupplierQuotes(orderID, userID, request.Quotes, validUntils); err != nil {
+	createdIDs, err := s.repo.CreateSupplierQuotes(orderID, userID, request.Quotes, validUntils)
+	if err != nil {
 		return nil, err
 	}
 	s.autoSelectMissingSupplierQuotes(orderID, userID)
+	appendEntries := make([]quoteSheetAppendEntry, 0, len(createdIDs))
+	for i, qID := range createdIDs {
+		if i < len(request.Quotes) && request.Quotes[i].SyncToSheet != nil && !*request.Quotes[i].SyncToSheet {
+			continue
+		}
+		if savedQuote, getErr := s.repo.GetSupplierQuote(orderID, qID); getErr == nil && savedQuote != nil {
+			qty := 1.0
+			if it := itemByID[savedQuote.OrderItemID]; it != nil && it.Quantity > 0 {
+				qty = it.Quantity
+			}
+			appendEntries = append(appendEntries, quoteSheetAppendEntry{
+				Quote:        *savedQuote,
+				ItemQuantity: qty,
+				OrderNo:      order.OrderNo,
+				CustomerName: order.CustomerName,
+			})
+		}
+	}
+	if len(appendEntries) > 0 {
+		_, _, _ = s.AppendQuotesToBoundSheet(userID, order, appendEntries)
+	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -1712,12 +1831,21 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	if request.UnitPrice <= 0 {
 		return nil, fmt.Errorf("供应商报价单价必须大于零")
 	}
-	if request.MOQ < 0 || request.LeadTimeDays < 0 {
-		return nil, fmt.Errorf("MOQ 或交期不能小于零")
+	if request.MOQ < 0 || request.LeadTimeDays < 0 || request.WeightKG < 0 {
+		return nil, fmt.Errorf("MOQ、交期或重量不能小于零")
 	}
+	cleanLink, linkErr := sanitizeSupplierLink(request.SupplierLink)
+	if linkErr != nil {
+		return nil, linkErr
+	}
+	request.SupplierLink = cleanLink
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
 		return nil, fmt.Errorf("供应商不存在")
+	}
+	item, err := s.repo.GetOrderItem(orderID, request.OrderItemID)
+	if err != nil {
+		return nil, fmt.Errorf("产品不属于该业务单")
 	}
 	validUntil, err := parseTradeDate(request.ValidUntil)
 	if err != nil {
@@ -1725,6 +1853,30 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	}
 	request.Currency = strings.ToUpper(firstNonEmptyTrade(strings.TrimSpace(request.Currency), defaultTradeSupplierQuoteCurrency(supplier)))
 	request.Notes = strings.TrimSpace(request.Notes)
+	computed, compErr := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+		CostCurrency:    request.Currency,
+		CostUnitPrice:   request.UnitPrice,
+		QuoteCurrency:   request.QuoteCurrency,
+		ExchangeRate:    request.ExchangeRate,
+		MarkupPercent:   request.MarkupPercent,
+		QuotedUnitPrice: request.QuotedUnitPrice,
+		Quantity:        item.Quantity,
+		AdjustMode:      request.AdjustMode,
+		PricingConfig:   s.getPricingConfig(),
+		Month:           time.Now().Format("2006-01"),
+	})
+	if compErr != nil {
+		return nil, compErr
+	}
+	request.Currency = computed.CostCurrency
+	request.QuoteCurrency = computed.QuoteCurrency
+	request.ExchangeRate = computed.ExchangeRate
+	request.MarkupPercent = computed.MarkupPercent
+	request.QuotedUnitPrice = computed.QuotedUnitPrice
+	request.ProfitUnitCNY = computed.ProfitUnitCNY
+	request.ProfitTotalCNY = computed.ProfitTotalCNY
+	request.AdjustMode = computed.AdjustMode
+	// NOTE: Strictly NEVER modifies historical rows in the bound quote sheet!
 	if err := s.repo.UpdateSupplierQuote(orderID, quoteID, request, validUntil); err != nil {
 		return nil, err
 	}
@@ -2514,8 +2666,16 @@ func (s *TradeService) UpdateSettings(userID int64, request *model.UpdateTradeSe
 	if strings.TrimSpace(profile.AccountName) == "" {
 		profile.AccountName = profile.CompanyName
 	}
+	pricingCfg := current.PricingConfig
+	if request.PricingConfig != nil {
+		pricingCfg = normalizeTradePricingConfig(*request.PricingConfig)
+		if err := s.repo.UpdatePricingConfig(userID, pricingCfg); err != nil {
+			return nil, err
+		}
+	}
 	settings := &model.TradeSettings{
 		PaymentMethods: methods, PaymentRecordPermissions: paymentRecordPermissions, PIProfile: profile,
+		Modules: current.Modules, OwnerVisibility: current.OwnerVisibility, PricingConfig: pricingCfg,
 	}
 	if err := s.repo.UpdateSettings(userID, settings); err != nil {
 		return nil, err

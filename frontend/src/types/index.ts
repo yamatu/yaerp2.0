@@ -1523,8 +1523,10 @@ export interface TradeOrderItem {
   target_price: number;
   quoted_price: number;
   supplier_name: string;
+  supplier_link?: string;
   purchase_currency: string;
   purchase_price: number;
+  weight_kg?: number;
   received_quantity: number;
   accepted_quantity: number;
   packed_quantity: number;
@@ -1664,6 +1666,13 @@ export interface TradeOrderStageEvent {
   created_at: string;
 }
 
+export type TradeQuoteAdjustMode =
+  | "initial"
+  | "supplier_bargain_keep_price"
+  | "cut_margin_only"
+  | "supplier_bargain_keep_margin"
+  | "both_cut";
+
 export interface TradeSupplierQuote {
   id: number;
   order_id: number;
@@ -1673,10 +1682,24 @@ export interface TradeSupplierQuote {
   supplier_id?: number;
   supplier_code: string;
   supplier_name: string;
+  supplier_link?: string;
   sku: string;
   product_name: string;
+  quantity?: number;
   currency: string;
   unit_price: number;
+  quote_currency?: string;
+  exchange_rate?: number;
+  markup_percent?: number;
+  quoted_unit_price?: number;
+  profit_unit_cny?: number;
+  profit_total_cny?: number;
+  weight_kg?: number;
+  round_no?: number;
+  parent_quote_id?: number | null;
+  adjust_mode?: TradeQuoteAdjustMode | string;
+  sheet_synced_binding_id?: number | null;
+  sheet_synced_row?: number;
   moq: number;
   lead_time_days: number;
   valid_until?: string;
@@ -1871,12 +1894,20 @@ export interface TradePosition {
   members: TradePositionMember[];
 }
 
+export interface TradePricingConfig {
+  default_usd_cny_rate: number;
+  default_markup_percent: number;
+  monthly_exchange_rates: Record<string, Record<string, number>>;
+  allow_sales_sku_lookup: boolean;
+}
+
 export interface TradeSettings {
   payment_methods: string[];
   payment_record_permissions: TradePaymentRecordPermission[];
   pi_profile: TradePIProfile;
   modules?: TradeModules;
   owner_visibility?: TradeOwnerVisibility;
+  pricing_config?: TradePricingConfig;
 }
 
 /** What the salesperson who owns an order may see of later stages. */
@@ -2742,6 +2773,7 @@ export interface TradeQuoteSheetColumnMap {
   supplier_price?: number | null;
   sales_price?: number | null;
   supplier_name?: number | null;
+  supplier_link?: number | null;
   quote_date?: number | null;
   order_date?: number | null;
   customer_name?: number | null;
@@ -2750,6 +2782,10 @@ export interface TradeQuoteSheetColumnMap {
   profit?: number | null;
   weight_kg?: number | null;
   order_status?: number | null;
+  exchange_rate?: number | null;
+  markup_percent?: number | null;
+  lead_time?: number | null;
+  quote_round?: number | null;
 }
 
 export interface TradeQuoteSheetBinding {
@@ -2766,6 +2802,8 @@ export interface TradeQuoteSheetBinding {
   priority: number;
   enabled: boolean;
   allow_sales_sell_price: boolean;
+  allow_sales_cost_ref?: boolean;
+  auto_append_enabled?: boolean;
   indexed_row_count: number;
   sheet_updated_at: string;
   created_by?: number | null;
@@ -2812,11 +2850,16 @@ export interface TradeQuoteSheetMatch {
   sales_price_raw?: string;
   sales_currency?: string;
   supplier_name?: string;
+  supplier_link?: string;
   quote_date?: string;
   date_inherited?: boolean;
   customer_name?: string;
   quantity?: string;
   weight_kg?: string;
+  exchange_rate?: string;
+  markup_percent?: string;
+  lead_time?: string;
+  quote_round?: string;
   profit?: string;
   order_status?: string;
   notes?: string;
@@ -2842,7 +2885,11 @@ export interface TradeQuoteSheetSearchResponse {
   sort: string;
   can_view_supplier_pricing: boolean;
   can_view_customer_pricing: boolean;
+  can_view_supplier_details?: boolean;
   can_manage_bindings: boolean;
+  require_specific_sku?: boolean;
+  min_query_length?: number;
+  notice?: string;
   binding_count: number;
   total: number;
   suppliers: string[];
@@ -2858,8 +2905,10 @@ export interface TradeQuoteSheetBatchSummary {
   latest_supplier_price?: number;
   latest_supplier_currency?: string;
   latest_supplier_name?: string;
+  latest_supplier_link?: string;
   latest_sales_price?: number;
   latest_sales_currency?: string;
+  latest_weight_kg?: string;
   latest_quote_date?: string;
   suppliers?: string[];
   top_matches?: TradeQuoteSheetMatch[];

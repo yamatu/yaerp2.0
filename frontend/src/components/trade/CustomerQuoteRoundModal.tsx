@@ -10,7 +10,10 @@ import {
   splitPastedLine,
   type ParsedCustomerQuoteRow,
 } from "@/lib/customerQuoteImport";
-import type { TradeCustomerQuoteRound, TradeOrder, TradeOrderItem } from "@/types";
+import {
+  resolveMonthlyExchangeRate,
+} from "@/lib/tradeQuotePricing";
+import type { TradeCustomerQuoteRound, TradeOrder, TradeOrderItem, TradePricingConfig } from "@/types";
 
 const DEFAULT_MARGIN_PERCENT = 15;
 
@@ -69,6 +72,7 @@ interface Props {
   /** Unfinished round edited in place. */
   editing?: TradeCustomerQuoteRound;
   canUsePurchasePricing: boolean;
+  pricingConfig?: TradePricingConfig | null;
   saving: boolean;
   onClose: () => void;
   onSave: (payload: CustomerQuoteRoundPayload) => void;
@@ -107,7 +111,12 @@ function marginFromPrice(cost: number, price: string) {
   return cost > 0 && value > 0 ? String(round2((value / cost - 1) * 100)) : "";
 }
 
-function initialDraft(order: TradeOrder, base: TradeCustomerQuoteRound | undefined, canPrice: boolean): Draft {
+function initialDraft(
+  order: TradeOrder,
+  base: TradeCustomerQuoteRound | undefined,
+  canPrice: boolean,
+  pricingConfig?: TradePricingConfig | null,
+): Draft {
   const currency = base?.currency || order.currency || "USD";
   const rate =
     (base?.exchange_rate_cny || 0) > 0
@@ -116,15 +125,28 @@ function initialDraft(order: TradeOrder, base: TradeCustomerQuoteRound | undefin
         ? String(order.quote_exchange_rate_cny)
         : currency === "CNY"
           ? "1"
-          : "";
-  const defaultMargin = String(base ? base.profit_margin_percent || 0 : canPrice ? DEFAULT_MARGIN_PERCENT : 0);
+          : String(resolveMonthlyExchangeRate(pricingConfig, currency));
+  const defaultMargin = String(
+    base
+      ? base.profit_margin_percent || 0
+      : canPrice
+        ? pricingConfig?.default_markup_percent ?? DEFAULT_MARGIN_PERCENT
+        : 0,
+  );
   const lines = (order.items || [])
     .filter((item) => !tradeItemUnavailable(item))
     .map((item): LineDraft => {
       const previous = base?.items.find((candidate) => candidate.order_item_id === item.id);
       const cost = canPrice ? unitCostInQuote(item, currency, rate) : 0;
       const margin = previous?.margin_percent ? String(previous.margin_percent) : defaultMargin;
-      const price = previous?.unit_price ? String(previous.unit_price) : previous ? "" : priceFromMargin(cost, margin);
+      // Seed from previous round, else from procurement's marked-up item.quoted_price, else compute from cost+margin!
+      const price = previous?.unit_price
+        ? String(previous.unit_price)
+        : previous
+          ? ""
+          : item.quoted_price > 0
+            ? String(item.quoted_price)
+            : priceFromMargin(cost, margin);
       return {
         order_item_id: item.id,
         line_no: item.line_no,
@@ -133,9 +155,16 @@ function initialDraft(order: TradeOrder, base: TradeCustomerQuoteRound | undefin
         quantity: item.quantity,
         unit: item.unit,
         unit_price: price,
-        margin: previous?.unit_price && !previous.margin_percent ? marginFromPrice(cost, price) || margin : margin,
+        margin:
+          (previous?.unit_price && !previous.margin_percent) || (!previous && item.quoted_price > 0)
+            ? marginFromPrice(cost, price) || margin
+            : margin,
         freight: previous?.freight_amount ? String(previous.freight_amount) : "",
-        weight: previous?.weight_kg ? String(previous.weight_kg) : "",
+        weight: previous?.weight_kg
+          ? String(previous.weight_kg)
+          : item.weight_kg && item.weight_kg > 0
+            ? String(item.weight_kg)
+            : "",
         custom: Boolean(previous?.margin_percent && String(previous.margin_percent) !== defaultMargin),
       };
     });
@@ -151,9 +180,9 @@ function initialDraft(order: TradeOrder, base: TradeCustomerQuoteRound | undefin
   };
 }
 
-export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchasePricing: canPrice, saving, onClose, onSave, onError }: Props) {
+export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchasePricing: canPrice, pricingConfig, saving, onClose, onSave, onError }: Props) {
   const [draft, setDraft] = useState<Draft>(() => {
-    const initial = initialDraft(order, editing || source, canPrice);
+    const initial = initialDraft(order, editing || source, canPrice, pricingConfig);
     return editing ? initial : { ...initial, notes: "" };
   });
   // Snapshot of the unpriced rows, so a row stays visible while it is typed in.

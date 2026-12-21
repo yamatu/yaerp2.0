@@ -135,9 +135,18 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 	}
 
 	type pendingQuote struct {
-		request    model.UpsertTradeSupplierQuoteRequest
-		validUntil *time.Time
-		newName    string
+		request     model.UpsertTradeSupplierQuoteRequest
+		validUntil  *time.Time
+		newName     string
+		autoSelect  bool
+		syncToSheet bool
+		item        *model.TradeOrderItem
+	}
+	pricingCfg := s.getPricingConfig()
+	currentMonth := time.Now().Format("2006-01")
+	defaultSyncToSheet := true
+	if request.SyncToSheet != nil {
+		defaultSyncToSheet = *request.SyncToSheet
 	}
 	pending := make([]pendingQuote, 0, len(request.Quotes))
 	known := make(map[string]*model.TradeSupplier)
@@ -155,20 +164,51 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		if entry.UnitPrice <= 0 {
 			return nil, fmt.Errorf("第 %d 条报价的单价必须大于零", row)
 		}
-		if entry.MOQ < 0 || entry.LeadTimeDays < 0 {
-			return nil, fmt.Errorf("第 %d 条报价的 MOQ 或交期不能小于零", row)
+		if entry.MOQ < 0 || entry.LeadTimeDays < 0 || entry.WeightKG < 0 {
+			return nil, fmt.Errorf("第 %d 条报价的 MOQ、交期或重量不能小于零", row)
+		}
+		cleanLink, linkErr := sanitizeSupplierLink(entry.SupplierLink)
+		if linkErr != nil {
+			return nil, fmt.Errorf("第 %d 条报价：%w", row, linkErr)
 		}
 		validUntil, err := parseTradeDate(entry.ValidUntil)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条报价有效期格式无效", row)
 		}
+		var parentQuote *model.TradeSupplierQuote
+		if entry.ParentQuoteID != nil && *entry.ParentQuoteID > 0 {
+			pqQuote, pqErr := s.repo.GetSupplierQuote(orderID, *entry.ParentQuoteID)
+			if pqErr != nil {
+				return nil, fmt.Errorf("第 %d 条报价引用的上一轮报价不存在", row)
+			}
+			parentQuote = pqQuote
+		}
+
 		quote := pendingQuote{
 			request: model.UpsertTradeSupplierQuoteRequest{
-				OrderItemID: entry.OrderItemID, SupplierID: entry.SupplierID,
-				Currency: strings.ToUpper(strings.TrimSpace(entry.Currency)), UnitPrice: entry.UnitPrice,
-				MOQ: entry.MOQ, LeadTimeDays: entry.LeadTimeDays, Notes: strings.TrimSpace(entry.Notes),
+				OrderItemID:     entry.OrderItemID,
+				SupplierID:      entry.SupplierID,
+				SupplierLink:    cleanLink,
+				Currency:        strings.ToUpper(strings.TrimSpace(entry.Currency)),
+				UnitPrice:       entry.UnitPrice,
+				QuoteCurrency:   strings.ToUpper(strings.TrimSpace(entry.QuoteCurrency)),
+				ExchangeRate:    entry.ExchangeRate,
+				MarkupPercent:   entry.MarkupPercent,
+				QuotedUnitPrice: entry.QuotedUnitPrice,
+				WeightKG:        entry.WeightKG,
+				ParentQuoteID:   entry.ParentQuoteID,
+				AdjustMode:      normalizeTradeQuoteAdjustMode(entry.AdjustMode),
+				MOQ:             entry.MOQ,
+				LeadTimeDays:    entry.LeadTimeDays,
+				Notes:           strings.TrimSpace(entry.Notes),
 			},
-			validUntil: validUntil,
+			validUntil:  validUntil,
+			autoSelect:  entry.AutoSelect != nil && *entry.AutoSelect,
+			syncToSheet: defaultSyncToSheet,
+			item:        item,
+		}
+		if entry.SyncToSheet != nil {
+			quote.syncToSheet = *entry.SyncToSheet
 		}
 		var supplier *model.TradeSupplier
 		if entry.SupplierID > 0 {
@@ -213,6 +253,31 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		if quote.request.Currency == "" {
 			quote.request.Currency = "CNY"
 		}
+		computed, compErr := ComputeSupplierQuotePricing(SupplierQuotePricingInput{
+			CostCurrency:    quote.request.Currency,
+			CostUnitPrice:   quote.request.UnitPrice,
+			QuoteCurrency:   quote.request.QuoteCurrency,
+			ExchangeRate:    quote.request.ExchangeRate,
+			MarkupPercent:   quote.request.MarkupPercent,
+			QuotedUnitPrice: quote.request.QuotedUnitPrice,
+			Quantity:        item.Quantity,
+			AdjustMode:      quote.request.AdjustMode,
+			ParentQuote:     parentQuote,
+			PricingConfig:   pricingCfg,
+			Month:           currentMonth,
+		})
+		if compErr != nil {
+			return nil, fmt.Errorf("第 %d 条报价：%w", row, compErr)
+		}
+		quote.request.Currency = computed.CostCurrency
+		quote.request.QuoteCurrency = computed.QuoteCurrency
+		quote.request.ExchangeRate = computed.ExchangeRate
+		quote.request.MarkupPercent = computed.MarkupPercent
+		quote.request.QuotedUnitPrice = computed.QuotedUnitPrice
+		quote.request.ProfitUnitCNY = computed.ProfitUnitCNY
+		quote.request.ProfitTotalCNY = computed.ProfitTotalCNY
+		quote.request.AdjustMode = computed.AdjustMode
+
 		pending = append(pending, quote)
 	}
 
@@ -245,6 +310,8 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		}
 	}
 
+	syncedSheetRows := 0
+	syncWarning := ""
 	if len(pending) > 0 {
 		requests := make([]model.UpsertTradeSupplierQuoteRequest, len(pending))
 		validUntils := make([]*time.Time, len(pending))
@@ -255,10 +322,41 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 			requests[index] = quote.request
 			validUntils[index] = quote.validUntil
 		}
-		if err := s.repo.CreateSupplierQuotes(orderID, userID, requests, validUntils); err != nil {
+		createdIDs, err := s.repo.CreateSupplierQuotes(orderID, userID, requests, validUntils)
+		if err != nil {
 			return nil, err
 		}
+		for index, quote := range pending {
+			if quote.autoSelect && index < len(createdIDs) {
+				_ = s.repo.SelectSupplierQuote(orderID, createdIDs[index], userID)
+			}
+		}
 		s.autoSelectMissingSupplierQuotes(orderID, userID)
+
+		// Append-only write-back to primary bound quote sheet (never modifies/deletes existing rows).
+		appendEntries := make([]quoteSheetAppendEntry, 0, len(createdIDs))
+		for index, quoteID := range createdIDs {
+			if index >= len(pending) || !pending[index].syncToSheet {
+				continue
+			}
+			savedQuote, getErr := s.repo.GetSupplierQuote(orderID, quoteID)
+			if getErr != nil || savedQuote == nil {
+				continue
+			}
+			qty := 1.0
+			if pending[index].item != nil && pending[index].item.Quantity > 0 {
+				qty = pending[index].item.Quantity
+			}
+			appendEntries = append(appendEntries, quoteSheetAppendEntry{
+				Quote:        *savedQuote,
+				ItemQuantity: qty,
+				OrderNo:      order.OrderNo,
+				CustomerName: order.CustomerName,
+			})
+		}
+		if len(appendEntries) > 0 {
+			syncedSheetRows, syncWarning, _ = s.AppendQuotesToBoundSheet(userID, order, appendEntries)
+		}
 	}
 	for _, item := range changed {
 		if err := s.repo.SaveOrderItem(item); err != nil {
@@ -278,6 +376,11 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		}
 	}
 	return &model.SaveTradeSupplierQuotesResult{
-		Order: updated, SavedQuotes: len(pending), CreatedSuppliers: created, UnavailableItems: unavailableCount,
+		Order:            updated,
+		SavedQuotes:      len(pending),
+		CreatedSuppliers: created,
+		UnavailableItems: unavailableCount,
+		SyncedSheetRows:  syncedSheetRows,
+		SyncWarning:      syncWarning,
 	}, nil
 }

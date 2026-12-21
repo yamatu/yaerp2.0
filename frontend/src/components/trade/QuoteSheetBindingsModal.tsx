@@ -33,14 +33,19 @@ const COLUMN_FIELDS: {
 }[] = [
   { key: "sku", label: "产品型号 / SKU", required: true },
   { key: "supplier_price", label: "供应商报价（采购价）" },
-  { key: "supplier_name", label: "供应商名字" },
+  { key: "supplier_name", label: "供应商名字（支持内嵌超链接）" },
+  { key: "supplier_link", label: "供应商/商品链接（独立列，可选）" },
   { key: "sales_price", label: "对客报价 / 售价" },
   { key: "quote_date", label: "询价日期" },
   { key: "customer_name", label: "客户名称" },
   { key: "quantity", label: "物品数量" },
   { key: "notes", label: "备注" },
-  { key: "profit", label: "利润" },
+  { key: "profit", label: "利润（自动写公式）" },
   { key: "weight_kg", label: "单件重量" },
+  { key: "exchange_rate", label: "汇率（可选）" },
+  { key: "markup_percent", label: "加价利润%（可选）" },
+  { key: "lead_time", label: "交期（可选）" },
+  { key: "quote_round", label: "报价轮次（可选）" },
   { key: "order_date", label: "下单日期" },
   { key: "order_status", label: "下单情况 / 状态" },
 ];
@@ -71,7 +76,9 @@ export function QuoteSheetBindingsModal({
   const [salesCurrency, setSalesCurrency] = useState("USD");
   const [priority, setPriority] = useState("100");
   const [enabled, setEnabled] = useState(true);
-  const [allowSalesSellPrice, setAllowSalesSellPrice] = useState(false);
+  const [allowSalesSellPrice, setAllowSalesSellPrice] = useState(true);
+  const [allowSalesCostRef, setAllowSalesCostRef] = useState(true);
+  const [autoAppendEnabled, setAutoAppendEnabled] = useState(true);
   const [showColumnConfig, setShowColumnConfig] = useState(false);
 
   const [preview, setPreview] = useState<TradeQuoteSheetPreview | null>(null);
@@ -224,7 +231,9 @@ export function QuoteSheetBindingsModal({
     setSalesCurrency("USD");
     setPriority(String((bindings.length + 1) * 10));
     setEnabled(true);
-    setAllowSalesSellPrice(false);
+    setAllowSalesSellPrice(true);
+    setAllowSalesCostRef(true);
+    setAutoAppendEnabled(true);
     setShowColumnConfig(false);
     setNotice("");
     void runPreview(sheetId, -1, {}, "CNY", "USD");
@@ -242,6 +251,8 @@ export function QuoteSheetBindingsModal({
     setPriority(String(b.priority || 100));
     setEnabled(b.enabled);
     setAllowSalesSellPrice(Boolean(b.allow_sales_sell_price));
+    setAllowSalesCostRef(b.allow_sales_cost_ref !== false);
+    setAutoAppendEnabled(b.auto_append_enabled !== false);
     setShowColumnConfig(false);
     setNotice("");
     void runPreview(
@@ -278,6 +289,8 @@ export function QuoteSheetBindingsModal({
         priority: Math.max(1, Number.parseInt(priority, 10) || 100),
         enabled,
         allow_sales_sell_price: allowSalesSellPrice,
+        allow_sales_cost_ref: allowSalesCostRef,
+        auto_append_enabled: autoAppendEnabled,
       };
       const res = editingBindingId
         ? await api.put<TradeQuoteSheetBinding>(
@@ -316,6 +329,8 @@ export function QuoteSheetBindingsModal({
         priority: b.priority || 100,
         enabled: !b.enabled,
         allow_sales_sell_price: b.allow_sales_sell_price,
+        allow_sales_cost_ref: b.allow_sales_cost_ref !== false,
+        auto_append_enabled: b.auto_append_enabled !== false,
       });
       if (res.code === 0) {
         await loadBindings();
@@ -699,26 +714,48 @@ export function QuoteSheetBindingsModal({
                 </div>
 
                 {/* Permission & status toggles */}
-                <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      onChange={(e) => setEnabled(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    启用该报价表参与型号自动匹配
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={allowSalesSellPrice}
-                      onChange={(e) => setAllowSalesSellPrice(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    允许业务员参考「对客报价」（系统自动严格隐藏供应商名称、采购价、利润与备注）
-                  </label>
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={(e) => setEnabled(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      启用该报价表参与型号自动匹配
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-teal-800">
+                      <input
+                        type="checkbox"
+                        checked={autoAppendEnabled}
+                        onChange={(e) => setAutoAppendEnabled(e.target.checked)}
+                        className="rounded border-teal-400"
+                      />
+                      ERP 新增报价自动自增写入本表（只增不改删，行满自动扩行并自动写利润公式与商品链接）
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 border-t border-slate-200/80 pt-2">
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={allowSalesSellPrice}
+                        onChange={(e) => setAllowSalesSellPrice(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                      允许业务员按具体型号搜看「历史对客报价」
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={allowSalesCostRef}
+                        onChange={(e) => setAllowSalesCostRef(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      允许业务员搜特定型号时同时参考「历史采购价」（严禁看总表、严格隐藏供应商名/链接/客户名）
+                    </label>
+                  </div>
                 </div>
 
                 {/* Detection Summary + Column Override Toggle */}
@@ -915,8 +952,21 @@ export function QuoteSheetBindingsModal({
                                       ? `${row.supplier_currency || supplierCurrency} ${row.supplier_price}`
                                       : "-"}
                                   </td>
-                                  <td className="max-w-[130px] truncate px-2.5 py-1.5 text-slate-700">
-                                    {row.supplier_name || "-"}
+                                  <td className="max-w-[160px] truncate px-2.5 py-1.5 text-slate-700">
+                                    {row.supplier_link ? (
+                                      <a
+                                        href={row.supplier_link}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-medium text-[#2F567E] hover:underline"
+                                        title={row.supplier_link}
+                                      >
+                                        <span className="truncate">{row.supplier_name || "商品链接"}</span>
+                                        <ExternalLink className="h-3 w-3 shrink-0" />
+                                      </a>
+                                    ) : (
+                                      row.supplier_name || "-"
+                                    )}
                                   </td>
                                   <td className="whitespace-nowrap px-2.5 py-1.5 text-right tabular-nums text-slate-700">
                                     {row.sales_price

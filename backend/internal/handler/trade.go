@@ -895,6 +895,30 @@ func (h *TradeHandler) SelectSupplierQuote(c *gin.Context) {
 	response.OK(c, order)
 }
 
+func (h *TradeHandler) RequoteSupplierQuote(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	quoteID, err := strconv.ParseInt(c.Param("quoteId"), 10, 64)
+	if err != nil || quoteID <= 0 {
+		response.BadRequest(c, "无效的供应商报价编号")
+		return
+	}
+	var request model.TradeSupplierQuoteEntry
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	result, err := h.service.RequoteSupplierQuote(c.GetInt64("user_id"), orderID, quoteID, &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
 func (h *TradeHandler) CreateCustomerQuoteRound(c *gin.Context) {
 	orderID, err := parseIDParam(c, "id")
 	if err != nil {
@@ -1141,6 +1165,20 @@ func (h *TradeHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 	settings, err := h.service.UpdateSettings(realOperatorID(c), &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
+func (h *TradeHandler) UpdatePricingConfig(c *gin.Context) {
+	var request model.UpdateTradePricingConfigRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	settings, err := h.service.UpdatePricingConfig(realOperatorID(c), &request)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

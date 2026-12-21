@@ -6,12 +6,14 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ExternalLink,
   FileSpreadsheet,
   Loader2,
   Search,
   Sparkles,
   Store,
 } from "lucide-react";
+import { safeExternalHttpUrl } from "@/lib/tradeQuotePricing";
 import type {
   TradeQuoteSheetBatchSummary,
   TradeQuoteSheetMatch,
@@ -259,6 +261,23 @@ export function InlineQuotePriceTrigger({
                           <Store className="h-3 w-3 text-slate-400" />
                           {match.supplier_name || "未标供应商"}
                         </span>
+                        {(() => {
+                          const safeLink = safeExternalHttpUrl(match.supplier_link);
+                          if (!safeLink) return null;
+                          return (
+                            <a
+                              href={safeLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.2 text-[10px] font-semibold text-[#2F567E] hover:bg-sky-100 hover:underline"
+                              title={`打开商品链接：${safeLink}`}
+                            >
+                              链接
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          );
+                        })()}
                         {idx === 0 && (
                           <span className="rounded bg-sky-100 px-1.5 py-0.2 text-[10px] font-semibold text-[#2F567E]">
                             最新

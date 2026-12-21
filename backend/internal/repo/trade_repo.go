@@ -76,8 +76,8 @@ func (r *TradeRepo) LockAIImport(importID string) (func(), error) {
 
 const tradeOrderItemSelect = `
 	SELECT id, order_id, line_no, sku, product_name, description, specification, quantity,
-	       unit, target_price, quoted_price, supplier_name, purchase_currency, purchase_price,
-	       received_quantity, accepted_quantity, packed_quantity, carton_count, hs_code,
+	       unit, target_price, quoted_price, supplier_name, supplier_link, purchase_currency, purchase_price,
+	       weight_kg, received_quantity, accepted_quantity, packed_quantity, carton_count, hs_code,
 	       gross_weight, net_weight, status, workflow_data, freight_amount,
 	       cancelled_quantity, cancel_settlement, cancel_freight_refund, cancel_reason,
 	       created_at, updated_at
@@ -89,7 +89,8 @@ func scanTradeOrderItem(scanner tradeRowScanner) (*model.TradeOrderItem, error) 
 	if err := scanner.Scan(
 		&item.ID, &item.OrderID, &item.LineNo, &item.SKU, &item.ProductName, &item.Description,
 		&item.Specification, &item.Quantity, &item.Unit, &item.TargetPrice, &item.QuotedPrice,
-		&item.SupplierName, &item.PurchaseCurrency, &item.PurchasePrice, &item.ReceivedQuantity,
+		&item.SupplierName, &item.SupplierLink, &item.PurchaseCurrency, &item.PurchasePrice,
+		&item.WeightKG, &item.ReceivedQuantity,
 		&item.AcceptedQuantity, &item.PackedQuantity, &item.CartonCount, &item.HSCode,
 		&item.GrossWeight, &item.NetWeight, &item.Status, &workflowRaw, &item.FreightAmount,
 		&item.CancelledQuantity, &item.CancelSettlement, &item.CancelFreightRefund, &item.CancelReason,
@@ -1344,15 +1345,15 @@ func (r *TradeRepo) SaveOrderItem(item *model.TradeOrderItem) error {
 	_, err = r.db.Exec(
 		`INSERT INTO trade_order_items (
 			order_id,line_no,sku,product_name,description,specification,quantity,unit,target_price,
-			quoted_price,supplier_name,purchase_currency,purchase_price,received_quantity,accepted_quantity,packed_quantity,
+			quoted_price,supplier_name,supplier_link,purchase_currency,purchase_price,weight_kg,received_quantity,accepted_quantity,packed_quantity,
 			carton_count,hs_code,gross_weight,net_weight,status,workflow_data,freight_amount,
 			cancelled_quantity,cancel_settlement,cancel_freight_refund,cancel_reason,created_at,updated_at
-		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,NOW(),NOW())
+		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW(),NOW())
 		 ON CONFLICT(order_id,line_no) DO UPDATE SET
 			sku=EXCLUDED.sku,product_name=EXCLUDED.product_name,description=EXCLUDED.description,
 			specification=EXCLUDED.specification,quantity=EXCLUDED.quantity,unit=EXCLUDED.unit,
 			target_price=EXCLUDED.target_price,quoted_price=EXCLUDED.quoted_price,
-			supplier_name=EXCLUDED.supplier_name,purchase_currency=EXCLUDED.purchase_currency,purchase_price=EXCLUDED.purchase_price,
+			supplier_name=EXCLUDED.supplier_name,supplier_link=EXCLUDED.supplier_link,purchase_currency=EXCLUDED.purchase_currency,purchase_price=EXCLUDED.purchase_price,weight_kg=EXCLUDED.weight_kg,
 			received_quantity=EXCLUDED.received_quantity,accepted_quantity=EXCLUDED.accepted_quantity,
 			packed_quantity=EXCLUDED.packed_quantity,carton_count=EXCLUDED.carton_count,
 			hs_code=EXCLUDED.hs_code,gross_weight=EXCLUDED.gross_weight,net_weight=EXCLUDED.net_weight,
@@ -1360,8 +1361,8 @@ func (r *TradeRepo) SaveOrderItem(item *model.TradeOrderItem) error {
 			cancelled_quantity=EXCLUDED.cancelled_quantity,cancel_settlement=EXCLUDED.cancel_settlement,
 			cancel_freight_refund=EXCLUDED.cancel_freight_refund,cancel_reason=EXCLUDED.cancel_reason,updated_at=NOW()`,
 		item.OrderID, item.LineNo, item.SKU, item.ProductName, item.Description, item.Specification,
-		item.Quantity, item.Unit, item.TargetPrice, item.QuotedPrice, item.SupplierName, item.PurchaseCurrency,
-		item.PurchasePrice, item.ReceivedQuantity, item.AcceptedQuantity, item.PackedQuantity,
+		item.Quantity, item.Unit, item.TargetPrice, item.QuotedPrice, item.SupplierName, item.SupplierLink, item.PurchaseCurrency,
+		item.PurchasePrice, item.WeightKG, item.ReceivedQuantity, item.AcceptedQuantity, item.PackedQuantity,
 		item.CartonCount, item.HSCode, item.GrossWeight, item.NetWeight, item.Status, workflowRaw, item.FreightAmount,
 		item.CancelledQuantity, item.CancelSettlement, item.CancelFreightRefund, item.CancelReason,
 	)
@@ -1676,11 +1677,17 @@ func (r *TradeRepo) DeleteSupplier(supplierID int64) error {
 func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote, error) {
 	var quote model.TradeSupplierQuote
 	var supplierID sql.NullInt64
+	var parentQuoteID sql.NullInt64
+	var syncedBindingID sql.NullInt64
 	var validUntil sql.NullTime
 	if err := scanner.Scan(
 		&quote.ID, &quote.OrderID, &quote.OrderItemID, &quote.LineNo, &quote.SheetRowIndex,
-		&supplierID, &quote.SupplierCode, &quote.SupplierName, &quote.SKU, &quote.ProductName,
-		&quote.Currency, &quote.UnitPrice, &quote.MOQ, &quote.LeadTimeDays, &validUntil,
+		&supplierID, &quote.SupplierCode, &quote.SupplierName, &quote.SupplierLink, &quote.SKU, &quote.ProductName, &quote.Quantity,
+		&quote.Currency, &quote.UnitPrice,
+		&quote.QuoteCurrency, &quote.ExchangeRate, &quote.MarkupPercent, &quote.QuotedUnitPrice,
+		&quote.ProfitUnitCNY, &quote.ProfitTotalCNY, &quote.WeightKG,
+		&quote.RoundNo, &parentQuoteID, &quote.AdjustMode, &syncedBindingID, &quote.SheetSyncedRow,
+		&quote.MOQ, &quote.LeadTimeDays, &validUntil,
 		&quote.IsSelected, &quote.Notes, &quote.CreatedBy, &quote.CreatedByName,
 		&quote.CreatedAt, &quote.UpdatedAt,
 	); err != nil {
@@ -1688,6 +1695,12 @@ func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote,
 	}
 	if supplierID.Valid {
 		quote.SupplierID = &supplierID.Int64
+	}
+	if parentQuoteID.Valid {
+		quote.ParentQuoteID = &parentQuoteID.Int64
+	}
+	if syncedBindingID.Valid {
+		quote.SheetSyncedBindingID = &syncedBindingID.Int64
 	}
 	if validUntil.Valid {
 		quote.ValidUntil = &validUntil.Time
@@ -1697,8 +1710,12 @@ func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote,
 
 const tradeSupplierQuoteSelect = `
 	SELECT q.id,q.order_id,q.order_item_id,item.line_no,q.sheet_row_index,q.supplier_id,
-	       COALESCE(s.supplier_code,''),COALESCE(s.name,''),item.sku,item.product_name,q.currency,
-	       q.unit_price,q.moq,q.lead_time_days,q.valid_until,q.is_selected,q.notes,q.created_by,
+	       COALESCE(s.supplier_code,''),COALESCE(s.name,''),COALESCE(q.supplier_link,''),item.sku,item.product_name,item.quantity,
+	       q.currency,q.unit_price,
+	       COALESCE(NULLIF(TRIM(q.quote_currency),''),'USD'),q.exchange_rate,q.markup_percent,q.quoted_unit_price,
+	       q.profit_unit_cny,q.profit_total_cny,q.weight_kg,
+	       q.round_no,q.parent_quote_id,COALESCE(NULLIF(TRIM(q.adjust_mode),''),'initial'),q.sheet_synced_binding_id,q.sheet_synced_row,
+	       q.moq,q.lead_time_days,q.valid_until,q.is_selected,q.notes,q.created_by,
 	       COALESCE(u.username,''),q.created_at,q.updated_at
 	FROM trade_supplier_quotes q
 	JOIN trade_order_items item ON item.id=q.order_item_id
@@ -1706,7 +1723,7 @@ const tradeSupplierQuoteSelect = `
 	LEFT JOIN users u ON u.id=q.created_by`
 
 func (r *TradeRepo) ListSupplierQuotes(orderID int64) ([]model.TradeSupplierQuote, error) {
-	rows, err := r.db.Query(tradeSupplierQuoteSelect+` WHERE q.order_id=$1 ORDER BY q.sheet_row_index,q.id`, orderID)
+	rows, err := r.db.Query(tradeSupplierQuoteSelect+` WHERE q.order_id=$1 ORDER BY item.line_no ASC, q.round_no DESC, q.sheet_row_index DESC, q.id DESC`, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1720,6 +1737,18 @@ func (r *TradeRepo) ListSupplierQuotes(orderID int64) ([]model.TradeSupplierQuot
 		result = append(result, *quote)
 	}
 	return result, rows.Err()
+}
+
+func (r *TradeRepo) GetSupplierQuote(orderID, quoteID int64) (*model.TradeSupplierQuote, error) {
+	return scanTradeSupplierQuote(r.db.QueryRow(tradeSupplierQuoteSelect+` WHERE q.order_id=$1 AND q.id=$2`, orderID, quoteID))
+}
+
+func (r *TradeRepo) MarkSupplierQuoteSheetSynced(quoteID, bindingID int64, syncedRow int) error {
+	_, err := r.db.Exec(
+		`UPDATE trade_supplier_quotes SET sheet_synced_binding_id=$2, sheet_synced_row=$3, updated_at=NOW() WHERE id=$1`,
+		quoteID, bindingID, syncedRow,
+	)
+	return err
 }
 
 // nextSupplierQuoteRowIndex locks the order and returns the next per-order
@@ -1742,6 +1771,20 @@ func nextSupplierQuoteRowIndex(tx *sql.Tx, orderID int64) (int, error) {
 	return next, nil
 }
 
+func nextSupplierQuoteRoundNo(tx *sql.Tx, orderID, itemID int64) (int, error) {
+	var next int
+	if err := tx.QueryRow(
+		`SELECT COALESCE(MAX(round_no), 0) + 1 FROM trade_supplier_quotes WHERE order_id=$1 AND order_item_id=$2`,
+		orderID, itemID,
+	).Scan(&next); err != nil {
+		return 1, err
+	}
+	if next < 1 {
+		next = 1
+	}
+	return next, nil
+}
+
 func (r *TradeRepo) CreateSupplierQuote(orderID, userID int64, request *model.UpsertTradeSupplierQuoteRequest, validUntil *time.Time) (*model.TradeSupplierQuote, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -1753,13 +1796,36 @@ func (r *TradeRepo) CreateSupplierQuote(orderID, userID int64, request *model.Up
 	if err != nil {
 		return nil, err
 	}
+	roundNo := request.RoundNo
+	if roundNo <= 0 {
+		roundNo, err = nextSupplierQuoteRoundNo(tx, orderID, request.OrderItemID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	quoteCurrency := strings.ToUpper(strings.TrimSpace(request.QuoteCurrency))
+	if quoteCurrency == "" {
+		quoteCurrency = "USD"
+	}
+	adjustMode := strings.TrimSpace(request.AdjustMode)
+	if adjustMode == "" {
+		adjustMode = model.TradeQuoteAdjustInitial
+	}
 	var quoteID int64
 	err = tx.QueryRow(
-		`INSERT INTO trade_supplier_quotes(order_id,order_item_id,supplier_id,sheet_row_index,currency,unit_price,moq,
-		 lead_time_days,valid_until,notes,created_by,created_at,updated_at)
-		 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW()
+		`INSERT INTO trade_supplier_quotes(
+		   order_id,order_item_id,supplier_id,sheet_row_index,supplier_link,currency,unit_price,
+		   quote_currency,exchange_rate,markup_percent,quoted_unit_price,profit_unit_cny,profit_total_cny,weight_kg,
+		   round_no,parent_quote_id,adjust_mode,
+		   moq,lead_time_days,valid_until,notes,created_by,created_at,updated_at
+		 )
+		 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW(),NOW()
 		 FROM trade_order_items item WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
-		orderID, request.OrderItemID, request.SupplierID, sheetRowIndex, request.Currency, request.UnitPrice,
+		orderID, request.OrderItemID, request.SupplierID, sheetRowIndex, strings.TrimSpace(request.SupplierLink),
+		request.Currency, request.UnitPrice,
+		quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
+		request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG,
+		roundNo, request.ParentQuoteID, adjustMode,
 		request.MOQ, request.LeadTimeDays, validUntil, request.Notes, userID,
 	).Scan(&quoteID)
 	if err != nil {
@@ -1771,38 +1837,67 @@ func (r *TradeRepo) CreateSupplierQuote(orderID, userID int64, request *model.Up
 	return scanTradeSupplierQuote(r.db.QueryRow(tradeSupplierQuoteSelect+` WHERE q.id=$1`, quoteID))
 }
 
-func (r *TradeRepo) CreateSupplierQuotes(orderID, userID int64, requests []model.UpsertTradeSupplierQuoteRequest, validUntils []*time.Time) error {
+func (r *TradeRepo) CreateSupplierQuotes(orderID, userID int64, requests []model.UpsertTradeSupplierQuoteRequest, validUntils []*time.Time) ([]int64, error) {
 	if len(requests) == 0 || len(requests) != len(validUntils) {
-		return fmt.Errorf("invalid supplier quote batch")
+		return nil, fmt.Errorf("invalid supplier quote batch")
 	}
 	tx, err := r.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 
 	nextRow, err := nextSupplierQuoteRowIndex(tx, orderID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	createdIDs := make([]int64, 0, len(requests))
 	for index := range requests {
 		request := requests[index]
-		result, err := tx.Exec(
-			`INSERT INTO trade_supplier_quotes(order_id,order_item_id,supplier_id,sheet_row_index,currency,unit_price,moq,
-			 lead_time_days,valid_until,notes,created_by,created_at,updated_at)
-			 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW()
-			 FROM trade_order_items item WHERE item.id=$2 AND item.order_id=$1`,
-			orderID, request.OrderItemID, request.SupplierID, nextRow+index, request.Currency,
-			request.UnitPrice, request.MOQ, request.LeadTimeDays, validUntils[index], request.Notes, userID,
-		)
+		roundNo := request.RoundNo
+		if roundNo <= 0 {
+			roundNo, err = nextSupplierQuoteRoundNo(tx, orderID, request.OrderItemID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		quoteCurrency := strings.ToUpper(strings.TrimSpace(request.QuoteCurrency))
+		if quoteCurrency == "" {
+			quoteCurrency = "USD"
+		}
+		adjustMode := strings.TrimSpace(request.AdjustMode)
+		if adjustMode == "" {
+			adjustMode = model.TradeQuoteAdjustInitial
+		}
+		var quoteID int64
+		err = tx.QueryRow(
+			`INSERT INTO trade_supplier_quotes(
+			   order_id,order_item_id,supplier_id,sheet_row_index,supplier_link,currency,unit_price,
+			   quote_currency,exchange_rate,markup_percent,quoted_unit_price,profit_unit_cny,profit_total_cny,weight_kg,
+			   round_no,parent_quote_id,adjust_mode,
+			   moq,lead_time_days,valid_until,notes,created_by,created_at,updated_at
+			 )
+			 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW(),NOW()
+			 FROM trade_order_items item WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
+			orderID, request.OrderItemID, request.SupplierID, nextRow+index, strings.TrimSpace(request.SupplierLink),
+			request.Currency, request.UnitPrice,
+			quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
+			request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG,
+			roundNo, request.ParentQuoteID, adjustMode,
+			request.MOQ, request.LeadTimeDays, validUntils[index], request.Notes, userID,
+		).Scan(&quoteID)
 		if err != nil {
-			return err
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("supplier quote item %d does not belong to order", request.OrderItemID)
+			}
+			return nil, err
 		}
-		if affected, _ := result.RowsAffected(); affected == 0 {
-			return fmt.Errorf("supplier quote item %d does not belong to order", request.OrderItemID)
-		}
+		createdIDs = append(createdIDs, quoteID)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return createdIDs, nil
 }
 
 func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.UpsertTradeSupplierQuoteRequest, validUntil *time.Time) error {
@@ -1819,12 +1914,25 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 	).Scan(&oldItemID, &selected); err != nil {
 		return err
 	}
+	quoteCurrency := strings.ToUpper(strings.TrimSpace(request.QuoteCurrency))
+	if quoteCurrency == "" {
+		quoteCurrency = "USD"
+	}
+	adjustMode := strings.TrimSpace(request.AdjustMode)
+	if adjustMode == "" {
+		adjustMode = model.TradeQuoteAdjustInitial
+	}
 	result, err := tx.Exec(
-		`UPDATE trade_supplier_quotes q SET order_item_id=item.id,supplier_id=$4,currency=$5,unit_price=$6,
-		 moq=$7,lead_time_days=$8,valid_until=$9,notes=$10,updated_at=NOW()
+		`UPDATE trade_supplier_quotes q SET order_item_id=item.id,supplier_id=$4,supplier_link=$5,currency=$6,unit_price=$7,
+		 quote_currency=$8,exchange_rate=$9,markup_percent=$10,quoted_unit_price=$11,
+		 profit_unit_cny=$12,profit_total_cny=$13,weight_kg=$14,adjust_mode=$15,
+		 moq=$16,lead_time_days=$17,valid_until=$18,notes=$19,updated_at=NOW()
 		 FROM trade_order_items item
 		 WHERE q.id=$1 AND q.order_id=$2 AND item.id=$3 AND item.order_id=$2`,
-		quoteID, orderID, request.OrderItemID, request.SupplierID, request.Currency, request.UnitPrice,
+		quoteID, orderID, request.OrderItemID, request.SupplierID, strings.TrimSpace(request.SupplierLink),
+		request.Currency, request.UnitPrice,
+		quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
+		request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG, adjustMode,
 		request.MOQ, request.LeadTimeDays, validUntil, request.Notes,
 	)
 	if err != nil {
@@ -1839,7 +1947,7 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 			return err
 		}
 		if oldItemID != request.OrderItemID {
-			if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',purchase_price=0,
+			if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_link='',purchase_price=0,
 			 purchase_currency='',status='待供应商报价',updated_at=NOW() WHERE id=$1 AND order_id=$2`, oldItemID, orderID); err != nil {
 				return err
 			}
@@ -1848,10 +1956,19 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 		if err := tx.QueryRow(`SELECT COALESCE(name,'') FROM trade_suppliers WHERE id=$1`, request.SupplierID).Scan(&supplierName); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,purchase_price=$3,
-		 purchase_currency=$4,updated_at=NOW() WHERE id=$1 AND order_id=$5`, request.OrderItemID,
-			supplierName, request.UnitPrice, request.Currency, orderID); err != nil {
+		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,supplier_link=$3,purchase_price=$4,
+		 purchase_currency=$5,
+		 weight_kg=CASE WHEN $6 > 0 THEN $6 ELSE weight_kg END,
+		 quoted_price=CASE WHEN $7 > 0 THEN $7 ELSE quoted_price END,
+		 updated_at=NOW() WHERE id=$1 AND order_id=$8`,
+			request.OrderItemID, supplierName, strings.TrimSpace(request.SupplierLink), request.UnitPrice, request.Currency,
+			request.WeightKG, request.QuotedUnitPrice, orderID); err != nil {
 			return err
+		}
+		if request.QuotedUnitPrice > 0 {
+			if _, err := tx.Exec(tradeRecalculateSQL, orderID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -1872,7 +1989,7 @@ func (r *TradeRepo) DeleteSupplierQuote(orderID, quoteID int64) error {
 		return err
 	}
 	if selected {
-		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',purchase_price=0,
+		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_link='',purchase_price=0,
 		 purchase_currency='',status='待供应商报价',updated_at=NOW() WHERE id=$1 AND order_id=$2`, itemID, orderID); err != nil {
 			return err
 		}
@@ -1887,14 +2004,15 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 	}
 	defer tx.Rollback()
 	var itemID int64
-	var supplierName string
-	var unitPrice float64
-	var purchaseCurrency string
+	var supplierName, supplierLink, purchaseCurrency, quoteCurrency string
+	var unitPrice, quotedUnitPrice, exchangeRate, weightKG float64
 	if err := tx.QueryRow(
-		`SELECT q.order_item_id,COALESCE(s.name,''),q.unit_price,q.currency FROM trade_supplier_quotes q
+		`SELECT q.order_item_id,COALESCE(s.name,''),COALESCE(q.supplier_link,''),q.unit_price,q.currency,
+		        COALESCE(NULLIF(TRIM(q.quote_currency),''),'USD'),q.quoted_unit_price,q.exchange_rate,q.weight_kg
+		 FROM trade_supplier_quotes q
 		 LEFT JOIN trade_suppliers s ON s.id=q.supplier_id WHERE q.id=$1 AND q.order_id=$2 FOR UPDATE OF q`,
 		quoteID, orderID,
-	).Scan(&itemID, &supplierName, &unitPrice, &purchaseCurrency); err != nil {
+	).Scan(&itemID, &supplierName, &supplierLink, &unitPrice, &purchaseCurrency, &quoteCurrency, &quotedUnitPrice, &exchangeRate, &weightKG); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE trade_supplier_quotes SET is_selected=FALSE,updated_at=NOW() WHERE order_id=$1 AND order_item_id=$2`, orderID, itemID); err != nil {
@@ -1903,8 +2021,36 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 	if _, err := tx.Exec(`UPDATE trade_supplier_quotes SET is_selected=TRUE,updated_at=NOW() WHERE id=$1`, quoteID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,purchase_price=$3,purchase_currency=$4,updated_at=NOW() WHERE id=$1`, itemID, supplierName, unitPrice, purchaseCurrency); err != nil {
+	if _, err := tx.Exec(
+		`UPDATE trade_order_items
+		 SET supplier_name=$2,
+		     supplier_link=$3,
+		     purchase_price=$4,
+		     purchase_currency=$5,
+		     weight_kg=CASE WHEN $6 > 0 THEN $6 ELSE weight_kg END,
+		     quoted_price=CASE WHEN $7 > 0 THEN $7 ELSE quoted_price END,
+		     updated_at=NOW()
+		 WHERE id=$1`,
+		itemID, supplierName, supplierLink, unitPrice, purchaseCurrency, weightKG, quotedUnitPrice,
+	); err != nil {
 		return err
+	}
+	if quotedUnitPrice > 0 {
+		if exchangeRate > 0 {
+			if _, err := tx.Exec(
+				`UPDATE trade_orders
+				 SET currency=CASE WHEN quote_exchange_rate_cny <= 0 AND $2 <> '' THEN $2 ELSE currency END,
+				     quote_exchange_rate_cny=CASE WHEN quote_exchange_rate_cny <= 0 THEN $3 ELSE quote_exchange_rate_cny END,
+				     updated_at=NOW()
+				 WHERE id=$1 AND deleted_at IS NULL`,
+				orderID, quoteCurrency, exchangeRate,
+			); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(tradeRecalculateSQL, orderID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -2463,8 +2609,9 @@ func (r *TradeRepo) GetSettings() (*model.TradeSettings, error) {
 		},
 		Modules:         model.DefaultTradeModules(),
 		OwnerVisibility: model.DefaultTradeOwnerVisibility(),
+		PricingConfig:   model.DefaultTradePricingConfig(),
 	}
-	rows, err := r.db.Query(`SELECT setting_key,value FROM trade_settings WHERE setting_key IN ('payment_methods','payment_record_permissions','pi_profile','modules','owner_visibility')`)
+	rows, err := r.db.Query(`SELECT setting_key,value FROM trade_settings WHERE setting_key IN ('payment_methods','payment_record_permissions','pi_profile','modules','owner_visibility','pricing_config')`)
 	if err != nil {
 		return nil, err
 	}
@@ -2496,7 +2643,17 @@ func (r *TradeRepo) GetSettings() (*model.TradeSettings, error) {
 			if err := json.Unmarshal(value, &settings.OwnerVisibility); err != nil {
 				return nil, err
 			}
+		case "pricing_config":
+			if err := json.Unmarshal(value, &settings.PricingConfig); err != nil {
+				return nil, err
+			}
 		}
+	}
+	if settings.PricingConfig.DefaultUSDCNYRate <= 0 {
+		settings.PricingConfig.DefaultUSDCNYRate = 7.20
+	}
+	if settings.PricingConfig.MonthlyExchangeRates == nil {
+		settings.PricingConfig.MonthlyExchangeRates = map[string]map[string]float64{}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2510,6 +2667,10 @@ func (r *TradeRepo) UpdateModules(userID int64, modules model.TradeModules) erro
 
 func (r *TradeRepo) UpdateOwnerVisibility(userID int64, visibility model.TradeOwnerVisibility) error {
 	return r.saveSetting(userID, "owner_visibility", visibility)
+}
+
+func (r *TradeRepo) UpdatePricingConfig(userID int64, cfg model.TradePricingConfig) error {
+	return r.saveSetting(userID, "pricing_config", cfg)
 }
 
 func (r *TradeRepo) GetCompanyPackingLists() ([]model.TradeCompanyPackingListProfile, error) {

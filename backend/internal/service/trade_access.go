@@ -596,9 +596,24 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 	} else if !orderAccess.CanViewSupplierPricing {
 		for index := range order.SupplierQuotes {
 			quote := &order.SupplierQuotes[index]
+			quote.SupplierLink = ""
 			quote.Currency = ""
 			quote.UnitPrice = 0
+			quote.QuoteCurrency = ""
+			quote.ExchangeRate = 0
+			quote.MarkupPercent = 0
+			quote.QuotedUnitPrice = 0
+			quote.ProfitUnitCNY = 0
+			quote.ProfitTotalCNY = 0
 			quote.Notes = ""
+		}
+	} else if !orderAccess.CanViewProfit && !isTradeQuoteStage(order.Stage) {
+		for index := range order.SupplierQuotes {
+			quote := &order.SupplierQuotes[index]
+			quote.MarkupPercent = 0
+			quote.QuotedUnitPrice = 0
+			quote.ProfitUnitCNY = 0
+			quote.ProfitTotalCNY = 0
 		}
 	}
 	for index := range order.Items {
@@ -611,6 +626,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		}
 		if !orderAccess.CanViewSupplier {
 			item.SupplierName = ""
+			item.SupplierLink = ""
 		}
 		if !orderAccess.CanViewSupplierPricing {
 			item.PurchaseCurrency = ""

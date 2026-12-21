@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { safeExternalHttpUrl } from "@/lib/tradeQuotePricing";
 import type {
   TradeQuoteSheetBinding,
   TradeQuoteSheetMatch,
@@ -289,7 +290,7 @@ export function QuoteSheetPickerModal({
                 搜核心型号：{shortHint}
               </button>
             )}
-            {activeBindings.length > 1 && (
+            {activeBindings.length > 1 && data?.can_manage_bindings && (
               <>
                 <button
                   type="button"
@@ -421,15 +422,28 @@ export function QuoteSheetPickerModal({
               )}
             </div>
           ) : !data || data.matches.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 py-12 text-center">
-              <Search className="h-8 w-8 text-slate-300" />
-              <div className="mt-2.5 text-sm font-semibold text-slate-700">
-                在已关联报价表中未找到「{query || "相关型号"}」的历史报价
+            data?.require_specific_sku && query.trim().length < (data.min_query_length || 3) ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#2F567E]/30 bg-[#2F567E]/[0.03] px-6 py-12 text-center">
+                <Search className="h-9 w-9 text-[#2F567E]/60" />
+                <div className="mt-3 text-sm font-bold text-slate-800">
+                  按具体产品型号定向查询历史参考价
+                </div>
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
+                  {data.notice ||
+                    "请输入至少 3 位具体产品型号（如 MDS-B-V2-2020、CIPR-GA70...），系统将仅返回该型号的历史参考价；不支持浏览整张报价总表。"}
+                </p>
               </div>
-              <p className="mt-1 text-xs text-slate-500">
-                可以尝试缩短型号关键词（例如只输入核心数字段）或清除供应商筛选。
-              </p>
-            </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 py-12 text-center">
+                <Search className="h-8 w-8 text-slate-300" />
+                <div className="mt-2.5 text-sm font-semibold text-slate-700">
+                  在已关联报价表中未找到「{query || "相关型号"}」的历史报价
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  可以尝试输入型号的核心字母/数字段（至少 3 位）重新查询。
+                </p>
+              </div>
+            )
           ) : (
             <div className="space-y-2.5">
               {data.matches.map((item, idx) => {
@@ -489,27 +503,33 @@ export function QuoteSheetPickerModal({
                               )}
                             </span>
                           )}
-                          <a
-                            href={`/sheets/${item.workbook_id}/${item.sheet_id}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-[#2F567E]"
-                            title="打开原表格核对上下文"
-                          >
-                            <span className="max-w-[200px] truncate">
-                              {item.binding_label || `${item.workbook_name} · ${item.sheet_name}`}
+                          {item.workbook_id > 0 && item.sheet_id > 0 ? (
+                            <a
+                              href={`/sheets/${item.workbook_id}/${item.sheet_id}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-[#2F567E]"
+                              title="打开原表格核对上下文"
+                            >
+                              <span className="max-w-[200px] truncate">
+                                {item.binding_label || `${item.workbook_name} · ${item.sheet_name}`}
+                              </span>
+                              {item.row_number > 0 && <span>第 {item.row_number} 行</span>}
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              定向型号参考（总表受保护）
                             </span>
-                            <span>第 {item.row_number} 行</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
+                          )}
                         </div>
 
-                        {/* Line 2: Supplier Price + Supplier Name + Selling Quote + Meta */}
+                        {/* Line 2: Supplier Price + Supplier Name/Link + Selling Quote + Meta */}
                         <div className="flex flex-wrap items-center gap-2.5">
                           {data.can_view_supplier_pricing && (
                             <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1">
                               <span className="text-[11px] font-medium text-emerald-700">
-                                供应商价
+                                {data.can_view_supplier_details === false ? "历史采购参考价" : "供应商价"}
                               </span>
                               <span className="text-sm font-bold tabular-nums text-emerald-900">
                                 {item.supplier_price
@@ -519,22 +539,50 @@ export function QuoteSheetPickerModal({
                             </div>
                           )}
 
-                          {data.can_view_supplier_pricing && item.supplier_name && (
-                            <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
-                              <Store className="h-3.5 w-3.5 text-[#2F567E]" />
-                              {item.supplier_name}
-                            </div>
-                          )}
+                          {data.can_view_supplier_details !== false &&
+                            (item.supplier_name || item.supplier_link) &&
+                            (() => {
+                              const safeLink = safeExternalHttpUrl(item.supplier_link);
+                              if (safeLink) {
+                                return (
+                                  <a
+                                    href={safeLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-sky-50/70 px-2.5 py-1 text-xs font-semibold text-[#2F567E] hover:bg-sky-100/80 hover:underline"
+                                    title={`打开供应商/商品链接：${safeLink}`}
+                                  >
+                                    <Store className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="max-w-[260px] truncate">
+                                      {item.supplier_name || "打开商品链接"}
+                                    </span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                  </a>
+                                );
+                              }
+                              return (
+                                <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
+                                  <Store className="h-3.5 w-3.5 text-[#2F567E]" />
+                                  {item.supplier_name}
+                                </div>
+                              );
+                            })()}
 
                           {data.can_view_customer_pricing && (item.sales_price || 0) > 0 && (
                             <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-2.5 py-1 text-xs">
                               <Tag className="h-3.5 w-3.5 text-[#2F567E]" />
-                              <span className="text-slate-600">历史对客价</span>
+                              <span className="text-slate-600">历史加利润对客价</span>
                               <strong className="tabular-nums text-[#2F567E]">
                                 {item.sales_currency || "USD"}{" "}
                                 {item.sales_price?.toLocaleString("zh-CN")}
                               </strong>
                             </div>
+                          )}
+
+                          {item.lead_time && (
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                              交期 {item.lead_time}
+                            </span>
                           )}
 
                           {item.profit && (

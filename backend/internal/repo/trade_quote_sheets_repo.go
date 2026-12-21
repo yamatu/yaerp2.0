@@ -48,6 +48,8 @@ func scanQuoteSheetBinding(scanner tradeRowScanner) (*model.TradeQuoteSheetBindi
 		&item.Priority,
 		&item.Enabled,
 		&item.AllowSalesSellPrice,
+		&item.AllowSalesCostRef,
+		&item.AutoAppendEnabled,
 		&createdBy,
 		&item.CreatedAt,
 		&item.UpdatedAt,
@@ -68,7 +70,8 @@ func scanQuoteSheetBinding(scanner tradeRowScanner) (*model.TradeQuoteSheetBindi
 const quoteSheetBindingSelect = `
 	SELECT b.id, b.workbook_id, w.name, b.sheet_id, s.name, b.label, b.header_row,
 	       b.column_map, b.supplier_currency, b.sales_currency, b.priority, b.enabled,
-	       b.allow_sales_sell_price, b.created_by, b.created_at, b.updated_at, s.updated_at
+	       b.allow_sales_sell_price, b.allow_sales_cost_ref, b.auto_append_enabled,
+	       b.created_by, b.created_at, b.updated_at, s.updated_at
 	FROM trade_quote_sheet_bindings b
 	JOIN sheets s ON s.id = b.sheet_id
 	JOIN workbooks w ON w.id = s.workbook_id
@@ -117,8 +120,9 @@ func (r *TradeRepo) UpsertQuoteSheetBinding(binding *model.TradeQuoteSheetBindin
 		INSERT INTO trade_quote_sheet_bindings (
 			workbook_id, sheet_id, label, header_row, column_map,
 			supplier_currency, sales_currency, priority, enabled,
-			allow_sales_sell_price, created_by, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, NOW(), NOW())
+			allow_sales_sell_price, allow_sales_cost_ref, auto_append_enabled,
+			created_by, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
 		ON CONFLICT (sheet_id) DO UPDATE SET
 			workbook_id = EXCLUDED.workbook_id,
 			label = EXCLUDED.label,
@@ -129,6 +133,8 @@ func (r *TradeRepo) UpsertQuoteSheetBinding(binding *model.TradeQuoteSheetBindin
 			priority = EXCLUDED.priority,
 			enabled = EXCLUDED.enabled,
 			allow_sales_sell_price = EXCLUDED.allow_sales_sell_price,
+			allow_sales_cost_ref = EXCLUDED.allow_sales_cost_ref,
+			auto_append_enabled = EXCLUDED.auto_append_enabled,
 			updated_at = NOW()
 		RETURNING id
 	`,
@@ -142,6 +148,8 @@ func (r *TradeRepo) UpsertQuoteSheetBinding(binding *model.TradeQuoteSheetBindin
 		binding.Priority,
 		binding.Enabled,
 		binding.AllowSalesSellPrice,
+		binding.AllowSalesCostRef,
+		binding.AutoAppendEnabled,
 		binding.CreatedBy,
 	).Scan(&id)
 	if err != nil {
@@ -165,8 +173,10 @@ func (r *TradeRepo) UpdateQuoteSheetBinding(binding *model.TradeQuoteSheetBindin
 		    priority = $6,
 		    enabled = $7,
 		    allow_sales_sell_price = $8,
+		    allow_sales_cost_ref = $9,
+		    auto_append_enabled = $10,
 		    updated_at = NOW()
-		WHERE id = $9
+		WHERE id = $11
 	`,
 		binding.Label,
 		binding.HeaderRow,
@@ -176,6 +186,8 @@ func (r *TradeRepo) UpdateQuoteSheetBinding(binding *model.TradeQuoteSheetBindin
 		binding.Priority,
 		binding.Enabled,
 		binding.AllowSalesSellPrice,
+		binding.AllowSalesCostRef,
+		binding.AutoAppendEnabled,
 		binding.ID,
 	)
 	if err != nil {

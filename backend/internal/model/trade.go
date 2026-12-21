@@ -169,8 +169,10 @@ type TradeOrderItem struct {
 	TargetPrice      float64        `json:"target_price"`
 	QuotedPrice      float64        `json:"quoted_price"`
 	SupplierName     string         `json:"supplier_name"`
+	SupplierLink     string         `json:"supplier_link,omitempty"`
 	PurchaseCurrency string         `json:"purchase_currency"`
 	PurchasePrice    float64        `json:"purchase_price"`
+	WeightKG         float64        `json:"weight_kg,omitempty"`
 	ReceivedQuantity float64        `json:"received_quantity"`
 	AcceptedQuantity float64        `json:"accepted_quantity"`
 	PackedQuantity   float64        `json:"packed_quantity"`
@@ -267,28 +269,50 @@ type TradeOrderStageEvent struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
+const (
+	TradeQuoteAdjustInitial                  = "initial"
+	TradeQuoteAdjustSupplierBargainKeepPrice = "supplier_bargain_keep_price"
+	TradeQuoteAdjustCutMarginOnly            = "cut_margin_only"
+	TradeQuoteAdjustSupplierBargainKeepMargin = "supplier_bargain_keep_margin"
+	TradeQuoteAdjustBothCut                  = "both_cut"
+)
+
 type TradeSupplierQuote struct {
-	ID            int64      `json:"id"`
-	OrderID       int64      `json:"order_id"`
-	OrderItemID   int64      `json:"order_item_id"`
-	LineNo        int        `json:"line_no"`
-	SheetRowIndex int        `json:"sheet_row_index"`
-	SupplierID    *int64     `json:"supplier_id,omitempty"`
-	SupplierCode  string     `json:"supplier_code"`
-	SupplierName  string     `json:"supplier_name"`
-	SKU           string     `json:"sku"`
-	ProductName   string     `json:"product_name"`
-	Currency      string     `json:"currency"`
-	UnitPrice     float64    `json:"unit_price"`
-	MOQ           float64    `json:"moq"`
-	LeadTimeDays  int        `json:"lead_time_days"`
-	ValidUntil    *time.Time `json:"valid_until,omitempty"`
-	IsSelected    bool       `json:"is_selected"`
-	Notes         string     `json:"notes"`
-	CreatedBy     int64      `json:"created_by"`
-	CreatedByName string     `json:"created_by_name"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID                   int64      `json:"id"`
+	OrderID              int64      `json:"order_id"`
+	OrderItemID          int64      `json:"order_item_id"`
+	LineNo               int        `json:"line_no"`
+	SheetRowIndex        int        `json:"sheet_row_index"`
+	SupplierID           *int64     `json:"supplier_id,omitempty"`
+	SupplierCode         string     `json:"supplier_code"`
+	SupplierName         string     `json:"supplier_name"`
+	SupplierLink         string     `json:"supplier_link,omitempty"`
+	SKU                  string     `json:"sku"`
+	ProductName          string     `json:"product_name"`
+	Quantity             float64    `json:"quantity,omitempty"`
+	Currency             string     `json:"currency"`
+	UnitPrice            float64    `json:"unit_price"`
+	QuoteCurrency        string     `json:"quote_currency"`
+	ExchangeRate         float64    `json:"exchange_rate"`
+	MarkupPercent        float64    `json:"markup_percent"`
+	QuotedUnitPrice      float64    `json:"quoted_unit_price"`
+	ProfitUnitCNY        float64    `json:"profit_unit_cny"`
+	ProfitTotalCNY       float64    `json:"profit_total_cny"`
+	WeightKG             float64    `json:"weight_kg,omitempty"`
+	RoundNo              int        `json:"round_no"`
+	ParentQuoteID        *int64     `json:"parent_quote_id,omitempty"`
+	AdjustMode           string     `json:"adjust_mode"`
+	SheetSyncedBindingID *int64     `json:"sheet_synced_binding_id,omitempty"`
+	SheetSyncedRow       int        `json:"sheet_synced_row,omitempty"`
+	MOQ                  float64    `json:"moq"`
+	LeadTimeDays         int        `json:"lead_time_days"`
+	ValidUntil           *time.Time `json:"valid_until,omitempty"`
+	IsSelected           bool       `json:"is_selected"`
+	Notes                string     `json:"notes"`
+	CreatedBy            int64      `json:"created_by"`
+	CreatedByName        string     `json:"created_by_name"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 type TradeCustomerQuoteItem struct {
@@ -574,12 +598,29 @@ type TradePosition struct {
 	Members     []TradePositionMember `json:"members"`
 }
 
+type TradePricingConfig struct {
+	DefaultUSDCNYRate    float64                       `json:"default_usd_cny_rate"`
+	DefaultMarkupPercent float64                       `json:"default_markup_percent"`
+	MonthlyExchangeRates map[string]map[string]float64 `json:"monthly_exchange_rates"`
+	AllowSalesSKULookup  bool                          `json:"allow_sales_sku_lookup"`
+}
+
+func DefaultTradePricingConfig() TradePricingConfig {
+	return TradePricingConfig{
+		DefaultUSDCNYRate:    7.20,
+		DefaultMarkupPercent: 15,
+		MonthlyExchangeRates: map[string]map[string]float64{},
+		AllowSalesSKULookup:  true,
+	}
+}
+
 type TradeSettings struct {
 	PaymentMethods           []string                       `json:"payment_methods"`
 	PaymentRecordPermissions []TradePaymentRecordPermission `json:"payment_record_permissions"`
 	PIProfile                TradePIProfile                 `json:"pi_profile"`
 	Modules                  TradeModules                   `json:"modules"`
 	OwnerVisibility          TradeOwnerVisibility           `json:"owner_visibility"`
+	PricingConfig            TradePricingConfig             `json:"pricing_config"`
 }
 
 // TradeOwnerVisibility lets the salesperson who owns an order see the data
@@ -1365,6 +1406,8 @@ type CreateTradeOrderItemRequest struct {
 	SalesPrice       float64 `json:"sales_price"`
 	FreightAmount    float64 `json:"freight_amount"`
 	SupplierName     string  `json:"supplier_name"`
+	SupplierLink     *string `json:"supplier_link,omitempty"`
+	WeightKG         *float64 `json:"weight_kg,omitempty"`
 	PurchaseCurrency string  `json:"purchase_currency"`
 	PurchasePrice    float64 `json:"purchase_price"`
 }
@@ -1383,8 +1426,10 @@ type UpdateTradeStageItemRequest struct {
 	Unit             string         `json:"unit"`
 	TargetPrice      float64        `json:"target_price"`
 	SupplierName     string         `json:"supplier_name"`
+	SupplierLink     *string        `json:"supplier_link,omitempty"`
 	PurchaseCurrency string         `json:"purchase_currency"`
 	PurchasePrice    float64        `json:"purchase_price"`
+	WeightKG         *float64       `json:"weight_kg,omitempty"`
 	ReceivedQuantity float64        `json:"received_quantity"`
 	AcceptedQuantity float64        `json:"accepted_quantity"`
 	PackedQuantity   float64        `json:"packed_quantity"`
@@ -1434,6 +1479,8 @@ type TradeOrderPricingItem struct {
 	SalesPrice       float64 `json:"sales_price"`
 	FreightAmount    float64 `json:"freight_amount"`
 	SupplierName     string  `json:"supplier_name"`
+	SupplierLink     *string `json:"supplier_link,omitempty"`
+	WeightKG         *float64 `json:"weight_kg,omitempty"`
 	PurchaseCurrency string  `json:"purchase_currency"`
 	PurchasePrice    float64 `json:"purchase_price"`
 }
@@ -1533,14 +1580,27 @@ type CreateTradeSupplierRequest struct {
 }
 
 type UpsertTradeSupplierQuoteRequest struct {
-	OrderItemID  int64   `json:"order_item_id" binding:"required"`
-	SupplierID   int64   `json:"supplier_id" binding:"required"`
-	Currency     string  `json:"currency"`
-	UnitPrice    float64 `json:"unit_price" binding:"gte=0"`
-	MOQ          float64 `json:"moq" binding:"gte=0"`
-	LeadTimeDays int     `json:"lead_time_days" binding:"gte=0"`
-	ValidUntil   string  `json:"valid_until"`
-	Notes        string  `json:"notes"`
+	OrderItemID     int64    `json:"order_item_id" binding:"required"`
+	SupplierID      int64    `json:"supplier_id" binding:"required"`
+	SupplierLink    string   `json:"supplier_link"`
+	Currency        string   `json:"currency"`
+	UnitPrice       float64  `json:"unit_price" binding:"gte=0"`
+	QuoteCurrency   string   `json:"quote_currency"`
+	ExchangeRate    float64  `json:"exchange_rate" binding:"gte=0"`
+	MarkupPercent   float64  `json:"markup_percent"`
+	QuotedUnitPrice float64  `json:"quoted_unit_price" binding:"gte=0"`
+	ProfitUnitCNY   float64  `json:"profit_unit_cny"`
+	ProfitTotalCNY  float64  `json:"profit_total_cny"`
+	WeightKG        float64  `json:"weight_kg" binding:"gte=0"`
+	RoundNo         int      `json:"round_no"`
+	ParentQuoteID   *int64   `json:"parent_quote_id,omitempty"`
+	AdjustMode      string   `json:"adjust_mode"`
+	SyncToSheet     *bool    `json:"sync_to_sheet,omitempty"`
+	AutoSelect      *bool    `json:"auto_select,omitempty"`
+	MOQ             float64  `json:"moq" binding:"gte=0"`
+	LeadTimeDays    int      `json:"lead_time_days" binding:"gte=0"`
+	ValidUntil      string   `json:"valid_until"`
+	Notes           string   `json:"notes"`
 }
 
 type BatchTradeSupplierQuoteRequest struct {
@@ -1550,15 +1610,25 @@ type BatchTradeSupplierQuoteRequest struct {
 // TradeSupplierQuoteEntry names its supplier either by ID or by name; a name
 // that matches no supplier creates one.
 type TradeSupplierQuoteEntry struct {
-	OrderItemID  int64   `json:"order_item_id"`
-	SupplierID   int64   `json:"supplier_id"`
-	SupplierName string  `json:"supplier_name"`
-	Currency     string  `json:"currency"`
-	UnitPrice    float64 `json:"unit_price"`
-	MOQ          float64 `json:"moq"`
-	LeadTimeDays int     `json:"lead_time_days"`
-	ValidUntil   string  `json:"valid_until"`
-	Notes        string  `json:"notes"`
+	OrderItemID     int64   `json:"order_item_id"`
+	SupplierID      int64   `json:"supplier_id"`
+	SupplierName    string  `json:"supplier_name"`
+	SupplierLink    string  `json:"supplier_link"`
+	Currency        string  `json:"currency"`
+	UnitPrice       float64 `json:"unit_price"`
+	QuoteCurrency   string  `json:"quote_currency"`
+	ExchangeRate    float64 `json:"exchange_rate"`
+	MarkupPercent   float64 `json:"markup_percent"`
+	QuotedUnitPrice float64 `json:"quoted_unit_price"`
+	WeightKG        float64 `json:"weight_kg"`
+	ParentQuoteID   *int64  `json:"parent_quote_id,omitempty"`
+	AdjustMode      string  `json:"adjust_mode"`
+	SyncToSheet     *bool   `json:"sync_to_sheet,omitempty"`
+	AutoSelect      *bool   `json:"auto_select,omitempty"`
+	MOQ             float64 `json:"moq"`
+	LeadTimeDays    int     `json:"lead_time_days"`
+	ValidUntil      string  `json:"valid_until"`
+	Notes           string  `json:"notes"`
 }
 
 type TradeItemAvailabilityInput struct {
@@ -1570,6 +1640,7 @@ type TradeItemAvailabilityInput struct {
 type SaveTradeSupplierQuotesRequest struct {
 	Quotes       []TradeSupplierQuoteEntry    `json:"quotes"`
 	Availability []TradeItemAvailabilityInput `json:"availability"`
+	SyncToSheet  *bool                        `json:"sync_to_sheet,omitempty"`
 }
 
 type SaveTradeSupplierQuotesResult struct {
@@ -1577,6 +1648,8 @@ type SaveTradeSupplierQuotesResult struct {
 	SavedQuotes      int             `json:"saved_quotes"`
 	CreatedSuppliers []TradeSupplier `json:"created_suppliers"`
 	UnavailableItems int             `json:"unavailable_items"`
+	SyncedSheetRows  int             `json:"synced_sheet_rows"`
+	SyncWarning      string          `json:"sync_warning,omitempty"`
 }
 
 type TradeCustomerQuoteItemInput struct {
@@ -1663,6 +1736,14 @@ type UpdateTradeSettingsRequest struct {
 	PaymentMethods           []string                       `json:"payment_methods" binding:"required"`
 	PaymentRecordPermissions []TradePaymentRecordPermission `json:"payment_record_permissions"`
 	PIProfile                *TradePIProfile                `json:"pi_profile"`
+	PricingConfig            *TradePricingConfig            `json:"pricing_config,omitempty"`
+}
+
+type UpdateTradePricingConfigRequest struct {
+	DefaultUSDCNYRate    float64                       `json:"default_usd_cny_rate"`
+	DefaultMarkupPercent float64                       `json:"default_markup_percent"`
+	MonthlyExchangeRates map[string]map[string]float64 `json:"monthly_exchange_rates"`
+	AllowSalesSKULookup  *bool                         `json:"allow_sales_sku_lookup,omitempty"`
 }
 
 type TradePIRequest struct {

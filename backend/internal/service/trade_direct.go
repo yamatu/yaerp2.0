@@ -45,6 +45,12 @@ func applyTradeItemPricing(item *model.TradeOrderItem, input model.TradeOrderPri
 		return
 	}
 	item.SupplierName = strings.TrimSpace(input.SupplierName)
+	if input.SupplierLink != nil {
+		item.SupplierLink = sanitizeSupplierLinkOrEmpty(*input.SupplierLink)
+	}
+	if input.WeightKG != nil && *input.WeightKG >= 0 {
+		item.WeightKG = nonNegativeTradeValue(*input.WeightKG)
+	}
 	item.PurchasePrice = nonNegativeTradeValue(input.PurchasePrice)
 	// Validated by the callers; a bad value cannot reach this point.
 	item.PurchaseCurrency, _ = normalizeTradePurchaseCurrency(input.PurchaseCurrency)
