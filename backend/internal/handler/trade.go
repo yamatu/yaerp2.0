@@ -1681,3 +1681,115 @@ func (h *TradeHandler) BatchUpdateOrderForwarder(c *gin.Context) {
 	}
 	response.OK(c, result)
 }
+
+func (h *TradeHandler) GetCompanyPackingLists(c *gin.Context) {
+	config, err := h.service.GetCompanyPackingLists(c.GetInt64("user_id"), realOperatorID(c))
+	if err != nil {
+		response.ServerError(c, err.Error())
+		return
+	}
+	response.OK(c, config)
+}
+
+func (h *TradeHandler) SaveCompanyPackingLists(c *gin.Context) {
+	var request model.UpdateTradeCompanyPackingListsRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "公司装箱单模板参数无效")
+		return
+	}
+	config, err := h.service.SaveCompanyPackingLists(realOperatorID(c), &request)
+	if err != nil {
+		if strings.Contains(err.Error(), "只有管理员") {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, config)
+}
+
+func (h *TradeHandler) UploadCompanyPackingListLogo(c *gin.Context) {
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		response.BadRequest(c, "请选择要上传的公司 Logo 图片")
+		return
+	}
+	defer file.Close()
+	result, err := h.service.UploadCompanyPackingListLogo(realOperatorID(c), file, header)
+	if err != nil {
+		if strings.Contains(err.Error(), "只有管理员") {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
+func parseOptionalBoolQuery(c *gin.Context, key string) *bool {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return nil
+	}
+	v := raw == "1" || strings.EqualFold(raw, "true")
+	return &v
+}
+
+func (h *TradeHandler) CompanyPackingListPDF(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	trayStart, _ := strconv.Atoi(strings.TrimSpace(c.Query("tray_start")))
+	opts := &model.TradeCompanyPackingListRenderOptions{
+		ProfileID:           strings.TrimSpace(c.Query("profile_id")),
+		Layout:              strings.TrimSpace(c.Query("layout")),
+		ShowPrices:          parseOptionalBoolQuery(c, "show_prices"),
+		CleanSKU:            parseOptionalBoolQuery(c, "clean_sku"),
+		ShowItemDescription: parseOptionalBoolQuery(c, "show_item_description"),
+		ShowCartonSummary:   parseOptionalBoolQuery(c, "show_carton_summary"),
+		ShowBarcode:         parseOptionalBoolQuery(c, "show_barcode"),
+		TrayStart:           trayStart,
+	}
+	data, filename, err := h.service.GenerateCompanyPackingListPDF(c.GetInt64("user_id"), orderID, opts)
+	if err != nil {
+		if strings.Contains(err.Error(), "无权") {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	disposition := "inline"
+	if c.Query("download") == "1" {
+		disposition = "attachment"
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filename))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/pdf", data)
+}
+
+func (h *TradeHandler) BatchCompanyPackingListPDF(c *gin.Context) {
+	var request model.BatchCompanyPackingListRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "请选择需要批量打印装箱单的订单")
+		return
+	}
+	data, filename, err := h.service.GenerateBatchCompanyPackingListPDF(c.GetInt64("user_id"), &request)
+	if err != nil {
+		if strings.Contains(err.Error(), "无权") {
+			response.Forbidden(c, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/pdf", data)
+}

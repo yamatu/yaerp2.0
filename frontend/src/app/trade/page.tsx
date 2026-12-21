@@ -168,8 +168,18 @@ const OrdoroImportModal = dynamic(
   { ssr: false },
 );
 import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
+import { CompanyPackingListConfigPanel } from "@/components/trade/CompanyPackingListConfigPanel";
+import {
+  canPrintOrderPackingList,
+  isOrdoroOrder,
+  saveOrDownloadPDFBlob,
+} from "@/lib/trade/pdfBridge";
 const OrdoroLabelModal = dynamic(
   () => import("@/components/trade/OrdoroLabelModal").then((m) => m.OrdoroLabelModal),
+  { ssr: false },
+);
+const CompanyPackingListModal = dynamic(
+  () => import("@/components/trade/CompanyPackingListModal").then((m) => m.CompanyPackingListModal),
   { ssr: false },
 );
 const ProductLabelEditorModal = dynamic(
@@ -355,6 +365,7 @@ type SettingsTab =
   | "payment_permissions"
   | "payments"
   | "pi"
+  | "company_packing"
   | "ordoro";
 
 const MODULE_OPTIONS: Array<{
@@ -1228,6 +1239,7 @@ function TradeWorkspacePageContent() {
   const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
   const [syncingOrdersSheet, setSyncingOrdersSheet] = useState(false);
   const [ordoroLabelOrder, setOrdoroLabelOrder] = useState<TradeOrder | null>(null);
+  const [companyPackingOrder, setCompanyPackingOrder] = useState<TradeOrder | null>(null);
   const [productLabelOrder, setProductLabelOrder] = useState<TradeOrder | null>(null);
   const [scanModalState, setScanModalState] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
@@ -3456,7 +3468,11 @@ function TradeWorkspacePageContent() {
   );
 
   const handleKanbanOpenOrdoroLabel = useCallback((order: TradeOrder) => {
-    setOrdoroLabelOrder(order);
+    if (isOrdoroOrder(order)) {
+      setOrdoroLabelOrder(order);
+    } else {
+      setCompanyPackingOrder(order);
+    }
   }, []);
 
   const openOrderSupplement = async (order: TradeOrder, preferFull = false) => {
@@ -3798,6 +3814,40 @@ function TradeWorkspacePageContent() {
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [detailMoreActionsOpen]);
+
+  const printBatchCompanyPackingLists = async () => {
+    if (selectedOrderIds.length === 0) return;
+    setBatchPrintingLabels(true);
+    setError("");
+    try {
+      const response = await api.download("/trade/company-packing-lists/batch", {
+        method: "POST",
+        body: JSON.stringify({ order_ids: selectedOrderIds, options: {} }),
+      });
+      if (!response.ok) {
+        let message = "批量生成公司装箱单失败。";
+        try {
+          const body = (await response.json()) as { message?: string };
+          if (body.message) message = body.message;
+        } catch {
+          // keep fallback
+        }
+        throw new Error(message);
+      }
+      const pdf = new Blob([await response.blob()], { type: "application/pdf" });
+      await saveOrDownloadPDFBlob(
+        pdf,
+        `company-packing-lists-batch-${selectedOrderIds.length}.pdf`,
+        "print",
+      );
+    } catch (batchError) {
+      setError(
+        batchError instanceof Error ? batchError.message : "批量生成公司装箱单失败。",
+      );
+    } finally {
+      setBatchPrintingLabels(false);
+    }
+  };
 
   const printBatchOrdoroLabels = async (type: "ordoro_packing_list" | "single_page" | "multi_page") => {
     if (selectedOrderIds.length === 0) return;
@@ -6773,15 +6823,21 @@ function TradeWorkspacePageContent() {
                                 <Tag className="h-3.5 w-3.5 shrink-0" />
                                 产品标签
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setOrdoroLabelOrder(order)}
-                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 active:bg-slate-50"
-                                title="Ordoro 装箱单"
-                              >
-                                <Printer className="h-3.5 w-3.5 shrink-0" />
-                                装箱单
-                              </button>
+                              {canPrintOrderPackingList(order) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    isOrdoroOrder(order)
+                                      ? setOrdoroLabelOrder(order)
+                                      : setCompanyPackingOrder(order)
+                                  }
+                                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 active:bg-slate-50"
+                                  title={isOrdoroOrder(order) ? "Ordoro 装箱单" : "公司装箱单"}
+                                >
+                                  <Printer className="h-3.5 w-3.5 shrink-0" />
+                                  {isOrdoroOrder(order) ? "Ordoro 装箱单" : "公司装箱单"}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void openOrderDetail(order)}
@@ -6902,14 +6958,20 @@ function TradeWorkspacePageContent() {
                                   <Tag className="h-3 w-3" />
                                   产品标签
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setOrdoroLabelOrder(order)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600"
-                                >
-                                  <Printer className="h-3 w-3" />
-                                  Ordoro 装箱单
-                                </button>
+                                {canPrintOrderPackingList(order) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      isOrdoroOrder(order)
+                                        ? setOrdoroLabelOrder(order)
+                                        : setCompanyPackingOrder(order)
+                                    }
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600"
+                                  >
+                                    <Printer className="h-3 w-3" />
+                                    {isOrdoroOrder(order) ? "Ordoro 装箱单" : "公司装箱单"}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => void openOrderDetail(order)}
@@ -6945,6 +7007,7 @@ function TradeWorkspacePageContent() {
                       ? () => setBatchForwarderOpen(true)
                       : undefined
                   }
+                  onPrintCompanyPackingList={() => void printBatchCompanyPackingLists()}
                   onPrintOrdoroPackingList={() => void printBatchOrdoroLabels("ordoro_packing_list")}
                   onPrintSinglePage={() => void printBatchOrdoroLabels("single_page")}
                   onPrintMultiPage={() => void printBatchOrdoroLabels("multi_page")}
@@ -7052,9 +7115,7 @@ function TradeWorkspacePageContent() {
                             ? CANCELLED_STAGE_DEF
                             : stageDefinition(order.stage, order);
                           const StageIcon = stage?.icon || BriefcaseBusiness;
-                          const hasOrdoro = Boolean(
-                            order.ordoro_order_number || order.source === "ordoro",
-                          );
+                          const hasOrdoro = isOrdoroOrder(order);
                           const isChecked = selectedOrderIdSet.has(order.id);
                           const isExpanded = expandedOrderIdSet.has(order.id);
                           const items = order.items || [];
@@ -7514,23 +7575,27 @@ function TradeWorkspacePageContent() {
                                       <Tag className="h-3.5 w-3.5 shrink-0" />
                                       <span>产品标签</span>
                                     </button>
-                                    {(!isDomesticOrder(order) || hasOrdoro) && (
+                                    {canPrintOrderPackingList(order) && (
                                       <button
                                         type="button"
-                                        onClick={() => setOrdoroLabelOrder(order)}
+                                        onClick={() =>
+                                          hasOrdoro
+                                            ? setOrdoroLabelOrder(order)
+                                            : setCompanyPackingOrder(order)
+                                        }
                                         className={`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium leading-none transition ${
                                           hasOrdoro
                                             ? "border-[#2F567E] bg-[#2F567E] text-white hover:bg-[#254668]"
-                                            : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+                                            : "border-slate-200 bg-white text-slate-700 hover:border-[#2F567E]/40 hover:bg-slate-50 hover:text-[#2F567E]"
                                         }`}
                                         title={
                                           hasOrdoro
                                             ? "打印 Ordoro 装箱单"
-                                            : "绑定 Ordoro 单号"
+                                            : "打印公司装箱单"
                                         }
                                       >
                                         <Printer className="h-3.5 w-3.5 shrink-0" />
-                                        <span>{hasOrdoro ? "装箱单" : "关联 Ordoro"}</span>
+                                        <span>{hasOrdoro ? "装箱单" : "公司装箱单"}</span>
                                       </button>
                                     )}
                                     {order.channel_id && (
@@ -7613,14 +7678,20 @@ function TradeWorkspacePageContent() {
                                             <Tag className="h-3 w-3" />
                                             产品标签
                                           </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setOrdoroLabelOrder(order)}
-                                            className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-[#2F567E]"
-                                          >
-                                            <Printer className="h-3 w-3" />
-                                            Ordoro 装箱单
-                                          </button>
+                                          {canPrintOrderPackingList(order) && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                hasOrdoro
+                                                  ? setOrdoroLabelOrder(order)
+                                                  : setCompanyPackingOrder(order)
+                                              }
+                                              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-[#2F567E]"
+                                            >
+                                              <Printer className="h-3 w-3" />
+                                              {hasOrdoro ? "Ordoro 装箱单" : "公司装箱单"}
+                                            </button>
+                                          )}
                                           <button
                                             type="button"
                                             onClick={() => void openOrderDetail(order)}
@@ -10197,6 +10268,13 @@ function TradeWorkspacePageContent() {
           />
         )}
 
+        {companyPackingOrder && (
+          <CompanyPackingListModal
+            order={companyPackingOrder}
+            onClose={() => setCompanyPackingOrder(null)}
+          />
+        )}
+
         {productLabelOrder && (
           <ProductLabelEditorModal
             order={productLabelOrder}
@@ -10427,6 +10505,13 @@ function TradeWorkspacePageContent() {
                   className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "pi" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
                 >
                   PI 抬头与收款
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab("company_packing")}
+                  className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium ${settingsTab === "company_packing" ? "border-slate-900 text-slate-900" : "border-transparent text-slate-400"}`}
+                >
+                  公司装箱单
                 </button>
                 <button
                   type="button"
@@ -10756,6 +10841,8 @@ function TradeWorkspacePageContent() {
                       )}
                     </div>
                   </div>
+                ) : settingsTab === "company_packing" ? (
+                  <CompanyPackingListConfigPanel />
                 ) : settingsTab === "ordoro" ? (
                   <OrdoroAccountsPanel users={users} />
                 ) : settingsTab === "payments" ? (
@@ -10971,7 +11058,7 @@ function TradeWorkspacePageContent() {
                 >
                   关闭
                 </button>
-                {settingsTab !== "modules" && settingsTab !== "ordoro" && <button
+                {settingsTab !== "modules" && settingsTab !== "ordoro" && settingsTab !== "company_packing" && <button
                   type="button"
                   onClick={() =>
                     void (settingsTab === "positions"
@@ -11105,15 +11192,25 @@ function TradeWorkspacePageContent() {
                       产品标签
                     </button>
                   )}
-                  {showPacking && (detailOrder.source==="ordoro" || detailOrder.ordoro_order_number) && <button
-                    type="button"
-                    onClick={() => setOrdoroLabelOrder(detailOrder)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                    title="打印 Ordoro 装箱单"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    装箱单
-                  </button>}
+                  {showPacking && canPrintOrderPackingList(detailOrder) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isOrdoroOrder(detailOrder)
+                          ? setOrdoroLabelOrder(detailOrder)
+                          : setCompanyPackingOrder(detailOrder)
+                      }
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
+                      title={
+                        isOrdoroOrder(detailOrder)
+                          ? "打印 Ordoro 装箱单"
+                          : "打印公司装箱单"
+                      }
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      {isOrdoroOrder(detailOrder) ? "Ordoro 装箱单" : "公司装箱单"}
+                    </button>
+                  )}
                   {(() => {
                     const custEmail = customers.find(
                       (c) => c.id === detailOrder.customer_id,

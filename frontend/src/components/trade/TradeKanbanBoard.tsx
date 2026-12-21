@@ -303,10 +303,10 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                                     ? "bg-[#2F567E] text-white hover:bg-[#254668]"
                                     : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
                                 }`}
-                                title="打开面单与产品配货中心"
+                                title={hasOrdoro ? "打印 Ordoro 装箱单" : "打印公司装箱单"}
                               >
                                 <Printer className="h-3 w-3" />
-                                <span>{hasOrdoro ? "面单" : "配货"}</span>
+                                <span>{hasOrdoro ? "Ordoro 装箱单" : "装箱单"}</span>
                               </button>
                             )}
                             <span className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition group-hover:bg-indigo-50 group-hover:text-indigo-600">

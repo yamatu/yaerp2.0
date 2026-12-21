@@ -2643,6 +2643,47 @@ export interface TradeOrdoroPackingListProfile {
   logo_hash?: string;
 }
 
+export type TradeCompanyPackingListLayout = "letter_2up" | "a4_standard" | "thermal_4x6";
+
+export interface TradeCompanyPackingListProfile {
+  id: string;
+  name: string;
+  is_default: boolean;
+  layout: TradeCompanyPackingListLayout;
+  accent_color: string;
+  document_title: string;
+  company_name: string;
+  company_subtitle: string;
+  logo_attachment_id?: number | null;
+  logo_url?: string;
+  ship_from_address: string;
+  phone: string;
+  email: string;
+  website: string;
+  default_shipping_method: string;
+  header_note: string;
+  notes_label: string;
+  footer_text: string;
+  show_barcode: boolean;
+  show_tray_number: boolean;
+  show_ship_from: boolean;
+  show_ship_to: boolean;
+  show_shipping_method: boolean;
+  show_item_description: boolean;
+  clean_sku: boolean;
+  show_unit: boolean;
+  show_prices: boolean;
+  show_carton_summary: boolean;
+  show_order_notes: boolean;
+  show_signature_line: boolean;
+}
+
+export interface TradeCompanyPackingListConfig {
+  can_manage: boolean;
+  can_view_prices: boolean;
+  profiles: TradeCompanyPackingListProfile[];
+}
+
 export interface TradeOrdoroSearchHit {
   order_number: string;
   cart_order_id?: string;

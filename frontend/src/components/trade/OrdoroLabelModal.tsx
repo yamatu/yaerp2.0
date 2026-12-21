@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import { printOrOpenPDFBlob, saveOrDownloadPDFBlob } from "@/lib/trade/pdfBridge";
 
 import type { TradeOrder, TradeOrdoroOrderInfo, TradeOrdoroSearchHit } from "@/types";
 
@@ -60,6 +61,7 @@ export function OrdoroLabelModal({
   const [searchError, setSearchError] = useState("");
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const pdfUrlRef = useRef("");
+  const pdfBlobRef = useRef<Blob | null>(null);
   const mountedRef = useRef(true);
   const pdfSeqRef = useRef(0);
 
@@ -76,6 +78,7 @@ export function OrdoroLabelModal({
       window.URL.revokeObjectURL(pdfUrlRef.current);
       pdfUrlRef.current = "";
     }
+    pdfBlobRef.current = null;
     setPdfUrl("");
   }, []);
 
@@ -145,6 +148,7 @@ export function OrdoroLabelModal({
         const blob = await response.blob();
         if (!mountedRef.current || seq !== pdfSeqRef.current) return;
         revokePdf();
+        pdfBlobRef.current = blob;
         const url = window.URL.createObjectURL(blob);
         pdfUrlRef.current = url;
         setPdfUrl(url);
@@ -226,28 +230,14 @@ export function OrdoroLabelModal({
   }, [info, order.items]);
 
   const printLabelPdf = () => {
-    if (!pdfUrl) return;
-    try {
-      const win = iframeRef.current?.contentWindow;
-      if (win) {
-        win.focus();
-        win.print();
-        return;
-      }
-    } catch {
-      // cross-origin or browser viewer fallback
-    }
-    window.open(pdfUrl, "_blank", "noopener");
+    const filename = `label-${ordoroNoInput.trim() || order.order_no}-${pdfType}.pdf`;
+    void printOrOpenPDFBlob(pdfBlobRef.current, pdfUrl, iframeRef, filename);
   };
 
   const downloadLabelPdf = () => {
-    if (!pdfUrl) return;
-    const anchor = document.createElement("a");
-    anchor.href = pdfUrl;
-    anchor.download = `label-${ordoroNoInput.trim() || order.order_no}-${pdfType}.pdf`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+    if (!pdfBlobRef.current) return;
+    const filename = `label-${ordoroNoInput.trim() || order.order_no}-${pdfType}.pdf`;
+    void saveOrDownloadPDFBlob(pdfBlobRef.current, filename, "save");
   };
 
   return (

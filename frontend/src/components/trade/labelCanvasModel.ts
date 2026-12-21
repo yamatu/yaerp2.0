@@ -1273,7 +1273,17 @@ export function syncSceneWithOrderItems(
       );
       if (matchedIdx >= 0) {
         detectedSingleItemIndex = matchedIdx;
-        const expectedQty = formatQtyNumber(targetItems[matchedIdx].qty);
+        const matchedItem = targetItems[matchedIdx];
+        const sk = cellKey(onlyRow.row, skuCol);
+        const curSku = (nextCells[sk]?.text || "").trim();
+        if (curSku !== matchedItem.sku) {
+          nextCells[sk] = {
+            ...(nextCells[sk] || makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, skuCol)])),
+            text: matchedItem.sku,
+          };
+          changed = true;
+        }
+        const expectedQty = formatQtyNumber(matchedItem.qty);
         const qk = cellKey(onlyRow.row, qtyCol);
         const curQty = (nextCells[qk]?.text || "").trim();
         if (curQty !== expectedQty) {
@@ -1311,6 +1321,15 @@ export function syncSceneWithOrderItems(
       if (allMatched) {
         existingDataRows.forEach((rowInfo, idx) => {
           const item = targetItems[matchedOrderIndices[idx]];
+          const sk = cellKey(rowInfo.row, skuCol);
+          const curSku = (nextCells[sk]?.text || "").trim();
+          if (curSku !== item.sku) {
+            nextCells[sk] = {
+              ...(nextCells[sk] || makeDefaultDataCellStyle(el.cells[cellKey(dataStartRow, skuCol)])),
+              text: item.sku,
+            };
+            changed = true;
+          }
           const expectedQty = formatQtyNumber(item.qty);
           const qk = cellKey(rowInfo.row, qtyCol);
           const curQty = (nextCells[qk]?.text || "").trim();

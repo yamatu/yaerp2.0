@@ -2512,6 +2512,26 @@ func (r *TradeRepo) UpdateOwnerVisibility(userID int64, visibility model.TradeOw
 	return r.saveSetting(userID, "owner_visibility", visibility)
 }
 
+func (r *TradeRepo) GetCompanyPackingLists() ([]model.TradeCompanyPackingListProfile, error) {
+	var raw []byte
+	err := r.db.QueryRow(`SELECT value FROM trade_settings WHERE setting_key='company_packing_lists'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var profiles []model.TradeCompanyPackingListProfile
+	if err := json.Unmarshal(raw, &profiles); err != nil {
+		return nil, err
+	}
+	return profiles, nil
+}
+
+func (r *TradeRepo) SaveCompanyPackingLists(userID int64, profiles []model.TradeCompanyPackingListProfile) error {
+	return r.saveSetting(userID, "company_packing_lists", profiles)
+}
+
 func (r *TradeRepo) saveSetting(userID int64, key string, setting any) error {
 	value, err := json.Marshal(setting)
 	if err != nil {

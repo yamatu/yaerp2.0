@@ -560,7 +560,7 @@ func buildOrderPackingExcelSheet(f *excelize.File, order *model.TradeOrder) ([]s
 		rowNum++
 		r := rowNum + 2
 		_ = f.SetCellValue(sheet, fmt.Sprintf("A%d", r), rowNum)
-		_ = f.SetCellValue(sheet, fmt.Sprintf("B%d", r), firstNonEmptyTrade(item.SKU, item.ProductName))
+		_ = f.SetCellValue(sheet, fmt.Sprintf("B%d", r), cleanLabelPartNumber(firstNonEmptyTrade(item.SKU, item.ProductName)))
 		_ = f.SetCellValue(sheet, fmt.Sprintf("C%d", r), strings.TrimSpace(strings.Join(nonEmptyOrdoroParts(item.ProductName, item.Specification), " · ")))
 		_ = f.SetCellValue(sheet, fmt.Sprintf("D%d", r), qty)
 		_ = f.SetCellValue(sheet, fmt.Sprintf("E%d", r), item.GrossWeight)

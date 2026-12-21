@@ -7,6 +7,7 @@ interface TradeBulkActionBarProps {
   linkedOrdoroCount: number;
   printing: boolean;
   onBatchForwarder?: () => void;
+  onPrintCompanyPackingList?: () => void;
   onPrintOrdoroPackingList?: () => void;
   onPrintSinglePage: () => void;
   onPrintMultiPage: () => void;
@@ -19,6 +20,7 @@ export default function TradeBulkActionBar({
   linkedOrdoroCount,
   printing,
   onBatchForwarder,
+  onPrintCompanyPackingList,
   onPrintOrdoroPackingList,
   onPrintSinglePage,
   onPrintMultiPage,
@@ -33,9 +35,11 @@ export default function TradeBulkActionBar({
         <span>
           已勾选 <strong className="font-semibold tabular-nums">{selectedCount}</strong> 笔订单
         </span>
-        <span className="text-slate-400">
-          其中 {linkedOrdoroCount} 笔已关联 Ordoro
-        </span>
+        {linkedOrdoroCount > 0 && (
+          <span className="text-slate-400">
+            其中 {linkedOrdoroCount} 笔为 Ordoro 订单
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         {onBatchForwarder && (
@@ -48,7 +52,22 @@ export default function TradeBulkActionBar({
             批量发往货代
           </button>
         )}
-        {onPrintOrdoroPackingList && (
+        {onPrintCompanyPackingList && (
+          <button
+            type="button"
+            onClick={onPrintCompanyPackingList}
+            disabled={printing}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#2F567E] px-2.5 font-semibold text-white transition hover:bg-[#254668] disabled:opacity-50"
+          >
+            {printing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Printer className="h-3.5 w-3.5" />
+            )}
+            批量公司装箱单
+          </button>
+        )}
+        {linkedOrdoroCount > 0 && onPrintOrdoroPackingList && (
           <button
             type="button"
             onClick={onPrintOrdoroPackingList}
@@ -60,7 +79,7 @@ export default function TradeBulkActionBar({
             ) : (
               <Printer className="h-3.5 w-3.5" />
             )}
-            批量 Ordoro 原版装箱单
+            批量 Ordoro 装箱单
           </button>
         )}
         <button

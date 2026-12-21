@@ -476,9 +476,9 @@ func buildThermalOrdoroLabelsHTML(docs []*ordoroLabelDoc) string {
 		totalQty := 0.0
 		for i, line := range doc.Lines {
 			totalQty += line.Quantity
-			sku := firstNonEmptyTrade(line.SKU, line.ProductName, fmt.Sprintf("ITEM-%d", i+1))
+			sku := cleanLabelPartNumber(firstNonEmptyTrade(line.SKU, line.ProductName, fmt.Sprintf("ITEM-%d", i+1)))
 			desc := ""
-			if line.ProductName != "" && !strings.EqualFold(line.ProductName, sku) {
+			if line.ProductName != "" && !strings.EqualFold(line.ProductName, sku) && !hasConditionNoise(line.ProductName) {
 				desc = fmt.Sprintf(`<div class="sku-sub">%s</div>`, html.EscapeString(line.ProductName))
 			}
 			rows.WriteString(fmt.Sprintf(
@@ -603,11 +603,11 @@ func buildA4CombinedOrdoroLabelsHTML(docs []*ordoroLabelDoc) string {
 		totalQty := 0.0
 		for i, line := range doc.Lines {
 			totalQty += line.Quantity
-			sku := firstNonEmptyTrade(line.SKU, line.ProductName, fmt.Sprintf("ITEM-%d", i+1))
+			sku := cleanLabelPartNumber(firstNonEmptyTrade(line.SKU, line.ProductName, fmt.Sprintf("ITEM-%d", i+1)))
 			secondLine := ""
-			if line.ProductName != "" && !strings.EqualFold(line.ProductName, sku) {
+			if line.ProductName != "" && !strings.EqualFold(line.ProductName, sku) && !hasConditionNoise(line.ProductName) {
 				secondLine = fmt.Sprintf(`<div class="box-sub">%s</div>`, html.EscapeString(line.ProductName))
-			} else if line.Specification != "" {
+			} else if line.Specification != "" && !hasConditionNoise(line.Specification) {
 				secondLine = fmt.Sprintf(`<div class="box-sub">%s</div>`, html.EscapeString(line.Specification))
 			}
 			packingRows.WriteString(fmt.Sprintf(

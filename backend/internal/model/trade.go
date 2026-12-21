@@ -1747,3 +1747,75 @@ func (o *TradeOrder) IsDomestic() bool {
 	}
 	return NormalizeTradeDeliveryScope(o.DeliveryScope) == TradeDeliveryScopeDomestic
 }
+
+const (
+	CompanyPackingLayoutLetter2Up  = "letter_2up"
+	CompanyPackingLayoutA4Standard = "a4_standard"
+	CompanyPackingLayoutThermal4x6 = "thermal_4x6"
+)
+
+// TradeCompanyPackingListProfile stores one Ordoro-style company packing list
+// configuration template owned by the company (stored in trade_settings).
+type TradeCompanyPackingListProfile struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	IsDefault             bool   `json:"is_default"`
+	Layout                string `json:"layout"` // letter_2up | a4_standard | thermal_4x6
+	AccentColor           string `json:"accent_color"`
+	DocumentTitle         string `json:"document_title"`
+	CompanyName           string `json:"company_name"`
+	CompanySubtitle       string `json:"company_subtitle"`
+	LogoAttachmentID      *int64 `json:"logo_attachment_id,omitempty"`
+	LogoURL               string `json:"logo_url,omitempty"`
+	ShipFromAddress       string `json:"ship_from_address"`
+	Phone                 string `json:"phone"`
+	Email                 string `json:"email"`
+	Website               string `json:"website"`
+	DefaultShippingMethod string `json:"default_shipping_method"`
+	HeaderNote            string `json:"header_note"`
+	NotesLabel            string `json:"notes_label"`
+	FooterText            string `json:"footer_text"`
+	ShowBarcode           bool   `json:"show_barcode"`
+	ShowTrayNumber        bool   `json:"show_tray_number"`
+	ShowShipFrom          bool   `json:"show_ship_from"`
+	ShowShipTo            bool   `json:"show_ship_to"`
+	ShowShippingMethod    bool   `json:"show_shipping_method"`
+	ShowItemDescription   bool   `json:"show_item_description"`
+	CleanSKU              bool   `json:"clean_sku"`
+	ShowUnit              bool   `json:"show_unit"`
+	ShowPrices            bool   `json:"show_prices"`
+	ShowCartonSummary     bool   `json:"show_carton_summary"`
+	ShowOrderNotes        bool   `json:"show_order_notes"`
+	ShowSignatureLine     bool   `json:"show_signature_line"`
+}
+
+type TradeCompanyPackingListConfig struct {
+	CanManage     bool                             `json:"can_manage"`
+	CanViewPrices bool                             `json:"can_view_prices"`
+	Profiles      []TradeCompanyPackingListProfile `json:"profiles"`
+}
+
+type UpdateTradeCompanyPackingListsRequest struct {
+	Profiles []TradeCompanyPackingListProfile `json:"profiles" binding:"required,min=1"`
+}
+
+type TradeCompanyPackingListLogoResult struct {
+	AttachmentID int64  `json:"attachment_id"`
+	URL          string `json:"url"`
+}
+
+type TradeCompanyPackingListRenderOptions struct {
+	ProfileID           string `json:"profile_id"`
+	Layout              string `json:"layout"`
+	ShowPrices          *bool  `json:"show_prices,omitempty"`
+	CleanSKU            *bool  `json:"clean_sku,omitempty"`
+	ShowItemDescription *bool  `json:"show_item_description,omitempty"`
+	ShowCartonSummary   *bool  `json:"show_carton_summary,omitempty"`
+	ShowBarcode         *bool  `json:"show_barcode,omitempty"`
+	TrayStart           int    `json:"tray_start,omitempty"`
+}
+
+type BatchCompanyPackingListRequest struct {
+	OrderIDs []int64                              `json:"order_ids" binding:"required,min=1"`
+	Options  TradeCompanyPackingListRenderOptions `json:"options"`
+}

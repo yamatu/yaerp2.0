@@ -21,7 +21,10 @@ import {
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { A4SheetLayoutEditor, type A4PrintJob } from "@/components/trade/A4SheetLayoutEditor";
 import { CartonSheetEditor } from "@/components/trade/CartonSheetEditor";
+import { CompanyPackingListModal } from "@/components/trade/CompanyPackingListModal";
 import { OrdoroLabelModal } from "@/components/trade/OrdoroLabelModal";
+import { labelPartNumber } from "@/lib/trade/parts";
+import { canPrintOrderPackingList, isOrdoroOrder } from "@/lib/trade/pdfBridge";
 import {
   BUILTIN_CANVAS_PRESETS,
   DEFAULT_A4_LAYOUT,
@@ -269,7 +272,7 @@ export default function TradeLabelStudioPage() {
       for (let i = 0; i < count; i += 1) {
         jobs.push({
           key: `sku-${item.id}-${i}`,
-          title: `${item.sku || item.product_name} (${i + 1}/${count})`,
+          title: `${labelPartNumber(item.sku || item.product_name)} (${i + 1}/${count})`,
           ctx: buildOrderBindContext({...order, items:[item]}, item, `${i + 1}/${count}`),
         });
       }
@@ -742,14 +745,14 @@ export default function TradeLabelStudioPage() {
               <span>存为模板</span>
             </button>
 
-            {order && (
+            {order && canPrintOrderPackingList(order) && (
               <button
                 type="button"
                 onClick={() => setOrdoroModalOpen(true)}
                 className="hidden h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex"
               >
                 <Package className="h-3.5 w-3.5 text-[#2F567E]" />
-                Ordoro 装箱单
+                {isOrdoroOrder(order) ? "Ordoro 装箱单" : "公司装箱单"}
               </button>
             )}
 
@@ -878,7 +881,7 @@ export default function TradeLabelStudioPage() {
                               : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
                           }`}
                         >
-                          <span className="font-mono font-semibold">{item.sku || item.product_name}</span>
+                          <span className="font-mono font-semibold">{labelPartNumber(item.sku || item.product_name)}</span>
                           <span className={active ? "text-sky-100" : "text-slate-400"}>
                             ×{orderItemLabelQty(item)}
                           </span>
@@ -1058,7 +1061,7 @@ export default function TradeLabelStudioPage() {
                                 className="min-w-0 flex-1 text-left"
                               >
                                 <div className="truncate font-mono font-semibold text-slate-900">
-                                  {item.sku || item.product_name}
+                                  {labelPartNumber(item.sku || item.product_name)}
                                 </div>
                                 <div className="truncate text-[10.5px] text-slate-500">
                                   数量 {orderItemLabelQty(item)} {item.unit || ""}
@@ -1093,14 +1096,14 @@ export default function TradeLabelStudioPage() {
 
                   {/* Extra Actions */}
                   <div className="mt-auto space-y-2 border-t border-slate-100 pt-3">
-                    {order && (
+                    {order && canPrintOrderPackingList(order) && (
                       <button
                         type="button"
                         onClick={() => setOrdoroModalOpen(true)}
                         className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         <Package className="h-3.5 w-3.5 text-[#2F567E]" />
-                        打开 Ordoro 装箱单
+                        {isOrdoroOrder(order) ? "打开 Ordoro 装箱单" : "打开公司装箱单"}
                       </button>
                     )}
                     <button
@@ -1212,13 +1215,20 @@ export default function TradeLabelStudioPage() {
         </div>
       )}
 
-      {/* ORDORO MODAL */}
+      {/* PACKING LIST MODAL (Ordoro vs Company) */}
       {ordoroModalOpen && order && (
-        <OrdoroLabelModal
-          order={order}
-          onClose={() => setOrdoroModalOpen(false)}
-          onOrderUpdated={(updated) => setOrder(updated)}
-        />
+        isOrdoroOrder(order) ? (
+          <OrdoroLabelModal
+            order={order}
+            onClose={() => setOrdoroModalOpen(false)}
+            onOrderUpdated={(updated) => setOrder(updated)}
+          />
+        ) : (
+          <CompanyPackingListModal
+            order={order}
+            onClose={() => setOrdoroModalOpen(false)}
+          />
+        )
       )}
 
       {/* DEDICATED PRINT OUTPUT (Thermal 1-per-page OR Exact A4 / A5 multi-up) */}
