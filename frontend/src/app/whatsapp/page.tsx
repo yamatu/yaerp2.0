@@ -218,6 +218,9 @@ export default function WhatsAppWorkspacePage() {
   const accountStatusRef = useRef('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const messageScrollRef = useRef<HTMLDivElement>(null)
+  const shouldStickBottomRef = useRef(true)
+  const pendingSnapBottomRef = useRef(false)
+  const lastSnapChatIdRef = useRef('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
 
@@ -317,10 +320,13 @@ export default function WhatsAppWorkspacePage() {
       const res = await api.get<WhatsAppDirectMessage[]>(`/whatsapp/chats/${encodeURIComponent(chatId)}/messages?limit=${lim}&include_media=0`)
       if (seq !== messagesLoadSeqRef.current || activeChatIdRef.current !== chatId) return
       if (res.code === 0 && Array.isArray(res.data)) {
-        setMessages(res.data)
-        if (!silent && !limitOverride) {
-          requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'auto' }))
+        const isInitialOpen = !silent && !limitOverride
+        if (isInitialOpen) {
+          shouldStickBottomRef.current = true
+          pendingSnapBottomRef.current = true
+          setShowScrollBottom(false)
         }
+        setMessages(res.data)
       } else if (!silent) {
         setError(res.message || '读取客户消息记录失败')
       }
@@ -950,10 +956,39 @@ export default function WhatsAppWorkspacePage() {
 
   const handleMessageScroll = () => {
     const el = messageScrollRef.current
-    if (!el) return
+    if (!el || pendingSnapBottomRef.current) return
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distFromBottom <= 140
+    shouldStickBottomRef.current = nearBottom
     setShowScrollBottom(distFromBottom > 260)
   }
+
+  useEffect(() => {
+    if (!activeChatId) return
+    if (lastSnapChatIdRef.current !== activeChatId) {
+      lastSnapChatIdRef.current = activeChatId
+      shouldStickBottomRef.current = true
+      pendingSnapBottomRef.current = true
+      setShowScrollBottom(false)
+    }
+  }, [activeChatId])
+
+  useEffect(() => {
+    if (!activeChatId || messages.length === 0) return
+    if (!pendingSnapBottomRef.current && !shouldStickBottomRef.current) return
+    const snap = () => {
+      const el = messageScrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    }
+    const raf1 = requestAnimationFrame(() => {
+      snap()
+      requestAnimationFrame(() => {
+        snap()
+        pendingSnapBottomRef.current = false
+      })
+    })
+    return () => cancelAnimationFrame(raf1)
+  }, [activeChatId, messages])
 
   const toggleMessageSelection = (id: string) => {
     setSelectedMessageIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
@@ -1521,6 +1556,12 @@ export default function WhatsAppWorkspacePage() {
                     <div
                       ref={messageScrollRef}
                       onScroll={handleMessageScroll}
+                      onLoadCapture={() => {
+                        const el = messageScrollRef.current
+                        if (el && shouldStickBottomRef.current && !loadingMessages) {
+                          el.scrollTop = el.scrollHeight
+                        }
+                      }}
                       className="wa-chat-canvas app-scroll relative min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 md:px-10"
                     >
                       {loadingMessages && messages.length === 0 ? (

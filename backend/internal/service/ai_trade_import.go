@@ -460,14 +460,23 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 	if order.Source != "ai_import" || strings.TrimSpace(order.AIImportID) != strings.TrimSpace(draft.ImportID) {
 		return nil, fmt.Errorf("AI 建单编号与已有订单不匹配")
 	}
-	target := model.TradeStageReceiving
+	modules := s.tradeService.Modules()
+	target := confirmedOrderStartStage(modules)
+	if !draft.PaidContract && modules.Receiving {
+		target = model.TradeStageReceiving
+	}
 	note := "AI 历史资料导入至仓库到货，上游资料待人工核验"
 	if draft.PaidContract {
-		target = confirmedOrderStartStage(s.tradeService.Modules())
 		note = "销售合同已核对并确认收款"
+	} else if target != model.TradeStageReceiving {
+		note = "AI 历史资料导入，上游资料待人工核验"
 	}
 	if order.Stage != model.TradeStageInquiry && order.DataStatus != "importing" {
 		return s.tradeService.GetOrder(userID, order.ID)
+	}
+	withCost := false
+	if tradeAccess, accErr := s.tradeService.loadTradeUserAccess(userID); accErr == nil && tradeAccess != nil {
+		withCost = tradeAccess.profile.CanViewAllOrders || tradeAccess.profile.CanManageSuppliers
 	}
 
 	advanced := false
@@ -483,9 +492,11 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 			input := draft.Items[index]
 			item := &items[index]
 			item.QuotedPrice = math.Max(input.SalesUnitPrice, 0)
-			item.SupplierName = input.SupplierName
-			item.PurchaseCurrency = input.PurchaseCurrency
-			item.PurchasePrice = math.Max(input.PurchaseUnitPrice, 0)
+			if withCost {
+				item.SupplierName = input.SupplierName
+				item.PurchaseCurrency = input.PurchaseCurrency
+				item.PurchasePrice = math.Max(input.PurchaseUnitPrice, 0)
+			}
 			item.ReceivedQuantity = 0
 			item.Status = "待到货"
 			if item.WorkflowData == nil {

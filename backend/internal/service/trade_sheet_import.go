@@ -312,6 +312,9 @@ func (s *TradeService) importTradeSheetRow(
 	customerName := firstNonEmptyTrade(strings.TrimSpace(input.CustomerName), row.CustomerName, row.CustomerLabel)
 	customerID := firstPositiveTradeID(sharedCustomerID, input.CustomerID, row.MatchedCustomerID)
 	if customerID == 0 {
+		if access, accErr := s.loadTradeUserAccess(userID); accErr != nil || !access.profile.CanCreateCustomers {
+			return nil, fmt.Errorf("当前岗位没有新建客户的权限，请先选择已有客户")
+		}
 		key := tradeSheetNameKey(row.Country + customerName)
 		customerID = createdCustomers[key]
 		if customerID == 0 {
@@ -334,9 +337,13 @@ func (s *TradeService) importTradeSheetRow(
 	if row.PINo != "" {
 		title += " · " + row.PINo
 	}
-	stage := model.TradeStageCompleted
-	if len(row.TrackingNumbers) == 0 {
-		stage = ""
+	canImportCompleted := false
+	if access, accErr := s.loadTradeUserAccess(userID); accErr == nil && access != nil {
+		canImportCompleted = access.profile.CanViewAllOrders
+	}
+	stage := ""
+	if canImportCompleted && len(row.TrackingNumbers) > 0 {
+		stage = model.TradeStageCompleted
 	}
 	order, err := s.CreateOrder(userID, &model.CreateTradeOrderRequest{
 		CustomerID: customerID, Title: title, Currency: currency, Confirmed: true,
@@ -362,7 +369,11 @@ func (s *TradeService) importTradeSheetRow(
 			}
 		}
 	}
-	if parcels := tradeSheetParcels(row, nonNegativeTradeValue(input.ActualFreightCNY)); len(parcels) > 0 {
+	actualFreight := 0.0
+	if canImportCompleted {
+		actualFreight = nonNegativeTradeValue(input.ActualFreightCNY)
+	}
+	if parcels := tradeSheetParcels(row, actualFreight); len(parcels) > 0 {
 		if err := s.repo.ReplaceParcels(order.ID, parcels, tradeParcelSummary(parcels)); err != nil {
 			return order, fmt.Errorf("订单已创建，但物流信息保存失败：%v", err)
 		}

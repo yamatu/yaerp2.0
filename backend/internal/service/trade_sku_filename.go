@@ -233,8 +233,9 @@ func (s *TradeService) ensureOrderGalleryDirectory(order *model.TradeOrder, acto
 	if order == nil || s.uploadSvc == nil {
 		return nil, nil
 	}
+	grantOwnerViewer := s.OwnerVisibility().Inspection
 	if order.InspectionGalleryDirectoryID != nil && *order.InspectionGalleryDirectoryID > 0 {
-		if order.OwnerID > 0 && order.OwnerID != actorID {
+		if grantOwnerViewer && order.OwnerID > 0 && order.OwnerID != actorID {
 			_ = s.uploadSvc.EnsureGalleryDirectoryViewer(*order.InspectionGalleryDirectoryID, order.OwnerID)
 		}
 		return order.InspectionGalleryDirectoryID, nil
@@ -248,7 +249,7 @@ func (s *TradeService) ensureOrderGalleryDirectory(order *model.TradeOrder, acto
 	if err != nil {
 		return nil, err
 	}
-	if order.OwnerID > 0 && order.OwnerID != dirOwner {
+	if grantOwnerViewer && order.OwnerID > 0 && order.OwnerID != dirOwner {
 		_ = s.uploadSvc.EnsureGalleryDirectoryViewer(directory.ID, order.OwnerID)
 	}
 	if err := s.repo.SetInspectionGalleryDirectory(order.ID, directory.ID); err != nil {
@@ -296,6 +297,9 @@ func (s *TradeService) renameAttachmentWithOrderSKUs(attachmentID int64, rawSKUs
 func (s *TradeService) SyncOrderImageSKUNames(userID int64, force bool) (*GalleryOrderSKUSyncResult, error) {
 	if s.uploadSvc == nil {
 		return nil, fmt.Errorf("图库服务未启用")
+	}
+	if err := s.requireTradeAdmin(userID, "只有管理员可以批量同步订单图片型号"); err != nil {
+		return nil, err
 	}
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {

@@ -497,6 +497,9 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 	if !orderAccess.CanViewProfit {
 		for index := range order.CustomerQuotes {
 			order.CustomerQuotes[index].ProfitMarginPercent = 0
+			for itemIndex := range order.CustomerQuotes[index].Items {
+				order.CustomerQuotes[index].Items[itemIndex].MarginPercent = 0
+			}
 		}
 		if !orderAccess.CanEditFreightCost {
 			if order.Shipment != nil {

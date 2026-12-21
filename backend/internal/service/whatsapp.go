@@ -1137,9 +1137,10 @@ func (s *WhatsAppService) ListOwnChatMessages(userID int64, chatID string, limit
 		if item.Media != nil {
 			msg.MediaFilename = sanitizeWhatsAppFilename(item.Media.Filename)
 			msg.MediaMimetype = strings.TrimSpace(item.Media.Mimetype)
-			// Only inline reasonably sized image previews to keep direct chat loads snappy.
-			if strings.HasPrefix(strings.ToLower(msg.MediaMimetype), "image/") && len(item.Media.Data) > 0 && len(item.Media.Data) <= 2*1024*1024 {
-				msg.MediaDataURL = "data:" + msg.MediaMimetype + ";base64," + item.Media.Data
+			// Only inline reasonably sized safe raster image previews (never SVG/HTML).
+			mediaMime := strings.ToLower(strings.TrimSpace(strings.Split(msg.MediaMimetype, ";")[0]))
+			if isSafeRasterImageMime(mediaMime) && len(item.Media.Data) > 0 && len(item.Media.Data) <= 2*1024*1024 {
+				msg.MediaDataURL = "data:" + mediaMime + ";base64," + item.Media.Data
 			}
 		}
 		if msg.Body == "" && msg.HasMedia {

@@ -2524,10 +2524,11 @@ export default function ChannelsPage() {
     }
   }
 
-  const openManageChannel = () => {
-    if (!activeChannel) return
-    setManageChannelName(activeChannel.name)
-    setManageChannelDescription(activeChannel.description || '')
+  const openManageChannel = (target?: Channel) => {
+    const ch = target || activeChannel
+    if (!ch) return
+    setManageChannelName(ch.name)
+    setManageChannelDescription(ch.description || '')
     setMemberSearch('')
     setSelectedMemberIds([])
     setWhatsAppChatSearch('')
@@ -2535,10 +2536,10 @@ export default function ChannelsPage() {
     setSelectedBackupId(null)
     setIsManageOpen(true)
     void Promise.all([
-      loadChannelMembers(activeChannel.id),
+      loadChannelMembers(ch.id),
       loadShareableUsers(),
       loadAvailableAssistants(),
-      loadChannelAIMembers(activeChannel.id),
+      loadChannelAIMembers(ch.id),
       loadBackups(),
     ])
   }
@@ -3157,8 +3158,17 @@ export default function ChannelsPage() {
     const viewport = messagesViewportRef.current
     if (!viewport) return
     shouldStickToBottomRef.current = true
+    pendingMessageScrollRef.current = 'bottom'
     setShowScrollToLatest(false)
     viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
+    window.setTimeout(() => {
+      if (pendingMessageScrollRef.current === 'bottom') {
+        pendingMessageScrollRef.current = null
+      }
+      if (messagesViewportRef.current && shouldStickToBottomRef.current) {
+        messagesViewportRef.current.scrollTop = messagesViewportRef.current.scrollHeight
+      }
+    }, 450)
   }
 
   const handleChannelListScroll = () => {
@@ -3641,7 +3651,7 @@ export default function ChannelsPage() {
                         <CheckSquare className="h-4 w-4" />
                       </button>
                       {activeChannel.can_manage && activeChannel.channel_type !== 'ai_private' && (
-                        <button type="button" onClick={openManageChannel} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" title="频道管理（成员 / 机器人 / 备份）" aria-label="频道管理">
+                        <button type="button" onClick={() => openManageChannel(activeChannel)} className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-900" title="频道管理（成员 / 机器人 / 备份）" aria-label="频道管理">
                           <Settings className="h-4 w-4" />
                         </button>
                       )}
@@ -5120,12 +5130,16 @@ export default function ChannelsPage() {
             zIndexClass="z-[100]"
             footer={
               <>
-                <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">
-                  <button type="button" onClick={() => void handleTransformMessageImage('rotate-left')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="向左旋转并保存"><RotateCcw className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformMessageImage('rotate-right')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="向右旋转并保存"><RotateCw className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformMessageImage('flip-horizontal')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="水平翻转并保存"><FlipHorizontal2 className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformMessageImage('flip-vertical')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="垂直翻转并保存"><FlipVertical2 className="h-4 w-4" /></button>
-                </div>
+                {(activeChannel?.can_manage ||
+                  (previewImageMessage.sender_type === 'user' &&
+                    previewImageMessage.sender_id === currentUserId)) && (
+                  <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">
+                    <button type="button" onClick={() => void handleTransformMessageImage('rotate-left')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="向左旋转并保存"><RotateCcw className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformMessageImage('rotate-right')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="向右旋转并保存"><RotateCw className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformMessageImage('flip-horizontal')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="水平翻转并保存"><FlipHorizontal2 className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformMessageImage('flip-vertical')} disabled={Boolean(transformingMessageImage)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40" title="垂直翻转并保存"><FlipVertical2 className="h-4 w-4" /></button>
+                  </div>
+                )}
                 <select value={previewDirectoryId} onChange={(event) => setPreviewDirectoryId(event.target.value)} className="h-9 max-w-56 rounded-lg border border-white/15 bg-slate-900 px-3 text-sm text-slate-200 outline-none">
                   <option value="">频道默认目录</option>
                   {availableDirectories.map((directory) => <option key={directory.id} value={directory.id}>{directory.name}</option>)}
@@ -5266,7 +5280,7 @@ export default function ChannelsPage() {
                       setContextMenu(null)
                       if (ch) {
                         openChannel(ch.id)
-                        window.setTimeout(() => openManageChannel(), 50)
+                        openManageChannel(ch)
                       }
                     }}
                     className="flex h-9 w-full items-center gap-2.5 border-t border-slate-100 px-3 text-left text-sm text-slate-700 hover:bg-slate-50"

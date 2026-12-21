@@ -3,7 +3,8 @@
 import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Download, Lock, Upload, X } from 'lucide-react'
-import api from '@/lib/api'
+import api, { resolveApiPath } from '@/lib/api'
+import { getActAsUser } from '@/lib/auth'
 import type { ApiResponse, Sheet, Workbook } from '@/types'
 
 export interface ImportResponse {
@@ -189,6 +190,7 @@ export async function uploadWorkbookXlsx(
   const prepared = await prepareExcelImportUpload(file, options.password)
 
   const token = typeof window === 'undefined' ? null : localStorage.getItem('access_token')
+  const actAs = getActAsUser()
   const formData = new FormData()
   formData.append('file', prepared.importFile)
   if (prepared.sourceFile) {
@@ -199,11 +201,14 @@ export async function uploadWorkbookXlsx(
   }
   options.onProgress?.(0)
 
-  const responseText = await new Promise<string>((resolve, reject) => {
+  const { status, responseText } = await new Promise<{ status: number; responseText: string }>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', `/api/workbooks/${workbookId}/import/xlsx`)
+    xhr.open('POST', resolveApiPath(`/api/workbooks/${workbookId}/import/xlsx`))
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
+    if (actAs?.id) {
+      xhr.setRequestHeader('X-Act-As-User-Id', String(actAs.id))
     }
 
     xhr.upload.onprogress = (event) => {
@@ -211,14 +216,19 @@ export async function uploadWorkbookXlsx(
       options.onProgress?.(Math.round((event.loaded / event.total) * 100))
     }
 
-    xhr.onload = () => resolve(xhr.responseText)
+    xhr.onload = () => resolve({ status: xhr.status, responseText: xhr.responseText })
     xhr.onerror = () => reject(new Error('Upload failed. Check your network connection and try again.'))
     xhr.onabort = () => reject(new Error('Upload was cancelled.'))
     xhr.send(formData)
   })
 
-  const payload = JSON.parse(responseText) as ApiResponse<ImportResponse> & { error_code?: string; data?: ImportResponse & { row?: number } }
-  if (payload.code !== 0 || !payload.data?.sheet_id) {
+  let payload: (ApiResponse<ImportResponse> & { error_code?: string; data?: ImportResponse & { row?: number } }) | null = null
+  try {
+    payload = JSON.parse(responseText) as ApiResponse<ImportResponse> & { error_code?: string; data?: ImportResponse & { row?: number } }
+  } catch {
+    throw new Error(status >= 400 ? `导入失败 (HTTP ${status})` : '导入失败，服务端返回了无效响应。')
+  }
+  if (status < 200 || status >= 300 || payload.code !== 0 || !payload.data?.sheet_id) {
     parseUploadPayloadError(payload)
   }
 
@@ -233,6 +243,7 @@ export async function uploadNewWorkbookXlsx(
   const prepared = await prepareExcelImportUpload(file, options.password)
 
   const token = typeof window === 'undefined' ? null : localStorage.getItem('access_token')
+  const actAs = getActAsUser()
   const formData = new FormData()
   formData.append('file', prepared.importFile)
   if (prepared.sourceFile) {
@@ -249,11 +260,14 @@ export async function uploadNewWorkbookXlsx(
   }
   options.onProgress?.(0)
 
-  const responseText = await new Promise<string>((resolve, reject) => {
+  const { status, responseText } = await new Promise<{ status: number; responseText: string }>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/workbooks/import/xlsx')
+    xhr.open('POST', resolveApiPath('/api/workbooks/import/xlsx'))
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    }
+    if (actAs?.id) {
+      xhr.setRequestHeader('X-Act-As-User-Id', String(actAs.id))
     }
 
     xhr.upload.onprogress = (event) => {
@@ -261,14 +275,19 @@ export async function uploadNewWorkbookXlsx(
       options.onProgress?.(Math.round((event.loaded / event.total) * 100))
     }
 
-    xhr.onload = () => resolve(xhr.responseText)
+    xhr.onload = () => resolve({ status: xhr.status, responseText: xhr.responseText })
     xhr.onerror = () => reject(new Error('Upload failed. Check your network connection and try again.'))
     xhr.onabort = () => reject(new Error('Upload was cancelled.'))
     xhr.send(formData)
   })
 
-  const payload = JSON.parse(responseText) as ApiResponse<WorkbookImportResponse> & { error_code?: string; data?: WorkbookImportResponse & { row?: number } }
-  if (payload.code !== 0 || !payload.data?.workbook?.id) {
+  let payload: (ApiResponse<WorkbookImportResponse> & { error_code?: string; data?: WorkbookImportResponse & { row?: number } }) | null = null
+  try {
+    payload = JSON.parse(responseText) as ApiResponse<WorkbookImportResponse> & { error_code?: string; data?: WorkbookImportResponse & { row?: number } }
+  } catch {
+    throw new Error(status >= 400 ? `导入失败 (HTTP ${status})` : '导入失败，服务端返回了无效响应。')
+  }
+  if (status < 200 || status >= 300 || payload.code !== 0 || !payload.data?.workbook?.id) {
     parseUploadPayloadError(payload)
   }
 

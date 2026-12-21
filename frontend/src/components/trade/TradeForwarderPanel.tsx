@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -217,6 +217,7 @@ export function TradeForwarderPanel({
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const submitLockRef = useRef(false);
 
   const domestic = draft.delivery_scope === "domestic";
 
@@ -288,6 +289,7 @@ export function TradeForwarderPanel({
   };
 
   const save = async (thenAdvance = false) => {
+    if (submitLockRef.current) return;
     const hub = draft.forwarder_hub.trim() || (domestic ? "国内直发" : "");
     const effectiveStatus =
       thenAdvance && domestic && draft.forwarder_status === "待发货代"
@@ -298,6 +300,7 @@ export function TradeForwarderPanel({
       setError("请先选择或填写发往的货代网点（如上海货代、宁波货代）");
       return;
     }
+    submitLockRef.current = true;
     if (thenAdvance) setAdvancing(true);
     else setSaving(true);
     setError("");
@@ -332,6 +335,7 @@ export function TradeForwarderPanel({
       setDirty(false);
       setSaved(true);
       setDraft(draftFromOrder(response.data));
+      onDirtyChange?.(false);
       await onSaved(response.data);
       // If backend didn't already advance (e.g. caller requested fallback advance), invoke callback
       if (thenAdvance && onAdvanceToShipment && response.data.stage === "forwarder") {
@@ -351,6 +355,7 @@ export function TradeForwarderPanel({
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存发运资料失败");
     } finally {
+      submitLockRef.current = false;
       setSaving(false);
       setAdvancing(false);
     }

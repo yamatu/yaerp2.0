@@ -243,11 +243,20 @@ export default function UsersManagementPage() {
       if (isSelf(editingUser) && (usernameChanged || email !== (editingUser.email || ''))) {
         const stored = getStoredUser()
         if (stored && typeof window !== 'undefined') {
-          const nextStored = {
-            ...stored,
-            username: usernameChanged ? username : stored.username,
-            email,
-          }
+          const nextStored = stored.real_user
+            ? {
+                ...stored,
+                real_user: {
+                  ...stored.real_user,
+                  username: usernameChanged ? username : stored.real_user.username,
+                  email,
+                },
+              }
+            : {
+                ...stored,
+                username: usernameChanged ? username : stored.username,
+                email,
+              }
           window.localStorage.setItem('current_user', JSON.stringify(nextStored))
         }
       }

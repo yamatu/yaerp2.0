@@ -35,6 +35,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api, { resolveApiPath } from '@/lib/api'
+import { getActAsUser } from '@/lib/auth'
 import type { HelpContent } from '@/components/admin/HelpPanel'
 
 interface AppRelease {
@@ -132,6 +133,8 @@ export default function AdminAppReleasesPage() {
   const [publishError, setPublishError] = useState('')
   const abortRef = useRef<AbortController | null>(null)
   const activeUploadIdRef = useRef<string | null>(null)
+  const publishLockRef = useRef(false)
+  const saveEditLockRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Edit modal state
@@ -270,6 +273,7 @@ export default function AdminAppReleasesPage() {
   }
 
   const handlePublish = async () => {
+    if (publishLockRef.current || uploading) return
     if (!selectedFile) {
       setPublishError('请先选择编译好的 .zip 压缩包或 .apk 安装包文件')
       return
@@ -286,6 +290,7 @@ export default function AdminAppReleasesPage() {
     const totalChunks = Math.max(1, Math.ceil(selectedFile.size / CHUNK_SIZE_BYTES))
     const controller = new AbortController()
     abortRef.current = controller
+    publishLockRef.current = true
 
     setUploading(true)
     setPublishError('')
@@ -309,7 +314,6 @@ export default function AdminAppReleasesPage() {
       }
       activeUploadIdRef.current = uploadId
 
-      const token = typeof window !== 'undefined' ? window.localStorage.getItem('access_token') : null
       const chunkLoaded = new Array<number>(totalChunks).fill(0)
       const startedAt = Date.now()
       let lastUiUpdateAt = 0
@@ -343,8 +347,14 @@ export default function AdminAppReleasesPage() {
 
           xhr.open('PUT', partUrl, true)
           xhr.setRequestHeader('Content-Type', 'application/octet-stream')
-          if (token) {
-            xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+          const currentToken =
+            typeof window !== 'undefined' ? window.localStorage.getItem('access_token') : null
+          if (currentToken) {
+            xhr.setRequestHeader('Authorization', `Bearer ${currentToken}`)
+          }
+          const actAs = getActAsUser()
+          if (actAs?.id) {
+            xhr.setRequestHeader('X-Act-As-User-Id', String(actAs.id))
           }
           xhr.upload.onprogress = (ev) => {
             if (ev.lengthComputable) {
@@ -365,7 +375,9 @@ export default function AdminAppReleasesPage() {
               updateProgressUi(true)
               resolve()
             } else {
-              reject(new Error(json?.message || `分片 ${idx + 1} 上传失败 (HTTP ${xhr.status})`))
+              const err = new Error(json?.message || `分片 ${idx + 1} 上传失败 (HTTP ${xhr.status})`) as Error & { status?: number }
+              err.status = xhr.status
+              reject(err)
             }
           }
           xhr.onerror = () => {
@@ -400,6 +412,9 @@ export default function AdminAppReleasesPage() {
               }
               attempt++
               chunkLoaded[idx] = 0
+              if ((err as { status?: number })?.status === 401) {
+                await api.get('/auth/me').catch(() => {})
+              }
               await new Promise((r) => window.setTimeout(r, 400 * attempt))
             }
           }
@@ -453,6 +468,7 @@ export default function AdminAppReleasesPage() {
         setPublishError(errorText(err, '上传发布失败'))
       }
     } finally {
+      publishLockRef.current = false
       if (abortRef.current === controller) {
         abortRef.current = null
         setUploading(false)
@@ -474,7 +490,8 @@ export default function AdminAppReleasesPage() {
   }
 
   const handleSaveEdit = async () => {
-    if (!editing) return
+    if (!editing || saveEditLockRef.current) return
+    saveEditLockRef.current = true
     setSavingEdit(true)
     setEditError('')
     try {
@@ -492,6 +509,7 @@ export default function AdminAppReleasesPage() {
     } catch (err) {
       setEditError(errorText(err, '保存版本信息失败'))
     } finally {
+      saveEditLockRef.current = false
       setSavingEdit(false)
     }
   }

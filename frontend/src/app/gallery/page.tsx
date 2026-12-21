@@ -925,9 +925,9 @@ export default function GalleryPage() {
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                disabled={uploading}
+                disabled={uploading || (Boolean(selectedDirectory) && !selectedDirectory?.can_edit)}
                 className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-700 transition active:bg-slate-100 disabled:opacity-50 md:hidden"
-                title="拍照上传"
+                title={selectedDirectory && !selectedDirectory.can_edit ? '当前目录仅支持查看，无上传权限' : '拍照上传'}
                 aria-label="拍照上传"
               >
                 <Camera className="h-5 w-5" />
@@ -935,9 +935,9 @@ export default function GalleryPage() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
+                disabled={uploading || (Boolean(selectedDirectory) && !selectedDirectory?.can_edit)}
                 className="inline-flex h-10 w-10 items-center justify-center gap-2 rounded-xl bg-[#2F567E] text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50 md:w-auto md:px-4"
-                title="从相册或文件上传图片"
+                title={selectedDirectory && !selectedDirectory.can_edit ? '当前目录仅支持查看，无上传权限' : '从相册或文件上传图片'}
                 aria-label="上传图片"
               >
                 {uploading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-5 w-5 md:h-4 md:w-4" />}
@@ -1646,12 +1646,14 @@ export default function GalleryPage() {
             active={!ocrInspect && !renaming}
             footer={
               <>
-                <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">
-                  <button type="button" onClick={() => void handleTransformImage('rotate-left')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="向左旋转并保存" aria-label="向左旋转并保存"><RotateCcw className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformImage('rotate-right')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="向右旋转并保存" aria-label="向右旋转并保存"><RotateCw className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformImage('flip-horizontal')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="水平翻转并保存" aria-label="水平翻转并保存"><FlipHorizontal2 className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void handleTransformImage('flip-vertical')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="垂直翻转并保存" aria-label="垂直翻转并保存"><FlipVertical2 className="h-4 w-4" /></button>
-                </div>
+                {preview.can_manage && (
+                  <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">
+                    <button type="button" onClick={() => void handleTransformImage('rotate-left')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="向左旋转并保存" aria-label="向左旋转并保存"><RotateCcw className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformImage('rotate-right')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="向右旋转并保存" aria-label="向右旋转并保存"><RotateCw className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformImage('flip-horizontal')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="水平翻转并保存" aria-label="水平翻转并保存"><FlipHorizontal2 className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => void handleTransformImage('flip-vertical')} disabled={Boolean(transformingImage)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/80 transition hover:bg-white/10 hover:text-white disabled:opacity-40" title="垂直翻转并保存" aria-label="垂直翻转并保存"><FlipVertical2 className="h-4 w-4" /></button>
+                  </div>
+                )}
                 {transformingImage && <span className="inline-flex h-9 items-center gap-2 px-2 text-xs text-white/75"><RefreshCw className="h-3.5 w-3.5 animate-spin" />{imageTransformLabel(transformingImage)}并保存中...</span>}
                 {/* Per-image actions that the phone grid no longer shows on each tile. */}
                 <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1 md:hidden">

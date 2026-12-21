@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
@@ -47,7 +47,14 @@ import {
   useMediaQuery,
 } from "@/hooks/useMobileGestures";
 import api from "@/lib/api";
-import { getStoredUser, isAdmin } from "@/lib/auth";
+import {
+  ACT_AS_CHANGED_EVENT,
+  AUTH_CLEARED_EVENT,
+  getStoredUser,
+  isAdmin,
+  isReadOnlyImpersonation,
+} from "@/lib/auth";
+import { isSafeInternalPath } from "@/lib/storageCleanup";
 import { wsClient } from "@/lib/ws";
 import type {
   ApprovalRequest,
@@ -430,7 +437,12 @@ function TaskCenterContent() {
   const [readFilter, setReadFilter] = useState<ReadFilter>("all");
   const [runStatusFilter, setRunStatusFilter] = useState("");
   const isPhone = useMediaQuery(MOBILE_QUERY);
-  const [canManageAutomation] = useState(() => isAdmin(getStoredUser()));
+  const [canManageAutomation, setCanManageAutomation] = useState(() =>
+    isAdmin(getStoredUser()),
+  );
+  const [readOnlyImpersonation, setReadOnlyImpersonation] = useState(() =>
+    isReadOnlyImpersonation(),
+  );
   const pageSize = 20;
 
   // Stale-while-revalidate per-tab cache + request ordering guard
@@ -729,53 +741,100 @@ function TaskCenterContent() {
     [page],
   );
 
+  const router = useRouter();
+  const approvalActionLockRef = useRef(false);
+
+  useEffect(() => {
+    const syncAuthAndClearCache = (reload: boolean) => {
+      tabCacheRef.current.clear();
+      setCanManageAutomation(isAdmin(getStoredUser()));
+      setReadOnlyImpersonation(isReadOnlyImpersonation());
+      setDecisionTarget(null);
+      setDetail(null);
+      if (reload) {
+        void loadCurrentTab(true);
+      }
+    };
+    const onActAsChanged = () => syncAuthAndClearCache(true);
+    const onAuthCleared = () => syncAuthAndClearCache(false);
+    window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged);
+    window.addEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+    return () => {
+      window.removeEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged);
+      window.removeEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+    };
+  }, [loadCurrentTab]);
+
   const handleQuickApprove = async (approval: ApprovalRequest) => {
-    if (quickApprovingId !== null) return;
-    setQuickApprovingId(approval.id);
-    setError("");
-    const response = await api.post(
-      `/tasks/approvals/${approval.id}/decision`,
-      { decision: "approve", comment: "" },
-    );
-    setQuickApprovingId(null);
-    if (response.code !== 0) {
-      setError(response.message || "快速通过失败");
+    if (readOnlyImpersonation) {
+      setError("当前处于只读代操作视角，无法审批。");
       return;
     }
-    applyOptimisticApprovalRemoval(approval.id);
-    showNotice(`已通过「${approval.rule_name}」审批`);
-    void loadCurrentTab(true);
+    if (approvalActionLockRef.current || quickApprovingId !== null || submitting) return;
+    approvalActionLockRef.current = true;
+    setQuickApprovingId(approval.id);
+    setError("");
+    try {
+      const response = await api.post(
+        `/tasks/approvals/${approval.id}/decision`,
+        { decision: "approve", comment: "" },
+      );
+      if (response.code !== 0) {
+        setError(response.message || "快速通过失败");
+        return;
+      }
+      applyOptimisticApprovalRemoval(approval.id);
+      showNotice(`已通过「${approval.rule_name}」审批`);
+      void loadCurrentTab(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "快速通过失败，请检查网络后重试");
+    } finally {
+      approvalActionLockRef.current = false;
+      setQuickApprovingId(null);
+    }
   };
 
   const submitDecision = async () => {
-    if (!decisionTarget || submitting) return;
-    setSubmitting(true);
-    const target = decisionTarget;
-    const response = await api.post(
-      `/tasks/approvals/${target.request.id}/decision`,
-      {
-        decision: target.decision,
-        comment: comment.trim(),
-      },
-    );
-    setSubmitting(false);
-    if (response.code !== 0) {
-      setError(response.message || "提交审批失败");
+    if (readOnlyImpersonation) {
+      setError("当前处于只读代操作视角，无法提交审批。");
       return;
     }
-    setDecisionTarget(null);
-    setComment("");
-    applyOptimisticApprovalRemoval(target.request.id);
-    showNotice(
-      target.decision === "approve"
-        ? `已通过「${target.request.rule_name}」`
-        : `已拒绝「${target.request.rule_name}」`,
-    );
-    void loadCurrentTab(true);
+    if (!decisionTarget || approvalActionLockRef.current || submitting || quickApprovingId !== null) return;
+    approvalActionLockRef.current = true;
+    setSubmitting(true);
+    setError("");
+    const target = decisionTarget;
+    try {
+      const response = await api.post(
+        `/tasks/approvals/${target.request.id}/decision`,
+        {
+          decision: target.decision,
+          comment: comment.trim(),
+        },
+      );
+      if (response.code !== 0) {
+        setError(response.message || "提交审批失败");
+        return;
+      }
+      setDecisionTarget(null);
+      setComment("");
+      applyOptimisticApprovalRemoval(target.request.id);
+      showNotice(
+        target.decision === "approve"
+          ? `已通过「${target.request.rule_name}」`
+          : `已拒绝「${target.request.rule_name}」`,
+      );
+      void loadCurrentTab(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "提交审批失败，请检查网络后重试");
+    } finally {
+      approvalActionLockRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const markRead = async (notification: UserNotification, openLink = false) => {
-    if (!notification.read_at) {
+    if (!notification.read_at && !readOnlyImpersonation) {
       const readAt = new Date().toISOString();
       const erp = isERPNotification(notification);
       setNotifications((current) => {
@@ -802,11 +861,15 @@ function TaskCenterContent() {
           : prev.unread_system_notifications,
         unread_notifications: Math.max(0, prev.unread_notifications - 1),
       }));
-      const response = await api.put(
-        `/tasks/notifications/${notification.id}/read`,
-      );
-      if (response.code === 0) {
-        void loadSummary();
+      try {
+        const response = await api.put(
+          `/tasks/notifications/${notification.id}/read`,
+        );
+        if (response.code === 0) {
+          void loadSummary();
+        }
+      } catch {
+        // ignore network hiccup on read receipt
       }
     }
     if (
@@ -815,12 +878,13 @@ function TaskCenterContent() {
       notification.entity_id
     ) {
       void openRunDetail(notification.entity_id);
-    } else if (openLink && notification.link_url) {
-      window.location.href = notification.link_url;
+    } else if (openLink && isSafeInternalPath(notification.link_url)) {
+      router.push(notification.link_url!.trim());
     }
   };
 
   const markAllRead = async () => {
+    if (readOnlyImpersonation) return;
     const category = tab === "erpTasks" ? "erp" : "system";
     const response = await api.put(
       `/tasks/notifications/read-all?category=${category}`,
@@ -1186,7 +1250,8 @@ function TaskCenterContent() {
                   本页显示 {currentVisibleCount} / 共 {total} 条
                 </span>
                 {(tab === "erpTasks" || tab === "notifications") &&
-                  unreadCountInPage > 0 && (
+                  unreadCountInPage > 0 &&
+                  !readOnlyImpersonation && (
                     <button
                       type="button"
                       onClick={() => void markAllRead()}
@@ -1388,50 +1453,56 @@ function TaskCenterContent() {
 
                           {/* Crisp Action Cluster */}
                           <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch lg:min-w-[148px]">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleQuickApprove(approval)}
-                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#264768] disabled:opacity-50 md:h-9 lg:flex-none"
-                            >
-                              {busy ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <ThumbsUp className="h-3.5 w-3.5" />
-                              )}
-                              一键通过
-                            </button>
+                            {!readOnlyImpersonation && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleQuickApprove(approval)}
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#264768] disabled:opacity-50 md:h-9 lg:flex-none"
+                              >
+                                {busy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <ThumbsUp className="h-3.5 w-3.5" />
+                                )}
+                                一键通过
+                              </button>
+                            )}
                             <div className="flex flex-1 gap-1.5 lg:flex-none">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setDecisionTarget({
-                                    request: approval,
-                                    decision: "approve",
-                                  });
-                                  setComment("");
-                                }}
-                                className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 md:h-8"
-                                title="附审批意见通过"
-                              >
-                                写意见
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setDecisionTarget({
-                                    request: approval,
-                                    decision: "reject",
-                                  });
-                                  setComment("");
-                                }}
-                                className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 md:h-8"
-                              >
-                                <ThumbsDown className="h-3.5 w-3.5" />
-                                拒绝
-                              </button>
+                              {!readOnlyImpersonation && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setDecisionTarget({
+                                        request: approval,
+                                        decision: "approve",
+                                      });
+                                      setComment("");
+                                    }}
+                                    className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 md:h-8"
+                                    title="附审批意见通过"
+                                  >
+                                    写意见
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setDecisionTarget({
+                                        request: approval,
+                                        decision: "reject",
+                                      });
+                                      setComment("");
+                                    }}
+                                    className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 md:h-8"
+                                  >
+                                    <ThumbsDown className="h-3.5 w-3.5" />
+                                    拒绝
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>

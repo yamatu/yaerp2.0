@@ -284,7 +284,7 @@ func buildOrdoroConfiguredPackingListHTML(docs []*ordoroLabelDoc) string {
 		}
 		fmt.Fprintf(&body, "<footer>%s</footer></article>", escapeMultiline(p.Footer))
 	}
-	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>` + ordoroPDFFontFaceCSS() + `
  @page{size:letter landscape;margin:12pt}
  *{box-sizing:border-box}
  body{margin:0;color:#000;font:9pt/1.28 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;column-count:2;column-gap:24pt;column-fill:auto;overflow-wrap:anywhere}
@@ -422,7 +422,7 @@ func buildOrdoroConfiguredThermalPackingListHTML(docs []*ordoroLabelDoc) string 
 		))
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>
 ` + ordoroPDFFontFaceCSS() + `
 @page { size: 100mm 150mm; margin: 0; }
 * { box-sizing: border-box; }
@@ -548,7 +548,7 @@ func buildThermalOrdoroLabelsHTML(docs []*ordoroLabelDoc) string {
 		))
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>
 ` + ordoroPDFFontFaceCSS() + `
 @page { size: 100mm 150mm; margin: 0; }
 * { box-sizing: border-box; }
@@ -692,7 +692,7 @@ func buildA4CombinedOrdoroLabelsHTML(docs []*ordoroLabelDoc) string {
 		))
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>
 ` + ordoroPDFFontFaceCSS() + `
 @page { size: A4 portrait; margin: 0; }
 * { box-sizing: border-box; }

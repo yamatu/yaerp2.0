@@ -201,10 +201,10 @@ func (s *TradeService) CreateCustomerCreditEntry(
 	if err != nil {
 		return nil, err
 	}
-	if !access.profile.CanViewCustomers {
-		return nil, fmt.Errorf("当前岗位无权操作客户挂账余额")
+	if !access.profile.IsAdmin && !access.profile.IsManager && !access.profile.CanViewAllOrders && !access.profile.CanViewProfit && access.profile.PaymentRecordAccess != "all" {
+		return nil, fmt.Errorf("只有管理员、业务负责人或财务收款权限人员可以登记客户挂账退现或手工调账")
 	}
-	customer, err := s.repo.GetCustomerIncludingDeleted(customerID, userID, access.profile.CanViewAllOrders)
+	customer, err := s.repo.GetCustomer(customerID, userID, access.profile.CanViewAllOrders)
 	if err != nil {
 		return nil, err
 	}

@@ -3226,7 +3226,7 @@ func (r *TradeRepo) ReplacePackingGroups(orderID int64, groups []model.TradePack
 	return tx.Commit()
 }
 
-func (r *TradeRepo) MarkOrderForRepurchase(orderID, actorID int64, reason string) error {
+func (r *TradeRepo) MarkOrderForRepurchase(orderID, actorID int64, expectedStage, reason string) error {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return err
@@ -3237,6 +3237,9 @@ func (r *TradeRepo) MarkOrderForRepurchase(orderID, actorID int64, reason string
 		`SELECT stage FROM trade_orders WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, orderID,
 	).Scan(&fromStage); err != nil {
 		return err
+	}
+	if fromStage == model.TradeStageCancelled || (expectedStage != "" && fromStage != expectedStage) {
+		return fmt.Errorf("业务单当前阶段已发生变化，请刷新后重试")
 	}
 	if _, err := tx.Exec(
 		`UPDATE trade_orders SET stage='purchase',stage_updated_at=NOW(),rework_required=TRUE,

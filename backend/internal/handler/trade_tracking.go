@@ -51,7 +51,7 @@ func (h *TradeHandler) QueryAdhocTracking(c *gin.Context) {
 }
 
 func (h *TradeHandler) GetTrackingSettings(c *gin.Context) {
-	view, err := h.service.GetTrackingSettings(c.GetInt64("user_id"))
+	view, err := h.service.GetTrackingSettings(realOperatorID(c))
 	if err != nil {
 		if errors.Is(err, service.ErrTradeQuoteSheetDenied) || strings.Contains(err.Error(), "管理员") {
 			response.Forbidden(c, "只有管理员可以查看物流追踪接口配置")
@@ -69,7 +69,7 @@ func (h *TradeHandler) UpdateTrackingSettings(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	view, err := h.service.UpdateTrackingSettings(c.GetInt64("user_id"), &req)
+	view, err := h.service.UpdateTrackingSettings(realOperatorID(c), &req)
 	if err != nil {
 		if strings.Contains(err.Error(), "管理员") {
 			response.Forbidden(c, err.Error())

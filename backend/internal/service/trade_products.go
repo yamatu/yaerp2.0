@@ -284,17 +284,45 @@ func (s *TradeService) QuoteHistory(userID int64, filter model.TradeQuoteHistory
 		filtered = append(filtered, record)
 	}
 
-	visibleItemIDs := make([]int64, 0, len(filtered))
+	// Respect OwnerVisibility.Inspection and position visibility when attaching
+	// inspection photos to QuoteHistory records.
+	canSeeAllInspection := profile.CanViewAllOrders ||
+		access.positionCodes["quality"] ||
+		access.positionCodes["warehouse"] ||
+		access.positionCodes["packing"]
+	ownerCanSeeInspection := s.OwnerVisibility().Inspection
+	inspectionAllowedIDs := make([]int64, 0, len(filtered))
+	inquiryOnlyIDs := make([]int64, 0, len(filtered))
 	seen = make(map[int64]bool, len(filtered))
 	for _, record := range filtered {
-		if record.OrderItemID > 0 && !seen[record.OrderItemID] {
-			seen[record.OrderItemID] = true
-			visibleItemIDs = append(visibleItemIDs, record.OrderItemID)
+		if record.OrderItemID <= 0 || seen[record.OrderItemID] {
+			continue
+		}
+		seen[record.OrderItemID] = true
+		if canSeeAllInspection || (ownerCanSeeInspection && record.OwnerID == userID) {
+			inspectionAllowedIDs = append(inspectionAllowedIDs, record.OrderItemID)
+		} else {
+			inquiryOnlyIDs = append(inquiryOnlyIDs, record.OrderItemID)
 		}
 	}
-	imagesByItem, err := s.itemImagesWithURLs(visibleItemIDs, true)
-	if err != nil {
-		return nil, err
+	imagesByItem := make(map[int64][]model.TradeItemImage, len(seen))
+	if len(inspectionAllowedIDs) > 0 {
+		m, err := s.itemImagesWithURLs(inspectionAllowedIDs, true)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range m {
+			imagesByItem[k] = v
+		}
+	}
+	if len(inquiryOnlyIDs) > 0 {
+		m, err := s.itemImagesWithURLs(inquiryOnlyIDs, false)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range m {
+			imagesByItem[k] = v
+		}
 	}
 	for index := range filtered {
 		filtered[index].Images = imagesByItem[filtered[index].OrderItemID]

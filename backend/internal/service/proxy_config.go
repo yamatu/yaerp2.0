@@ -344,14 +344,12 @@ func parseClashConfig(payload string) (*parsedSubscription, error) {
 		}
 	}
 
-	rawProviders, hasProviders := document["proxy-providers"]
+	_, hasProviders := document["proxy-providers"]
 	if !hasProviders {
-		rawProviders, hasProviders = document["proxy_providers"]
+		_, hasProviders = document["proxy_providers"]
 	}
+	// Strip untrusted proxy-providers to prevent arbitrary container path / SSRF injection.
 	providers := map[string]any{}
-	if raw, ok := toAnyMap(rawProviders); ok {
-		providers = raw
-	}
 
 	if len(proxies) == 0 && len(providers) == 0 {
 		return nil, fmt.Errorf("订阅里没有任何可用节点（%s）。常见原因：订阅已过期或套餐流量已用尽，或者该链接只返回了规则模板。可以先在浏览器里打开订阅链接确认，必要时在链接后追加 &flag=clash 后重新导入",

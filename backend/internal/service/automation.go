@@ -471,8 +471,10 @@ func (s *AutomationService) HandleCellChanges(userID int64, changes []model.Cell
 			if !watchedColumnsIntersect(rule.WatchedColumns, group.cols) {
 				continue
 			}
-			matched := evaluateAutomationConditions(rule.Conditions, rule.ConditionLogic, rowData)
-			fingerprint, err := automationRowFingerprint(rule, rowData)
+			ruleRowData := s.filterAutomationRowForOwner(group.sheetID, rule.OwnerID, group.row, rowData)
+			ruleChangedCols := s.filterAutomationRowForOwner(group.sheetID, rule.OwnerID, group.row, group.cols)
+			matched := evaluateAutomationConditions(rule.Conditions, rule.ConditionLogic, ruleRowData)
+			fingerprint, err := automationRowFingerprint(rule, ruleRowData)
 			if err != nil {
 				continue
 			}
@@ -484,8 +486,8 @@ func (s *AutomationService) HandleCellChanges(userID int64, changes []model.Cell
 			sheetID := group.sheetID
 			actor := userID
 			context := model.AutomationTriggerContext{
-				SheetID: &sheetID, RowIndex: &rowIndex, RowData: rowData,
-				ChangedValues: group.cols, ChangedCols: sortedAutomationKeys(group.cols),
+				SheetID: &sheetID, RowIndex: &rowIndex, RowData: ruleRowData,
+				ChangedValues: ruleChangedCols, ChangedCols: sortedAutomationKeys(ruleChangedCols),
 				TriggeredAt: time.Now(), Metadata: map[string]any{"source": source},
 			}
 			_, _ = s.triggerRule(rule, context, &actor, "")
@@ -523,7 +525,7 @@ func (s *AutomationService) TriggerManual(userID, ruleID int64, input *model.Man
 		if err != nil {
 			return nil, err
 		}
-		context.RowData = rowData
+		context.RowData = s.filterAutomationRowForOwner(*rule.SheetID, rule.OwnerID, *context.RowIndex, rowData)
 	}
 	if len(rule.Conditions) > 0 {
 		if context.RowIndex == nil {
@@ -556,7 +558,11 @@ func (s *AutomationService) executeScheduledRule(ruleID int64, scheduledAt time.
 		matchedRows := 0
 		for _, row := range rows {
 			rowData := make(map[string]any)
-			if json.Unmarshal(row.Data, &rowData) != nil || !evaluateAutomationConditions(rule.Conditions, rule.ConditionLogic, rowData) {
+			if json.Unmarshal(row.Data, &rowData) != nil {
+				continue
+			}
+			rowData = s.filterAutomationRowForOwner(*rule.SheetID, rule.OwnerID, row.RowIndex, rowData)
+			if !evaluateAutomationConditions(rule.Conditions, rule.ConditionLogic, rowData) {
 				continue
 			}
 			matchedRows++
@@ -1377,17 +1383,19 @@ func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin 
 			}
 		}
 	}
-	if isAdmin || run.RuleSnapshot.OwnerID == userID {
+	if isAdmin {
 		return true, nil
 	}
-
-	run.RuleSnapshot.WatchedColumns = nil
-	run.RuleSnapshot.Conditions = nil
-	run.RuleSnapshot.ApprovalSteps = nil
-	run.RuleSnapshot.ApprovalRanges = nil
-	run.RuleSnapshot.Actions = nil
-	run.Result = nil
-	run.TriggerContext.Metadata = nil
+	isRuleOwner := run.RuleSnapshot.OwnerID == userID
+	if !isRuleOwner {
+		run.RuleSnapshot.WatchedColumns = nil
+		run.RuleSnapshot.Conditions = nil
+		run.RuleSnapshot.ApprovalSteps = nil
+		run.RuleSnapshot.ApprovalRanges = nil
+		run.RuleSnapshot.Actions = nil
+		run.Result = nil
+		run.TriggerContext.Metadata = nil
+	}
 
 	if run.SheetID == nil || run.RowIndex == nil {
 		run.TriggerContext.RowData = nil
@@ -1486,7 +1494,41 @@ func (s *AutomationService) maskRunForUserWithAdminCached(userID int64, isAdmin 
 		rowData,
 		run.TriggerContext.ChangedCols...,
 	)
-	return false, nil
+	return isRuleOwner, nil
+}
+
+// filterAutomationRowForOwner strips admin-hidden or unreadable cells from rowData
+// before a non-admin rule owner's automation conditions, logs, or templates see them.
+func (s *AutomationService) filterAutomationRowForOwner(sheetID, ownerID int64, rowIndex int, rowData map[string]any) map[string]any {
+	if len(rowData) == 0 || sheetID <= 0 || ownerID <= 0 || s.sheetService == nil || s.permService == nil {
+		return rowData
+	}
+	if isAdmin, err := s.permService.IsAdmin(ownerID); err == nil && isAdmin {
+		return rowData
+	}
+	cellFilter, err := s.sheetService.NewUserCellFilter(sheetID, ownerID, nil)
+	if err != nil || cellFilter == nil {
+		return map[string]any{}
+	}
+	changes := make([]model.CellUpdate, 0, len(rowData))
+	for col, val := range rowData {
+		if strings.TrimSpace(col) == "" {
+			continue
+		}
+		raw, mErr := json.Marshal(val)
+		if mErr != nil {
+			continue
+		}
+		changes = append(changes, model.CellUpdate{SheetID: sheetID, Row: rowIndex, Col: col, Value: raw})
+	}
+	filtered := cellFilter.Filter(changes)
+	out := make(map[string]any, len(filtered))
+	for _, ch := range filtered {
+		if val, ok := rowData[ch.Col]; ok {
+			out[ch.Col] = val
+		}
+	}
+	return out
 }
 
 func (s *AutomationService) buildApprovalSeeds(steps []model.AutomationApprovalStep) ([]model.ApprovalRequestSeed, error) {

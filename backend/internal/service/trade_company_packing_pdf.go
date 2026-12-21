@@ -276,7 +276,7 @@ func buildCompanyPackingLetter2UpHTML(docs []*companyPackingDoc) string {
 		body.WriteString("</article>")
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>` + ordoroPDFFontFaceCSS() + `
 @page{size:letter landscape;margin:12pt}
 *{box-sizing:border-box}
 body{margin:0;color:#0f172a;font:9pt/1.32 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;column-count:2;column-gap:24pt;column-fill:auto;overflow-wrap:anywhere;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -493,7 +493,7 @@ func buildCompanyPackingA4HTML(docs []*companyPackingDoc) string {
 		body.WriteString(`</section>`)
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>` + ordoroPDFFontFaceCSS() + `
 @page{size:A4 portrait;margin:0}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#fff;color:#0f172a;font:9.5pt/1.4 Arial,"Liberation Sans","` + sheetPDFBaseFontFamily + `",sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -634,7 +634,7 @@ func buildCompanyPackingThermalHTML(docs []*companyPackingDoc) string {
 		body.WriteString(`</section>`)
 	}
 
-	return `<!doctype html><html><head><meta charset="utf-8"><style>` + ordoroPDFFontFaceCSS() + `
+	return `<!doctype html><html><head><meta charset="utf-8">` + getSheetPDFCSPMeta() + `<style>` + ordoroPDFFontFaceCSS() + `
 @page{size:100mm 150mm;margin:0}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#fff;color:#0f172a;font-family:"Helvetica Neue",Arial,"` + sheetPDFBaseFontFamily + `",sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}

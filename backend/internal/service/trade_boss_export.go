@@ -58,6 +58,17 @@ func tradeBossPricingModeLabel(mode string) string {
 	return "明细报价"
 }
 
+func sanitizeCSVFormulaCell(val string) string {
+	trimmed := strings.TrimLeft(val, " ")
+	if len(trimmed) > 0 {
+		switch trimmed[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + val
+		}
+	}
+	return val
+}
+
 func buildBossReportCSV(report *model.TradeBossReport) (*BossReportExportFile, error) {
 	var buf bytes.Buffer
 	// UTF-8 BOM for seamless Excel double-click opening on Windows/macOS.
@@ -91,12 +102,12 @@ func buildBossReportCSV(report *model.TradeBossReport) (*BossReportExportFile, e
 		row := []string{
 			dateStr,
 			ord.SettlementMonth,
-			ord.OrderNo,
-			ord.OrdoroOrderNumber,
+			sanitizeCSVFormulaCell(ord.OrderNo),
+			sanitizeCSVFormulaCell(ord.OrdoroOrderNumber),
 			tradeBossSourceLabel(ord.Source),
 			tradeBossPricingModeLabel(ord.PricingMode),
-			ord.CustomerName,
-			ord.OwnerName,
+			sanitizeCSVFormulaCell(ord.CustomerName),
+			sanitizeCSVFormulaCell(ord.OwnerName),
 			ord.Currency,
 			fmt.Sprintf("%.4f", ord.ExchangeRateCNY),
 			fmt.Sprintf("%.2f", ord.Revenue),
@@ -120,9 +131,9 @@ func buildBossReportCSV(report *model.TradeBossReport) (*BossReportExportFile, e
 			fmt.Sprintf("%.2f", ord.ShortageRefunded),
 			fmt.Sprintf("%.2f", ord.ShortageCredited),
 			status,
-			strings.Join(ord.Warnings, "; "),
+			sanitizeCSVFormulaCell(strings.Join(ord.Warnings, "; ")),
 			fmt.Sprintf("%d", len(ord.Items)),
-			strings.Join(skus, " / "),
+			sanitizeCSVFormulaCell(strings.Join(skus, " / ")),
 		}
 		if err := w.Write(row); err != nil {
 			return nil, err

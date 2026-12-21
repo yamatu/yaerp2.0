@@ -412,6 +412,19 @@ func (s *TradeService) BatchUpdateOrderForwarder(userID int64, request *model.Ba
 				continue
 			}
 			order.DeliveryScope = effectiveScope
+			if effectiveDomestic && order.Stage == model.TradeStageShipment {
+				modules := s.Modules()
+				targetStage := model.TradeStageForwarder
+				if !modules.Forwarder {
+					targetStage = prevEnabledTradeStage(model.TradeStageShipment, modules)
+					if targetStage == "" {
+						targetStage = model.TradeStagePacking
+					}
+				}
+				if advErr := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, "批量切换为国内发货（免国外物流），回退国际发货环节"); advErr == nil {
+					order.Stage = targetStage
+				}
+			}
 		}
 		if saveErr := s.repo.UpsertOrderForwarder(orderID, orderHub, name, status, carrier, tracking, sentAt, receivedAt, notes); saveErr != nil {
 			result.SkippedCount++

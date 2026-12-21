@@ -45,9 +45,13 @@ func (s *TradeService) UpdateParcels(userID, orderID int64, request *model.Updat
 	if err != nil {
 		return nil, err
 	}
-	// Freight is hidden from users who may not see cost; their saves keep
-	// what a manager entered.
-	if !access.profile.CanViewAllOrders {
+	// Freight is editable by managers/admins, order owners, and logistics/forwarder roles;
+	// other users preserve what was previously entered.
+	canEditFreight := access.profile.CanViewAllOrders ||
+		order.OwnerID == userID ||
+		access.positionCodes["forwarder"] ||
+		access.positionCodes["logistics"]
+	if !canEditFreight {
 		existing, err := s.repo.ListParcels(orderID)
 		if err != nil {
 			return nil, err

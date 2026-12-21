@@ -1691,6 +1691,10 @@ export function ConfirmedOrderModal({
   suppliers,
   showCost,
   canManageQuoteSheets = false,
+  selectedCustomerID,
+  isRecentlyCreatedCustomer,
+  canDeleteCustomer,
+  onDeleteCustomer,
   onClose,
   onCreated,
   onCreateCustomer,
@@ -1699,13 +1703,17 @@ export function ConfirmedOrderModal({
   suppliers: TradeSupplier[];
   showCost: boolean;
   canManageQuoteSheets?: boolean;
+  selectedCustomerID?: number;
+  isRecentlyCreatedCustomer?: (customer: TradeCustomer) => boolean;
+  canDeleteCustomer?: (customer: TradeCustomer) => boolean;
+  onDeleteCustomer?: (customer: TradeCustomer) => void;
   onClose: () => void;
   onCreated: (order: TradeOrder) => void | Promise<void>;
   onCreateCustomer?: () => void;
 }) {
   const [pricingMode, setPricingMode] = useState<TradePricingMode>("itemized");
   const [deliveryScope, setDeliveryScope] = useState<TradeDeliveryScope>("international");
-  const [customerID, setCustomerID] = useState(0);
+  const [customerID, setCustomerID] = useState(selectedCustomerID || 0);
   const [title, setTitle] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [rate, setRate] = useState(() => rememberedRate("USD"));
@@ -1722,9 +1730,22 @@ export function ConfirmedOrderModal({
   const [shippingAddress, setShippingAddress] = useState("");
   const [lines, setLines] = useState<PricingLine[]>(() => [newPricingLine(), newPricingLine(), newPricingLine()]);
   const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState("");
   const close = useCallback(() => onClose(), [onClose]);
   const dialogRef = useEscape(close, saving);
+
+  useEffect(() => {
+    if (selectedCustomerID && selectedCustomerID > 0) {
+      setCustomerID(selectedCustomerID);
+    }
+  }, [selectedCustomerID]);
+
+  useEffect(() => {
+    if (customerID > 0 && !customers.some((c) => c.id === customerID)) {
+      setCustomerID(0);
+    }
+  }, [customerID, customers]);
 
   const handleModeChange = (next: TradePricingMode) => {
     setPricingMode(next);
@@ -1741,6 +1762,7 @@ export function ConfirmedOrderModal({
   const { loading: creditLoading, availableForOrder } = useCustomerCreditBalance(customerID, currency, 0);
 
   const submit = async () => {
+    if (submitLockRef.current) return;
     if (!customerID) {
       setError("请选择客户");
       return;
@@ -1758,6 +1780,7 @@ export function ConfirmedOrderModal({
       setError(message);
       return;
     }
+    submitLockRef.current = true;
     setSaving(true);
     setError("");
     try {
@@ -1802,6 +1825,7 @@ export function ConfirmedOrderModal({
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "录入成交订单失败");
     } finally {
+      submitLockRef.current = false;
       setSaving(false);
     }
   };
@@ -1864,7 +1888,14 @@ export function ConfirmedOrderModal({
               </button>
             )}
           </span>
-          <CustomerCombobox customers={customers} value={customerID} onChange={(id) => setCustomerID(id)} />
+          <CustomerCombobox
+            customers={customers}
+            value={customerID}
+            onChange={(id) => setCustomerID(id)}
+            isRecentlyCreated={isRecentlyCreatedCustomer}
+            canDeleteCustomer={canDeleteCustomer}
+            onDeleteCustomer={onDeleteCustomer}
+          />
         </div>
         <label className="block text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600">订单标题（选填）</span>
@@ -2105,6 +2136,7 @@ export function OrderPricingModal({
     : [];
 
   const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState("");
   const close = useCallback(() => onClose(), [onClose]);
   const dialogRef = useEscape(close, saving);
@@ -2122,6 +2154,7 @@ export function OrderPricingModal({
   const title = convert ? "转为成交订单" : "订单收支与利润核算";
 
   const submit = async () => {
+    if (submitLockRef.current) return;
     if (pricingMode === "ordoro_bundled" && grossNum <= 0) {
       setError("Ordoro 整单核算模式下，请填写 Ordoro 导入总金额");
       return;
@@ -2131,6 +2164,7 @@ export function OrderPricingModal({
       setError(message);
       return;
     }
+    submitLockRef.current = true;
     setSaving(true);
     setError("");
     try {
@@ -2163,6 +2197,7 @@ export function OrderPricingModal({
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存收支核算失败");
     } finally {
+      submitLockRef.current = false;
       setSaving(false);
     }
   };

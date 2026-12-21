@@ -1370,7 +1370,11 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	prevStage := prevEnabledTradeStage(order.Stage, modules)
 	isCancelled := targetStage == model.TradeStageCancelled
 	restoreStage := confirmedOrderStartStage(modules)
-	isRestore := order.Stage == model.TradeStageCancelled && (targetStage == restoreStage || (order.DealDate == nil && isTradeQuoteStage(targetStage)))
+	// Prevent cancel->restore workflow bypass: orders without a DealDate may only
+	// restore back into an enabled quote stage, never directly into purchase/receiving.
+	isRestore := order.Stage == model.TradeStageCancelled && modules.StageEnabled(targetStage) && (
+		(order.DealDate != nil && targetStage == restoreStage) ||
+			(order.DealDate == nil && isTradeQuoteStage(targetStage)))
 
 	if isCancelled {
 		if order.Stage == model.TradeStageCancelled {
@@ -1447,7 +1451,7 @@ func (s *TradeService) AdvanceOrder(userID, orderID int64, request *model.Advanc
 	if err := s.repo.AdvanceOrder(orderID, userID, true, order.Stage, targetStage, note); err != nil {
 		return nil, err
 	}
-	if order.Stage == model.TradeStagePurchase && targetStage == model.TradeStageReceiving && order.ReworkRequired {
+	if isForward && order.Stage == model.TradeStagePurchase && order.ReworkRequired {
 		if err := s.repo.ClearOrderRework(orderID); err != nil {
 			return nil, err
 		}
@@ -2229,12 +2233,12 @@ func (s *TradeService) UploadCustomerPaymentProof(userID, orderID, quoteID int64
 	if err != nil {
 		return nil, err
 	}
-	mimeType := strings.ToLower(strings.TrimSpace(attachment.MimeType))
-	isImage := strings.HasPrefix(mimeType, "image/")
+	mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+	isImage := isSafeRasterImageMime(mimeType)
 	isPDF := mimeType == "application/pdf" || (mimeType == "" && strings.HasSuffix(strings.ToLower(header.Filename), ".pdf"))
 	if !isImage && !isPDF {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
-		return nil, fmt.Errorf("付款凭证仅支持图片或 PDF")
+		return nil, fmt.Errorf("付款凭证仅支持 PNG/JPEG/WebP/GIF 图片或 PDF")
 	}
 	proof := &model.TradePaymentProof{
 		OrderID: orderID, QuoteID: quoteID, AttachmentID: attachment.ID,
@@ -2282,10 +2286,10 @@ func (s *TradeService) UploadTradePIBankImage(userID, orderID, quoteID int64, fi
 	if err != nil {
 		return nil, err
 	}
-	mimeType := strings.ToLower(strings.TrimSpace(attachment.MimeType))
-	if !strings.HasPrefix(mimeType, "image/") {
+	mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+	if !isSafeRasterImageMime(mimeType) {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
-		return nil, fmt.Errorf("PI 收款信息仅支持图片文件")
+		return nil, fmt.Errorf("PI 收款信息仅支持 PNG/JPEG/WebP/GIF 图片文件")
 	}
 	previousAttachmentID, err := s.repo.UpdateCustomerQuotePIBankImage(orderID, quoteID, &attachment.ID)
 	if err != nil {
@@ -2434,10 +2438,28 @@ func (s *TradeService) GetSettings(userID int64, realActorID ...int64) (*model.T
 			admin = true
 		}
 	}
+	canViewPIBank := admin
+	if !canViewPIBank {
+		if access, accErr := s.loadTradeUserAccess(userID); accErr == nil && access != nil {
+			canViewPIBank = access.profile.CanViewCustomerPricing || access.profile.PaymentRecordAccess == "all" || access.profile.PaymentRecordAccess == "own"
+		}
+	}
 	if !admin {
 		settings.PaymentRecordPermissions = []model.TradePaymentRecordPermission{}
 	}
-	s.hydrateTradePIProfile(&settings.PIProfile)
+	if canViewPIBank {
+		s.hydrateTradePIProfile(&settings.PIProfile)
+	} else {
+		settings.PIProfile.TaxID = ""
+		settings.PIProfile.BankName = ""
+		settings.PIProfile.BankAddress = ""
+		settings.PIProfile.AccountName = ""
+		settings.PIProfile.AccountNumber = ""
+		settings.PIProfile.SwiftCode = ""
+		settings.PIProfile.BeneficiaryAddress = ""
+		settings.PIProfile.BankDetailsImageAttachmentID = nil
+		settings.PIProfile.BankDetailsImageURL = ""
+	}
 	return settings, nil
 }
 
@@ -2471,8 +2493,9 @@ func (s *TradeService) UpdateSettings(userID int64, request *model.UpdateTradeSe
 		if attachmentErr != nil {
 			return nil, fmt.Errorf("PI 银行信息图片不存在")
 		}
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(attachment.MimeType)), "image/") {
-			return nil, fmt.Errorf("PI 银行信息仅支持图片文件")
+		mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+		if !isSafeRasterImageMime(mimeType) {
+			return nil, fmt.Errorf("PI 银行信息仅支持 PNG/JPEG/WebP/GIF 图片文件")
 		}
 		if attachment.Size > 20<<20 {
 			return nil, fmt.Errorf("PI 银行信息图片不能超过 20MB")
@@ -2739,9 +2762,10 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(strings.ToLower(attachment.MimeType), "image/") {
+	inspMime := strings.ToLower(strings.TrimSpace(strings.Split(attachment.MimeType, ";")[0]))
+	if !isSafeRasterImageMime(inspMime) {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
-		return nil, fmt.Errorf("质检附件必须是图片")
+		return nil, fmt.Errorf("质检附件仅支持 PNG/JPEG/WebP/GIF 图片")
 	}
 	// Auto-name uploaded inspection/packing photos using the linked order's
 	// SKU(s) + random suffix so searching any model in Gallery finds them immediately.
@@ -2969,10 +2993,18 @@ func (s *TradeService) ReturnOrderToPurchase(userID, orderID int64, request *mod
 	if request == nil || strings.TrimSpace(request.Reason) == "" {
 		return nil, fmt.Errorf("请填写采购或发货异常原因")
 	}
+	if !s.Modules().Purchase {
+		return nil, fmt.Errorf("采购模块未开启，无法退回采购")
+	}
 	if order.Stage == model.TradeStageInquiry || order.Stage == model.TradeStageSupplierQuote ||
 		order.Stage == model.TradeStageQuotation || order.Stage == model.TradeStagePurchase ||
 		order.Stage == model.TradeStageCancelled {
 		return nil, fmt.Errorf("当前阶段不能发起重新采购")
+	}
+	if order.Stage == model.TradeStageCompleted {
+		if admin, aErr := s.isAdmin(userID); aErr != nil || !admin {
+			return nil, fmt.Errorf("已完成订单仅管理员可发起异常退回采购")
+		}
 	}
 	allowed, _, err := s.canOperateStage(userID, order)
 	if err != nil {
@@ -2983,7 +3015,7 @@ func (s *TradeService) ReturnOrderToPurchase(userID, orderID int64, request *mod
 	}
 	prevStage := order.Stage
 	reason := strings.TrimSpace(request.Reason)
-	if err := s.repo.MarkOrderForRepurchase(orderID, userID, reason); err != nil {
+	if err := s.repo.MarkOrderForRepurchase(orderID, userID, prevStage, reason); err != nil {
 		return nil, err
 	}
 	order.Stage = model.TradeStagePurchase

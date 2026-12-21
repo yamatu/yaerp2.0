@@ -17,6 +17,7 @@ import {
   composeImagesMaxBytes,
 } from "@/lib/mailComposeImages";
 import MailFormatToolbar, { type MailFormatActions } from "@/components/mail/MailFormatToolbar";
+import { sanitizeRichHtml } from "@/lib/sanitizeHtml";
 
 export interface MailComposeEditorHandle {
   focusStart: () => void;
@@ -53,9 +54,10 @@ const MailComposeEditor = forwardRef<MailComposeEditorHandle, MailComposeEditorP
     useEffect(() => {
       const editor = editorRef.current;
       if (!editor || html === emittedRef.current) return;
-      editor.innerHTML = html;
-      emittedRef.current = html;
-      setEmpty(!html);
+      const safeHtml = sanitizeRichHtml(html);
+      editor.innerHTML = safeHtml;
+      emittedRef.current = safeHtml;
+      setEmpty(!safeHtml);
     }, [html]);
 
     useEffect(() => {

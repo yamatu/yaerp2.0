@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Loader2, Plus, RefreshCw, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
@@ -25,12 +25,14 @@ const ENTRY_TYPE_META: Record<
 export function TradeCustomerCreditModal({
   customerId,
   customerName,
+  canManage = false,
   onClose,
   onChanged,
   onOpenOrder,
 }: {
   customerId: number;
   customerName: string;
+  canManage?: boolean;
   onClose: () => void;
   onChanged?: () => void | Promise<void>;
   onOpenOrder?: (orderId: number) => void;
@@ -45,6 +47,7 @@ export function TradeCustomerCreditModal({
   const [amountText, setAmountText] = useState("");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   const loadLedger = useCallback(async () => {
     setLoading(true);
@@ -78,6 +81,7 @@ export function TradeCustomerCreditModal({
   }, [onClose, submitting]);
 
   const handleSubmit = async () => {
+    if (!canManage || submittingRef.current) return;
     const num = amountValue(amountText);
     if (num <= 0) {
       setError("请输入大于 0 的金额");
@@ -86,6 +90,7 @@ export function TradeCustomerCreditModal({
     const signedAmount =
       entryType === "refund_payout" ? -num : adjustDirection === "sub" ? -num : num;
 
+    submittingRef.current = true;
     setSubmitting(true);
     setError("");
     try {
@@ -106,6 +111,7 @@ export function TradeCustomerCreditModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : "登记余额变动失败");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -174,18 +180,20 @@ export function TradeCustomerCreditModal({
                 <div className="text-sm text-slate-500">该客户当前无待抵扣挂账余额（余额为 0）。</div>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAdjust((prev) => !prev)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {showAdjust ? "收起登记表单" : "登记退还 / 手工调账"}
-            </button>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => setShowAdjust((prev) => !prev)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {showAdjust ? "收起登记表单" : "登记退还 / 手工调账"}
+              </button>
+            )}
           </div>
 
           {/* Adjust / Refund Payout Form */}
-          {showAdjust && (
+          {canManage && showAdjust && (
             <div className="space-y-3 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.03] p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <button

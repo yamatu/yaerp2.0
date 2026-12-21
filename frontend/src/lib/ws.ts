@@ -33,11 +33,9 @@ class WSClient {
       })
       window.addEventListener('yaerp:act-as-changed', () => {
         if (!this.shouldReconnect) return
-        const sheetToRejoin = this.joinedSheetId
+        // Do not rejoin the previous user's sheet room after switching identities.
+        this.joinedSheetId = null
         this.disconnect()
-        if (sheetToRejoin !== null) {
-          this.joinedSheetId = sheetToRejoin
-        }
         this.connect()
       })
       const recoverConnection = () => {

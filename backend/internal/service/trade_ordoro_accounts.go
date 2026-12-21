@@ -378,7 +378,8 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 	}
 	if remote != nil {
 		canViewPricing := order.Access == nil || order.Access.CanViewCustomerPricing
-		canViewShipTo := order.Access == nil || order.Access.CanViewCustomer || order.Access.CanViewShipment || order.Access.CanViewPacking
+		canViewShipTo := order.Access == nil || order.Access.CanViewCustomer || order.Access.CanViewShipment
+		canViewShipment := order.Access == nil || order.Access.CanViewShipment
 		if canViewPricing {
 			doc.Shipping, doc.Discount, doc.Tax = remote.ShippingAmount, remote.DiscountAmount, remote.TaxAmount
 			doc.CustomerNotes = strings.TrimSpace(remote.NotesFromCustomer)
@@ -413,9 +414,11 @@ func buildOrdoroLabelDoc(order *model.TradeOrder, number string, remote *ordoroO
 			strings.TrimSpace(remote.ShippingInfo.ShippingMethod),
 			strings.TrimSpace(remote.RequestedShippingMethod),
 		)
-		if tracking := strings.TrimSpace(remote.ShippingInfo.TrackingNumber); tracking != "" {
-			doc.TrackingNumber = tracking
-			doc.Carrier = ordoroCarrierName(remote.ShippingInfo.CarrierName, tracking)
+		if canViewShipment {
+			if tracking := strings.TrimSpace(remote.ShippingInfo.TrackingNumber); tracking != "" {
+				doc.TrackingNumber = tracking
+				doc.Carrier = ordoroCarrierName(remote.ShippingInfo.CarrierName, tracking)
+			}
 		}
 		if shipped, ok := parseOrdoroTime(remote.ShippingInfo.ShipDate); ok {
 			doc.ShipDate = shipped.In(time.Local).Format("2006-01-02")
@@ -523,7 +526,16 @@ func (s *TradeService) OrdoroLabel(userID, orderID int64, pdfType, overrideOrder
 	}
 
 	var remote *ordoroOrder
-	client, _, clientErr := s.ordoroClientForOrder(userID, order, realActorID...)
+	var client *ordoroClient
+	var clientErr error
+	// Prevent cross-account Ordoro IDOR: if a non-manager overrides order_number
+	// to something other than the bound order number, only allow querying their
+	// own Ordoro credentials, never another user's order.OrdoroAccountUserID.
+	if number != "" && number != boundNumber && !access.profile.CanViewAllOrders {
+		client, _, clientErr = s.ordoroClientFor(userID)
+	} else {
+		client, _, clientErr = s.ordoroClientForOrder(userID, order, realActorID...)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -538,9 +550,10 @@ func (s *TradeService) OrdoroLabel(userID, orderID int64, pdfType, overrideOrder
 			}
 			return data, fmt.Sprintf("ordoro-docs-%s.pdf", number), "ordoro", nil
 		}
-		// Only call Ordoro /v3/label when pdfType is single_page/multi_page AND
-		// either remote confirms has_label == true or remote metadata wasn't fetched.
-		if (pdfType == "single_page" || pdfType == "multi_page") && (remote == nil || remote.ShippingInfo.HasLabel) {
+		// Only call Ordoro /v3/label when pdfType is single_page/multi_page, caller
+		// is allowed to view shipping/customer PII, AND remote confirms has_label.
+		canDownloadRawLabel := order.Access.CanViewShipment || order.Access.CanViewCustomer
+		if canDownloadRawLabel && (pdfType == "single_page" || pdfType == "multi_page") && (remote == nil || remote.ShippingInfo.HasLabel) {
 			data, labelErr := client.label(ctx, number, pdfType)
 			if labelErr == nil {
 				return data, fmt.Sprintf("ordoro-label-%s.pdf", number), "ordoro", nil
@@ -921,7 +934,21 @@ func (s *TradeService) LinkOrderOrdoro(userID, orderID int64, request *model.Lin
 		return s.GetOrder(userID, orderID)
 	}
 	var accountUID *int64
-	if client, uid, clientErr := s.ordoroClientForOrder(userID, order, realActorID...); clientErr == nil && client != nil {
+	var client *ordoroClient
+	var uid int64
+	var clientErr error
+	// Never let a non-manager re-bind an order to an arbitrary Ordoro number
+	// using a different user's stored OrdoroAccountUserID.
+	if !access.profile.CanViewAllOrders && order.OrdoroAccountUserID != nil && *order.OrdoroAccountUserID != userID {
+		var acc *model.TradeOrdoroAccount
+		client, acc, clientErr = s.ordoroClientFor(userID)
+		if clientErr == nil && acc != nil {
+			uid = acc.UserID
+		}
+	} else {
+		client, uid, clientErr = s.ordoroClientForOrder(userID, order, realActorID...)
+	}
+	if clientErr == nil && client != nil {
 		if uid > 0 {
 			accountUID = &uid
 		}

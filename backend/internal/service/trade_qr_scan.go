@@ -409,15 +409,16 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 	}
 
 	// 2. Exact match on Ordoro order number or import_key ("ordoro:<num>")
+	escapedOrdoroCandidate := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(candidate)
 	if matched, _ := findAccessibleOrders(
 		`SELECT id FROM trade_orders
 		 WHERE deleted_at IS NULL
 		   AND (LOWER(TRIM(ordoro_order_number)) = LOWER($1)
 		        OR LOWER(TRIM(import_key)) = LOWER('ordoro:' || $1)
-		        OR LOWER(TRIM(ordoro_order_number)) LIKE '%' || LOWER($1))
+		        OR LOWER(TRIM(ordoro_order_number)) LIKE '%' || LOWER($2) ESCAPE '\')
 		 ORDER BY (LOWER(TRIM(ordoro_order_number)) = LOWER($1)) DESC, updated_at DESC
 		 LIMIT 10`,
-		candidate,
+		candidate, escapedOrdoroCandidate,
 	); len(matched) > 0 {
 		return buildResultFromOrder(matched[0].ID, "ordoro_order", "Ordoro 订单条码", "", matched)
 	}
@@ -475,7 +476,7 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 	// 6. Live Ordoro API fallback (resolves Ordoro packing slip barcodes even before import!)
 	if len(candidate) >= 4 {
 		client, _, clientErr := s.ordoroClientFor(userID)
-		if clientErr != nil && len(realActorID) > 0 && realActorID[0] > 0 && realActorID[0] != userID {
+		if clientErr != nil && access.profile.CanViewAllOrders && len(realActorID) > 0 && realActorID[0] > 0 && realActorID[0] != userID {
 			client, _, clientErr = s.ordoroClientFor(realActorID[0])
 		}
 		if clientErr == nil && client != nil {
@@ -491,6 +492,29 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 			}
 			if liveOrder != nil {
 				row := buildOrdoroRow(*liveOrder, map[int64]string{})
+				canViewCust := access.profile.CanViewCustomers || access.profile.CanViewAllOrders
+				canViewShip := access.profile.CanViewAllOrders || access.positionCodes["logistics"] || access.positionCodes["forwarder"]
+				canViewPrice := access.profile.CanViewCustomerPricing || access.profile.CanViewAllOrders
+				lines := row.Lines
+				if !canViewPrice {
+					redacted := make([]model.TradeOrdoroLine, len(lines))
+					for i, ln := range lines {
+						ln.UnitPrice = 0
+						redacted[i] = ln
+					}
+					lines = redacted
+				}
+				shipToName, shipToCompany, shipAddr := "", "", ""
+				if canViewCust {
+					shipToName = row.ShipToName
+					shipToCompany = row.ShipToCompany
+					shipAddr = row.ShippingAddress
+				}
+				carrier, tracking := "", ""
+				if canViewShip || canViewCust {
+					carrier = row.Carrier
+					tracking = row.TrackingNumber
+				}
 				return &TradeScanResolveResult{
 					Found:       true,
 					Encrypted:   false,
@@ -503,14 +527,14 @@ func (s *TradeService) ResolveTradeScanCode(userID int64, rawCode string, realAc
 						CartOrderID:     row.CartOrderID,
 						Status:          row.Status,
 						StatusLabel:     ordoroStatusLabel(row.Status),
-						ShipToName:      row.ShipToName,
-						ShipToCompany:   row.ShipToCompany,
+						ShipToName:      shipToName,
+						ShipToCompany:   shipToCompany,
 						Country:         row.Country,
-						ShippingAddress: row.ShippingAddress,
-						Carrier:         row.Carrier,
-						TrackingNumber:  row.TrackingNumber,
+						ShippingAddress: shipAddr,
+						Carrier:         carrier,
+						TrackingNumber:  tracking,
 						PlacedDate:      row.PlacedDate,
-						Lines:           row.Lines,
+						Lines:           lines,
 					},
 				}, nil
 			}

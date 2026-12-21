@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
-import { getStoredUser } from '@/lib/auth'
+import { getStoredUser, isReadOnlyImpersonation } from '@/lib/auth'
 import { wsClient } from '@/lib/ws'
 import { setActiveConversationContext } from '@/lib/webNotifications'
 import {
@@ -356,6 +356,7 @@ export default function FloatingChannelWindow({
   )
 
   const markChannelRead = useCallback(async (channelId: number) => {
+    if (isReadOnlyImpersonation()) return
     try {
       await api.post(`/channels/${channelId}/read`, {})
       setChannels((prev) =>
@@ -1164,7 +1165,7 @@ export default function FloatingChannelWindow({
                         const el = e.currentTarget
                         const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90
                         shouldStickBottomRef.current = nearBottom
-                        if (nearBottom) setShowScrollBottom(false)
+                        setShowScrollBottom(!nearBottom)
                       }}
                       onLoadCapture={() => {
                         const vp = messagesViewportRef.current

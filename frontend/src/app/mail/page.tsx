@@ -698,7 +698,7 @@ function htmlToText(value: string) {
 }
 
 function iframeDocument(html: string) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="referrer" content="no-referrer"><base target="_blank"><style>img{cursor:zoom-in}html,body{margin:0;padding:0;background:#fff;color:#1e293b;font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:100%}html{overflow-x:hidden}#${MAIL_FRAME_ROOT_ID}{display:flow-root}table{overflow-wrap:break-word;word-break:normal}img{display:inline-block;max-width:100%!important;max-height:640px!important;height:auto!important;object-fit:contain;vertical-align:middle}pre{white-space:pre-wrap}a{color:#0369a1}.yaerp-translation-pair{margin:0 0 14px;padding:0 0 14px;border-bottom:1px solid #e2e8f0}.yaerp-translation-source{white-space:pre-wrap;color:#334155}.yaerp-translation-result{margin-top:5px;padding:7px 10px;border-left:3px solid #10b981;border-radius:0 6px 6px 0;background:#ecfdf5;color:#065f46;white-space:pre-wrap}</style></head><body><div id="${MAIL_FRAME_ROOT_ID}">${resolveMailPartLinks(html)}</div></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data: blob: 'self'; style-src 'unsafe-inline'; font-src data: 'self';"><meta name="viewport" content="width=device-width"><meta name="referrer" content="no-referrer"><base target="_blank"><style>img{cursor:zoom-in}html,body{margin:0;padding:0;background:#fff;color:#1e293b;font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:100%}html{overflow-x:hidden}#${MAIL_FRAME_ROOT_ID}{display:flow-root}table{overflow-wrap:break-word;word-break:normal}img{display:inline-block;max-width:100%!important;max-height:640px!important;height:auto!important;object-fit:contain;vertical-align:middle}pre{white-space:pre-wrap}a{color:#0369a1}.yaerp-translation-pair{margin:0 0 14px;padding:0 0 14px;border-bottom:1px solid #e2e8f0}.yaerp-translation-source{white-space:pre-wrap;color:#334155}.yaerp-translation-result{margin-top:5px;padding:7px 10px;border-left:3px solid #10b981;border-radius:0 6px 6px 0;background:#ecfdf5;color:#065f46;white-space:pre-wrap}</style></head><body><div id="${MAIL_FRAME_ROOT_ID}">${resolveMailPartLinks(html)}</div></body></html>`;
 }
 
 const mailFrameSandbox = "allow-popups allow-popups-to-escape-sandbox";
@@ -1147,7 +1147,7 @@ export default function MailPage() {
         )
         .join("");
     }
-    if (selected?.html_body) return decorateMailThread(selected.html_body);
+    if (selected?.html_body) return decorateMailThread(sanitizeRichHtml(selected.html_body));
     return decoratePlainThread(selected?.text_body || "（无正文）");
   }, [selected, translation]);
 

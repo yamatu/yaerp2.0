@@ -302,7 +302,10 @@ func (c *ordoroClient) companyLogo(ctx context.Context) string {
 	if len(data) < 300 {
 		return ""
 	}
-	mime := firstNonEmptyTrade(strings.TrimSpace(logo.MimeType), "image/png")
+	mime := strings.ToLower(strings.TrimSpace(strings.Split(firstNonEmptyTrade(strings.TrimSpace(logo.MimeType), "image/png"), ";")[0]))
+	if !isSafeRasterImageMime(mime) {
+		return ""
+	}
 	return "data:" + mime + ";base64," + data
 }
 

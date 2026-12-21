@@ -371,7 +371,13 @@ func main() {
 		if rel == nil {
 			return
 		}
-		rawVal, err := json.Marshal(rel)
+		// Omit sha256 in the broadcast WS envelope so legacy Android v2.14.0-v2.14.2
+		// clients don't hit their Isolate.run CancelToken crash on realtime push;
+		// v2.14.3+ clients automatically verify SHA-256 via /api/app/releases/latest
+		// and the X-APK-SHA256 download response header.
+		wsRel := *rel
+		wsRel.SHA256 = ""
+		rawVal, err := json.Marshal(&wsRel)
 		if err != nil {
 			return
 		}

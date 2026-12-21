@@ -346,13 +346,25 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
         items: g.items.filter((i) => {
           if (i.adminOnly && !admin) return false
           if (i.id === 'trade-boss') {
-            return Boolean(tradeAccess?.can_view_boss_panel || tradeAccess?.can_view_all_orders)
+            return Boolean(tradeAccess?.can_view_boss_panel)
           }
           if (i.id === 'trade-customers') {
-            return tradeAccess ? Boolean(tradeAccess.can_view_customers || tradeAccess.can_view_all_orders) : admin
+            return tradeAccess ? Boolean(tradeAccess.can_view_customers) : admin
           }
           if (i.id === 'trade-suppliers') {
-            return tradeAccess ? Boolean(tradeAccess.can_view_suppliers || tradeAccess.can_view_all_orders) : admin
+            return tradeAccess ? Boolean(tradeAccess.can_view_suppliers) : admin
+          }
+          if (i.id === 'trade-quotes' || i.id === 'trade-products') {
+            return tradeAccess
+              ? Boolean(
+                  tradeAccess.is_admin ||
+                    tradeAccess.is_manager ||
+                    tradeAccess.can_view_boss_panel ||
+                    tradeAccess.can_create_orders ||
+                    tradeAccess.can_view_customer_pricing ||
+                    tradeAccess.can_view_supplier_pricing,
+                )
+              : admin
           }
           return true
         }),

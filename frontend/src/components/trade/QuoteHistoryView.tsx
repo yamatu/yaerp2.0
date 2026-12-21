@@ -149,8 +149,10 @@ export function QuoteHistoryView({
   useEffect(() => {
     if (!canViewSupplierPricing && libraryTab === "supplier") {
       setLibraryTab("customer");
+    } else if (isProcurementOnly && canViewSupplierPricing && libraryTab === "customer") {
+      setLibraryTab("supplier");
     }
-  }, [canViewSupplierPricing, libraryTab]);
+  }, [canViewSupplierPricing, isProcurementOnly, libraryTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -201,7 +203,8 @@ export function QuoteHistoryView({
 
   const canViewCost = Boolean(data?.can_view_cost);
   const canViewProfit = Boolean(data?.can_view_profit ?? (data?.can_view_cost && data?.can_view_sell_price !== false));
-  const canViewSellPrice = data?.can_view_sell_price !== undefined ? Boolean(data.can_view_sell_price) : true;
+  const canViewSellPrice =
+    data?.can_view_sell_price !== undefined ? Boolean(data.can_view_sell_price) : !isProcurementOnly;
   const isBuyerCostOnly = canViewCost && !canViewSellPrice;
   const groups = useMemo(() => {
     const records = (data?.records || []).filter((record) => !acceptedOnly || (record.status === "accepted" && !record.declined));
@@ -343,17 +346,19 @@ export function QuoteHistoryView({
             <History className="h-3.5 w-3.5" />
             历史采购报价（含全部供应商报价与历史采购价）
           </button>
-          <button
-            type="button"
-            onClick={() => setLibraryTab("customer")}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-              libraryTab === "customer"
-                ? "bg-[#2F567E] text-white shadow-sm"
-                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-            }`}
-          >
-            对客报价记录
-          </button>
+          {!isProcurementOnly && canViewSellPrice && (
+            <button
+              type="button"
+              onClick={() => setLibraryTab("customer")}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                libraryTab === "customer"
+                  ? "bg-[#2F567E] text-white shadow-sm"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              对客报价记录
+            </button>
+          )}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3">

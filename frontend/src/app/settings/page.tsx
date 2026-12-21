@@ -305,27 +305,29 @@ export default function SettingsPage() {
                           {profile.status === 1 ? '活跃' : '禁用'}
                         </span>
                       </div>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => avatarInputRef.current?.click()}
-                          disabled={uploadingAvatar}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-medium text-white transition hover:bg-white/25 disabled:opacity-50"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                          {profile.avatar ? '更换头像' : '上传自定义头像'}
-                        </button>
-                        {profile.avatar && (
+                      {!actAs && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => void handleClearAvatar()}
+                            onClick={() => avatarInputRef.current?.click()}
                             disabled={uploadingAvatar}
-                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-black/20 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-black/35 disabled:opacity-50"
+                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-medium text-white transition hover:bg-white/25 disabled:opacity-50"
                           >
-                            恢复默认
+                            <Camera className="h-3.5 w-3.5" />
+                            {profile.avatar ? '更换头像' : '上传自定义头像'}
                           </button>
-                        )}
-                      </div>
+                          {profile.avatar && (
+                            <button
+                              type="button"
+                              onClick={() => void handleClearAvatar()}
+                              disabled={uploadingAvatar}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-black/20 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-black/35 disabled:opacity-50"
+                            >
+                              恢复默认
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <input
@@ -459,51 +461,55 @@ export default function SettingsPage() {
                   <InfoRow label="用户名" value={profile.username} />
                   <InfoRow label="邮箱" value={profile.email || '未设置'} />
                   <InfoRow label="角色" value={roleNames.join('、') || '无'} />
-                  <button
-                    type="button"
-                    onClick={() => avatarInputRef.current?.click()}
-                    disabled={uploadingAvatar}
-                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50 disabled:opacity-60"
-                  >
-                    <Camera className="h-5 w-5 shrink-0 text-slate-400" />
-                    <span className="min-w-0 flex-1">{uploadingAvatar ? '正在上传头像…' : '更换头像'}</span>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
-                  </button>
-                </Section>
-
-                <Section>
-                  <button
-                    type="button"
-                    onClick={() => setPasswordOpen((current) => !current)}
-                    aria-expanded={passwordOpen}
-                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50"
-                  >
-                    <KeyRound className="h-5 w-5 shrink-0 text-sky-600" />
-                    <span className="min-w-0 flex-1 font-medium">修改登录密码</span>
-                    <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${passwordOpen ? 'rotate-180' : ''}`} />
-                  </button>
-                  {passwordOpen && (
-                    <form
-                      className="space-y-3 border-t border-slate-100 px-4 pb-4 pt-3"
-                      onSubmit={(event) => {
-                        event.preventDefault()
-                        void handleChangePassword()
-                      }}
+                  {!actAs && (
+                    <button
+                      type="button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      disabled={uploadingAvatar}
+                      className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50 disabled:opacity-60"
                     >
-                      <input type="text" autoComplete="username" value={profile.username} readOnly hidden />
-                      <PasswordField label="当前密码" value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" />
-                      <PasswordField label="新密码" value={newPassword} onChange={setNewPassword} autoComplete="new-password" />
-                      <PasswordField label="确认新密码" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" />
-                      <button
-                        type="submit"
-                        disabled={submitting}
-                        className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-[#2F567E] px-5 text-sm font-semibold text-white transition hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-                      >
-                        {submitting ? '提交中...' : '修改密码'}
-                      </button>
-                    </form>
+                      <Camera className="h-5 w-5 shrink-0 text-slate-400" />
+                      <span className="min-w-0 flex-1">{uploadingAvatar ? '正在上传头像…' : '更换头像'}</span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
+                    </button>
                   )}
                 </Section>
+
+                {!actAs && (
+                  <Section>
+                    <button
+                      type="button"
+                      onClick={() => setPasswordOpen((current) => !current)}
+                      aria-expanded={passwordOpen}
+                      className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50"
+                    >
+                      <KeyRound className="h-5 w-5 shrink-0 text-sky-600" />
+                      <span className="min-w-0 flex-1 font-medium">修改登录密码</span>
+                      <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${passwordOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                    {passwordOpen && (
+                      <form
+                        className="space-y-3 border-t border-slate-100 px-4 pb-4 pt-3"
+                        onSubmit={(event) => {
+                          event.preventDefault()
+                          void handleChangePassword()
+                        }}
+                      >
+                        <input type="text" autoComplete="username" value={profile.username} readOnly hidden />
+                        <PasswordField label="当前密码" value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" />
+                        <PasswordField label="新密码" value={newPassword} onChange={setNewPassword} autoComplete="new-password" />
+                        <PasswordField label="确认新密码" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" />
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-[#2F567E] px-5 text-sm font-semibold text-white transition hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                        >
+                          {submitting ? '提交中...' : '修改密码'}
+                        </button>
+                      </form>
+                    )}
+                  </Section>
+                )}
 
                 <Section>
                   <button

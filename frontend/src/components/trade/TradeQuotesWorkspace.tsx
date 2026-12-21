@@ -184,7 +184,8 @@ export function TradeQuotesWorkspace({
     () =>
       Boolean(
         tradeAccess?.can_view_customers ||
-          tradeAccess?.can_view_all_orders ||
+          tradeAccess?.is_admin ||
+          tradeAccess?.is_manager ||
           quotes.some((q) => q.access?.can_view_customer),
       ),
     [tradeAccess, quotes],
@@ -354,7 +355,8 @@ export function TradeQuotesWorkspace({
                       !readOnly &&
                       isActiveQuote &&
                       Boolean(
-                        tradeAccess?.can_view_all_orders ||
+                        tradeAccess?.is_admin ||
+                          tradeAccess?.is_manager ||
                           (currentUserID && q.owner_id === currentUserID && q.access?.can_view_customer_pricing),
                       );
                     const pricedItemCount = (q.items || []).filter((i) => (i.purchase_price || 0) > 0).length;
@@ -610,7 +612,8 @@ export function TradeQuotesWorkspace({
                 !readOnly &&
                 isActiveQuote &&
                 Boolean(
-                  tradeAccess?.can_view_all_orders ||
+                  tradeAccess?.is_admin ||
+                    tradeAccess?.is_manager ||
                     (currentUserID && q.owner_id === currentUserID && q.access?.can_view_customer_pricing),
                 );
 

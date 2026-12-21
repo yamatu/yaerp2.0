@@ -1,4 +1,5 @@
 import type { ApiResponse, TokenResponse } from '@/types'
+import { clearSensitiveBrowserStorage } from './storageCleanup'
 import { getRealtimeClientId } from './realtimeClient'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api'
@@ -215,17 +216,7 @@ class ApiClient {
           localStorage.removeItem('refresh_token')
           localStorage.removeItem('current_user')
           localStorage.removeItem(ACT_AS_USER_KEY)
-          for (const k of [
-            'yaerp:sheet-clipboard-meta',
-            'yaerp:trade:workspace-state:v3',
-            'yaerp:command-recent',
-            'yaerp:mail:custom-templates:v1',
-            'yaerp:visual-label-last-scene:v2',
-            'yaerp:visual-label-templates:v2',
-            'yaerp:floating-channel-last-id',
-          ]) {
-            try { localStorage.removeItem(k) } catch { /* ignore */ }
-          }
+          clearSensitiveBrowserStorage()
           window.dispatchEvent(new CustomEvent(AUTH_CLEARED_EVENT))
           window.location.href = '/login'
         }
@@ -308,28 +299,39 @@ class ApiClient {
   // Single-flight refreshToken: when a page loads with an expired access token,
   // 6+ concurrent 401s share ONE /auth/refresh request instead of racing token
   // rotation and wiping localStorage into an infinite /login reload loop.
+  private authGeneration = 0
+  private refreshAbort: AbortController | null = null
+
   private refreshToken(): Promise<'ok' | 'rate_limited' | 'failed'> {
     if (this.refreshInFlight) {
       return this.refreshInFlight
     }
-    this.refreshInFlight = this.doRefreshToken().finally(() => {
-      this.refreshInFlight = null
+    const gen = this.authGeneration
+    const promise = this.doRefreshToken(gen).finally(() => {
+      if (this.refreshInFlight === promise) {
+        this.refreshInFlight = null
+      }
     })
-    return this.refreshInFlight
+    this.refreshInFlight = promise
+    return promise
   }
 
-  private async doRefreshToken(): Promise<'ok' | 'rate_limited' | 'failed'> {
+  private async doRefreshToken(gen: number): Promise<'ok' | 'rate_limited' | 'failed'> {
     const refreshToken = typeof window !== 'undefined'
       ? localStorage.getItem('refresh_token')
       : null
     if (!refreshToken) return 'failed'
 
+    const controller = new AbortController()
+    this.refreshAbort = controller
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshToken }),
+        signal: controller.signal,
       })
+      if (gen !== this.authGeneration) return 'failed'
       if (res.status === 429) {
         this.noteRateLimit(res)
         // Transient rate limit is NOT an expired session; do not kick user out.
@@ -337,6 +339,12 @@ class ApiClient {
       }
       if (!res.ok) return 'failed'
       const data: ApiResponse<TokenResponse> = await res.json()
+      if (
+        gen !== this.authGeneration ||
+        localStorage.getItem('refresh_token') !== refreshToken
+      ) {
+        return 'failed'
+      }
       if (data.code === 0 && data.data) {
         localStorage.setItem('access_token', data.data.access_token)
         localStorage.setItem('refresh_token', data.data.refresh_token)
@@ -346,6 +354,10 @@ class ApiClient {
       return 'failed'
     } catch {
       return 'failed'
+    } finally {
+      if (this.refreshAbort === controller) {
+        this.refreshAbort = null
+      }
     }
   }
 
@@ -355,14 +367,19 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      const resetSessionCache = () => {
+      const resetSessionCache = (bumpGeneration: boolean) => {
+        if (bumpGeneration) {
+          this.authGeneration += 1
+          try { this.refreshAbort?.abort() } catch { /* ignore */ }
+          this.refreshAbort = null
+        }
         this.inflightGets.clear()
         this.clearReadCache()
         this.rateLimitUntil = 0
         this.refreshInFlight = null
       }
-      window.addEventListener(AUTH_CLEARED_EVENT, resetSessionCache)
-      window.addEventListener(ACT_AS_CHANGED_EVENT, resetSessionCache)
+      window.addEventListener(AUTH_CLEARED_EVENT, () => resetSessionCache(true))
+      window.addEventListener(ACT_AS_CHANGED_EVENT, () => resetSessionCache(false))
     }
   }
 

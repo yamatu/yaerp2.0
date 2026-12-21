@@ -250,31 +250,40 @@ func (s *AppReleaseService) WriteChunk(uploadID string, userID int64, index int,
 		_ = os.Remove(tmpPath)
 		return 0, fmt.Errorf("分片 %d 大小超限（单片最大 %dMB）", index, MaxUploadChunkBytes>>20)
 	}
+	s.mu.Lock()
+	cur, exists := s.sessions[uploadID]
+	if !exists || cur.UserID != userID {
+		s.mu.Unlock()
+		_ = os.Remove(tmpPath)
+		return 0, ErrUploadSessionNotFound
+	}
+	prev, hadPrev := cur.Received[index]
+	cur.Received[index] = written
+	var sum int64
+	for _, sz := range cur.Received {
+		sum += sz
+	}
+	if sum > MaxAppReleaseFileSize {
+		if hadPrev {
+			cur.Received[index] = prev
+		} else {
+			delete(cur.Received, index)
+		}
+		s.mu.Unlock()
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("累计上传大小超出上限（最大 %dMB）", MaxAppReleaseFileSize>>20)
+	}
 	if err := os.Rename(tmpPath, partPath); err != nil {
+		if hadPrev {
+			cur.Received[index] = prev
+		} else {
+			delete(cur.Received, index)
+		}
+		s.mu.Unlock()
 		_ = os.Remove(tmpPath)
 		return 0, fmt.Errorf("commit chunk %d: %w", index, err)
 	}
-
-	s.mu.Lock()
-	if cur, exists := s.sessions[uploadID]; exists {
-		prev, hadPrev := cur.Received[index]
-		cur.Received[index] = written
-		var sum int64
-		for _, sz := range cur.Received {
-			sum += sz
-		}
-		if sum > MaxAppReleaseFileSize {
-			if hadPrev {
-				cur.Received[index] = prev
-			} else {
-				delete(cur.Received, index)
-			}
-			s.mu.Unlock()
-			_ = os.Remove(partPath)
-			return 0, fmt.Errorf("累计上传大小超出上限（最大 %dMB）", MaxAppReleaseFileSize>>20)
-		}
-		cur.UpdatedAt = time.Now()
-	}
+	cur.UpdatedAt = time.Now()
 	s.mu.Unlock()
 	return written, nil
 }
@@ -482,13 +491,25 @@ func (s *AppReleaseService) CompleteChunkedUpload(uploadID string, userID int64,
 }
 
 func (s *AppReleaseService) CheckUpdate(platform, channel string, currentCode int, currentNames ...string) (*model.AppUpdateCheckResponse, error) {
-	latest, err := s.repo.GetLatestActive(normalizePlatform(platform), normalizeChannel(channel))
+	normPlatform := normalizePlatform(platform)
+	latest, err := s.repo.GetLatestActive(normPlatform, normalizeChannel(channel))
 	if err != nil {
 		return nil, err
 	}
+	resLatest := latest
+	// Compatibility bridge for Android v2.14.0-v2.14.2 (versionCode 340..342):
+	// those builds captured Dio's CancelToken inside Isolate.run() during client-side
+	// SHA-256 verification and crashed before installing. Omitting sha256 ONLY for
+	// those affected versionCodes allows them to self-upgrade over HTTPS + Android
+	// APK signing-certificate validation straight to v2.14.3+ (which resumes full SHA-256).
+	if latest != nil && normPlatform == "android" && currentCode >= 340 && currentCode <= 342 {
+		copied := *latest
+		copied.SHA256 = ""
+		resLatest = &copied
+	}
 	res := &model.AppUpdateCheckResponse{
 		CurrentVersionCode: currentCode,
-		Latest:             latest,
+		Latest:             resLatest,
 	}
 	currentName := ""
 	if len(currentNames) > 0 {

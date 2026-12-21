@@ -82,27 +82,31 @@ export default function TradeBulkActionBar({
             批量 Ordoro 装箱单
           </button>
         )}
-        <button
-          type="button"
-          onClick={onPrintSinglePage}
-          disabled={printing}
-          className="inline-flex h-7 items-center gap-1.5 rounded-md bg-white px-2.5 font-semibold text-slate-900 transition hover:bg-slate-100 disabled:opacity-50"
-        >
-          {printing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Printer className="h-3.5 w-3.5" />
-          )}
-          热敏面单
-        </button>
-        <button
-          type="button"
-          onClick={onPrintMultiPage}
-          disabled={printing}
-          className="inline-flex h-7 items-center gap-1 rounded-md border border-white/25 px-2.5 font-medium text-white transition hover:bg-white/10 disabled:opacity-50"
-        >
-          A4 合并
-        </button>
+        {linkedOrdoroCount > 0 && (
+          <>
+            <button
+              type="button"
+              onClick={onPrintSinglePage}
+              disabled={printing}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-white px-2.5 font-semibold text-slate-900 transition hover:bg-slate-100 disabled:opacity-50"
+            >
+              {printing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Printer className="h-3.5 w-3.5" />
+              )}
+              热敏面单
+            </button>
+            <button
+              type="button"
+              onClick={onPrintMultiPage}
+              disabled={printing}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-white/25 px-2.5 font-medium text-white transition hover:bg-white/10 disabled:opacity-50"
+            >
+              A4 合并
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={onExportSelectedCsv}

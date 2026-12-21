@@ -1214,6 +1214,10 @@ function TradeWorkspacePageContent() {
     null,
   );
   const [customers, setCustomers] = useState<TradeCustomer[]>([]);
+  const canManageTradeAll = Boolean(
+    tradeAccess?.is_admin || tradeAccess?.is_manager || tradeAccess?.can_view_profit,
+  );
+  const canViewBossPanel = Boolean(tradeAccess?.can_view_boss_panel);
   const [customerDeleteRequests, setCustomerDeleteRequests] = useState<
     TradeCustomerDeleteRequest[]
   >([]);
@@ -1341,6 +1345,7 @@ function TradeWorkspacePageContent() {
   const [sessionCreatedCustomerIDs, setSessionCreatedCustomerIDs] = useState<
     number[]
   >([]);
+  const [lastCreatedCustomerID, setLastCreatedCustomerID] = useState<number>(0);
   const [customerDeleteApprovalsOpen, setCustomerDeleteApprovalsOpen] =
     useState(false);
   const [decidingCustomerDeleteID, setDecidingCustomerDeleteID] = useState<
@@ -1959,11 +1964,11 @@ function TradeWorkspacePageContent() {
       setActiveView("orders");
     if (activeView === "suppliers" && !tradeAccess.can_view_suppliers)
       setActiveView("orders");
-    if (activeView === "boss" && !tradeAccess.can_view_all_orders)
+    if (activeView === "boss" && !canViewBossPanel)
       setActiveView("orders");
     if ((activeView === "products" || activeView === "quotes") && settings.modules && !settings.modules.quotation)
       setActiveView("orders");
-  }, [activeView, tradeAccess, settings.modules]);
+  }, [activeView, canViewBossPanel, tradeAccess, settings.modules]);
 
   useEffect(() => {
     if (loading || !restoredRef.current || initialRestoredRef.current) return;
@@ -2169,9 +2174,7 @@ function TradeWorkspacePageContent() {
         if (completedSubFilter === "incomplete" && !incomplete) return false;
         if (completedSubFilter === "complete" && incomplete) return false;
       }
-      const hasOrdoro = Boolean(
-        order.ordoro_order_number || order.source === "ordoro",
-      );
+      const hasOrdoro = isOrdoroOrder(order);
       if (orderQuickFilter === "actionable" && (!order.can_operate_stage || effectivelyCancelled))
         return false;
       if (orderQuickFilter === "forwarder_pending") {
@@ -2316,9 +2319,7 @@ function TradeWorkspacePageContent() {
       if ((order.forwarder_hub || "").includes("上海")) forwarderShanghai += 1;
       if ((order.forwarder_hub || "").includes("宁波")) forwarderNingbo += 1;
       if (order.priority === "urgent" || order.priority === "high") urgent += 1;
-      const hasOrdoro = Boolean(
-        order.ordoro_order_number || order.source === "ordoro",
-      );
+      const hasOrdoro = isOrdoroOrder(order);
       if (hasOrdoro) ordoroLinked += 1;
       else ordoroUnlinked += 1;
       if (
@@ -2634,6 +2635,7 @@ function TradeWorkspacePageContent() {
           ...current,
           customer_id: saved.id,
         }));
+        setLastCreatedCustomerID(saved.id);
         setSessionCreatedCustomerIDs((current) =>
           current.includes(saved.id) ? current : [saved.id, ...current],
         );
@@ -2703,7 +2705,10 @@ function TradeWorkspacePageContent() {
             ? { ...current, customer_id: 0 }
             : current,
         );
-        if (customerFilter === String(deletedID)) {
+        setLastCreatedCustomerID((current) =>
+          current === deletedID ? 0 : current,
+        );
+        if (customerFilter === deletedID) {
           setCustomerFilter("all");
         }
       }
@@ -4015,8 +4020,24 @@ function TradeWorkspacePageContent() {
     }
   };
 
-  const flowOrder = async (targetStage: TradeStage, noteOverride?: string) => {
-    if (!detailOrder || flowing || savingStage || parcelDirty || forwarderDirty || uploadingInspection) return;
+  const flowOrder = async (
+    targetStage: TradeStage,
+    noteOverride?: string,
+    options?: { skipDirtyCheck?: boolean },
+  ): Promise<boolean> => {
+    if (readOnlyImpersonation) {
+      setError("当前处于只读代操作视角，无法推进或变更订单状态。");
+      return false;
+    }
+    if (
+      !detailOrder ||
+      flowing ||
+      savingStage ||
+      uploadingInspection ||
+      (!options?.skipDirtyCheck && (parcelDirty || forwarderDirty))
+    ) {
+      return false;
+    }
     setFlowing(true);
     setError("");
     try {
@@ -4044,21 +4065,25 @@ function TradeWorkspacePageContent() {
           : `${response.data.order_no} 已进入${stageDefinition(targetStage)?.label || targetStage}阶段${handedOff ? "，任务已交接给下一岗位。" : "。"}`,
       );
       await loadData(true);
+      return true;
     } catch (flowError) {
       setError(
         flowError instanceof Error ? flowError.message : "流转业务流程失败",
       );
+      return false;
     } finally {
       setFlowing(false);
     }
   };
 
   const confirmCancelOrder = async () => {
-    if (!detailOrder || cancellingOrder) return;
+    if (!detailOrder || cancellingOrder || readOnlyImpersonation) return;
     setCancellingOrder(true);
     try {
-      await flowOrder("cancelled", cancelOrderReason.trim() || "客户取消订单");
-      setCancelOrderOpen(false);
+      const ok = await flowOrder("cancelled", cancelOrderReason.trim() || "客户取消订单", {
+        skipDirtyCheck: true,
+      });
+      if (ok) setCancelOrderOpen(false);
     } finally {
       setCancellingOrder(false);
     }
@@ -5056,7 +5081,8 @@ function TradeWorkspacePageContent() {
   // Staff edit products only until the order reaches receiving; returning it
   // to purchasing unlocks them again.
   const canEditDetailPricing = Boolean(
-    detailOrder &&
+    !readOnlyImpersonation &&
+      detailOrder &&
       detailOrder.stage !== "cancelled" &&
       (detailOrder.access?.can_view_profit ||
         (detailOrder.owner_id === profile?.id &&
@@ -5064,10 +5090,13 @@ function TradeWorkspacePageContent() {
           !stageAtOrAfter(detailOrder.stage, "receiving"))),
   );
   const canEditCost = Boolean(
-    detailOrder?.access?.can_view_profit && detailOrder.stage !== "cancelled",
+    !readOnlyImpersonation &&
+      detailOrder?.access?.can_view_profit &&
+      detailOrder.stage !== "cancelled",
   );
   // Fields of the stage on screen that this user may change right now.
   const editableStageFields =
+    !readOnlyImpersonation &&
     detailOrder &&
     detailViewStage === detailOrder.stage &&
     detailOrder.can_operate_stage
@@ -5390,10 +5419,13 @@ function TradeWorkspacePageContent() {
         detailViewStage === "supplier_quote"),
   );
   const shipmentEditable = Boolean(
-    detailOrder?.stage === "shipment" && detailOrder.can_operate_stage,
+    !readOnlyImpersonation &&
+      detailOrder?.stage === "shipment" &&
+      detailOrder.can_operate_stage,
   );
   const forwarderEditable = Boolean(
-    detailOrder &&
+    !readOnlyImpersonation &&
+      detailOrder &&
       detailOrder.stage !== "cancelled" &&
       ((detailOrder.stage === "forwarder" && detailOrder.can_operate_stage) ||
         (stageAtOrAfter(detailOrder.stage, "packing") &&
@@ -5406,9 +5438,10 @@ function TradeWorkspacePageContent() {
                   tradeAccess?.position_codes?.includes("packing"))))))),
   );
   const canSwitchDeliveryScope = Boolean(
-    detailOrder &&
+    !readOnlyImpersonation &&
+      detailOrder &&
       detailOrder.stage !== "cancelled" &&
-      (tradeAccess?.can_view_all_orders ||
+      (canManageTradeAll ||
         detailOrder.owner_id === profile?.id ||
         tradeAccess?.position_codes?.includes("packing") ||
         tradeAccess?.position_codes?.includes("forwarder") ||
@@ -5593,7 +5626,7 @@ function TradeWorkspacePageContent() {
                   <span className="hidden xl:inline">流程与权限</span>
                 </button>
               )}
-              {tradeAccess?.can_create_customers && (
+              {tradeAccess?.can_create_customers && !readOnlyImpersonation && (
                 <button
                   type="button"
                   onClick={() => openCustomerModal("manual")}
@@ -5603,7 +5636,7 @@ function TradeWorkspacePageContent() {
                   录入客户
                 </button>
               )}
-              {tradeAccess?.can_create_orders && (
+              {tradeAccess?.can_create_orders && !readOnlyImpersonation && (
                 <div data-tour="trade-create-actions" className="flex items-center gap-2">
                   <div ref={importMenuRef} className="relative">
                   <button
@@ -5726,6 +5759,7 @@ function TradeWorkspacePageContent() {
 
         {(activeView === "orders" || activeView === "quotes") &&
           tradeAccess?.can_create_orders &&
+          !readOnlyImpersonation &&
           !detailOrder &&
           !mobileFilterOpen && (
           <button
@@ -5827,7 +5861,7 @@ function TradeWorkspacePageContent() {
                     供应商
                   </button>
                 )}
-                {tradeAccess?.can_view_all_orders && (
+                {canViewBossPanel && (
                   <button
                     type="button"
                     data-tour="trade-tab-boss"
@@ -6353,12 +6387,12 @@ function TradeWorkspacePageContent() {
                     {monthSummary.cny > 0 && (
                       <span>折合 {formatFinancialMoney("¥", monthSummary.cny)}</span>
                     )}
-                    {tradeAccess?.can_view_all_orders && monthSummary.missingRate > 0 && (
+                    {canManageTradeAll && monthSummary.missingRate > 0 && (
                       <span className="font-medium text-amber-700">
                         {monthSummary.missingRate} 单还没有结汇汇率
                       </span>
                     )}
-                    {tradeAccess?.can_view_all_orders && monthSummary.deals > 0 && (
+                    {canManageTradeAll && !readOnlyImpersonation && monthSummary.deals > 0 && (
                       <button
                         type="button"
                         onClick={() => setMonthRateOpen(true)}
@@ -6814,15 +6848,17 @@ function TradeWorkspacePageContent() {
                                     补全价格
                                   </button>
                                 )}
-                              <button
-                                type="button"
-                                onClick={() => setProductLabelOrder(order)}
-                                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium text-[#2F567E] active:bg-[#2F567E]/15"
-                                title="自由编辑并打印本单产品标签贴纸"
-                              >
-                                <Tag className="h-3.5 w-3.5 shrink-0" />
-                                产品标签
-                              </button>
+                              {canPrintOrderPackingList(order) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setProductLabelOrder(order)}
+                                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium text-[#2F567E] active:bg-[#2F567E]/15"
+                                  title="自由编辑并打印本单产品标签贴纸"
+                                >
+                                  <Tag className="h-3.5 w-3.5 shrink-0" />
+                                  产品标签
+                                </button>
+                              )}
                               {canPrintOrderPackingList(order) && (
                                 <button
                                   type="button"
@@ -6950,14 +6986,16 @@ function TradeWorkspacePageContent() {
                                 onOpenDetail={() => void openOrderDetail(order)}
                               />
                               <div className="flex justify-end gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setProductLabelOrder(order)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E]"
-                                >
-                                  <Tag className="h-3 w-3" />
-                                  产品标签
-                                </button>
+                                {canPrintOrderPackingList(order) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setProductLabelOrder(order)}
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E]"
+                                  >
+                                    <Tag className="h-3 w-3" />
+                                    产品标签
+                                  </button>
+                                )}
                                 {canPrintOrderPackingList(order) && (
                                   <button
                                     type="button"
@@ -6988,37 +7026,50 @@ function TradeWorkspacePageContent() {
                   )}
                 </div>
                 )}
-                <TradeBulkActionBar
-                  selectedCount={selectedOrderIds.length}
-                  linkedOrdoroCount={
-                    filteredOrders.filter(
-                      (o) =>
-                        selectedOrderIdSet.has(o.id) &&
-                        Boolean(o.ordoro_order_number || o.source === "ordoro"),
-                    ).length
-                  }
-                  printing={batchPrintingLabels}
-                  onBatchForwarder={
-                    modules.forwarder !== false &&
-                    (tradeAccess?.can_view_all_orders ||
-                      tradeAccess?.position_codes?.includes("forwarder") ||
-                      tradeAccess?.position_codes?.includes("logistics") ||
-                      tradeAccess?.position_codes?.includes("packing"))
-                      ? () => setBatchForwarderOpen(true)
-                      : undefined
-                  }
-                  onPrintCompanyPackingList={() => void printBatchCompanyPackingLists()}
-                  onPrintOrdoroPackingList={() => void printBatchOrdoroLabels("ordoro_packing_list")}
-                  onPrintSinglePage={() => void printBatchOrdoroLabels("single_page")}
-                  onPrintMultiPage={() => void printBatchOrdoroLabels("multi_page")}
-                  onExportSelectedCsv={() =>
-                    exportOrdersCsv(
-                      filteredOrders.filter((o) => selectedOrderIdSet.has(o.id)),
-                      "trade-orders-selected",
-                    )
-                  }
-                  onClear={() => setSelectedOrderIds([])}
-                />
+                {(() => {
+                  const selectedOrders = filteredOrders.filter((o) =>
+                    selectedOrderIdSet.has(o.id),
+                  );
+                  const canPrintAnySelected = selectedOrders.some((o) =>
+                    canPrintOrderPackingList(o),
+                  );
+                  const linkedOrdoroPrintableCount = selectedOrders.filter(
+                    (o) => canPrintOrderPackingList(o) && isOrdoroOrder(o),
+                  ).length;
+                  return (
+                    <TradeBulkActionBar
+                      selectedCount={selectedOrderIds.length}
+                      linkedOrdoroCount={linkedOrdoroPrintableCount}
+                      printing={batchPrintingLabels}
+                      onBatchForwarder={
+                        !readOnlyImpersonation &&
+                        modules.forwarder !== false &&
+                        (canManageTradeAll ||
+                          tradeAccess?.position_codes?.includes("forwarder") ||
+                          tradeAccess?.position_codes?.includes("logistics") ||
+                          tradeAccess?.position_codes?.includes("packing"))
+                          ? () => setBatchForwarderOpen(true)
+                          : undefined
+                      }
+                      onPrintCompanyPackingList={
+                        canPrintAnySelected
+                          ? () => void printBatchCompanyPackingLists()
+                          : undefined
+                      }
+                      onPrintOrdoroPackingList={
+                        linkedOrdoroPrintableCount > 0
+                          ? () => void printBatchOrdoroLabels("ordoro_packing_list")
+                          : undefined
+                      }
+                      onPrintSinglePage={() => void printBatchOrdoroLabels("single_page")}
+                      onPrintMultiPage={() => void printBatchOrdoroLabels("multi_page")}
+                      onExportSelectedCsv={() =>
+                        exportOrdersCsv(selectedOrders, "trade-orders-selected")
+                      }
+                      onClear={() => setSelectedOrderIds([])}
+                    />
+                  );
+                })()}
                 {!isPhone && (!loading && filteredOrders.length === 0 && orders.length === 0 && orderMonth !== "all" ? (
                   <div className="hidden md:block">
                     <TradeEmptyOrdersNotice
@@ -7566,15 +7617,17 @@ function TradeWorkspacePageContent() {
                                           <span>补全价格</span>
                                         </button>
                                       )}
-                                    <button
-                                      type="button"
-                                      onClick={() => setProductLabelOrder(order)}
-                                      className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium leading-none text-[#2F567E] transition hover:border-[#2F567E]/50 hover:bg-[#2F567E]/[0.12]"
-                                      title="编辑并打印本单产品标签贴纸"
-                                    >
-                                      <Tag className="h-3.5 w-3.5 shrink-0" />
-                                      <span>产品标签</span>
-                                    </button>
+                                    {canPrintOrderPackingList(order) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setProductLabelOrder(order)}
+                                        className="inline-flex h-7 items-center justify-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-medium leading-none text-[#2F567E] transition hover:border-[#2F567E]/50 hover:bg-[#2F567E]/[0.12]"
+                                        title="编辑并打印本单产品标签贴纸"
+                                      >
+                                        <Tag className="h-3.5 w-3.5 shrink-0" />
+                                        <span>产品标签</span>
+                                      </button>
+                                    )}
                                     {canPrintOrderPackingList(order) && (
                                       <button
                                         type="button"
@@ -7670,14 +7723,16 @@ function TradeWorkspacePageContent() {
                                               复制全部型号
                                             </button>
                                           )}
-                                          <button
-                                            type="button"
-                                            onClick={() => setProductLabelOrder(order)}
-                                            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
-                                          >
-                                            <Tag className="h-3 w-3" />
-                                            产品标签
-                                          </button>
+                                          {canPrintOrderPackingList(order) && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setProductLabelOrder(order)}
+                                              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-[11px] font-medium text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
+                                            >
+                                              <Tag className="h-3 w-3" />
+                                              产品标签
+                                            </button>
+                                          )}
                                           {canPrintOrderPackingList(order) && (
                                             <button
                                               type="button"
@@ -7855,15 +7910,17 @@ function TradeWorkspacePageContent() {
                                                     )}
                                                     {showSupplierInfo && (
                                                       <td className="px-3 py-2">
-                                                        <div className="text-slate-700">
-                                                          {item.purchase_price > 0
-                                                            ? formatFinancialMoney(
-                                                                item.purchase_currency || "CNY",
-                                                                item.purchase_price,
-                                                              )
-                                                            : "—"}
-                                                        </div>
-                                                        {item.supplier_name && (
+                                                        {order.access?.can_view_supplier_pricing && (
+                                                          <div className="text-slate-700">
+                                                            {item.purchase_price > 0
+                                                              ? formatFinancialMoney(
+                                                                  item.purchase_currency || "CNY",
+                                                                  item.purchase_price,
+                                                                )
+                                                              : "—"}
+                                                          </div>
+                                                        )}
+                                                        {order.access?.can_view_supplier && item.supplier_name && (
                                                           <div className="text-[11px] text-slate-400">
                                                             {item.supplier_name}
                                                           </div>
@@ -8012,7 +8069,7 @@ function TradeWorkspacePageContent() {
               />
             )}
 
-            {activeView === "boss" && tradeAccess?.can_view_all_orders && (
+            {activeView === "boss" && canViewBossPanel && (
               <TradeBossPanel
                 settlementStartDay={settlementStartDay}
                 onOpenOrder={(orderID) => void openOrderByID(orderID)}
@@ -8229,36 +8286,43 @@ function TradeWorkspacePageContent() {
                               <MessageSquare className="h-4 w-4" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openEditCustomer(customer)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100"
-                            title="编辑客户资料"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          {!pendingCustomerDeleteByCustomer.has(customer.id) && (
+                          {!readOnlyImpersonation &&
+                            (tradeAccess?.is_admin || tradeAccess?.can_create_customers) && (
+                              <button
+                                type="button"
+                                onClick={() => openEditCustomer(customer)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100"
+                                title="编辑客户资料"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                            )}
+                          {!readOnlyImpersonation &&
+                            (tradeAccess?.is_admin || tradeAccess?.can_create_customers) &&
+                            !pendingCustomerDeleteByCustomer.has(customer.id) && (
+                              <button
+                                type="button"
+                                onClick={() => openCustomerDelete(customer)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 transition hover:bg-rose-50"
+                                title={
+                                  tradeAccess?.is_admin
+                                    ? "删除客户"
+                                    : "申请删除客户"
+                                }
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
+                          {!readOnlyImpersonation && tradeAccess?.can_create_orders && (
                             <button
                               type="button"
-                              onClick={() => openCustomerDelete(customer)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 transition hover:bg-rose-50"
-                              title={
-                                tradeAccess?.is_admin
-                                  ? "删除客户"
-                                  : "申请删除客户"
-                              }
+                              onClick={() => openOrderModal(customer.id)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Plus className="h-3.5 w-3.5" />
+                              创建询价
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openOrderModal(customer.id)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            创建询价
-                          </button>
                         </div>
                       </div>
                     );
@@ -8289,7 +8353,7 @@ function TradeWorkspacePageContent() {
                           {supplier.payment_method ? ` · ${supplier.payment_method}` : ""}
                         </div>
                       </div>
-                      {tradeAccess?.can_manage_suppliers && (
+                      {tradeAccess?.can_manage_suppliers && !readOnlyImpersonation && (
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
@@ -8299,7 +8363,7 @@ function TradeWorkspacePageContent() {
                           >
                             <Pencil className="h-4 w-4" />
                           </button>
-                          {tradeAccess?.can_view_all_orders && (
+                          {canManageTradeAll && (
                             <button
                               type="button"
                               onClick={() => void deleteSupplier(supplier)}
@@ -8379,7 +8443,7 @@ function TradeWorkspacePageContent() {
                           </td>
                           <td className="px-4 py-3">{supplier.owner_name}</td>
                           <td className="px-4 py-3">
-                            {tradeAccess?.can_manage_suppliers ? (
+                            {tradeAccess?.can_manage_suppliers && !readOnlyImpersonation ? (
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
@@ -8390,7 +8454,7 @@ function TradeWorkspacePageContent() {
                                   <Pencil className="h-3.5 w-3.5" />
                                   编辑
                                 </button>
-                                {tradeAccess?.can_view_all_orders && (
+                                {canManageTradeAll && (
                                 <button
                                   type="button"
                                   onClick={() => void deleteSupplier(supplier)}
@@ -9778,7 +9842,7 @@ function TradeWorkspacePageContent() {
           <TradeQuoteFollowupQuickModal
             order={followupModalOrder}
             currentUserID={profile?.id}
-            isAdminOrManager={Boolean(tradeAccess?.can_view_all_orders)}
+            isAdminOrManager={canManageTradeAll}
             onUpdated={(updated) => {
               patchOrderInList(updated);
               if (detailOrder?.id === updated.id) setDetailOrder(updated);
@@ -9816,7 +9880,7 @@ function TradeWorkspacePageContent() {
             saving={savingQuote}
             error={error}
             canAddItems={Boolean(detailOrder.access?.can_add_items)}
-            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
+            canManageQuoteSheets={adminMode}
             defaultCurrency={defaultSupplierQuoteCurrency}
             onAddItems={openAddItems}
             onCreateSupplier={() => openNewSupplierModal(paymentOptions[0])}
@@ -10215,8 +10279,12 @@ function TradeWorkspacePageContent() {
           <ConfirmedOrderModal
             customers={customers}
             suppliers={suppliers}
-            showCost={Boolean(tradeAccess?.can_view_all_orders)}
-            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
+            showCost={canManageTradeAll}
+            canManageQuoteSheets={adminMode}
+            selectedCustomerID={lastCreatedCustomerID}
+            isRecentlyCreatedCustomer={isNewlyCreatedCustomer}
+            canDeleteCustomer={canDirectDeleteCustomer}
+            onDeleteCustomer={(customer) => openCustomerDelete(customer)}
             onClose={() => setConfirmedOrderOpen(false)}
             onCreated={handleConfirmedOrderCreated}
             onCreateCustomer={
@@ -10231,7 +10299,7 @@ function TradeWorkspacePageContent() {
           <OrderSheetImportModal
             customers={customers}
             users={users}
-            canAssignOwner={Boolean(tradeAccess?.can_view_all_orders)}
+            canAssignOwner={canManageTradeAll}
             currentUserId={profile?.id}
             onClose={() => setSheetImportOpen(false)}
             onImported={async (month) => {
@@ -10245,7 +10313,7 @@ function TradeWorkspacePageContent() {
         {ordoroImportOpen && tradeAccess?.can_create_orders && !readOnlyImpersonation && (
           <OrdoroImportModal
             users={users}
-            canAssignOwner={Boolean(tradeAccess?.can_view_all_orders)}
+            canAssignOwner={canManageTradeAll}
             currentUserId={profile?.id}
             onClose={() => setOrdoroImportOpen(false)}
             onImported={async () => {
@@ -10319,13 +10387,13 @@ function TradeWorkspacePageContent() {
           />
         )}
 
-        {pricingOrder && (
+        {pricingOrder && !readOnlyImpersonation && (
           <OrderPricingModal
             order={pricingOrder.order}
             suppliers={suppliers}
             convert={pricingOrder.convert}
             showCost={Boolean(pricingOrder.order.access?.can_view_profit)}
-            canManageQuoteSheets={Boolean(tradeAccess?.can_view_all_orders)}
+            canManageQuoteSheets={adminMode}
             initialModeOverride={pricingOrder.modeOverride}
             onClose={() => setPricingOrder(null)}
             onSaved={handlePricingSaved}
@@ -10363,7 +10431,7 @@ function TradeWorkspacePageContent() {
                 ? `第 ${quotePickerTargetItem.line_no} 行 ${itemSKU(quotePickerTargetItem)}（同步供应商与采购单价）`
                 : undefined
             }
-            canManageBindings={Boolean(tradeAccess?.can_view_all_orders)}
+            canManageBindings={adminMode}
             onSelect={
               quotePickerTargetItem
                 ? (match) => {
@@ -10375,7 +10443,7 @@ function TradeWorkspacePageContent() {
                 : undefined
             }
             onOpenBindings={
-              tradeAccess?.can_view_all_orders
+              adminMode
                 ? () => {
                     setQuoteSheetLookupOpen(false);
                     setQuotePickerTargetItem(null);
@@ -10390,7 +10458,7 @@ function TradeWorkspacePageContent() {
           />
         )}
 
-        {quoteSheetBindingsOpen && (
+        {quoteSheetBindingsOpen && adminMode && (
           <QuoteSheetBindingsModal
             onClose={() => {
               setQuoteSheetBindingsOpen(false);
@@ -10423,6 +10491,13 @@ function TradeWorkspacePageContent() {
           <TradeCustomerCreditModal
             customerId={creditModalCustomer.id}
             customerName={creditModalCustomer.name}
+            canManage={
+              !readOnlyImpersonation &&
+              Boolean(
+                canManageTradeAll ||
+                  tradeAccess?.payment_record_access === "all",
+              )
+            }
             onClose={() => setCreditModalCustomer(null)}
             onChanged={async () => {
               await loadData(true);
@@ -11181,17 +11256,18 @@ function TradeWorkspacePageContent() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {detailOrder.stage !== "cancelled" && (
-                    <button
-                      type="button"
-                      onClick={() => setProductLabelOrder(detailOrder)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
-                      title="自由编辑并打印本单产品标签贴纸"
-                    >
-                      <Tag className="h-3.5 w-3.5" />
-                      产品标签
-                    </button>
-                  )}
+                  {detailOrder.stage !== "cancelled" &&
+                    canPrintOrderPackingList(detailOrder) && (
+                      <button
+                        type="button"
+                        onClick={() => setProductLabelOrder(detailOrder)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
+                        title="自由编辑并打印本单产品标签贴纸"
+                      >
+                        <Tag className="h-3.5 w-3.5" />
+                        产品标签
+                      </button>
+                    )}
                   {showPacking && canPrintOrderPackingList(detailOrder) && (
                     <button
                       type="button"
@@ -11211,7 +11287,7 @@ function TradeWorkspacePageContent() {
                       {isOrdoroOrder(detailOrder) ? "Ordoro 装箱单" : "公司装箱单"}
                     </button>
                   )}
-                  {(() => {
+                  {detailOrder.access?.can_view_customer_contact && (() => {
                     const custEmail = customers.find(
                       (c) => c.id === detailOrder.customer_id,
                     )?.email;
@@ -11275,7 +11351,8 @@ function TradeWorkspacePageContent() {
                               : "该订单所有商品均已缺货/没买到取消，列表已自动标红为「取消订单」。"}
                           </span>
                         </div>
-                        {(tradeAccess?.can_view_all_orders || detailOrder.owner_id === profile?.id) && (
+                        {!readOnlyImpersonation &&
+                          (canManageTradeAll || detailOrder.owner_id === profile?.id) && (
                           <div className="flex items-center gap-2">
                             {detailOrder.stage !== "cancelled" ? (
                               <button
@@ -11292,10 +11369,13 @@ function TradeWorkspacePageContent() {
                                 type="button"
                                 disabled={flowing}
                                 onClick={() => {
-                                  const restoreTarget =
-                                    (["purchase", "receiving", "inspection", "packing", "forwarder", "shipment", "completed"] as const).find(
-                                      (st) => tradeStageEnabled(st, modules),
-                                    ) || "purchase";
+                                  const restoreTarget = detailOrder.deal_date
+                                    ? (["purchase", "receiving", "inspection", "packing", "forwarder", "shipment", "completed"] as const).find(
+                                        (st) => tradeStageEnabled(st, modules),
+                                      ) || "purchase"
+                                    : (["inquiry", "supplier_quote", "quotation", "purchase"] as const).find(
+                                        (st) => tradeStageEnabled(st, modules),
+                                      ) || "inquiry";
                                   void flowOrder(restoreTarget, "恢复已取消订单");
                                 }}
                                 className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
@@ -11485,8 +11565,9 @@ function TradeWorkspacePageContent() {
                     <OrderDealInfo
                       order={detailOrder}
                       canEdit={Boolean(
-                        detailOrder.stage !== "cancelled" &&
-                          (tradeAccess?.can_view_all_orders ||
+                        !readOnlyImpersonation &&
+                          detailOrder.stage !== "cancelled" &&
+                          (canManageTradeAll ||
                             detailOrder.owner_id === profile?.id),
                       )}
                       canSeeAddress={Boolean(
@@ -11509,7 +11590,9 @@ function TradeWorkspacePageContent() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2.5"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          {canHandleMoney && (canEditDetailPricing || detailOrder.access?.can_view_profit) && (
+                          {!readOnlyImpersonation &&
+                            canHandleMoney &&
+                            (canEditDetailPricing || detailOrder.access?.can_view_profit) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -11533,7 +11616,8 @@ function TradeWorkspacePageContent() {
                               价格与成本核算
                             </button>
                           )}
-                          {!detailOrder.access?.can_view_profit &&
+                          {!readOnlyImpersonation &&
+                            !detailOrder.access?.can_view_profit &&
                             detailOrder.stage !== "cancelled" &&
                             (detailOrder.access?.can_edit_freight_cost ||
                               detailOrder.access?.can_supplement_profit) &&
@@ -11576,9 +11660,10 @@ function TradeWorkspacePageContent() {
                               )}
                             </button>
                           )}
-                          {detailOrder.stage !== "cancelled" &&
+                          {!readOnlyImpersonation &&
+                            detailOrder.stage !== "cancelled" &&
                             detailOrder.stage !== "completed" &&
-                            (tradeAccess?.can_view_all_orders ||
+                            (canManageTradeAll ||
                               detailOrder.owner_id === profile?.id) && (
                               <button
                                 type="button"
@@ -11675,9 +11760,10 @@ function TradeWorkspacePageContent() {
                                   打开客户协作频道
                                 </button>
                               )}
-                              {detailOrder.stage !== "cancelled" &&
+                              {!readOnlyImpersonation &&
+                                detailOrder.stage !== "cancelled" &&
                                 detailOrder.stage !== "completed" &&
-                                (tradeAccess?.can_view_all_orders ||
+                                (canManageTradeAll ||
                                   detailOrder.owner_id === profile?.id) && (
                                   <>
                                     <div className="my-1 border-t border-slate-100" />
@@ -11695,7 +11781,7 @@ function TradeWorkspacePageContent() {
                                     </button>
                                   </>
                                 )}
-                              {tradeAccess?.is_admin && (
+                              {!readOnlyImpersonation && tradeAccess?.is_admin && (
                                 <>
                                   <div className="my-1 border-t border-slate-100" />
                                   <button
@@ -12921,20 +13007,24 @@ function TradeWorkspacePageContent() {
                               order={detailOrder}
                               editable={forwarderEditable}
                               canAdvanceToShipment={Boolean(
-                                detailOrder.stage === "forwarder" &&
+                                !readOnlyImpersonation &&
+                                  detailOrder.stage === "forwarder" &&
                                   detailOrder.can_operate_stage &&
                                   nextStage(detailOrder),
                               )}
                               canEditFreight={Boolean(
-                                detailOrder.access?.can_view_profit ||
-                                  tradeAccess?.position_codes?.includes("forwarder") ||
-                                  tradeAccess?.position_codes?.includes("logistics"),
+                                !readOnlyImpersonation &&
+                                  (detailOrder.access?.can_view_profit ||
+                                    tradeAccess?.position_codes?.includes("forwarder") ||
+                                    tradeAccess?.position_codes?.includes("logistics")),
                               )}
                               onDirtyChange={setForwarderDirty}
                               onSaved={applyEditedOrder}
                               onAdvanceToShipment={async (note, savedOrder) => {
                                 const target = nextStage(savedOrder || detailOrder);
-                                if (target) await flowOrder(target, note);
+                                if (target) {
+                                  await flowOrder(target, note, { skipDirtyCheck: true });
+                                }
                               }}
                             />
                           </div>
@@ -12946,12 +13036,13 @@ function TradeWorkspacePageContent() {
                             onDirtyChange={setParcelDirty}
                             order={detailOrder}
                             editable={
-                              shipmentEditable ||
-                              Boolean(
-                                detailOrder.access?.can_view_profit &&
-                                  detailOrder.stage !== "cancelled" &&
-                                  stageAtOrAfter(detailOrder.stage, "packing"),
-                              )
+                              !readOnlyImpersonation &&
+                              (shipmentEditable ||
+                                Boolean(
+                                  detailOrder.access?.can_view_profit &&
+                                    detailOrder.stage !== "cancelled" &&
+                                    stageAtOrAfter(detailOrder.stage, "packing"),
+                                ))
                             }
                             onEditForwarder={
                               modules.forwarder !== false || forwarderEditable
@@ -13802,7 +13893,7 @@ function TradeWorkspacePageContent() {
                             key={detailOrder.id}
                             order={detailOrder}
                             currentUserID={profile?.id}
-                            isAdminOrManager={Boolean(tradeAccess?.can_view_all_orders)}
+                            isAdminOrManager={canManageTradeAll}
                             readOnly={readOnlyImpersonation}
                             onUpdated={(updated) => {
                               setDetailOrder(updated);
@@ -13815,7 +13906,8 @@ function TradeWorkspacePageContent() {
                         </div>
                       )}
                       <div id="trade-drawer-flow" className="scroll-mt-14">
-                      {detailViewStage === detailOrder.stage &&
+                      {!readOnlyImpersonation &&
+                        detailViewStage === detailOrder.stage &&
                         detailOrder.can_operate_stage &&
                         (detailOrder.can_return ||
                           nextStage(detailOrder)) && (
@@ -13888,14 +13980,19 @@ function TradeWorkspacePageContent() {
                                   )?.label
                                 : undefined
                             }
-                            showRework={[
-                              "receiving",
-                              "inspection",
-                              "packing",
-                              "forwarder",
-                              "shipment",
-                              "completed",
-                            ].includes(detailOrder.stage)}
+                            showRework={
+                              Boolean(modules.purchase) &&
+                              [
+                                "receiving",
+                                "inspection",
+                                "packing",
+                                "forwarder",
+                                "shipment",
+                                "completed",
+                              ].includes(detailOrder.stage) &&
+                              (detailOrder.stage !== "completed" ||
+                                Boolean(tradeAccess?.is_admin))
+                            }
                             onNoteChange={setAdvanceNote}
                             onReturn={
                               detailOrder.can_return &&
@@ -14005,7 +14102,10 @@ function TradeWorkspacePageContent() {
                   </>
                 )}
               </div>
-              {!detailLoading && detailOrder.can_operate_stage && nextStage(detailOrder) && (
+              {!detailLoading &&
+                !readOnlyImpersonation &&
+                detailOrder.can_operate_stage &&
+                nextStage(detailOrder) && (
                 <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden">
                   <button className="h-11 rounded-lg border px-3 text-sm" onClick={()=>{setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage, detailOrder)?.shortLabel}</button>
                   <button type="button" disabled={flowing||savingStage||uploadingInspection} className="h-11 flex-1 rounded-lg bg-[#2F567E] px-2 text-sm font-semibold text-white disabled:opacity-50"

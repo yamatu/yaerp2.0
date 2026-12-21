@@ -17,6 +17,7 @@ import {
   getOrderProfitMissingFields,
   getOrderReceivingProgress,
 } from "@/lib/trade/completeness";
+import { isOrdoroOrder } from "@/lib/trade/pdfBridge";
 
 export interface KanbanStageColumn {
   key: Exclude<TradeStage, "cancelled">;
@@ -81,7 +82,7 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
       const bucket = map.get(order.stage);
       if (bucket) {
         bucket.push(order);
-        if (order.total_amount > 0) {
+        if (order.total_amount > 0 && order.access?.can_view_customer_pricing !== false) {
           const cur = order.currency || "USD";
           const cMap = totals.get(order.stage)!;
           cMap.set(cur, (cMap.get(cur) || 0) + order.total_amount);
@@ -143,16 +144,16 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                   </div>
                 ) : (
                   items.map((order) => {
-                    const hasOrdoro = Boolean(
-                      order.ordoro_order_number || order.source === "ordoro",
-                    );
+                    const hasOrdoro = isOrdoroOrder(order);
                     const forwarderBadge = getForwarderBadgeInfo(order);
                     const receivingProgress =
                       order.stage === "receiving" && order.access?.can_view_receiving !== false
                         ? getOrderReceivingProgress(order)
                         : null;
                     const profitMissing =
-                      order.stage === "completed" ? getOrderProfitMissingFields(order) : [];
+                      order.stage === "completed" && order.access?.can_view_profit !== false
+                        ? getOrderProfitMissingFields(order)
+                        : [];
                     return (
                       <div
                         key={order.id}
@@ -206,12 +207,14 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                         </div>
 
                         <div className="mt-2 space-y-1 pl-1 text-[11px] text-slate-500">
-                          <div className="flex items-center gap-1.5 truncate">
-                            <Building2 className="h-3 w-3 shrink-0 text-slate-400" />
-                            <span className="truncate font-medium text-slate-700">
-                              {order.customer_name || "未填客户"}
-                            </span>
-                          </div>
+                          {order.access?.can_view_customer !== false && (
+                            <div className="flex items-center gap-1.5 truncate">
+                              <Building2 className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="truncate font-medium text-slate-700">
+                                {order.customer_name || "未填客户"}
+                              </span>
+                            </div>
+                          )}
                           {receivingProgress && receivingProgress.state !== "empty" && (
                             <div className="pt-0.5">
                               <span
@@ -267,7 +270,7 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                               <Package className="h-3 w-3 shrink-0 text-slate-400" />
                               <span className="tabular-nums">{order.item_count} SKU</span>
                             </span>
-                            {order.total_amount > 0 && (
+                            {order.total_amount > 0 && order.access?.can_view_customer_pricing !== false && (
                               <span className="shrink-0 font-bold tabular-nums text-indigo-700">
                                 {formatMoney(order.currency, order.total_amount)}
                               </span>

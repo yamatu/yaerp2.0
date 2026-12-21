@@ -1,5 +1,7 @@
 import type { AuthUser, ImpersonationTarget, TokenResponse } from '@/types'
 import api from './api'
+import { clearSensitiveBrowserStorage } from './storageCleanup'
+export { clearSensitiveBrowserStorage } from './storageCleanup'
 
 const CURRENT_USER_KEY = 'current_user'
 const ACT_AS_USER_KEY = 'yaerp:act_as_user'
@@ -64,64 +66,6 @@ export function getActAsUser(): ImpersonationTarget | null {
 
 export function getActAsUserId(): number | null {
   return getActAsUser()?.id ?? null
-}
-
-const EXACT_SENSITIVE_LOCAL_KEYS = [
-  'yaerp:sheet-clipboard-meta',
-  'yaerp:trade:workspace-state:v3',
-  'yaerp:command-recent',
-  'yaerp:mail:custom-templates:v1',
-  'yaerp:visual-label-last-scene:v2',
-  'yaerp:visual-label-templates:v2',
-  'yaerp:floating-channel-last-id',
-]
-
-const SENSITIVE_LOCAL_PREFIXES = [
-  'yaerp-mail-draft:',
-  'yaerp_ai_',
-  'yaerp:trade:last-rate:',
-]
-
-const SENSITIVE_SESSION_PREFIXES = [
-  'yaerp:sheet-search:',
-  'yaerp:return-target',
-  'yaerp:pending-create-',
-]
-
-export function clearSensitiveBrowserStorage(options?: { keepMailTemplates?: boolean }) {
-  if (typeof window === 'undefined') return
-  try {
-    for (const key of EXACT_SENSITIVE_LOCAL_KEYS) {
-      if (options?.keepMailTemplates && key === 'yaerp:mail:custom-templates:v1') continue
-      localStorage.removeItem(key)
-    }
-    const localKeys: string[] = []
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i)
-      if (k) localKeys.push(k)
-    }
-    for (const key of localKeys) {
-      if (SENSITIVE_LOCAL_PREFIXES.some((p) => key.startsWith(p))) {
-        localStorage.removeItem(key)
-      }
-    }
-  } catch {
-    // ignore storage quota/privacy errors
-  }
-  try {
-    const sessionKeys: string[] = []
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i)
-      if (k) sessionKeys.push(k)
-    }
-    for (const key of sessionKeys) {
-      if (SENSITIVE_SESSION_PREFIXES.some((p) => key.startsWith(p))) {
-        sessionStorage.removeItem(key)
-      }
-    }
-  } catch {
-    // ignore
-  }
 }
 
 export function setActAsUser(target: ImpersonationTarget | null) {
@@ -204,27 +148,40 @@ export async function switchActAsUser(
   target: ImpersonationTarget | null,
   options?: { redirectTo?: string; reload?: boolean },
 ): Promise<AuthUser> {
-  const previous = getActAsUser()
-  setActAsUser(target)
-  try {
-    const res = await api.get<AuthUser>('/auth/me')
-    if (res.code !== 0 || !res.data) {
-      setActAsUser(previous)
-      throw new Error(res.message || '切换附着业务员视角失败，可能没有权限或账号已停用')
-    }
-    saveCurrentUser(res.data)
-    if (typeof window !== 'undefined') {
-      if (options?.redirectTo) {
-        window.location.assign(options.redirectTo)
-      } else if (options?.reload !== false) {
-        window.location.reload()
-      }
-    }
-    return res.data
-  } catch (err) {
-    setActAsUser(previous)
-    throw err instanceof Error ? err : new Error('切换附着业务员视角失败')
+  // Validate target impersonation permission against /auth/me BEFORE mutating
+  // localStorage or wiping drafts/workspace state so a rejected switch never
+  // destroys unsaved work.
+  const headers: Record<string, string> = {}
+  const token = getAccessToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  if (target && target.id > 0) {
+    headers['X-Act-As-User-Id'] = String(target.id)
   }
+  const base = process.env.NEXT_PUBLIC_API_URL || '/api'
+  const raw = await fetch(`${base}/auth/me`, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  })
+  let payload: { code?: number; data?: AuthUser; message?: string } | null = null
+  try {
+    payload = (await raw.json()) as { code?: number; data?: AuthUser; message?: string }
+  } catch {
+    payload = null
+  }
+  if (!raw.ok || !payload || payload.code !== 0 || !payload.data) {
+    throw new Error(payload?.message || '切换附着业务员视角失败，可能没有权限或账号已停用')
+  }
+  setActAsUser(target)
+  saveCurrentUser(payload.data)
+  if (typeof window !== 'undefined') {
+    if (options?.redirectTo) {
+      window.location.assign(options.redirectTo)
+    } else if (options?.reload !== false) {
+      window.location.reload()
+    }
+  }
+  return payload.data
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser | null> {
