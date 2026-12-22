@@ -2588,6 +2588,91 @@ export interface TradeOrderSheetImportResult {
   }[];
 }
 
+export interface TradeFreightPasteCandidate {
+  order_id: number;
+  order_no: string;
+  ordoro_order_number?: string;
+  customer_name: string;
+  stage: TradeStage;
+  deal_date?: string;
+  currency: string;
+  total_amount: number;
+  ordoro_gross_amount?: number;
+  items_summary: string;
+  current_freight_amount: number;
+  current_freight_currency: string;
+  current_freight_notes?: string;
+  current_tracking_no?: string;
+  score: number;
+  match_reason: string;
+}
+
+export interface TradeFreightPasteRow {
+  row_number: number;
+  customer_label?: string;
+  deal_date?: string;
+  sku?: string;
+  quantity?: number;
+  goods_amount?: number;
+  total_amount?: number;
+  order_no_hint?: string;
+  tracking_no?: string;
+  actual_freight_amount: number;
+  actual_freight_currency: string;
+  actual_freight_notes?: string;
+  match_status: "matched" | "ambiguous" | "cancelled_order" | "unmatched" | "invalid";
+  match_type?: string;
+  match_reason?: string;
+  matched_order_id?: number;
+  matched_order_no?: string;
+  matched_customer_name?: string;
+  matched_stage?: TradeStage;
+  matched_deal_date?: string;
+  matched_items_summary?: string;
+  current_freight_amount: number;
+  current_freight_currency?: string;
+  current_freight_notes?: string;
+  current_tracking_no?: string;
+  already_same: boolean;
+  has_existing_freight: boolean;
+  recommended_apply: boolean;
+  candidates: TradeFreightPasteCandidate[];
+}
+
+export interface TradeFreightPastePreview {
+  detected_format: string;
+  format_label: string;
+  currency: string;
+  warnings: string[];
+  summary: {
+    total_rows: number;
+    matched_count: number;
+    ambiguous_count: number;
+    cancelled_count: number;
+    unmatched_count: number;
+    already_same_count: number;
+    ready_apply_count: number;
+    ready_freight_cny: number;
+  };
+  rows: TradeFreightPasteRow[];
+}
+
+export interface TradeFreightPasteApplyResult {
+  updated: number;
+  skipped: number;
+  failed: number;
+  results: {
+    row_number: number;
+    order_id: number;
+    order_no?: string;
+    status: "updated" | "skipped" | "failed";
+    old_freight: number;
+    new_freight: number;
+    tracking_updated?: boolean;
+    message?: string;
+  }[];
+}
+
 export interface TradeOrdoroRow {
   order_number: string;
   cart_order_id: string;

@@ -28,6 +28,9 @@ type TradeOrderSheetRow struct {
 	CustomerName     string                 `json:"customer_name"`
 	Country          string                 `json:"country"`
 	DealDate         string                 `json:"deal_date"`
+	SKU              string                 `json:"sku,omitempty"`
+	Quantity         float64                `json:"quantity,omitempty"`
+	TotalAmount      float64                `json:"total_amount,omitempty"`
 	GoodsAmount      float64                `json:"goods_amount"`
 	PaymentFee       float64                `json:"payment_fee"`
 	FreightAmount    float64                `json:"freight_amount"`

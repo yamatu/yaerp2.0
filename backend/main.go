@@ -582,6 +582,8 @@ func main() {
 		api.PUT("/trade/settlement-months/:month/exchange-rate", tradeHandler.SetMonthExchangeRate)
 		api.POST("/trade/order-sheet-import/preview", tradeHandler.PreviewOrderSheetImport)
 		api.POST("/trade/order-sheet-import/apply", tradeHandler.ApplyOrderSheetImport)
+		api.POST("/trade/freight-paste/preview", tradeHandler.PreviewFreightPasteSync)
+		api.POST("/trade/freight-paste/apply", tradeHandler.ApplyFreightPasteSync)
 		api.GET("/trade/ordoro/status", tradeHandler.OrdoroStatus)
 		api.GET("/trade/ordoro/search", tradeHandler.SearchOrdoroOrders)
 		api.GET("/trade/ordoro/accounts", tradeHandler.ListOrdoroAccounts)

@@ -333,6 +333,34 @@ func (h *TradeHandler) ApplyOrderSheetImport(c *gin.Context) {
 	response.OK(c, result)
 }
 
+func (h *TradeHandler) PreviewFreightPasteSync(c *gin.Context) {
+	var request model.TradeFreightPastePreviewRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	result, err := h.service.PreviewFreightPasteSync(c.GetInt64("user_id"), &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
+func (h *TradeHandler) ApplyFreightPasteSync(c *gin.Context) {
+	var request model.TradeFreightPasteApplyRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		response.BadRequest(c, "请求参数无效")
+		return
+	}
+	result, err := h.service.ApplyFreightPasteSync(c.GetInt64("user_id"), &request)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, result)
+}
+
 func (h *TradeHandler) OrdoroStatus(c *gin.Context) {
 	status, err := h.service.OrdoroStatus(c.GetInt64("user_id"), realOperatorID(c))
 	if err != nil {

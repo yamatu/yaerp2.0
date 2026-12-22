@@ -59,8 +59,8 @@ type tradeSheetParsed struct {
 }
 
 type tradeSheetColumns struct {
-	customer, date, goods, fee, freight, actualFreight, remark, tracking int
-	known                                                                map[int]bool
+	customer, date, sku, quantity, goods, fee, totalAmount, freight, actualFreight, actualFreightAlt, remark, tracking int
+	known                                                                                                              map[int]bool
 }
 
 // PreviewOrderSheet reads a monthly order workbook without saving anything.
@@ -107,7 +107,24 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 	if err != nil {
 		return err
 	}
+	var indexedActive []indexedFreightOrder
+	activeBySKU := map[string][]*indexedFreightOrder{}
+	if allOrders, listErr := s.repo.ListFreightMatchOrders(); listErr == nil {
+		indexedActive = buildIndexedFreightOrders(allOrders)
+		for i := range indexedActive {
+			item := &indexedActive[i]
+			if item.order.Stage == model.TradeStageCancelled {
+				continue
+			}
+			for _, sku := range item.compactSKUs {
+				activeBySKU[sku] = append(activeBySKU[sku], item)
+			}
+		}
+	}
 	canSeeImportedOrder := func(order model.TradeImportedOrder) bool {
+		return access.profile.CanViewAllOrders || order.OwnerID == userID
+	}
+	canSeeMatchOrder := func(order repo.TradeFreightMatchOrder) bool {
 		return access.profile.CanViewAllOrders || order.OwnerID == userID
 	}
 	for i := range rows {
@@ -116,42 +133,66 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 			row.MatchedCustomerID = customer.ID
 			row.MatchedCustomerName = firstNonEmptyTrade(customer.Name, customer.CompanyName)
 		}
-		if order, ok := byKey[row.ImportKey]; ok && canSeeImportedOrder(order) {
-			row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-			if order.Deleted {
-				row.ExistingInTrash = true
-				row.MatchType = "recycle_bin"
-				row.MatchReason = fmt.Sprintf("曾导入为 %s（目前位于回收站）", order.OrderNo)
-				if !row.Skip {
-					row.Skip, row.SkipReason = true, fmt.Sprintf("曾在回收站中（%s），请先还原或彻底删除", order.OrderNo)
+		if order, ok := byKey[row.ImportKey]; ok {
+			if canSeeImportedOrder(order) {
+				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				if order.Deleted {
+					row.ExistingInTrash = true
+					row.MatchType = "recycle_bin"
+					row.MatchReason = fmt.Sprintf("曾导入为 %s（目前位于回收站）", order.OrderNo)
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, fmt.Sprintf("曾在回收站中（%s），请先还原或彻底删除", order.OrderNo)
+					}
+				} else {
+					row.MatchType = "exact"
+					row.MatchReason = "已导入为 " + order.OrderNo
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, "已导入为 "+order.OrderNo
+					}
 				}
-			} else {
+			} else if !order.Deleted {
 				row.MatchType = "exact"
-				row.MatchReason = "已导入为 " + order.OrderNo
+				row.MatchReason = "系统中已存在相同记录，避免重复导入"
 				if !row.Skip {
-					row.Skip, row.SkipReason = true, "已导入为 "+order.OrderNo
+					row.Skip, row.SkipReason = true, "系统中已存在相同记录，避免重复导入"
 				}
 			}
 			continue
 		}
 		matchedRef := false
 		for _, ref := range tradeSheetRowRefs(*row) {
-			if order, ok := byKey[tradeSheetOrdoroKey(ref)]; ok && !order.Deleted && canSeeImportedOrder(order) {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-				row.MatchType = "ordoro_ref"
-				row.MatchReason = fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s）", order.OrderNo, ref)
-				if !row.Skip {
-					row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s），默认不再导入", order.OrderNo, ref)
+			if order, ok := byKey[tradeSheetOrdoroKey(ref)]; ok && !order.Deleted {
+				if canSeeImportedOrder(order) {
+					row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+					row.MatchType = "ordoro_ref"
+					row.MatchReason = fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s）", order.OrderNo, ref)
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（照片含 %s），默认不再导入", order.OrderNo, ref)
+					}
+				} else {
+					row.MatchType = "ordoro_ref"
+					row.MatchReason = "系统已存在该 Ordoro 订单，避免重复导入"
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, "系统已存在该 Ordoro 订单，避免重复导入"
+					}
 				}
 				matchedRef = true
 				break
 			}
-			if order, ok := byOrdoroNo["1-"+ref]; ok && !order.Deleted && canSeeImportedOrder(order) {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-				row.MatchType = "ordoro_ref"
-				row.MatchReason = fmt.Sprintf("已关联 Ordoro 单号 1-%s（%s）", ref, order.OrderNo)
-				if !row.Skip {
-					row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（匹配 %s）", order.OrderNo, ref)
+			if order, ok := byOrdoroNo["1-"+ref]; ok && !order.Deleted {
+				if canSeeImportedOrder(order) {
+					row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+					row.MatchType = "ordoro_ref"
+					row.MatchReason = fmt.Sprintf("已关联 Ordoro 单号 1-%s（%s）", ref, order.OrderNo)
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, fmt.Sprintf("已从 Ordoro 导入为 %s（匹配 %s）", order.OrderNo, ref)
+					}
+				} else {
+					row.MatchType = "ordoro_ref"
+					row.MatchReason = "系统已存在该 Ordoro 订单，避免重复导入"
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, "系统已存在该 Ordoro 订单，避免重复导入"
+					}
 				}
 				matchedRef = true
 				break
@@ -160,19 +201,64 @@ func (s *TradeService) matchTradeSheetRows(userID int64, access *tradeUserAccess
 		if matchedRef {
 			continue
 		}
+		matchedTracking := false
 		for _, tracking := range row.TrackingNumbers {
-			norm := strings.ToUpper(strings.TrimSpace(tracking))
+			norm := normalizeFreightTracking(tracking)
 			if norm == "" {
 				continue
 			}
-			if order, ok := byTracking[norm]; ok && canSeeImportedOrder(order) {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
-				row.MatchType = "tracking"
-				row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", tracking, order.OrderNo)
-				if !row.Skip {
-					row.Skip, row.SkipReason = true, fmt.Sprintf("自动识别已导入为 %s（匹配运单号 %s）", order.OrderNo, tracking)
+			if order, ok := byTracking[norm]; ok {
+				if canSeeImportedOrder(order) {
+					row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+					row.MatchType = "tracking"
+					row.MatchReason = fmt.Sprintf("运单号 %s 与订单 %s 一致", tracking, order.OrderNo)
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, fmt.Sprintf("自动识别已导入为 %s（匹配运单号 %s）", order.OrderNo, tracking)
+					}
+				} else {
+					row.MatchType = "tracking"
+					row.MatchReason = fmt.Sprintf("系统中已存在运单号 %s 的订单，避免重复导入", tracking)
+					if !row.Skip {
+						row.Skip, row.SkipReason = true, fmt.Sprintf("系统中已存在运单号 %s 的订单，避免重复导入", tracking)
+					}
 				}
+				matchedTracking = true
 				break
+			}
+		}
+		if matchedTracking {
+			continue
+		}
+		// Match existing active orders by normalized SKU + amount/date so Ordoro orders
+		// without tracking yet (e.g. split orders -2/-3) never create junk duplicate rows.
+		if skuKey := normalizeFreightSKUKey(row.SKU); skuKey != "" {
+			if candidates := activeBySKU[skuKey]; len(candidates) > 0 {
+				probe := parsedFreightPasteRow{
+					CustomerLabel: row.CustomerLabel,
+					DealDate:      row.DealDate,
+					SKU:           row.SKU,
+					Quantity:      row.Quantity,
+					GoodsAmount:   row.GoodsAmount,
+					TotalAmount:   row.TotalAmount,
+				}
+				scored := scoreFreightCandidates(probe, skuKey, candidates, nil)
+				// Require strong confirmation (exact amount match OR >=145 score with date/qty) to skip as existing
+				if len(scored) > 0 && scored[0].score >= 150 {
+					matched := scored[0].item.order
+					row.MatchType = "sku_match"
+					if canSeeMatchOrder(matched) {
+						row.ExistingOrderID, row.ExistingOrderNo = matched.ID, matched.OrderNo
+						row.MatchReason = fmt.Sprintf("型号 %s 与现有订单 %s 一致（%s）", row.SKU, matched.OrderNo, scored[0].reason)
+						if !row.Skip {
+							row.Skip, row.SkipReason = true, fmt.Sprintf("自动识别已存在订单 %s（%s），请使用「粘贴匹配运费」同步运费", matched.OrderNo, scored[0].reason)
+						}
+					} else {
+						row.MatchReason = fmt.Sprintf("系统中已存在同型号同金额订单（%s），避免重复导入", row.SKU)
+						if !row.Skip {
+							row.Skip, row.SkipReason = true, fmt.Sprintf("系统中已存在同型号同金额订单（%s），避免重复导入", row.SKU)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -262,8 +348,8 @@ func (s *TradeService) ApplyOrderSheet(userID int64, fileName string, data []byt
 		switch {
 		case !ok:
 			outcome.Status, outcome.Message = "failed", "表格中没有这一行，请重新预览"
-		case row.ExistingOrderNo != "":
-			outcome.Status, outcome.OrderNo, outcome.Message = "skipped", row.ExistingOrderNo, "之前已导入"
+		case row.ExistingOrderNo != "" || (row.Skip && row.MatchType != ""):
+			outcome.Status, outcome.OrderNo, outcome.Message = "skipped", row.ExistingOrderNo, firstNonEmptyTrade(row.SkipReason, "之前已导入")
 		default:
 			order, err := s.importTradeSheetRow(userID, ownerID, request.CustomerID, month, currency, rate, row, input,
 				parsed.images[row.RowNumber], createdCustomers)
@@ -345,14 +431,27 @@ func (s *TradeService) importTradeSheetRow(
 	if canImportCompleted && len(row.TrackingNumbers) > 0 {
 		stage = model.TradeStageCompleted
 	}
+	itemSKU := strings.TrimSpace(row.SKU)
+	itemName := "整单货款（表格导入）"
+	itemQty := 1.0
+	itemUnit := "单"
+	itemPrice := goods
+	if itemSKU != "" {
+		itemName = itemSKU
+		itemUnit = "件"
+		if row.Quantity > 0 {
+			itemQty = row.Quantity
+			itemPrice = math.Round((goods/itemQty)*100) / 100
+		}
+	}
 	order, err := s.CreateOrder(userID, &model.CreateTradeOrderRequest{
 		CustomerID: customerID, Title: title, Currency: currency, Confirmed: true,
 		ExchangeRateCNY: rate, PaymentFeeAmount: nonNegativeTradeValue(input.PaymentFee),
 		DealDate: dealDate, SettlementMonth: month, ShippingAddress: row.ShippingAddress,
 		Notes: row.Notes, ImportKey: row.ImportKey, ImportStage: stage,
 		Items: []model.CreateTradeOrderItemRequest{{
-			ProductName: "整单货款（表格导入）", Specification: row.PINo, Quantity: 1, Unit: "单",
-			SalesPrice: goods, FreightAmount: nonNegativeTradeValue(input.FreightAmount),
+			SKU: itemSKU, ProductName: itemName, Specification: row.PINo, Quantity: itemQty, Unit: itemUnit,
+			SalesPrice: itemPrice, FreightAmount: nonNegativeTradeValue(input.FreightAmount),
 		}},
 	})
 	if err != nil {
@@ -582,7 +681,11 @@ func parseTradeOrderSheet(data []byte, fileName, wantedSheet string, modules mod
 }
 
 func tradeSheetHeader(cells []string) (tradeSheetColumns, bool) {
-	columns := tradeSheetColumns{customer: -1, date: -1, goods: -1, fee: -1, freight: -1, actualFreight: -1, remark: -1, tracking: -1, known: map[int]bool{}}
+	columns := tradeSheetColumns{
+		customer: -1, date: -1, sku: -1, quantity: -1, goods: -1, fee: -1,
+		totalAmount: -1, freight: -1, actualFreight: -1, actualFreightAlt: -1,
+		remark: -1, tracking: -1, known: map[int]bool{},
+	}
 	for index, raw := range cells {
 		text := strings.ToLower(strings.Join(strings.Fields(raw), ""))
 		if text == "" {
@@ -599,21 +702,31 @@ func tradeSheetHeader(cells []string) (tradeSheetColumns, bool) {
 			assign(&columns.customer)
 		case strings.Contains(text, "日期"):
 			assign(&columns.date)
+		case text == "型号" || strings.Contains(text, "产品型号") || text == "sku" || strings.Contains(text, "partno") || strings.Contains(text, "partnumber"):
+			assign(&columns.sku)
+		case text == "数量" || text == "qty" || text == "quantity":
+			assign(&columns.quantity)
 		case text == "订单金额" || text == "订单金额usd" || text == "金额":
 			assign(&columns.goods)
+		case text == "总金额" || text == "实付总额":
+			assign(&columns.totalAmount)
 		case strings.Contains(text, "paypal") || strings.Contains(text, "手续费") || strings.Contains(text, "银行费"):
 			assign(&columns.fee)
 		case strings.Contains(text, "运费") && (strings.Contains(text, "人民币") || strings.Contains(text, "rmb") || strings.Contains(text, "cny")):
 			assign(&columns.actualFreight)
 		case text == "运费" || text == "运费usd" || text == "运费美金":
-			assign(&columns.freight)
+			if columns.freight < 0 {
+				assign(&columns.freight)
+			} else {
+				// Second "运费" column (e.g. col P right after 物流单号 in 外贸工作表) holds actual domestic/forwarder freight in CNY.
+				assign(&columns.actualFreightAlt)
+			}
 		case strings.Contains(text, "物流单号") || strings.Contains(text, "运单号") || strings.Contains(text, "快递单号") || strings.Contains(text, "tracking"):
 			assign(&columns.tracking)
 		case text == "备注" || strings.Contains(text, "地址"):
 			assign(&columns.remark)
 		default:
-			// 序号, 总金额, 订单金额人民币, 提成, 利润 and a second 运费 column are
-			// derived or bookkeeping values; they are not imported or noted.
+			// 序号, 订单金额人民币, 提成, 利润 are derived or bookkeeping values; they are not imported or noted.
 			columns.known[index] = true
 		}
 	}
@@ -624,6 +737,7 @@ func buildTradeSheetRow(rowNumber int, cells []string, columns tradeSheetColumns
 	label := strings.Join(strings.Fields(tradeSheetCell(cells, columns.customer)), " ")
 	row := model.TradeOrderSheetRow{
 		RowNumber: rowNumber, CustomerLabel: label, CustomerName: label,
+		SKU: tradeSheetCell(cells, columns.sku),
 		TrackingNumbers: []string{}, Problems: []string{}, Images: []model.TradeOrderSheetImage{},
 	}
 	if match := tradeSheetCountryPattern.FindStringSubmatch(label); match != nil && strings.TrimSpace(match[2]) != "" {
@@ -632,14 +746,27 @@ func buildTradeSheetRow(rowNumber int, cells []string, columns tradeSheetColumns
 	if date, ok := parseTradeSheetDate(tradeSheetCell(cells, columns.date)); ok {
 		row.DealDate = date.Format("2006-01-02")
 	}
+	if qty, ok := parseTradeSheetAmount(tradeSheetCell(cells, columns.quantity)); ok && qty > 0 {
+		row.Quantity = qty
+	}
 	row.GoodsAmount, _ = parseTradeSheetAmount(tradeSheetCell(cells, columns.goods))
 	row.PaymentFee, _ = parseTradeSheetAmount(tradeSheetCell(cells, columns.fee))
+	row.TotalAmount, _ = parseTradeSheetAmount(tradeSheetCell(cells, columns.totalAmount))
 	row.FreightAmount, _ = parseTradeSheetAmount(tradeSheetCell(cells, columns.freight))
 	if text := tradeSheetCell(cells, columns.actualFreight); text != "" {
 		if amount, ok := parseTradeSheetAmount(text); ok {
 			row.ActualFreightCNY = amount
 		} else {
 			row.ActualFreightNote = text
+		}
+	}
+	if row.ActualFreightCNY <= 0 {
+		if text := tradeSheetCell(cells, columns.actualFreightAlt); text != "" {
+			if amount, ok := parseTradeSheetAmount(text); ok && amount > 0 {
+				row.ActualFreightCNY = amount
+			} else if row.ActualFreightNote == "" {
+				row.ActualFreightNote = text
+			}
 		}
 	}
 

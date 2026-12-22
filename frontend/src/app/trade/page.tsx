@@ -183,6 +183,10 @@ const OrdoroImportModal = dynamic(
   () => import("@/components/trade/OrdoroImportModal").then((m) => m.OrdoroImportModal),
   { ssr: false },
 );
+const FreightPasteSyncModal = dynamic(
+  () => import("@/components/trade/FreightPasteSyncModal").then((m) => m.FreightPasteSyncModal),
+  { ssr: false },
+);
 import { OrdoroAccountsPanel } from "@/components/trade/OrdoroAccountsPanel";
 import { CompanyPackingListConfigPanel } from "@/components/trade/CompanyPackingListConfigPanel";
 import {
@@ -1235,6 +1239,17 @@ function TradeWorkspacePageContent() {
   const canManageTradeAll = Boolean(
     tradeAccess?.is_admin || tradeAccess?.is_manager || tradeAccess?.can_view_profit,
   );
+  const canSyncFreightPaste = Boolean(
+    tradeAccess &&
+      !readOnlyImpersonation &&
+      (tradeAccess.is_admin ||
+        tradeAccess.is_manager ||
+        tradeAccess.can_view_profit ||
+        tradeAccess.can_create_orders ||
+        (tradeAccess.position_codes || []).some(
+          (code) => code === "forwarder" || code === "logistics" || code === "sales",
+        )),
+  );
   const canViewBossPanel = Boolean(tradeAccess?.can_view_boss_panel);
   const [customerDeleteRequests, setCustomerDeleteRequests] = useState<
     TradeCustomerDeleteRequest[]
@@ -1257,6 +1272,7 @@ function TradeWorkspacePageContent() {
   const orderMonthRef = useRef(orderMonth);
   const [settlementMonths, setSettlementMonths] = useState<TradeSettlementMonth[]>([]);
   const [sheetImportOpen, setSheetImportOpen] = useState(false);
+  const [freightPasteOpen, setFreightPasteOpen] = useState(false);
   const [ordoroConfigured, setOrdoroConfigured] = useState(false);
   const [ordoroImportOpen, setOrdoroImportOpen] = useState(false);
   const [syncingOrdersSheet, setSyncingOrdersSheet] = useState(false);
@@ -5740,6 +5756,18 @@ function TradeWorkspacePageContent() {
                   录入客户
                 </button>
               )}
+              {canSyncFreightPaste && (
+                <button
+                  type="button"
+                  onClick={() => setFreightPasteOpen(true)}
+                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-teal-200/90 bg-teal-50/60 px-2.5 text-xs font-medium leading-none text-teal-800 transition hover:border-teal-300 hover:bg-teal-50"
+                  title="无需上传表格，直接复制 Excel 行或型号+运费即可自动匹配同步"
+                >
+                  <Truck className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+                  <span className="hidden sm:inline">粘贴同步运费</span>
+                  <span className="sm:hidden">贴运费</span>
+                </button>
+              )}
               {tradeAccess?.can_create_orders && !readOnlyImpersonation && (
                 <div data-tour="trade-create-actions" className="flex items-center gap-2">
                   <div ref={importMenuRef} className="relative">
@@ -5794,6 +5822,22 @@ function TradeWorkspacePageContent() {
                           </span>
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImportMenuOpen(false);
+                          setFreightPasteOpen(true);
+                        }}
+                        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-teal-50/70"
+                      >
+                        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
+                          <Truck className="h-4 w-4" />
+                        </span>
+                        <span>
+                          <span className="block text-xs font-semibold text-slate-900">粘贴匹配货代运费（推荐）</span>
+                          <span className="block text-[11px] text-slate-400">免上传表格 · 复制型号/整行自动同步</span>
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -10434,6 +10478,15 @@ function TradeWorkspacePageContent() {
                 ? () => openCustomerModal("manual")
                 : undefined
             }
+          />
+        )}
+
+        {freightPasteOpen && canSyncFreightPaste && (
+          <FreightPasteSyncModal
+            onClose={() => setFreightPasteOpen(false)}
+            onSynced={async () => {
+              await loadData(true);
+            }}
           />
         )}
 
