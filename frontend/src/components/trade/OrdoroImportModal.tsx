@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
@@ -30,8 +30,12 @@ function isReimportCandidate(row: TradeOrdoroRow) {
   return row.action === "" && Boolean(row.can_reimport);
 }
 
+function isCancelledButActiveInOrdoro(row: TradeOrdoroRow) {
+  return isReimportCandidate(row) && !row.existing_in_trash && row.existing_stage === "cancelled" && row.status !== "cancelled";
+}
+
 function isLegacyPricingOrder(row: TradeOrdoroRow) {
-  return isReimportCandidate(row) && !row.existing_in_trash && row.existing_pricing_mode !== "ordoro_bundled";
+  return isReimportCandidate(row) && !row.existing_in_trash && row.existing_stage !== "cancelled" && row.existing_pricing_mode !== "ordoro_bundled";
 }
 
 function isLocked(row: TradeOrdoroRow) {
@@ -67,7 +71,14 @@ function splitGross(gross: number, feeIncluded: boolean, feePercent: number, fre
 
 function editFor(row: TradeOrdoroRow): RowEdit {
   const rawGross = row.gross_amount && row.gross_amount > 0 ? row.gross_amount : row.goods_amount;
-  const autoCheck = row.action !== "" && !row.skip && !row.problems?.some(p=>p.includes("重复") || p.includes("多笔")) && (!requiresPositiveAmount(row) || rawGross > 0);
+  // NEVER auto-check unshipped awaiting_fulfillment orders ("record") because Ordoro
+  // does not distinguish whether PayPal payment has arrived yet; operators must
+  // explicitly tick paid orders after checking PayPal/PI so unpaid orders don't enter purchase.
+  const autoCheck =
+    (row.action === "deal" || row.action === "upgrade" || row.action === "cancel") &&
+    !row.skip &&
+    !row.problems?.some((p) => p.includes("重复") || p.includes("多笔")) &&
+    (!requiresPositiveAmount(row) || rawGross > 0);
   return {
     import: autoCheck,
     deal_date: row.placed_date,
@@ -86,23 +97,28 @@ function ActionLabel({ row }: { row: TradeOrdoroRow }) {
       return <span className="font-medium text-emerald-700">已发货 → 直接归档完成</span>;
     case "record":
       if (row.status === "cancelled") {
-        return <span className="font-medium text-rose-700">已取消单 → 直接归档取消</span>;
+        return <span className="font-medium text-slate-400">Ordoro 已取消（默认不导入）</span>;
       }
       return (
-        <span className="font-medium text-[#2F567E]">
-          {(row.gross_amount || 0) > 0
-            ? "待发货单 → 直接进入采购中（含总金额）"
-            : "待发货单 → 直接进入采购中"}
+        <span className="font-semibold text-amber-700">
+          待发货 · 请核实 PayPal 已收款后勾选 → 进采购中
         </span>
       );
     case "upgrade":
       return <span className="font-medium text-emerald-700">已发货：{row.existing_order_no} 转为成交</span>;
     case "cancel":
-      return <span className="font-medium text-rose-700">已取消：{row.existing_order_no} 标记取消</span>;
+      return <span className="font-medium text-rose-700">Ordoro 已取消：{row.existing_order_no} 同步标记取消</span>;
     default:
       if (row.can_reimport) {
         if (row.existing_in_trash) {
           return <span className="font-medium text-amber-700">回收站旧单 · 可重新导入</span>;
+        }
+        if (isCancelledButActiveInOrdoro(row)) {
+          return (
+            <span className="font-semibold text-rose-700">
+              ERP 已取消（{row.existing_order_no}）· Ordoro 仍{statusLabels[row.status] || row.status}
+            </span>
+          );
         }
         if (row.existing_pricing_mode === "ordoro_bundled" && (row.existing_gross_amount || 0) > 0) {
           return (
@@ -144,7 +160,8 @@ export function OrdoroImportModal({
   const [error, setError] = useState("");
   const [result, setResult] = useState<TradeOrdoroImportResult | null>(null);
   const [keyFormOpen, setKeyFormOpen] = useState(false);
-  const [rowFilter, setRowFilter] = useState<"all" | "pending" | "imported">("all");
+  const [rowFilter, setRowFilter] = useState<"all" | "awaiting" | "pending" | "imported">("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [linkingOrder, setLinkingOrder] = useState<string | null>(null);
   const busy = loading || applying || Boolean(reimportingOrder);
 
@@ -178,27 +195,61 @@ export function OrdoroImportModal({
 
   const summaryStats = useMemo(() => {
     let pendingNew = 0;
+    let awaitingVerify = 0;
     let pendingUpdate = 0;
+    let cancelledRecoverable = 0;
     let recognizedImported = 0;
     let legacyReimportCount = 0;
     let reimportableCount = 0;
     for (const row of rows) {
-      if (row.action === "deal" || row.action === "record") pendingNew += 1;
-      else if (row.action === "upgrade" || row.action === "cancel") pendingUpdate += 1;
+      if (row.action === "deal") pendingNew += 1;
+      else if (row.action === "record" && row.status !== "cancelled") {
+        pendingNew += 1;
+        awaitingVerify += 1;
+      } else if (row.action === "upgrade" || row.action === "cancel") pendingUpdate += 1;
       else if (row.existing_order_no || row.match_type) recognizedImported += 1;
+      if (isCancelledButActiveInOrdoro(row)) cancelledRecoverable += 1;
       if (isReimportCandidate(row)) {
         reimportableCount += 1;
         if (isLegacyPricingOrder(row) || row.existing_in_trash) legacyReimportCount += 1;
       }
     }
-    return { pendingNew, pendingUpdate, recognizedImported, legacyReimportCount, reimportableCount };
+    return { pendingNew, awaitingVerify, pendingUpdate, cancelledRecoverable, recognizedImported, legacyReimportCount, reimportableCount };
   }, [rows]);
 
   const visibleRows = useMemo(() => {
-    if (rowFilter === "pending") return rows.filter((row) => row.action !== "" && !row.skip);
-    if (rowFilter === "imported") return rows.filter((row) => Boolean(row.existing_order_no || row.match_type));
-    return rows;
-  }, [rowFilter, rows]);
+    let list = rows;
+    if (rowFilter === "awaiting") {
+      list = rows.filter(
+        (row) =>
+          (row.action === "record" && row.status !== "cancelled" && !row.skip) ||
+          isCancelledButActiveInOrdoro(row),
+      );
+    } else if (rowFilter === "pending") {
+      list = rows.filter(
+        (row) =>
+          (row.action !== "" && !(row.action === "record" && row.status === "cancelled") && !row.skip) ||
+          isCancelledButActiveInOrdoro(row),
+      );
+    } else if (rowFilter === "imported") {
+      list = rows.filter((row) => Boolean(row.existing_order_no || row.match_type));
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((row) =>
+      [
+        row.order_number,
+        row.cart_order_id,
+        row.existing_order_no,
+        row.ship_to_company,
+        row.ship_to_name,
+        row.tracking_number,
+        ...(row.lines || []).flatMap((l) => [l.sku, l.product_name]),
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q)),
+    );
+  }, [rowFilter, rows, searchQuery]);
 
   const linkExistingOrder = async (row: TradeOrdoroRow) => {
     if (!row.existing_order_id) return;
@@ -385,29 +436,34 @@ export function OrdoroImportModal({
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
       <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[95vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-          <div className="min-w-0">
-            <h2 className="font-semibold text-slate-900">
-              从 Ordoro 同步 / 重新导入订单{preview?.company_name ? ` · ${preview.company_name}` : ""}
-            </h2>
-            <p className="mt-0.5 truncate text-xs text-slate-500">
-              {preview
-                ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 统一按「整单收入含客户付 PayPal 费」核算利润，支持勾选已导入订单一键重新导入重算`
-                : "正在从 Ordoro 读取订单..."}
-            </p>
+        <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate font-semibold text-slate-900">
+                从 Ordoro 同步 / 重新导入订单{preview?.company_name ? ` · ${preview.company_name}` : ""}
+              </h2>
+              <p className="mt-0.5 truncate text-xs text-slate-500">
+                {preview
+                  ? `读取到 ${rows.length} 单（Ordoro 共 ${preview.total} 单）· 待发货单默认不自动勾选，核实 PayPal 收款后手动勾选导入采购中`
+                  : "正在从 Ordoro 读取订单..."}
+              </p>
+            </div>
+            <button type="button" onClick={onClose} disabled={applying} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 sm:hidden">
+              <X className="h-4 w-4" />
+            </button>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {currentUserId && (
               <button
                 type="button"
                 onClick={() => setKeyFormOpen((open) => !open)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs text-slate-600 hover:bg-slate-50"
+                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 px-2.5 text-xs text-slate-600 hover:bg-slate-50"
               >
-                <KeyRound className="h-3.5 w-3.5" />
+                <KeyRound className="h-3.5 w-3.5 shrink-0" />
                 更换密钥
               </button>
             )}
-            <button type="button" onClick={onClose} disabled={applying} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40">
+            <button type="button" onClick={onClose} disabled={applying} className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40 sm:inline-flex">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -535,11 +591,11 @@ export function OrdoroImportModal({
                 <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
                 <div>
                   <div className="mb-1 font-semibold text-slate-900">
-                    Ordoro 为已下单实单，不进入「客户报价」：待发货单导入后直接进入「成交订单 → 采购中」，已发货单直接归档为「业务完成」。
+                    防误导入提示：Ordoro 接口不区分 PayPal 是否已打款，因此所有「待发货」单默认不自动勾选；请对照 PayPal / PI 收款记录手动勾选已付款订单再导入，导入后直接进入「成交订单 → 采购中」（不进客户报价）。
                   </div>
                   导入总金额 = 产品报价×数量 + 报价运费 + 5% PayPal 费用；
                   <strong>实际利润 = 导入总金额 × 汇率 − 采购单价×数量 − 货代运费</strong>。
-                  之前已导入的订单可直接勾选或点击行内「<strong>重新导入</strong>」一键切换为总金额模板，系统按总额核算并<strong>保留已填的采购价、货代运费、装箱图与物流</strong>！
+                  若此前误标记为「已取消」而 Ordoro 仍有效，直接点击行内「<strong>恢复并导入采购中</strong>」即可一键恢复！
                 </div>
               </div>
 
@@ -557,9 +613,12 @@ export function OrdoroImportModal({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-3 text-slate-600">
                   <span>共读取 <strong className="text-slate-900">{rows.length}</strong> 单</span>
-                  <span>待新导入 <strong className="text-emerald-700">{summaryStats.pendingNew}</strong> 单</span>
+                  <span>待核实收款 <strong className="text-amber-700">{summaryStats.awaitingVerify}</strong> 单</span>
                   {summaryStats.pendingUpdate > 0 && (
                     <span>状态同步 <strong className="text-blue-700">{summaryStats.pendingUpdate}</strong> 单</span>
+                  )}
+                  {summaryStats.cancelledRecoverable > 0 && (
+                    <span>ERP已取消可恢复 <strong className="text-rose-700">{summaryStats.cancelledRecoverable}</strong> 单</span>
                   )}
                   <span>已导入 <strong className="text-slate-900">{summaryStats.recognizedImported}</strong> 单</span>
                   {summaryStats.legacyReimportCount > 0 && (
@@ -585,23 +644,46 @@ export function OrdoroImportModal({
                     </button>
                   )}
                 </div>
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                  {([
-                    ["all", `全部 (${rows.length})`],
-                    ["pending", `待处理 (${summaryStats.pendingNew + summaryStats.pendingUpdate})`],
-                    ["imported", `已导入 / 可重导 (${summaryStats.recognizedImported})`],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setRowFilter(key)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
-                        rowFilter === key ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="搜单号 / SKU / 收货公司"
+                      className="h-7 w-48 rounded-lg border border-slate-200 bg-white pl-7 pr-6 text-xs text-slate-700 outline-none focus:border-[#2F567E]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        aria-label="清空搜索"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                    {([
+                      ["all", `全部 (${rows.length})`],
+                      ["awaiting", `待发货核实 (${summaryStats.awaitingVerify + summaryStats.cancelledRecoverable})`],
+                      ["pending", `待导入/同步 (${summaryStats.pendingNew + summaryStats.pendingUpdate + summaryStats.cancelledRecoverable})`],
+                      ["imported", `已导入 (${summaryStats.recognizedImported})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setRowFilter(key)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                          rowFilter === key ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -811,9 +893,11 @@ export function OrdoroImportModal({
                                   onClick={() => void reimportSingleOrder(row)}
                                   disabled={busy}
                                   className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-semibold transition disabled:opacity-50 ${
-                                    isLegacyPricingOrder(row) || row.existing_in_trash
-                                      ? "bg-amber-600 text-white hover:bg-amber-700"
-                                      : "border border-[#2F567E]/30 bg-white text-[#2F567E] hover:bg-[#2F567E]/[0.06]"
+                                    isCancelledButActiveInOrdoro(row)
+                                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                      : isLegacyPricingOrder(row) || row.existing_in_trash
+                                        ? "bg-amber-600 text-white hover:bg-amber-700"
+                                        : "border border-[#2F567E]/30 bg-white text-[#2F567E] hover:bg-[#2F567E]/[0.06]"
                                   }`}
                                 >
                                   {reimportingOrder === row.order_number ? (
@@ -821,7 +905,13 @@ export function OrdoroImportModal({
                                   ) : (
                                     <RotateCcw className="h-3 w-3" />
                                   )}
-                                  {row.existing_in_trash ? "重新导入" : "重新导入（按总金额）"}
+                                  {isCancelledButActiveInOrdoro(row)
+                                    ? row.status === "shipped"
+                                      ? "恢复并归档完成"
+                                      : "恢复并导入采购中"
+                                    : row.existing_in_trash
+                                      ? "重新导入"
+                                      : "重新导入（按总金额）"}
                                 </button>
                               )}
                               {row.can_link_existing && row.existing_order_id && (

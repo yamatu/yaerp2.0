@@ -30,8 +30,18 @@ var (
 )
 
 var ordoroCountryNames = map[string]string{
-	"US": "美国", "CA": "加拿大", "MX": "墨西哥", "GB": "英国", "DE": "德国", "FR": "法国",
-	"IT": "意大利", "ES": "西班牙", "NL": "荷兰", "DK": "丹麦", "AU": "澳大利亚", "EC": "厄瓜多尔",
+	"US": "美国", "CA": "加拿大", "MX": "墨西哥", "GB": "英国", "UK": "英国",
+	"DE": "德国", "FR": "法国", "IT": "意大利", "ES": "西班牙", "NL": "荷兰",
+	"DK": "丹麦", "AU": "澳大利亚", "NZ": "新西兰", "EC": "厄瓜多尔",
+	"JP": "日本", "KR": "韩国", "SG": "新加坡", "MY": "马来西亚", "TH": "泰国",
+	"VN": "越南", "ID": "印度尼西亚", "PH": "菲律宾", "IN": "印度",
+	"CN": "中国", "TW": "中国台湾", "HK": "中国香港", "MO": "中国澳门",
+	"ZA": "南非", "AE": "阿联酋", "SA": "沙特阿拉伯", "IL": "以色列", "EG": "埃及", "TR": "土耳其",
+	"BR": "巴西", "CL": "智利", "CO": "哥伦比亚", "PE": "秘鲁", "AR": "阿根廷",
+	"SE": "瑞典", "NO": "挪威", "FI": "芬兰", "CH": "瑞士", "AT": "奥地利",
+	"BE": "比利时", "PL": "波兰", "CZ": "捷克", "HU": "匈牙利", "IE": "爱尔兰",
+	"PT": "葡萄牙", "GR": "希腊", "RO": "罗马尼亚", "SK": "斯洛伐克", "BG": "保加利亚",
+	"HR": "克罗地亚", "SI": "斯洛文尼亚", "RU": "俄罗斯",
 }
 
 func ordoroIsDeal(status string) bool {
@@ -223,15 +233,12 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 					row.Problems = []string{}
 					continue
 				}
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
+				applyOrdoroExisting(row, order)
 				row.CanReimport = true
 				row.MatchType = "ordoro_number"
 				row.MatchReason = "已关联 Ordoro 单号：" + order.OrderNo
-				row.Action, row.Skip = "", true
-				row.SkipReason = "已导入/关联为 " + order.OrderNo
-				row.Problems = []string{}
 				continue
 			}
 			if trashedCandidate == nil && canManageOrder(order) {
@@ -241,7 +248,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 		}
 		if normTrack := strings.ToUpper(strings.TrimSpace(row.TrackingNumber)); normTrack != "" {
 			if order, ok := byTracking[normTrack]; ok && canManageOrder(order) {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingOrderID, row.ExistingOrderNo, row.ExistingStage = order.ID, order.OrderNo, order.Stage
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
 				row.CanReimport = true
@@ -257,7 +264,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 		if orderNo := sheetRefs[tradeSheetRefPattern.FindString(row.CartOrderID)]; orderNo != "" {
 			row.ExistingOrderNo = orderNo
 			if matched, ok := byRefToken[row.CartOrderID]; ok && canManageOrder(matched) {
-				row.ExistingOrderID = matched.ID
+				row.ExistingOrderID, row.ExistingStage = matched.ID, matched.Stage
 				row.ExistingPricingMode = firstNonEmptyTrade(matched.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = matched.OrdoroGrossAmount
 				row.CanLinkExisting = matched.OrdoroOrderNumber == ""
@@ -277,7 +284,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 				continue
 			}
 			if order, ok := byRefToken[tok]; ok && canManageOrder(order) {
-				row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+				row.ExistingOrderID, row.ExistingOrderNo, row.ExistingStage = order.ID, order.OrderNo, order.Stage
 				row.ExistingPricingMode = firstNonEmptyTrade(order.PricingMode, model.TradePricingModeItemized)
 				row.ExistingGrossAmount = order.OrdoroGrossAmount
 				row.CanReimport = true
@@ -292,7 +299,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 			}
 		}
 		if !matchedActiveRef && trashedCandidate != nil {
-			row.ExistingOrderID, row.ExistingOrderNo = trashedCandidate.ID, trashedCandidate.OrderNo
+			row.ExistingOrderID, row.ExistingOrderNo, row.ExistingStage = trashedCandidate.ID, trashedCandidate.OrderNo, trashedCandidate.Stage
 			row.ExistingPricingMode = firstNonEmptyTrade(trashedCandidate.PricingMode, model.TradePricingModeItemized)
 			row.ExistingGrossAmount = trashedCandidate.OrdoroGrossAmount
 			row.ExistingInTrash = true
@@ -316,7 +323,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 // record still waiting in the system follows Ordoro when the order ships or
 // is cancelled; anything else is left alone.
 func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrder) {
-	row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
+	row.ExistingOrderID, row.ExistingOrderNo, row.ExistingStage = order.ID, order.OrderNo, order.Stage
 	row.Action, row.Skip = "", false
 	waiting := isOrdoroQuoteStage(order.Stage) && !order.Dealt
 	canCancel := order.Stage != model.TradeStageCompleted && order.Stage != model.TradeStageCancelled
@@ -325,6 +332,13 @@ func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrd
 		row.Action = model.TradeOrdoroActionUpgrade
 	case canCancel && row.Status == "cancelled":
 		row.Action = model.TradeOrdoroActionCancel
+		row.Problems = []string{}
+	case order.Stage == model.TradeStageCancelled && row.Status != "cancelled":
+		target := "采购中"
+		if ordoroIsDeal(row.Status) {
+			target = "业务完成"
+		}
+		row.SkipReason = "ERP 中已取消（" + order.OrderNo + "），但 Ordoro 仍为" + ordoroStatusLabel(row.Status) + "，可点「恢复并重导」进入" + target
 		row.Problems = []string{}
 	case waiting:
 		row.SkipReason = "此前导入在报价环节（" + order.OrderNo + "），可点「重新导入」直接移入采购中"
@@ -989,12 +1003,10 @@ func (s *TradeService) reimportOrdoroOrder(
 	if !access.profile.CanViewAllOrders && order.OwnerID != userID {
 		return nil, fmt.Errorf("只有订单负责人、业务负责人或管理员可以重新导入订单 %s", order.OrderNo)
 	}
-	if order.Stage == model.TradeStageCancelled {
-		return nil, fmt.Errorf("订单 %s 已取消，不能重新导入金额", order.OrderNo)
-	}
 	if row.Status == "cancelled" {
 		return nil, fmt.Errorf("Ordoro 订单 %s 已取消，无法覆盖有效ERP订单", row.OrderNumber)
 	}
+	wasCancelledOrQuote := order.Stage == model.TradeStageCancelled || isOrdoroQuoteStage(order.Stage)
 
 	effectiveInput := input
 	if effectiveInput.GrossAmount <= 0 && effectiveInput.GoodsAmount <= 0 && row.GrossAmount > 0 {
@@ -1048,7 +1060,12 @@ func (s *TradeService) reimportOrdoroOrder(
 		if item.CancelFreightRefund > nextFreight {
 			item.CancelFreightRefund = nextFreight
 		}
-		if err := s.repo.UpdateOrderItemPricing(order.ID, item.ID, nextQuoted, nextFreight, nil); err != nil {
+		var statusPtr *string
+		if wasCancelledOrQuote {
+			confirmedStatus := "客户确认"
+			statusPtr = &confirmedStatus
+		}
+		if err := s.repo.UpdateOrderItemPricing(order.ID, item.ID, nextQuoted, nextFreight, statusPtr); err != nil {
 			return nil, err
 		}
 	}
@@ -1092,9 +1109,9 @@ func (s *TradeService) reimportOrdoroOrder(
 		return nil, err
 	}
 
-	// Ordoro orders never belong in customer-quotation stages: if a legacy order
-	// is still sitting in inquiry/supplier_quote/quotation, promote it straight
-	// to completed (when shipped) or purchase (when awaiting fulfillment).
+	// Ordoro orders never stay stuck in cancelled (when live Ordoro is still active)
+	// or customer-quotation stages: promote/restore straight to completed (when shipped)
+	// or purchase (when awaiting fulfillment).
 	if ordoroIsDeal(row.Status) {
 		if order.DealDate == nil {
 			month := s.Modules().SettlementMonthFor(amounts.DealDate)
@@ -1103,10 +1120,16 @@ func (s *TradeService) reimportOrdoroOrder(
 			}
 			order.SettlementMonth = month
 		}
-		if isOrdoroQuoteStage(order.Stage) {
-			_ = s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, model.TradeStageCompleted, "Ordoro 重新导入并已发货，转为成交订单")
+		if wasCancelledOrQuote {
+			note := "Ordoro 重新导入并已发货，转为成交订单"
+			if order.Stage == model.TradeStageCancelled {
+				note = "Ordoro 重新导入恢复并归档完成"
+			}
+			if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, model.TradeStageCompleted, note); err != nil {
+				return nil, err
+			}
 		}
-	} else if row.Status != "cancelled" && isOrdoroQuoteStage(order.Stage) {
+	} else if row.Status != "cancelled" && wasCancelledOrQuote {
 		if order.DealDate == nil {
 			month := s.Modules().SettlementMonthFor(amounts.DealDate)
 			if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
@@ -1114,7 +1137,11 @@ func (s *TradeService) reimportOrdoroOrder(
 			}
 			order.SettlementMonth = month
 		}
-		if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, confirmedOrderStartStage(s.Modules()), "Ordoro 订单直接进入采购中"); err != nil {
+		note := "Ordoro 订单直接进入采购中"
+		if order.Stage == model.TradeStageCancelled {
+			note = "Ordoro 重新导入恢复订单，直接进入采购中"
+		}
+		if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, confirmedOrderStartStage(s.Modules()), note); err != nil {
 			return nil, err
 		}
 	}

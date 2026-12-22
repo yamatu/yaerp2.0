@@ -98,6 +98,7 @@ type TradeOrdoroRow struct {
 	ImportKey           string  `json:"import_key"`
 	ExistingOrderID     int64   `json:"existing_order_id,omitempty"`
 	ExistingOrderNo     string  `json:"existing_order_no,omitempty"`
+	ExistingStage       string  `json:"existing_stage,omitempty"`
 	ExistingPricingMode string  `json:"existing_pricing_mode,omitempty"`
 	ExistingGrossAmount float64 `json:"existing_gross_amount,omitempty"`
 	MatchType           string  `json:"match_type,omitempty"`

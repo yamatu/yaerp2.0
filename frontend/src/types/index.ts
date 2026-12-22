@@ -2701,6 +2701,7 @@ export interface TradeOrdoroRow {
   import_key: string;
   existing_order_id?: number;
   existing_order_no?: string;
+  existing_stage?: string;
   existing_pricing_mode?: TradePricingMode;
   existing_gross_amount?: number;
   match_type?: string;

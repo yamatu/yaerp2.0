@@ -492,3 +492,26 @@ func TestResolveOrdoroImportStageBypassesQuotation(t *testing.T) {
 		t.Fatalf("cancelled: got confirmed=%v stage=%q, want false/%q", confirmed, stage, model.TradeStageCancelled)
 	}
 }
+
+func TestApplyOrdoroExistingCancelledInERPButActiveInOrdoro(t *testing.T) {
+	orders := ordoroFixtureOrders(t)
+	// orders[0] is awaiting_fulfillment; existing ERP order was mistakenly cancelled.
+	row := buildOrdoroRow(orders[0], nil)
+	applyOrdoroExisting(&row, model.TradeImportedOrder{
+		ID:      159,
+		OrderNo: "FT-20261218-000144",
+		Stage:   model.TradeStageCancelled,
+	})
+	if row.ExistingStage != model.TradeStageCancelled {
+		t.Fatalf("expected existing_stage=cancelled, got %q", row.ExistingStage)
+	}
+	if !strings.Contains(row.SkipReason, "恢复并重导") || !strings.Contains(row.SkipReason, "采购中") {
+		t.Fatalf("expected restore hint in skip_reason, got %q", row.SkipReason)
+	}
+	if got := ordoroCountryName("JP"); got != "日本" {
+		t.Fatalf("JP country name = %q, want 日本", got)
+	}
+	if got := ordoroCountryName("ZA"); got != "南非" {
+		t.Fatalf("ZA country name = %q, want 南非", got)
+	}
+}
