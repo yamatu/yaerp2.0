@@ -459,3 +459,36 @@ func TestQuotedFreightParcelsBlocker(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveOrdoroImportStageBypassesQuotation(t *testing.T) {
+	modules := model.TradeModules{
+		Quotation:  true,
+		Purchase:   true,
+		Receiving:  true,
+		Inspection: true,
+		Packing:    true,
+		Forwarder:  true,
+		Shipment:   true,
+	}
+
+	// Active unshipped Ordoro orders must always enter purchase (采购中), never quotation/inquiry.
+	for _, status := range []string{"awaiting_fulfillment", "dropshipment_requested", "pending"} {
+		confirmed, stage := resolveOrdoroImportStage(status, modules)
+		if !confirmed || stage != model.TradeStagePurchase {
+			t.Fatalf("status=%q: got confirmed=%v stage=%q, want true/%q", status, confirmed, stage, model.TradeStagePurchase)
+		}
+		if isOrdoroQuoteStage(stage) {
+			t.Fatalf("status=%q must never land in quotation stage %q", status, stage)
+		}
+	}
+
+	// Shipped Ordoro orders go straight to completed.
+	if confirmed, stage := resolveOrdoroImportStage("shipped", modules); !confirmed || stage != model.TradeStageCompleted {
+		t.Fatalf("shipped: got confirmed=%v stage=%q, want true/%q", confirmed, stage, model.TradeStageCompleted)
+	}
+
+	// Cancelled Ordoro orders go straight to cancelled (never quotation).
+	if confirmed, stage := resolveOrdoroImportStage("cancelled", modules); confirmed || stage != model.TradeStageCancelled {
+		t.Fatalf("cancelled: got confirmed=%v stage=%q, want false/%q", confirmed, stage, model.TradeStageCancelled)
+	}
+}

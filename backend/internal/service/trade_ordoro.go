@@ -38,6 +38,29 @@ func ordoroIsDeal(status string) bool {
 	return status == "shipped"
 }
 
+func isOrdoroQuoteStage(stage string) bool {
+	return stage == model.TradeStageInquiry ||
+		stage == model.TradeStageSupplierQuote ||
+		stage == model.TradeStageQuotation
+}
+
+// resolveOrdoroImportStage maps an Ordoro order directly to its ERP stage.
+// Ordoro orders are already placed customer orders and never enter the
+// customer-quotation pipeline (inquiry / supplier_quote / quotation):
+//   - shipped   -> confirmed + completed
+//   - cancelled -> cancelled
+//   - any other active status (e.g. awaiting_fulfillment, dropshipment_requested)
+//               -> confirmed + confirmedOrderStartStage(modules) (purchase / 采购中)
+func resolveOrdoroImportStage(status string, modules model.TradeModules) (confirmed bool, importStage string) {
+	if ordoroIsDeal(status) {
+		return true, model.TradeStageCompleted
+	}
+	if status == "cancelled" {
+		return false, model.TradeStageCancelled
+	}
+	return true, confirmedOrderStartStage(modules)
+}
+
 func (s *TradeService) fetchOrdoroRows(ctx context.Context, client *ordoroClient, since time.Time) ([]model.TradeOrdoroRow, int, []string, error) {
 	orders, total, err := client.ordersSince(ctx, since)
 	if err != nil {
@@ -295,7 +318,7 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrder) {
 	row.ExistingOrderID, row.ExistingOrderNo = order.ID, order.OrderNo
 	row.Action, row.Skip = "", false
-	waiting := order.Stage == model.TradeStageInquiry && !order.Dealt
+	waiting := isOrdoroQuoteStage(order.Stage) && !order.Dealt
 	canCancel := order.Stage != model.TradeStageCompleted && order.Stage != model.TradeStageCancelled
 	switch {
 	case waiting && ordoroIsDeal(row.Status):
@@ -304,7 +327,7 @@ func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrd
 		row.Action = model.TradeOrdoroActionCancel
 		row.Problems = []string{}
 	case waiting:
-		row.SkipReason = "已导入为未成交记录 " + order.OrderNo + "，Ordoro 发货后再导入即可转为成交"
+		row.SkipReason = "此前导入在报价环节（" + order.OrderNo + "），可点「重新导入」直接移入采购中"
 		row.Problems = []string{}
 	default:
 		row.SkipReason = "已导入为 " + order.OrderNo
@@ -616,9 +639,6 @@ func (s *TradeService) importOrdoroOrder(
 	if len(row.Lines) == 0 {
 		return nil, fmt.Errorf("Ordoro 订单没有产品")
 	}
-	if input.Paid && row.Status == "awaiting_fulfillment" && input.GrossAmount <= 0 && row.GrossAmount <= 0 {
-		return nil, fmt.Errorf("已收款订单请填写客户实付金额")
-	}
 	var amounts ordoroDealAmounts
 	hasRecordAmount := !deal && row.Status != "cancelled" && (input.GrossAmount > 0 || row.GrossAmount > 0)
 	if deal {
@@ -627,9 +647,8 @@ func (s *TradeService) importOrdoroOrder(
 			return nil, err
 		}
 	} else if hasRecordAmount {
-		// Unshipped orders (e.g. awaiting_fulfillment) already paid in Ordoro still
-		// carry the bundled gross total so profit can be estimated during purchasing
-		// without counting as a finalized shipped deal yet.
+		// Active unshipped Ordoro orders carry their bundled gross total so profit
+		// can be tracked immediately once they enter the purchase stage.
 		fallbackInput := input
 		if fallbackInput.GrossAmount <= 0 && fallbackInput.GoodsAmount <= 0 {
 			fallbackInput.GrossAmount = row.GrossAmount
@@ -686,10 +705,12 @@ func (s *TradeService) importOrdoroOrder(
 			notes = append(notes, fmt.Sprintf("Ordoro 导入总金额 USD %.2f（整单核算模板）", amounts.GrossAmount))
 		}
 		if !deal {
-			notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（已同步总金额）")
+			notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（已同步总金额，直接进入采购）")
 		}
+	} else if row.Status == "cancelled" {
+		notes = append(notes, "Ordoro 状态：已取消")
 	} else {
-		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"，未成交，不含金额和付款")
+		notes = append(notes, "Ordoro 状态："+ordoroStatusLabel(row.Status)+"（直接进入采购，待补金额）")
 	}
 	if row.CustomerNotes != "" {
 		notes = append(notes, "客户备注："+row.CustomerNotes)
@@ -699,49 +720,34 @@ func (s *TradeService) importOrdoroOrder(
 		ShippingAddress: row.ShippingAddress, Notes: strings.Join(notes, "\n"),
 		ImportKey: row.ImportKey, Items: items,
 	}
-	paid := input.Paid && row.Status == "awaiting_fulfillment" && amounts.GrossAmount > 0
-	if deal || paid {
-		request.Confirmed, request.ExchangeRateCNY = true, rate
+	confirmed, importStage := resolveOrdoroImportStage(row.Status, s.Modules())
+	if deal {
+		confirmed, importStage = true, model.TradeStageCompleted
+	}
+	if confirmed {
+		request.Confirmed = true
+		request.ExchangeRateCNY = rate
 		request.PricingMode = model.TradePricingModeOrdoroBundled
-		request.OrdoroGrossAmount = amounts.GrossAmount
-		request.DealDate = amounts.DealDate.Format("2006-01-02")
-		request.PaymentFeeAmount = amounts.PaymentFee
-		if amounts.PaymentFee > 0 {
-			request.PaymentMethod = "PayPal"
-		}
-		if deal {
-			request.ImportStage = model.TradeStageCompleted
-		} else {
-			request.ImportStage = confirmedOrderStartStage(s.Modules())
-		}
-	} else {
-		if hasRecordAmount && amounts.GrossAmount > 0 {
-			request.PricingMode = model.TradePricingModeOrdoroBundled
+		request.ImportStage = importStage
+		if deal || (hasRecordAmount && amounts.GrossAmount > 0) {
 			request.OrdoroGrossAmount = amounts.GrossAmount
+			request.DealDate = amounts.DealDate.Format("2006-01-02")
 			request.PaymentFeeAmount = amounts.PaymentFee
 			if amounts.PaymentFee > 0 {
 				request.PaymentMethod = "PayPal"
 			}
-			if rate > 0 {
-				request.ExchangeRateCNY = rate
-			}
+		} else {
+			request.DealDate = firstNonEmptyTrade(strings.TrimSpace(input.DealDate), row.PlacedDate)
 		}
+	} else {
 		if placed, err := parseTradeDate(row.PlacedDate); err == nil && placed != nil {
-			// Listed under the month it was placed in, without a deal date.
+			// Cancelled order keeps the month it was placed in, without a deal date.
 			request.SettlementMonth = s.Modules().SettlementMonthFor(*placed)
 		}
 	}
 	order, err := s.CreateOrder(userID, request)
 	if err != nil {
 		return nil, err
-	}
-	if !deal && !paid && hasRecordAmount && amounts.GrossAmount > 0 {
-		if err := s.repo.UpdateOrderPricingHeader(order.ID, "USD", normalizeTradeOrderRate("USD", rate), amounts.PaymentFee, nil); err != nil {
-			return order, err
-		}
-		if err := s.repo.RecalculateOrderTotal(order.ID); err != nil {
-			return order, err
-		}
 	}
 	if !deal && row.Status == "cancelled" {
 		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
@@ -840,7 +846,7 @@ func (s *TradeService) loadOrdoroRecord(userID int64, access *tradeUserAccess, r
 	if err != nil || !s.canViewTradeOrder(userID, order, access) || (!access.profile.CanViewAllOrders && order.OwnerID != userID) {
 		return nil, fmt.Errorf("记录 %s 不存在或无权修改", row.ExistingOrderNo)
 	}
-	if order.Stage != model.TradeStageInquiry || order.DealDate != nil {
+	if !isOrdoroQuoteStage(order.Stage) || order.DealDate != nil {
 		return nil, fmt.Errorf("记录 %s 已在系统中推进，请手动处理", order.OrderNo)
 	}
 	return order, nil
@@ -930,7 +936,8 @@ func (s *TradeService) upgradeOrdoroOrder(
 	if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
 		return nil, err
 	}
-	if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCompleted, "Ordoro 已发货，转为成交订单"); err != nil {
+	fromStage := firstNonEmptyTrade(order.Stage, model.TradeStageInquiry)
+	if err := s.repo.AdvanceOrder(order.ID, userID, true, fromStage, model.TradeStageCompleted, "Ordoro 已发货，转为成交订单"); err != nil {
 		return nil, err
 	}
 	order.SettlementMonth = month
@@ -946,9 +953,12 @@ func (s *TradeService) upgradeOrdoroOrder(
 }
 
 func (s *TradeService) cancelOrdoroRecord(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, error) {
-	order, err := s.loadOrdoroRecord(userID, access, row)
-	if err != nil {
-		return nil, err
+	order, err := s.repo.GetOrder(row.ExistingOrderID, userID, true)
+	if err != nil || !s.canViewTradeOrder(userID, order, access) || (!access.profile.CanViewAllOrders && order.OwnerID != userID) {
+		return nil, fmt.Errorf("记录 %s 不存在或无权修改", row.ExistingOrderNo)
+	}
+	if order.Stage == model.TradeStageCompleted || order.Stage == model.TradeStageCancelled {
+		return nil, fmt.Errorf("记录 %s 当前状态不可自动取消，请手动处理", order.OrderNo)
 	}
 	fromStage := firstNonEmptyTrade(order.Stage, model.TradeStageInquiry)
 	if err := s.repo.AdvanceOrder(order.ID, userID, true, fromStage, model.TradeStageCancelled, "Ordoro 中已取消"); err != nil {
@@ -1082,23 +1092,30 @@ func (s *TradeService) reimportOrdoroOrder(
 		return nil, err
 	}
 
-	if input.Paid && row.Status == "awaiting_fulfillment" && order.Stage == model.TradeStageInquiry {
-		if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, s.Modules().SettlementMonthFor(amounts.DealDate), nil); err != nil {
-			return nil, err
+	// Ordoro orders never belong in customer-quotation stages: if a legacy order
+	// is still sitting in inquiry/supplier_quote/quotation, promote it straight
+	// to completed (when shipped) or purchase (when awaiting fulfillment).
+	if ordoroIsDeal(row.Status) {
+		if order.DealDate == nil {
+			month := s.Modules().SettlementMonthFor(amounts.DealDate)
+			if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
+				return nil, err
+			}
+			order.SettlementMonth = month
 		}
-		if err := s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, confirmedOrderStartStage(s.Modules()), "Ordoro 已确认收款"); err != nil {
-			return nil, err
+		if isOrdoroQuoteStage(order.Stage) {
+			_ = s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, model.TradeStageCompleted, "Ordoro 重新导入并已发货，转为成交订单")
 		}
-	}
-	// If it was still an unshipped inquiry record and Ordoro now shows shipped, upgrade it too.
-	if ordoroIsDeal(row.Status) && order.DealDate == nil {
-		month := s.Modules().SettlementMonthFor(amounts.DealDate)
-		if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
-			return nil, err
+	} else if row.Status != "cancelled" && isOrdoroQuoteStage(order.Stage) {
+		if order.DealDate == nil {
+			month := s.Modules().SettlementMonthFor(amounts.DealDate)
+			if err := s.repo.UpdateOrderDeal(order.ID, &amounts.DealDate, month, nil); err != nil {
+				return nil, err
+			}
+			order.SettlementMonth = month
 		}
-		order.SettlementMonth = month
-		if order.Stage == model.TradeStageInquiry {
-			_ = s.repo.AdvanceOrder(order.ID, userID, true, model.TradeStageInquiry, model.TradeStageCompleted, "Ordoro 重新导入并已发货，转为成交订单")
+		if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, confirmedOrderStartStage(s.Modules()), "Ordoro 订单直接进入采购中"); err != nil {
+			return nil, err
 		}
 	}
 	// Attach Ordoro tracking parcel only if the order doesn't already have parcels.

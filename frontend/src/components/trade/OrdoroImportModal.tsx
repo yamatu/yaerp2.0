@@ -83,13 +83,16 @@ function money(value: number) {
 function ActionLabel({ row }: { row: TradeOrdoroRow }) {
   switch (row.action) {
     case "deal":
-      return <span className="font-medium text-emerald-700">新成交单（整单总金额）</span>;
+      return <span className="font-medium text-emerald-700">已发货 → 直接归档完成</span>;
     case "record":
+      if (row.status === "cancelled") {
+        return <span className="font-medium text-rose-700">已取消单 → 直接归档取消</span>;
+      }
       return (
-        <span className="font-medium text-slate-700">
-          {row.status !== "cancelled" && (row.gross_amount || 0) > 0
-            ? "待发货单（同步总金额）"
-            : "待核对记录"}
+        <span className="font-medium text-[#2F567E]">
+          {(row.gross_amount || 0) > 0
+            ? "待发货单 → 直接进入采购中（含总金额）"
+            : "待发货单 → 直接进入采购中"}
         </span>
       );
     case "upgrade":
@@ -132,7 +135,6 @@ export function OrdoroImportModal({
   const [edits, setEdits] = useState<Record<string, RowEdit>>({});
   const [customerMode, setCustomerMode] = useState<CustomerMode>("channel");
   const [rate, setRate] = useState("");
-  const [paid, setPaid] = useState(false);
   const [feeIncluded, setFeeIncluded] = useState(true);
   const [feePercent, setFeePercent] = useState("5");
   const [ownerId, setOwnerId] = useState(0);
@@ -268,7 +270,7 @@ export function OrdoroImportModal({
       freight_amount: includeMoney ? calc.freight : 0,
       fee_included: useFee,
       fee_percent: feePctVal,
-      paid: paid && row.status === "awaiting_fulfillment",
+      paid: row.status !== "cancelled",
       force_reimport: forceReimport,
     };
   };
@@ -336,7 +338,7 @@ export function OrdoroImportModal({
     }
     for (const row of selectedRows) {
       const edit = edits[row.order_number];
-      if ((requiresPositiveAmount(row) || (paid && row.status==="awaiting_fulfillment")) && (!edit?.deal_date || amountValue(edit.gross_amount) <= 0)) {
+      if (requiresPositiveAmount(row) && (!edit?.deal_date || amountValue(edit.gross_amount) <= 0)) {
         setError(`${row.order_number} 需要成交日期和客户总付 USD 金额`);
         return;
       }
@@ -532,10 +534,9 @@ export function OrdoroImportModal({
               <div className="flex items-start gap-2 rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.04] px-3.5 py-2.5 text-xs text-slate-700">
                 <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
                 <div>
-                  <label className="flex items-center gap-2 mb-2 font-semibold text-slate-900">
-                  <input type="checkbox" checked={paid} onChange={e=>setPaid(e.target.checked)} />
-                  已核实所选待发货单已收款，导入后进入采购（未勾选只作记录）
-                  </label>
+                  <div className="mb-1 font-semibold text-slate-900">
+                    Ordoro 为已下单实单，不进入「客户报价」：待发货单导入后直接进入「成交订单 → 采购中」，已发货单直接归档为「业务完成」。
+                  </div>
                   导入总金额 = 产品报价×数量 + 报价运费 + 5% PayPal 费用；
                   <strong>实际利润 = 导入总金额 × 汇率 − 采购单价×数量 − 货代运费</strong>。
                   之前已导入的订单可直接勾选或点击行内「<strong>重新导入</strong>」一键切换为总金额模板，系统按总额核算并<strong>保留已填的采购价、货代运费、装箱图与物流</strong>！
