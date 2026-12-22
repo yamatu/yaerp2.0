@@ -297,19 +297,19 @@ export function FreightPasteSyncModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px] sm:p-5">
-      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-5">
+      <div className="flex max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[92vh] sm:rounded-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-start justify-between gap-2.5 border-b border-slate-100 px-4 py-3 sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700 ring-1 ring-teal-200/70">
               <Truck className="h-4.5 w-4.5" />
             </span>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-sm font-bold text-slate-900 sm:text-base">
                 粘贴自动匹配国内货代运费
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 无需上传 Excel 表格、绝不新建重复订单；直接复制「外贸工作表」整行，或粘贴「型号 + 运费」即可精准匹配并同步。
               </p>
             </div>
@@ -318,7 +318,7 @@ export function FreightPasteSyncModal({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
             aria-label="关闭"
           >
             <X className="h-5 w-5" />

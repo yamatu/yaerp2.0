@@ -5612,8 +5612,8 @@ function TradeWorkspacePageContent() {
           data-yaerp-trade-header="true"
           className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur md:top-[var(--app-topbar-height)]"
         >
-          <div className="mx-auto flex min-h-12 max-w-[1680px] items-center justify-between gap-2 px-3 py-2 md:gap-3 md:px-5">
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="mx-auto flex min-h-12 max-w-[1680px] flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2 sm:flex-nowrap md:gap-3 md:px-5">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <Link
                 href="/"
                 className="yaerp-hide-in-apk inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 md:hidden"
@@ -5642,10 +5642,10 @@ function TradeWorkspacePageContent() {
               <button
                 type="button"
                 onClick={() => setScanModalState({ open: true, initialCode: "" })}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 sm:px-2.5"
+                className="yaerp-hide-in-apk inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 sm:px-2.5"
                 title="扫描或输入 YaERP 加密二维码、Ordoro 条码或 SKU 查询对应产品与订单"
               >
-                <QrCode className="h-3.5 w-3.5" />
+                <QrCode className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">扫码查单</span>
               </button>
               <button
@@ -5654,25 +5654,25 @@ function TradeWorkspacePageContent() {
                   setGuideInitialRole(undefined);
                   setGuideOpen(true);
                 }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12 sm:px-2.5"
+                className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/12 sm:inline-flex sm:px-2.5"
                 title="开启浏览器分岗位实景操作引导"
               >
-                <Compass className="h-3.5 w-3.5" />
+                <Compass className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">实景引导</span>
               </button>
               <Link
                 href="/trade/guide"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 sm:px-2.5"
+                className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 md:inline-flex sm:px-2.5"
                 title="外贸 ERP 完整岗位使用手册"
               >
-                <BookOpen className="h-3.5 w-3.5" />
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden lg:inline">岗位手册</span>
               </Link>
               <button
                 type="button"
                 onClick={() => void loadData(true)}
                 disabled={refreshing}
-                className="yaerp-hide-in-apk inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                className="yaerp-hide-in-apk inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 disabled:opacity-40"
                 title="刷新业务数据"
               >
                 <RefreshCw
@@ -5683,14 +5683,14 @@ function TradeWorkspacePageContent() {
                 <button
                   type="button"
                   onClick={() => setQuoteSheetLookupOpen(true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-2 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 sm:px-2.5"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-teal-200 bg-teal-50/80 px-2 text-xs font-semibold text-teal-800 transition hover:bg-teal-100 sm:px-2.5"
                   title={
                     adminMode
                       ? "在已关联的历史报价表中按型号速查不同时间与供应商价格"
                       : "输入具体产品型号（≥3位）速查历史采购参考价与历史对客报价"
                   }
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden sm:inline">
                     {adminMode ? "查报价表" : "查型号参考价"}
                   </span>
@@ -5703,10 +5703,10 @@ function TradeWorkspacePageContent() {
                     setSettingsTab("pricing");
                     setSettingsOpen(true);
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 px-2 text-xs font-semibold text-[#2F567E] hover:bg-sky-100 sm:px-2.5"
+                  className="hidden h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-sky-200 bg-sky-50/80 px-2 text-xs font-semibold text-[#2F567E] hover:bg-sky-100 sm:inline-flex sm:px-2.5"
                   title="点击设置全局本月汇率与默认加价利润比例"
                 >
-                  <Calculator className="h-3.5 w-3.5" />
+                  <Calculator className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden xl:inline">
                     本月汇率 $1=¥{resolveMonthlyExchangeRate(settings.pricing_config, "USD", currentYearMonth())}
                   </span>
@@ -5716,10 +5716,10 @@ function TradeWorkspacePageContent() {
                 <button
                   type="button"
                   onClick={() => setQuoteSheetBindingsOpen(true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-2.5"
+                  className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex sm:px-2.5"
                   title="关联《博睿凯外贸销售统计表》等在线报价表，录单自动匹配历史供应商价格"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#2F567E]" />
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />
                   <span className="hidden xl:inline">关联报价表</span>
                 </button>
               )}
@@ -5727,10 +5727,10 @@ function TradeWorkspacePageContent() {
                 <button
                   type="button"
                   onClick={() => setTrackingSettingsOpen(true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-2.5"
+                  className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 md:inline-flex sm:px-2.5"
                   title="配置免费 DHL 官方 API、快递100、快递鸟或 17TRACK 密钥，实现系统内实时查物流进度"
                 >
-                  <Truck className="h-3.5 w-3.5 text-[#2F567E]" />
+                  <Truck className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />
                   <span className="hidden xl:inline">物流接口</span>
                 </button>
               )}
@@ -5739,10 +5739,10 @@ function TradeWorkspacePageContent() {
                   type="button"
                   data-tour="trade-settings-btn"
                   onClick={() => setSettingsOpen(true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:px-2.5"
                   title="职位、权限与 Ordoro 设置"
                 >
-                  <Settings className="h-3.5 w-3.5" />
+                  <Settings className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden xl:inline">流程与权限</span>
                 </button>
               )}
@@ -11374,107 +11374,117 @@ function TradeWorkspacePageContent() {
             }}
           >
             <aside className="absolute inset-y-0 right-0 flex w-full max-w-5xl flex-col bg-white shadow-2xl xl:max-w-6xl 2xl:max-w-7xl">
-              <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/40 px-4 py-3.5">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-xs font-bold text-slate-600">
-                      {detailOrder.order_no}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                        isOrderEffectivelyCancelled(detailOrder)
-                          ? "border border-rose-300 bg-rose-50 text-rose-700"
-                          : `${stageDefinition(detailOrder.stage, detailOrder)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage, detailOrder)?.color || "text-slate-600"}`
-                      }`}
-                    >
-                      {isOrderEffectivelyCancelled(detailOrder) ? (
-                        <>
-                          <Ban className="h-2.5 w-2.5" />
-                          取消订单
-                        </>
-                      ) : (
-                        stageDefinition(detailOrder.stage, detailOrder)?.label || detailOrder.stage
-                      )}
-                    </span>
-                    {!isOrderEffectivelyCancelled(detailOrder) &&
-                      (canSwitchDeliveryScope ? (
-                        <button
-                          type="button"
-                          disabled={switchingDeliveryScope}
-                          onClick={() =>
-                            void switchOrderDeliveryScope(
-                              detailOrder,
-                              isDomesticOrder(detailOrder) ? "international" : "domestic",
-                            )
-                          }
-                          title={
-                            isDomesticOrder(detailOrder)
-                              ? "当前为发国内（免国外物流），点击可改回国际物流发货"
-                              : "点击切换为发国内（免配置国外物流，跳过国际发货环节）"
-                          }
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold transition disabled:opacity-50 ${
-                            isDomesticOrder(detailOrder)
-                              ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-700"
-                          }`}
-                        >
-                          {switchingDeliveryScope ? (
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                          ) : isDomesticOrder(detailOrder) ? (
-                            <Home className="h-2.5 w-2.5" />
-                          ) : (
-                            <Globe2 className="h-2.5 w-2.5" />
-                          )}
-                          {isDomesticOrder(detailOrder)
-                            ? "发国内 · 免国外物流"
-                            : "国际物流 · 切发国内"}
-                        </button>
-                      ) : isDomesticOrder(detailOrder) ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                          <Home className="h-2.5 w-2.5" />
-                          发国内 · 免国外物流
+              <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200 bg-slate-50/40 px-3.5 py-2.5 sm:px-4 sm:py-3.5 md:flex-row md:items-start md:justify-between md:gap-3">
+                <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="shrink-0 whitespace-nowrap font-mono text-xs font-bold text-slate-700">
+                        {detailOrder.order_no}
+                      </span>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                          isOrderEffectivelyCancelled(detailOrder)
+                            ? "border border-rose-300 bg-rose-50 text-rose-700"
+                            : `${stageDefinition(detailOrder.stage, detailOrder)?.background || "bg-slate-100"} ${stageDefinition(detailOrder.stage, detailOrder)?.color || "text-slate-600"}`
+                        }`}
+                      >
+                        {isOrderEffectivelyCancelled(detailOrder) ? (
+                          <>
+                            <Ban className="h-2.5 w-2.5 shrink-0" />
+                            取消订单
+                          </>
+                        ) : (
+                          stageDefinition(detailOrder.stage, detailOrder)?.label || detailOrder.stage
+                        )}
+                      </span>
+                      {!isOrderEffectivelyCancelled(detailOrder) &&
+                        (canSwitchDeliveryScope ? (
+                          <button
+                            type="button"
+                            disabled={switchingDeliveryScope}
+                            onClick={() =>
+                              void switchOrderDeliveryScope(
+                                detailOrder,
+                                isDomesticOrder(detailOrder) ? "international" : "domestic",
+                              )
+                            }
+                            title={
+                              isDomesticOrder(detailOrder)
+                                ? "当前为发国内（免国外物流），点击可改回国际物流发货"
+                                : "点击切换为发国内（免配置国外物流，跳过国际发货环节）"
+                            }
+                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-bold transition disabled:opacity-50 ${
+                              isDomesticOrder(detailOrder)
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-700"
+                            }`}
+                          >
+                            {switchingDeliveryScope ? (
+                              <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                            ) : isDomesticOrder(detailOrder) ? (
+                              <Home className="h-2.5 w-2.5 shrink-0" />
+                            ) : (
+                              <Globe2 className="h-2.5 w-2.5 shrink-0" />
+                            )}
+                            {isDomesticOrder(detailOrder)
+                              ? "发国内 · 免国外物流"
+                              : "国际物流 · 切发国内"}
+                          </button>
+                        ) : isDomesticOrder(detailOrder) ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                            <Home className="h-2.5 w-2.5 shrink-0" />
+                            发国内 · 免国外物流
+                          </span>
+                        ) : null)}
+                      {showFinancial && detailOrder.access?.can_view_customer_pricing !== false && (
+                        <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${detailOrder.pricing_mode === "ordoro_bundled" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
+                          {detailOrder.pricing_mode === "ordoro_bundled" ? "Ordoro 整单打包模板" : "逐项明细模板"}
                         </span>
-                      ) : null)}
-                    {showFinancial && detailOrder.access?.can_view_customer_pricing !== false && (
-                      <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${detailOrder.pricing_mode === "ordoro_bundled" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
-                        {detailOrder.pricing_mode === "ordoro_bundled" ? "Ordoro 整单打包模板" : "逐项明细模板"}
-                      </span>
-                    )}
-                    {showFinancial && detailOrder.source === "ai_import" && (
-                      <span className="inline-flex items-center gap-0.5 rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
-                        <Sparkles className="h-2.5 w-2.5" />
-                        AI 导入
-                      </span>
-                    )}
+                      )}
+                      {showFinancial && detailOrder.source === "ai_import" && (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
+                          <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                          AI 导入
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-1 truncate text-sm font-bold text-slate-900 sm:text-lg">
+                      {detailOrder.title}
+                    </h2>
+                    <div className="mt-0.5 truncate text-xs text-slate-500">
+                      {detailOrder.access?.can_view_customer
+                        ? [
+                            detailOrder.customer_name,
+                            detailOrder.customer_company &&
+                            detailOrder.customer_company !==
+                              detailOrder.customer_name
+                              ? detailOrder.customer_company
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : detailOrder.access?.scope_label || "受限任务视图"}
+                    </div>
                   </div>
-                  <h2 className="mt-1 truncate text-base font-bold text-slate-900 sm:text-lg">
-                    {detailOrder.title}
-                  </h2>
-                  <div className="mt-0.5 text-xs text-slate-500">
-                    {detailOrder.access?.can_view_customer
-                      ? [
-                          detailOrder.customer_name,
-                          detailOrder.customer_company &&
-                          detailOrder.customer_company !==
-                            detailOrder.customer_name
-                            ? detailOrder.customer_company
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")
-                      : detailOrder.access?.scope_label || "受限任务视图"}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={closeOrderDetail}
+                    aria-label="关闭订单详情"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 md:hidden"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:shrink-0 md:overflow-visible md:pb-0 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
                   {detailOrder.stage !== "cancelled" &&
                     canPrintOrderPackingList(detailOrder) && (
                       <button
                         type="button"
                         onClick={() => setProductLabelOrder(detailOrder)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12]"
                         title="自由编辑并打印本单产品标签贴纸"
                       >
-                        <Tag className="h-3.5 w-3.5" />
+                        <Tag className="h-3.5 w-3.5 shrink-0" />
                         产品标签
                       </button>
                     )}
@@ -11486,14 +11496,14 @@ function TradeWorkspacePageContent() {
                           ? setOrdoroLabelOrder(detailOrder)
                           : setCompanyPackingOrder(detailOrder)
                       }
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
                       title={
                         isOrdoroOrder(detailOrder)
                           ? "打印 Ordoro 装箱单"
                           : "打印公司装箱单"
                       }
                     >
-                      <Printer className="h-3.5 w-3.5" />
+                      <Printer className="h-3.5 w-3.5 shrink-0" />
                       {isOrdoroOrder(detailOrder) ? "Ordoro 装箱单" : "公司装箱单"}
                     </button>
                   )}
@@ -11505,10 +11515,10 @@ function TradeWorkspacePageContent() {
                     return (
                       <Link
                         href={`/mail?action=compose&to=${encodeURIComponent(custEmail)}&subject=${encodeURIComponent(`${detailOrder.order_no} - ${detailOrder.title}`)}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-blue-700 transition hover:bg-blue-50"
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-blue-700 transition hover:bg-blue-50"
                         title={`给客户发邮件 (${custEmail})`}
                       >
-                        <Mail className="h-3.5 w-3.5" />
+                        <Mail className="h-3.5 w-3.5 shrink-0" />
                         发邮件
                       </Link>
                     );
@@ -11516,7 +11526,8 @@ function TradeWorkspacePageContent() {
                   <button
                     type="button"
                     onClick={closeOrderDetail}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
+                    aria-label="关闭订单详情"
+                    className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 md:inline-flex"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -11533,12 +11544,12 @@ function TradeWorkspacePageContent() {
                   </div>
                 ) : (
                   <>
-                    <div className={`sticky top-0 z-20 border-b px-4 py-2.5 ${isOrderEffectivelyCancelled(detailOrder) ? "border-rose-200 bg-rose-50/90" : "border-slate-200 bg-white"}`} aria-live="polite">
+                    <div className={`sticky top-0 z-20 border-b px-3.5 py-2 sm:px-4 sm:py-2.5 ${isOrderEffectivelyCancelled(detailOrder) ? "border-rose-200 bg-rose-50/90" : "border-slate-200 bg-white"}`} aria-live="polite">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <strong className={`text-sm ${isOrderEffectivelyCancelled(detailOrder) ? "text-rose-700" : "text-[#21486f]"}`}>
+                        <strong className={`min-w-0 truncate text-sm ${isOrderEffectivelyCancelled(detailOrder) ? "text-rose-700" : "text-[#21486f]"}`}>
                           当前 · {isOrderEffectivelyCancelled(detailOrder) ? "取消订单" : stageDefinition(detailOrder.stage, detailOrder)?.label || "已取消"}
                         </strong>
-                        <span className={isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}>
+                        <span className={`shrink-0 whitespace-nowrap ${isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}`}>
                           {isOrderEffectivelyCancelled(detailOrder)
                             ? `${orderCancelReasonLabel(detailOrder)} · 无需采购发货`
                             : savingStage
@@ -14457,8 +14468,8 @@ function TradeWorkspacePageContent() {
                 detailOrder.can_operate_stage &&
                 nextStage(detailOrder) && (
                 <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:hidden">
-                  <button className="h-11 rounded-lg border px-3 text-sm" onClick={()=>{setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage, detailOrder)?.shortLabel}</button>
-                  <button type="button" disabled={flowing||savingStage||uploadingInspection} className="h-11 flex-1 rounded-lg bg-[#2F567E] px-2 text-sm font-semibold text-white disabled:opacity-50"
+                  <button type="button" className="h-11 shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 active:bg-slate-50" onClick={()=>{setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0})}}>当前 · {stageDefinition(detailOrder.stage, detailOrder)?.shortLabel}</button>
+                  <button type="button" disabled={flowing||savingStage||uploadingInspection} className="h-11 min-w-0 flex-1 truncate rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white active:bg-[#254668] disabled:opacity-50"
                     onClick={()=>{
                       if(detailViewStage!==detailOrder.stage){setDetailViewStage(safeDetailViewStage(detailOrder.stage));detailDrawerScrollRef.current?.scrollTo({top:0});return}
                       if(blockers.length){goToTask(blockers[0]);return}

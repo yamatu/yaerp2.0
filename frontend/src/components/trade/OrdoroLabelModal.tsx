@@ -247,18 +247,18 @@ export function OrdoroLabelModal({
         aria-label="Ordoro 装箱单"
         className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl sm:border sm:border-slate-200"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold text-slate-950">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200/80 px-4 py-3 sm:items-center sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h2 className="shrink-0 whitespace-nowrap text-base font-semibold text-slate-950">
                 Ordoro 装箱单
               </h2>
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
+              <span className="shrink-0 whitespace-nowrap rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
                 {order.order_no}
               </span>
               {labelSource === "ordoro_packing_list" && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                  <FileCheck2 className="h-3 w-3" />
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  <FileCheck2 className="h-3 w-3 shrink-0" />
                   Ordoro 装箱单 · Letter 双栏
                   {info?.packing_lists?.find((p) => p.id === (packingListId || info.default_packing_list_id))?.name
                     ? ` · ${info.packing_lists.find((p) => p.id === (packingListId || info.default_packing_list_id))?.name}`
@@ -273,7 +273,7 @@ export function OrdoroLabelModal({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
