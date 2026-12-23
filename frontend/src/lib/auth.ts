@@ -8,6 +8,29 @@ const ACT_AS_USER_KEY = 'yaerp:act_as_user'
 export const ACT_AS_CHANGED_EVENT = 'yaerp:act-as-changed'
 export const AUTH_CLEARED_EVENT = 'yaerp:auth-cleared'
 
+export interface ActAsChangedEventDetail {
+  target: ImpersonationTarget | null
+  reloading?: boolean
+}
+
+export interface FetchCurrentUserResult {
+  user: AuthUser | null
+  code: number
+  message?: string
+  networkError?: boolean
+  aborted?: boolean
+}
+
+let actAsNavigationPending = false
+
+export function isActAsNavigationPending(): boolean {
+  return actAsNavigationPending
+}
+
+export function resetActAsNavigationPendingForTest() {
+  actAsNavigationPending = false
+}
+
 interface TokenClaims {
   user_id: number
   username: string
@@ -18,6 +41,10 @@ interface TokenClaims {
 export function saveTokens(tokens: TokenResponse) {
   localStorage.setItem('access_token', tokens.access_token)
   localStorage.setItem('refresh_token', tokens.refresh_token)
+  // A fresh login always starts in the user's own identity instead of
+  // inheriting a stale impersonation target from an earlier session.
+  localStorage.removeItem(ACT_AS_USER_KEY)
+  localStorage.removeItem(CURRENT_USER_KEY)
 }
 
 export function saveCurrentUser(user: AuthUser) {
@@ -68,7 +95,21 @@ export function getActAsUserId(): number | null {
   return getActAsUser()?.id ?? null
 }
 
-export function setActAsUser(target: ImpersonationTarget | null) {
+export function isStoredUserConsistentWithActAs(
+  user: AuthUser | null,
+  actAsId: number | null = getActAsUserId(),
+): boolean {
+  if (!user) return false
+  if (actAsId && actAsId > 0) {
+    return user.id === actAsId && user.impersonating === true
+  }
+  return !user.impersonating
+}
+
+export function setActAsUser(
+  target: ImpersonationTarget | null,
+  options?: { nextUser?: AuthUser | null; reloading?: boolean; silent?: boolean },
+) {
   if (typeof window === 'undefined') return
   const prevId = getActAsUserId()
   const nextId = target && target.id > 0 ? target.id : null
@@ -80,12 +121,22 @@ export function setActAsUser(target: ImpersonationTarget | null) {
   } else {
     localStorage.removeItem(ACT_AS_USER_KEY)
   }
-  localStorage.removeItem(CURRENT_USER_KEY)
-  window.dispatchEvent(new CustomEvent(ACT_AS_CHANGED_EVENT, { detail: { target } }))
+  if (options?.nextUser) {
+    saveCurrentUser(options.nextUser)
+  } else {
+    localStorage.removeItem(CURRENT_USER_KEY)
+  }
+  if (!options?.silent) {
+    const detail: ActAsChangedEventDetail = {
+      target: target && target.id > 0 ? target : null,
+      reloading: Boolean(options?.reloading),
+    }
+    window.dispatchEvent(new CustomEvent<ActAsChangedEventDetail>(ACT_AS_CHANGED_EVENT, { detail }))
+  }
 }
 
-export function clearActAsUser() {
-  setActAsUser(null)
+export function clearActAsUser(options?: { nextUser?: AuthUser | null; silent?: boolean }) {
+  setActAsUser(null, options)
 }
 
 export function clearTokens() {
@@ -150,30 +201,51 @@ export async function switchActAsUser(
 ): Promise<AuthUser> {
   // Validate target impersonation permission against /auth/me BEFORE mutating
   // localStorage or wiping drafts/workspace state so a rejected switch never
-  // destroys unsaved work.
-  const headers: Record<string, string> = {}
-  const token = getAccessToken()
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  if (target && target.id > 0) {
-    headers['X-Act-As-User-Id'] = String(target.id)
-  }
-  const base = process.env.NEXT_PUBLIC_API_URL || '/api'
-  const raw = await fetch(`${base}/auth/me`, {
-    method: 'GET',
-    headers,
-    cache: 'no-store',
+  // destroys unsaved work. Using api.get with an explicit actAsUserId override
+  // also transparently refreshes an expired access token via /auth/refresh.
+  const requestedTargetId = target && target.id > 0 ? target.id : null
+  const res = await api.get<AuthUser>('/auth/me', {
+    skipCache: true,
+    actAsUserId: requestedTargetId,
   })
-  let payload: { code?: number; data?: AuthUser; message?: string } | null = null
-  try {
-    payload = (await raw.json()) as { code?: number; data?: AuthUser; message?: string }
-  } catch {
-    payload = null
+  if (res.code !== 0 || !res.data) {
+    throw new Error(res.message || '切换附着业务员视角失败，可能没有权限或账号已停用')
   }
-  if (!raw.ok || !payload || payload.code !== 0 || !payload.data) {
-    throw new Error(payload?.message || '切换附着业务员视角失败，可能没有权限或账号已停用')
+  const verifiedUser = res.data
+  if (requestedTargetId && verifiedUser.id !== requestedTargetId) {
+    throw new Error('切换附着业务员视角失败，服务端未返回目标账号信息')
   }
-  setActAsUser(target)
-  saveCurrentUser(payload.data)
+
+  // If the target turned out to be the operator's own account (impersonating=false),
+  // normalize to exiting impersonation cleanly rather than persisting a self act-as record.
+  const effectiveTarget: ImpersonationTarget | null =
+    requestedTargetId && target && verifiedUser.impersonating
+      ? {
+          ...target,
+          id: verifiedUser.id,
+          username: verifiedUser.username || target.username,
+          email: verifiedUser.email || target.email,
+          avatar: verifiedUser.avatar ?? target.avatar,
+          can_edit: verifiedUser.impersonation_can_edit !== false,
+        }
+      : null
+
+  const willNavigate =
+    typeof window !== 'undefined' && (Boolean(options?.redirectTo) || options?.reload !== false)
+
+  if (willNavigate) {
+    // Mark reload/navigation pending BEFORE dispatching ACT_AS_CHANGED_EVENT so
+    // listeners like AuthGuard, AppShellNav, and wsClient do NOT fire doomed
+    // in-flight fetches that browser unload would abort and misinterpret as 403.
+    actAsNavigationPending = true
+  }
+
+  // Persist act_as_user + verified current_user atomically BEFORE notifying or reloading.
+  setActAsUser(effectiveTarget, {
+    nextUser: verifiedUser,
+    reloading: willNavigate,
+  })
+
   if (typeof window !== 'undefined') {
     if (options?.redirectTo) {
       window.location.assign(options.redirectTo)
@@ -181,17 +253,50 @@ export async function switchActAsUser(
       window.location.reload()
     }
   }
-  return payload.data
+  return verifiedUser
+}
+
+export async function fetchCurrentUserDetailed(options?: {
+  skipCache?: boolean
+  actAsUserId?: number | null
+}): Promise<FetchCurrentUserResult> {
+  const expectedActAsId =
+    options?.actAsUserId !== undefined ? options.actAsUserId : getActAsUserId()
+  try {
+    const res = await api.get<AuthUser>('/auth/me', {
+      skipCache: options?.skipCache,
+      actAsUserId: options?.actAsUserId,
+    })
+    if (res.code === 0 && res.data) {
+      // Only persist to current_user when actAs did not change mid-flight.
+      if (options?.actAsUserId === undefined && getActAsUserId() === expectedActAsId) {
+        saveCurrentUser(res.data)
+      }
+      return { user: res.data, code: 0 }
+    }
+    return {
+      user: null,
+      code: typeof res.code === 'number' ? res.code : -1,
+      message: res.message,
+    }
+  } catch (err) {
+    const aborted =
+      typeof DOMException !== 'undefined' && err instanceof DOMException
+        ? err.name === 'AbortError'
+        : err instanceof Error && err.name === 'AbortError'
+    return {
+      user: null,
+      code: -1,
+      aborted,
+      networkError: !aborted,
+      message: err instanceof Error ? err.message : '网络请求失败',
+    }
+  }
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser | null> {
-  const res = await api.get<AuthUser>('/auth/me')
-  if (res.code === 0 && res.data) {
-    saveCurrentUser(res.data)
-    return res.data
-  }
-
-  return null
+  const result = await fetchCurrentUserDetailed()
+  return result.user
 }
 
 export function hasRole(user: AuthUser | null, roleCode: string): boolean {

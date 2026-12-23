@@ -755,7 +755,10 @@ function TaskCenterContent() {
         void loadCurrentTab(true);
       }
     };
-    const onActAsChanged = () => syncAuthAndClearCache(true);
+    const onActAsChanged = (event: Event) => {
+      const reloading = Boolean((event as CustomEvent<{ reloading?: boolean }>).detail?.reloading);
+      syncAuthAndClearCache(!reloading);
+    };
     const onAuthCleared = () => syncAuthAndClearCache(false);
     window.addEventListener(ACT_AS_CHANGED_EVENT, onActAsChanged);
     window.addEventListener(AUTH_CLEARED_EVENT, onAuthCleared);

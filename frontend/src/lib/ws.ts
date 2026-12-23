@@ -31,12 +31,17 @@ class WSClient {
       window.addEventListener(AUTH_CLEARED_EVENT, () => {
         this.disconnect()
       })
-      window.addEventListener('yaerp:act-as-changed', () => {
+      window.addEventListener('yaerp:act-as-changed', (event: Event) => {
+        const reloading = Boolean((event as CustomEvent<{ reloading?: boolean }>).detail?.reloading)
         if (!this.shouldReconnect) return
         // Do not rejoin the previous user's sheet room after switching identities.
         this.joinedSheetId = null
         this.disconnect()
-        this.connect()
+        // When the page is immediately reloading/redirecting, skip opening a
+        // doomed WebSocket ticket request during unload.
+        if (!reloading) {
+          this.connect()
+        }
       })
       const recoverConnection = () => {
         if (!this.shouldReconnect || document.visibilityState === 'hidden') return

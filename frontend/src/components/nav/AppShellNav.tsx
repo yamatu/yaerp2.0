@@ -32,13 +32,17 @@ import {
 } from './NotificationHub'
 import {
   ACT_AS_CHANGED_EVENT,
+  type ActAsChangedEventDetail,
   clearTokens,
   fetchCurrentUser,
   getActAsUser,
+  getActAsUserId,
   getRefreshToken,
   getStoredUser,
+  isActAsNavigationPending,
   isAuthenticated,
   isRealAdmin,
+  setActAsUser,
   switchActAsUser,
 } from '@/lib/auth'
 import type { AuthUser, ImpersonationTarget, TradeAccessProfile } from '@/types'
@@ -255,7 +259,22 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     setActAs(getActAsUser())
     try {
       const latest = await fetchCurrentUser()
-      if (latest) setUser(latest)
+      if (latest) {
+        setUser(latest)
+        const activeActAs = getActAsUser()
+        if (latest.impersonating && activeActAs && activeActAs.id === latest.id) {
+          setActAs({
+            ...activeActAs,
+            username: latest.username || activeActAs.username,
+            email: latest.email || activeActAs.email,
+            avatar: latest.avatar ?? activeActAs.avatar,
+            can_edit: latest.impersonation_can_edit !== false,
+          })
+        } else if (!latest.impersonating && getActAsUserId() === latest.id) {
+          setActAsUser(null, { nextUser: latest, silent: true })
+          setActAs(null)
+        }
+      }
     } catch {
       // ignore transient network errors
     }
@@ -282,10 +301,16 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
   useEffect(() => {
     void refreshShellState()
-    const onActAsChanged = () => {
+    const onActAsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<ActAsChangedEventDetail>).detail
+      setActAs(getActAsUser())
+      if (detail?.reloading || isActAsNavigationPending()) {
+        return
+      }
       prevMailUnreadRef.current = null
       setTradeAccess(null)
-      setActAs(getActAsUser())
+      const stored = getStoredUser()
+      if (stored) setUser(stored)
       void fetchCurrentUser().then((u) => u && setUser(u)).catch(() => undefined)
       void api.get<TradeAccessProfile>('/trade/access').then((r) => {
         if (r.code === 0 && r.data) setTradeAccess(r.data)
@@ -387,6 +412,11 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
   const switchToTarget = async (target: ImpersonationTarget | null) => {
     if (switchingActAs) return
+    if ((target && actAs?.id === target.id) || (!target && !actAs)) {
+      setImpersonateOpen(false)
+      setTargetSearch('')
+      return
+    }
     setSwitchingActAs(true)
     setImpersonateError('')
     try {

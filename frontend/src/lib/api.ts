@@ -91,7 +91,10 @@ class ApiClient {
     return localStorage.getItem('access_token')
   }
 
-  private buildHeaders(options: RequestInit = {}): Record<string, string> {
+  private buildHeaders(
+    options: RequestInit = {},
+    actAsOverride?: number | null,
+  ): Record<string, string> {
     const headers: Record<string, string> = {
       ...((options.headers as Record<string, string>) || {}),
     }
@@ -99,9 +102,15 @@ class ApiClient {
     if (clientId && !headers['X-Client-Id']) {
       headers['X-Client-Id'] = clientId
     }
-    const actAsId = readActAsUserId()
-    if (actAsId && !headers['X-Act-As-User-Id']) {
-      headers['X-Act-As-User-Id'] = actAsId
+    if (actAsOverride === null) {
+      delete headers['X-Act-As-User-Id']
+    } else if (typeof actAsOverride === 'number' && actAsOverride > 0) {
+      headers['X-Act-As-User-Id'] = String(actAsOverride)
+    } else {
+      const actAsId = readActAsUserId()
+      if (actAsId && !headers['X-Act-As-User-Id']) {
+        headers['X-Act-As-User-Id'] = actAsId
+      }
     }
     if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json'
@@ -144,7 +153,11 @@ class ApiClient {
     this.rateLimitUntil = Math.max(this.rateLimitUntil, Date.now() + retrySec * 1000)
   }
 
-  private async requestRaw(endpoint: string, options: RequestInit = {}): Promise<Response> {
+  private async requestRaw(
+    endpoint: string,
+    options: RequestInit = {},
+    actAsOverride?: number | null,
+  ): Promise<Response> {
     const method = (options.method || 'GET').toUpperCase()
     if (method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && isReadOnlyPostEndpoint(endpoint))) {
       this.clearReadCache()
@@ -168,7 +181,7 @@ class ApiClient {
     }
 
     const token = this.getToken()
-    const headers = this.buildHeaders(options)
+    const headers = this.buildHeaders(options, actAsOverride)
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
     }
@@ -186,7 +199,7 @@ class ApiClient {
     if (res.status === 401) {
       const refreshStatus = await this.refreshToken()
       if (refreshStatus === 'ok') {
-        const retryHeaders = this.buildHeaders(options)
+        const retryHeaders = this.buildHeaders(options, actAsOverride)
         const nextToken = this.getToken()
         if (nextToken) {
           retryHeaders['Authorization'] = `Bearer ${nextToken}`
@@ -254,7 +267,15 @@ class ApiClient {
       }
     }
     try {
-      return (await res.json()) as ApiResponse<T>
+      const parsed = (await res.json()) as ApiResponse<T> & { error?: string }
+      if (!res.ok && (typeof parsed.code !== 'number' || parsed.code === 0)) {
+        return {
+          ...parsed,
+          code: res.status || -1,
+          message: parsed.message || parsed.error || `请求失败 (${res.status})`,
+        } as ApiResponse<T>
+      }
+      return parsed
     } catch {
       return {
         code: res.status || -1,
@@ -383,9 +404,20 @@ class ApiClient {
     }
   }
 
-  async get<T>(endpoint: string, options?: { signal?: AbortSignal }): Promise<ApiResponse<T>> {
-    const cacheKey = `${readActAsUserId() || 'self'}:${endpoint}`
-    if (isMicroCacheableGet(endpoint)) {
+  async get<T>(
+    endpoint: string,
+    options?: { signal?: AbortSignal; skipCache?: boolean; actAsUserId?: number | null },
+  ): Promise<ApiResponse<T>> {
+    const actAsOverride = options?.actAsUserId
+    const effectiveActAs =
+      actAsOverride === null
+        ? 'self'
+        : typeof actAsOverride === 'number' && actAsOverride > 0
+          ? String(actAsOverride)
+          : readActAsUserId() || 'self'
+    const cacheKey = `${effectiveActAs}:${endpoint}`
+    const allowCache = !options?.skipCache && actAsOverride === undefined && isMicroCacheableGet(endpoint)
+    if (allowCache) {
       const cached = this.microCache.get(cacheKey)
       if (cached && cached.expiresAt > Date.now()) {
         return cached.payload as ApiResponse<T>
@@ -393,8 +425,15 @@ class ApiClient {
     }
     const startEpoch = this.readCacheEpoch
     let res: Response
-    if (options?.signal) {
-      res = await this.requestRaw(endpoint, { signal: options.signal })
+    if (options?.signal || options?.skipCache || actAsOverride !== undefined) {
+      res = await this.requestRaw(
+        endpoint,
+        {
+          signal: options?.signal,
+          ...(options?.skipCache ? { cache: 'no-store' as RequestCache } : {}),
+        },
+        actAsOverride,
+      )
     } else {
       let pending = this.inflightGets.get(cacheKey)
       if (!pending) {
@@ -411,7 +450,7 @@ class ApiClient {
     if (
       res.ok &&
       payload.code === 0 &&
-      isMicroCacheableGet(endpoint) &&
+      allowCache &&
       this.readCacheEpoch === startEpoch
     ) {
       if (this.microCache.size > 64) {
