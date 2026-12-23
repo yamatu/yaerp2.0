@@ -2702,6 +2702,8 @@ export interface TradeOrdoroRow {
   existing_order_id?: number;
   existing_order_no?: string;
   existing_stage?: string;
+  existing_tracking?: string;
+  existing_shipping_status?: string;
   existing_pricing_mode?: TradePricingMode;
   existing_gross_amount?: number;
   match_type?: string;
@@ -2710,9 +2712,9 @@ export interface TradeOrdoroRow {
   can_link_existing?: boolean;
   can_reimport?: boolean;
   // deal: shipped, imported with its amount; record: not shipped or
-  // cancelled, imported without prices; upgrade/cancel: follow Ordoro for a
-  // record imported earlier; "": nothing to do.
-  action: "deal" | "record" | "upgrade" | "cancel" | "";
+  // cancelled; upgrade/cancel/sync_tracking: follow Ordoro for an already
+  // imported order; "": nothing to do.
+  action: "deal" | "record" | "upgrade" | "cancel" | "sync_tracking" | "";
   skip: boolean;
   skip_reason?: string;
   problems: string[];

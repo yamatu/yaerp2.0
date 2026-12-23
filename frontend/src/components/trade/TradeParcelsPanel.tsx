@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Boxes, Home, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
+import { Boxes, CloudDownload, Home, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeOrder, TradePackingGroup, TradeParcel } from "@/types";
@@ -96,8 +96,13 @@ export function TradeParcelsPanel({
   );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [syncingOrdoro, setSyncingOrdoro] = useState(false);
+  const [syncNotice, setSyncNotice] = useState("");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const hasOrdoroOrder = Boolean(
+    order.ordoro_order_number?.trim() || order.import_key?.startsWith("ordoro:"),
+  );
 
   useEffect(()=>{ onDirtyChange?.(dirty || saving); return ()=>onDirtyChange?.(false); },[dirty,saving,onDirtyChange]);
 
@@ -105,6 +110,7 @@ export function TradeParcelsPanel({
     setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
     setDirty(false);
     setError("");
+    setSyncNotice("");
     setSaved(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.id]);
@@ -170,6 +176,30 @@ export function TradeParcelsPanel({
     }
   };
 
+  const syncFromOrdoro = async () => {
+    setSyncingOrdoro(true);
+    setError("");
+    setSyncNotice("");
+    try {
+      const response = await api.post<{ order: TradeOrder; message: string }>(
+        `/trade/orders/${order.id}/ordoro-sync-tracking`,
+      );
+      if (response.code !== 0 || !response.data?.order) {
+        throw new Error(response.message || "从 Ordoro 同步运单号失败");
+      }
+      const nextOrder = response.data.order;
+      setDirty(false);
+      setSaved(true);
+      setSyncNotice(response.data.message || "已从 Ordoro 同步最新快递运单号");
+      setDrafts((nextOrder.parcels || []).map((p) => draftFromParcel(p, nextOrder.shipment?.forwarder_hub || defaultHub)));
+      await onSaved(nextOrder);
+    } catch (syncErr) {
+      setError(syncErr instanceof Error ? syncErr.message : "从 Ordoro 同步运单号失败");
+    } finally {
+      setSyncingOrdoro(false);
+    }
+  };
+
   const numberChange = (draft: ParcelDraft, field: "actual_freight_amount" | "actual_freight_to_cny_rate", raw: string) => {
     const clean = sanitizeTypedNumber(raw);
     if (clean !== null) change(draft.key, { [field]: clean });
@@ -191,6 +221,18 @@ export function TradeParcelsPanel({
         </div>
         {editable && (
           <div className="flex flex-wrap items-center gap-2">
+            {hasOrdoroOrder && (
+              <button
+                type="button"
+                onClick={() => void syncFromOrdoro()}
+                disabled={syncingOrdoro || saving}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 text-xs font-semibold text-[#2F567E] hover:bg-sky-100 disabled:opacity-50"
+                title="从 Ordoro 自动拉取业务员最新填写的 DHL / UPS / FedEx 等快递运单号并标记已发货"
+              >
+                {syncingOrdoro ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CloudDownload className="h-3.5 w-3.5" />}
+                从 Ordoro 同步运单号
+              </button>
+            )}
             {onSwitchToDomestic && (
               <button
                 type="button"
@@ -222,6 +264,11 @@ export function TradeParcelsPanel({
           </div>
         )}
       </div>
+      {syncNotice && (
+        <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+          {syncNotice}
+        </div>
+      )}
       {error && <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5 text-slate-700">

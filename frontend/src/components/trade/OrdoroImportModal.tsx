@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, Truck, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
@@ -74,8 +74,9 @@ function editFor(row: TradeOrdoroRow): RowEdit {
   // NEVER auto-check unshipped awaiting_fulfillment orders ("record") because Ordoro
   // does not distinguish whether PayPal payment has arrived yet; operators must
   // explicitly tick paid orders after checking PayPal/PI so unpaid orders don't enter purchase.
+  // DO auto-check sync_tracking (syncing DHL/UPS/FedEx tracking onto already-imported orders).
   const autoCheck =
-    (row.action === "deal" || row.action === "upgrade" || row.action === "cancel") &&
+    (row.action === "deal" || row.action === "upgrade" || row.action === "cancel" || row.action === "sync_tracking") &&
     !row.skip &&
     !row.problems?.some((p) => p.includes("重复") || p.includes("多笔")) &&
     (!requiresPositiveAmount(row) || rawGross > 0);
@@ -108,6 +109,16 @@ function ActionLabel({ row }: { row: TradeOrdoroRow }) {
       return <span className="font-medium text-emerald-700">已发货：{row.existing_order_no} 转为成交</span>;
     case "cancel":
       return <span className="font-medium text-rose-700">Ordoro 已取消：{row.existing_order_no} 同步标记取消</span>;
+    case "sync_tracking": {
+      const carrierTrack = [row.carrier, row.tracking_number].filter(Boolean).join(" ");
+      return (
+        <span className="font-semibold text-[#2F567E]">
+          {row.existing_tracking
+            ? `更新已发货状态：${carrierTrack}（原：${row.existing_shipping_status || "待同步"}）`
+            : `同步运单号：${carrierTrack} → 标记已发货`}
+        </span>
+      );
+    }
     default:
       if (row.can_reimport) {
         if (row.existing_in_trash) {
@@ -160,7 +171,7 @@ export function OrdoroImportModal({
   const [error, setError] = useState("");
   const [result, setResult] = useState<TradeOrdoroImportResult | null>(null);
   const [keyFormOpen, setKeyFormOpen] = useState(false);
-  const [rowFilter, setRowFilter] = useState<"all" | "awaiting" | "pending" | "imported">("all");
+  const [rowFilter, setRowFilter] = useState<"all" | "sync_tracking" | "awaiting" | "pending" | "imported">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [linkingOrder, setLinkingOrder] = useState<string | null>(null);
   const busy = loading || applying || Boolean(reimportingOrder);
@@ -196,6 +207,7 @@ export function OrdoroImportModal({
   const summaryStats = useMemo(() => {
     let pendingNew = 0;
     let awaitingVerify = 0;
+    let syncTrackingCount = 0;
     let pendingUpdate = 0;
     let cancelledRecoverable = 0;
     let recognizedImported = 0;
@@ -206,6 +218,9 @@ export function OrdoroImportModal({
       else if (row.action === "record" && row.status !== "cancelled") {
         pendingNew += 1;
         awaitingVerify += 1;
+      } else if (row.action === "sync_tracking") {
+        syncTrackingCount += 1;
+        pendingUpdate += 1;
       } else if (row.action === "upgrade" || row.action === "cancel") pendingUpdate += 1;
       else if (row.existing_order_no || row.match_type) recognizedImported += 1;
       if (isCancelledButActiveInOrdoro(row)) cancelledRecoverable += 1;
@@ -214,12 +229,14 @@ export function OrdoroImportModal({
         if (isLegacyPricingOrder(row) || row.existing_in_trash) legacyReimportCount += 1;
       }
     }
-    return { pendingNew, awaitingVerify, pendingUpdate, cancelledRecoverable, recognizedImported, legacyReimportCount, reimportableCount };
+    return { pendingNew, awaitingVerify, syncTrackingCount, pendingUpdate, cancelledRecoverable, recognizedImported, legacyReimportCount, reimportableCount };
   }, [rows]);
 
   const visibleRows = useMemo(() => {
     let list = rows;
-    if (rowFilter === "awaiting") {
+    if (rowFilter === "sync_tracking") {
+      list = rows.filter((row) => row.action === "sync_tracking" && !row.skip);
+    } else if (rowFilter === "awaiting") {
       list = rows.filter(
         (row) =>
           (row.action === "record" && row.status !== "cancelled" && !row.skip) ||
@@ -280,8 +297,12 @@ export function OrdoroImportModal({
       ),
     [edits, visibleRows],
   );
+  const selectedSyncTrackingCount = useMemo(
+    () => selectedRows.filter((row) => row.action === "sync_tracking").length,
+    [selectedRows],
+  );
   const selectedNewCount = useMemo(
-    () => selectedRows.filter((row) => !isReimportCandidate(row)).length,
+    () => selectedRows.filter((row) => !isReimportCandidate(row) && row.action !== "sync_tracking").length,
     [selectedRows],
   );
   const selectedReimportCount = useMemo(
@@ -324,6 +345,34 @@ export function OrdoroImportModal({
       paid: row.status !== "cancelled",
       force_reimport: forceReimport,
     };
+  };
+
+  const syncSingleTrackingOrder = async (row: TradeOrdoroRow) => {
+    if (!preview) return;
+    setReimportingOrder(row.order_number);
+    setError("");
+    try {
+      const response = await api.post<TradeOrdoroImportResult>("/trade/ordoro/import/apply", {
+        since: preview.since,
+        customer_mode: customerMode,
+        exchange_rate: rateValue,
+        fee_included: feeIncluded,
+        fee_percent: feePctVal,
+        owner_id: ownerId,
+        orders: [buildOrderPayload(row, false)],
+      });
+      if (response.code !== 0 || !response.data) throw new Error(response.message || "同步运单号失败");
+      const firstRow = response.data.rows?.[0];
+      if (firstRow?.status === "failed") {
+        throw new Error(firstRow.message || "同步运单号失败");
+      }
+      await loadPreview(since);
+      await onImported();
+    } catch (syncErr) {
+      setError(syncErr instanceof Error ? syncErr.message : "同步运单号失败");
+    } finally {
+      setReimportingOrder(null);
+    }
   };
 
   const reimportSingleOrder = async (row: TradeOrdoroRow) => {
@@ -425,13 +474,14 @@ export function OrdoroImportModal({
   };
 
   const ownerChoices = users.filter((user) => user.id !== currentUserId);
-  const submitButtonLabel = applying
-    ? "正在导入..."
-    : selectedNewCount > 0 && selectedReimportCount > 0
-      ? `导入 ${selectedNewCount} 单 + 重新导入 ${selectedReimportCount} 单`
-      : selectedReimportCount > 0
-        ? `重新导入并按总金额重算 ${selectedReimportCount} 单`
-        : `导入 ${selectedRows.length} 单`;
+  const submitButtonLabel = (() => {
+    if (applying) return "正在同步/导入...";
+    const parts: string[] = [];
+    if (selectedNewCount > 0) parts.push(`导入 ${selectedNewCount} 单`);
+    if (selectedSyncTrackingCount > 0) parts.push(`同步运单 ${selectedSyncTrackingCount} 单`);
+    if (selectedReimportCount > 0) parts.push(`重导重算 ${selectedReimportCount} 单`);
+    return parts.length > 0 ? parts.join(" + ") : `导入 ${selectedRows.length} 单`;
+  })();
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
@@ -591,7 +641,7 @@ export function OrdoroImportModal({
                 <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-[#2F567E]" />
                 <div>
                   <div className="mb-1 font-semibold text-slate-900">
-                    防误导入提示：Ordoro 接口不区分 PayPal 是否已打款，因此所有「待发货」单默认不自动勾选；请对照 PayPal / PI 收款记录手动勾选已付款订单再导入，导入后直接进入「成交订单 → 采购中」（不进客户报价）。
+                    防误导入 & 运单自动同步：Ordoro 不区分是否已收款，因此「待发货」单默认不自动勾选；但已在 Ordoro 补录 DHL / UPS / FedEx 等快递运单号的已导入订单会<strong>自动识别并勾选</strong>，一键同步运单号与「已发货」状态（保留原运费与成本，方便正常完结）。
                   </div>
                   导入总金额 = 产品报价×数量 + 报价运费 + 5% PayPal 费用；
                   <strong>实际利润 = 导入总金额 × 汇率 − 采购单价×数量 − 货代运费</strong>。
@@ -613,9 +663,12 @@ export function OrdoroImportModal({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-3 text-slate-600">
                   <span>共读取 <strong className="text-slate-900">{rows.length}</strong> 单</span>
+                  {summaryStats.syncTrackingCount > 0 && (
+                    <span>待同步运单 <strong className="text-[#2F567E]">{summaryStats.syncTrackingCount}</strong> 单</span>
+                  )}
                   <span>待核实收款 <strong className="text-amber-700">{summaryStats.awaitingVerify}</strong> 单</span>
-                  {summaryStats.pendingUpdate > 0 && (
-                    <span>状态同步 <strong className="text-blue-700">{summaryStats.pendingUpdate}</strong> 单</span>
+                  {summaryStats.pendingUpdate > summaryStats.syncTrackingCount && (
+                    <span>状态同步 <strong className="text-blue-700">{summaryStats.pendingUpdate - summaryStats.syncTrackingCount}</strong> 单</span>
                   )}
                   {summaryStats.cancelledRecoverable > 0 && (
                     <span>ERP已取消可恢复 <strong className="text-rose-700">{summaryStats.cancelledRecoverable}</strong> 单</span>
@@ -668,6 +721,9 @@ export function OrdoroImportModal({
                   <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                     {([
                       ["all", `全部 (${rows.length})`],
+                      ...(summaryStats.syncTrackingCount > 0
+                        ? ([["sync_tracking", `待同步运单 (${summaryStats.syncTrackingCount})`]] as const)
+                        : []),
                       ["awaiting", `待发货核实 (${summaryStats.awaitingVerify + summaryStats.cancelledRecoverable})`],
                       ["pending", `待导入/同步 (${summaryStats.pendingNew + summaryStats.pendingUpdate + summaryStats.cancelledRecoverable})`],
                       ["imported", `已导入 (${summaryStats.recognizedImported})`],
@@ -887,6 +943,21 @@ export function OrdoroImportModal({
                               </div>
                             )}
                             <div className="mt-1 flex flex-wrap gap-1">
+                              {row.action === "sync_tracking" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void syncSingleTrackingOrder(row)}
+                                  disabled={busy}
+                                  className="inline-flex h-6 items-center gap-1 rounded bg-[#2F567E] px-2 text-[11px] font-semibold text-white transition hover:bg-[#254668] disabled:opacity-50"
+                                >
+                                  {reimportingOrder === row.order_number ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Truck className="h-3 w-3" />
+                                  )}
+                                  立即同步运单号
+                                </button>
+                              )}
                               {reimportable && (
                                 <button
                                   type="button"

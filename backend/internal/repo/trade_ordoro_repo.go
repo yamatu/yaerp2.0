@@ -135,12 +135,25 @@ func (r *TradeRepo) ImportedOrdersIncludingTrash(keys []string, ordoroNumbers []
 		return byKey, byOrdoro, nil
 	}
 	rows, err := r.db.Query(
-		`SELECT import_key, ordoro_order_number, id, owner_id, order_no, stage, deal_date IS NOT NULL, deleted_at IS NOT NULL,
-		        COALESCE(pricing_mode, 'itemized'), COALESCE(ordoro_gross_amount, 0)
-		 FROM trade_orders
-		 WHERE (import_key <> '' AND import_key = ANY($1))
-		    OR (ordoro_order_number <> '' AND ordoro_order_number = ANY($2))
-		 ORDER BY (deleted_at IS NULL) DESC, id DESC`,
+		`SELECT o.import_key, o.ordoro_order_number, o.id, o.owner_id, o.order_no, o.stage,
+		        o.deal_date IS NOT NULL, o.deleted_at IS NOT NULL,
+		        COALESCE(o.pricing_mode, 'itemized'), COALESCE(o.ordoro_gross_amount, 0),
+		        COALESCE(s.shipping_status, ''),
+		        (SELECT COUNT(*) FROM trade_order_parcels p WHERE p.order_id = o.id),
+		        ARRAY(
+		          SELECT DISTINCT UPPER(TRIM(tok))
+		          FROM (
+		            SELECT p.tracking_no AS tok FROM trade_order_parcels p WHERE p.order_id = o.id
+		            UNION ALL
+		            SELECT unnest(string_to_array(COALESCE(s.booking_no, ''), '、')) AS tok
+		          ) t
+		          WHERE TRIM(COALESCE(tok, '')) <> ''
+		        )
+		 FROM trade_orders o
+		 LEFT JOIN trade_order_shipments s ON s.order_id = o.id
+		 WHERE (o.import_key <> '' AND o.import_key = ANY($1))
+		    OR (o.ordoro_order_number <> '' AND o.ordoro_order_number = ANY($2))
+		 ORDER BY (o.deleted_at IS NULL) DESC, o.id DESC`,
 		pq.Array(keys), pq.Array(ordoroNumbers),
 	)
 	if err != nil {
@@ -150,7 +163,11 @@ func (r *TradeRepo) ImportedOrdersIncludingTrash(keys []string, ordoroNumbers []
 	for rows.Next() {
 		var key, ordoroNo string
 		var order model.TradeImportedOrder
-		if err := rows.Scan(&key, &ordoroNo, &order.ID, &order.OwnerID, &order.OrderNo, &order.Stage, &order.Dealt, &order.Deleted, &order.PricingMode, &order.OrdoroGrossAmount); err != nil {
+		if err := rows.Scan(
+			&key, &ordoroNo, &order.ID, &order.OwnerID, &order.OrderNo, &order.Stage,
+			&order.Dealt, &order.Deleted, &order.PricingMode, &order.OrdoroGrossAmount,
+			&order.ShippingStatus, &order.ParcelCount, pq.Array(&order.TrackingNumbers),
+		); err != nil {
 			return nil, nil, err
 		}
 		order.OrdoroOrderNumber = ordoroNo

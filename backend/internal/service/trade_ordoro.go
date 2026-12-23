@@ -319,11 +319,40 @@ func (s *TradeService) matchOrdoroRows(userID int64, access *tradeUserAccess, ro
 	return nil
 }
 
+// ordoroNeedsTrackingSync returns true when Ordoro has a carrier tracking number
+// (DHL / UPS / FedEx / etc.) that is missing from the existing ERP order, OR when
+// Ordoro is shipped while the ERP order is not yet marked 已发货 / lacks a parcel row.
+func ordoroNeedsTrackingSync(row model.TradeOrdoroRow, order model.TradeImportedOrder) bool {
+	track := strings.ToUpper(strings.TrimSpace(row.TrackingNumber))
+	if track == "" || row.Status == "cancelled" || order.Stage == model.TradeStageCancelled {
+		return false
+	}
+	hasTracking := false
+	for _, existing := range order.TrackingNumbers {
+		if strings.ToUpper(strings.TrimSpace(existing)) == track {
+			hasTracking = true
+			break
+		}
+	}
+	if !hasTracking {
+		return true
+	}
+	if order.Stage != model.TradeStageCompleted && ordoroIsDeal(row.Status) {
+		if normalizeTradeShippingStatus(order.ShippingStatus) != tradeParcelShipped || order.ParcelCount == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // applyOrdoroExisting decides what to do with an order imported before: a
 // record still waiting in the system follows Ordoro when the order ships or
-// is cancelled; anything else is left alone.
+// is cancelled; an active order missing Ordoro's DHL/UPS/FedEx tracking number
+// or shipped status gets offered a one-click tracking sync.
 func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrder) {
 	row.ExistingOrderID, row.ExistingOrderNo, row.ExistingStage = order.ID, order.OrderNo, order.Stage
+	row.ExistingTracking = strings.Join(order.TrackingNumbers, "、")
+	row.ExistingShippingStatus = strings.TrimSpace(order.ShippingStatus)
 	row.Action, row.Skip = "", false
 	waiting := isOrdoroQuoteStage(order.Stage) && !order.Dealt
 	canCancel := order.Stage != model.TradeStageCompleted && order.Stage != model.TradeStageCancelled
@@ -342,6 +371,9 @@ func applyOrdoroExisting(row *model.TradeOrdoroRow, order model.TradeImportedOrd
 		row.Problems = []string{}
 	case waiting:
 		row.SkipReason = "此前导入在报价环节（" + order.OrderNo + "），可点「重新导入」直接移入采购中"
+		row.Problems = []string{}
+	case ordoroNeedsTrackingSync(*row, order):
+		row.Action = model.TradeOrdoroActionSyncTracking
 		row.Problems = []string{}
 	default:
 		row.SkipReason = "已导入为 " + order.OrderNo
@@ -459,6 +491,13 @@ func (s *TradeService) ApplyOrdoroOrders(userID int64, request *model.TradeOrdor
 		case row.Action == model.TradeOrdoroActionCancel:
 			order, err = s.cancelOrdoroRecord(userID, access, row)
 			outcome.Status = "updated"
+		case row.Action == model.TradeOrdoroActionSyncTracking:
+			var msg string
+			order, msg, err = s.syncOrdoroTrackingOrder(userID, access, row)
+			outcome.Status = "updated"
+			if err == nil {
+				outcome.Message = msg
+			}
 		default:
 			outcome.Status, outcome.OrderID, outcome.OrderNo = "skipped", row.ExistingOrderID, row.ExistingOrderNo
 			outcome.Message = firstNonEmptyTrade(row.SkipReason, "无需导入")
@@ -811,21 +850,88 @@ func (s *TradeService) ordoroCustomer(ownerID int64, mode string, row model.Trad
 	return customer.ID, nil
 }
 
-func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow) error {
-	if row.TrackingNumber == "" {
-		return nil
+// mergeOrdoroParcel merges an Ordoro tracking number & carrier into an order's
+// existing parcels without losing freight costs, forwarder hub, notes, or boxes,
+// and assigns unassigned packing groups when no boxes have been placed yet so the
+// order can proceed to completion without a missing-box blocker.
+func mergeOrdoroParcel(
+	existingParcels []model.TradeParcel,
+	existingShip *model.TradeShipment,
+	groups []model.TradePackingGroup,
+	carrier, trackingNo string,
+	shipDate *time.Time,
+) ([]model.TradeParcel, *model.TradeShipment) {
+	track := strings.TrimSpace(trackingNo)
+	normTrack := strings.ToUpper(track)
+	resolvedCarrier := firstNonEmptyTrade(strings.TrimSpace(carrier), ordoroCarrierName("", track))
+
+	parcels := make([]model.TradeParcel, len(existingParcels))
+	for i, p := range existingParcels {
+		copied := p
+		if p.Boxes != nil {
+			copied.Boxes = append([]model.TradeParcelBox(nil), p.Boxes...)
+		} else {
+			copied.Boxes = []model.TradeParcelBox{}
+		}
+		parcels[i] = copied
 	}
-	parcel := model.TradeParcel{
-		ParcelNo: 1, Carrier: row.Carrier, TrackingNo: row.TrackingNumber, ShippingStatus: tradeParcelShipped,
-		ActualFreightCurrency: "CNY", ActualFreightToCNYRate: 1, Boxes: []model.TradeParcelBox{},
+
+	targetIdx := -1
+	for i := range parcels {
+		if strings.ToUpper(strings.TrimSpace(parcels[i].TrackingNo)) == normTrack {
+			targetIdx = i
+			break
+		}
 	}
-	// Preserve any forwarder freight cost and notes already entered on the order
-	// shipment so attaching the Ordoro tracking parcel never wipes out freight costs.
-	var existingNotes string
-	if existingShip, err := s.repo.GetShipment(orderID); err == nil && existingShip != nil {
-		existingNotes = existingShip.ActualFreightNotes
-		if existingShip.ActualFreightAmount > 0 {
-			parcel.ActualFreightCurrency = firstNonEmptyTrade(existingShip.ActualFreightCurrency, "CNY")
+	if targetIdx < 0 {
+		for i := range parcels {
+			if strings.TrimSpace(parcels[i].TrackingNo) == "" {
+				targetIdx = i
+				break
+			}
+		}
+	}
+
+	defaultHub := ""
+	existingNotes := ""
+	if existingShip != nil {
+		defaultHub = strings.TrimSpace(existingShip.ForwarderHub)
+		existingNotes = strings.TrimSpace(existingShip.ActualFreightNotes)
+	}
+
+	if targetIdx >= 0 {
+		p := &parcels[targetIdx]
+		if resolvedCarrier != "" {
+			p.Carrier = resolvedCarrier
+		}
+		p.TrackingNo = track
+		p.ShippingStatus = tradeParcelShipped
+		if shipDate != nil && p.ShipDate == nil {
+			p.ShipDate = shipDate
+		}
+		if p.ForwarderHub == "" && defaultHub != "" {
+			p.ForwarderHub = defaultHub
+		}
+		if strings.TrimSpace(p.ActualFreightCurrency) == "" {
+			p.ActualFreightCurrency = "CNY"
+			p.ActualFreightToCNYRate = 1
+		}
+	} else {
+		parcel := model.TradeParcel{
+			ParcelNo:               len(parcels) + 1,
+			ForwarderHub:           defaultHub,
+			Carrier:                resolvedCarrier,
+			TrackingNo:             track,
+			ShippingStatus:         tradeParcelShipped,
+			ShipDate:               shipDate,
+			ActualFreightCurrency:  "CNY",
+			ActualFreightToCNYRate: 1,
+			Boxes:                  []model.TradeParcelBox{},
+		}
+		// Only copy order-level shipment freight onto Parcel #1 when no parcels existed yet
+		// so existing multi-parcel freight sums are never double-counted.
+		if len(parcels) == 0 && existingShip != nil && existingShip.ActualFreightAmount > 0 {
+			parcel.ActualFreightCurrency = firstNonEmptyTrade(strings.TrimSpace(existingShip.ActualFreightCurrency), "CNY")
 			parcel.ActualFreightAmount = existingShip.ActualFreightAmount
 			parcel.ActualFreightToCNYRate = existingShip.ActualFreightToCNYRate
 			if strings.EqualFold(parcel.ActualFreightCurrency, "CNY") && parcel.ActualFreightToCNYRate <= 0 {
@@ -833,26 +939,161 @@ func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow)
 			}
 			parcel.Notes = existingNotes
 		}
+		parcels = append(parcels, parcel)
+		targetIdx = len(parcels) - 1
 	}
-	if shipDate, err := parseTradeDate(row.ShipDate); err == nil {
-		parcel.ShipDate = shipDate
+
+	// Normalize 1-based parcel numbering.
+	for i := range parcels {
+		parcels[i].ParcelNo = i + 1
 	}
-	parcels := []model.TradeParcel{parcel}
+
+	// If the order has packing groups and zero boxes are assigned across all parcels,
+	// assign every packing group to the synced parcel so completion isn't blocked.
+	if len(groups) > 0 {
+		totalAssigned := 0
+		for _, p := range parcels {
+			for _, b := range p.Boxes {
+				totalAssigned += b.Copies
+			}
+		}
+		if totalAssigned == 0 {
+			boxes := make([]model.TradeParcelBox, 0, len(groups))
+			for _, g := range groups {
+				if g.Copies > 0 {
+					boxes = append(boxes, model.TradeParcelBox{GroupNo: g.GroupNo, Copies: g.Copies})
+				}
+			}
+			parcels[targetIdx].Boxes = boxes
+		}
+	}
+
 	summary := tradeParcelSummary(parcels)
+	if summary.ForwarderHub == "" && defaultHub != "" {
+		summary.ForwarderHub = defaultHub
+	}
 	if existingNotes != "" && strings.TrimSpace(summary.ActualFreightNotes) == "" {
 		summary.ActualFreightNotes = existingNotes
 	}
-	// Guard against converting a non-CNY freight cost with rate==0 into 0 CNY.
-	if summary.ActualFreightAmount <= 0 && parcel.ActualFreightAmount > 0 {
-		summary.ActualFreightCurrency = parcel.ActualFreightCurrency
-		summary.ActualFreightAmount = parcel.ActualFreightAmount
-		summary.ActualFreightToCNYRate = parcel.ActualFreightToCNYRate
+	if summary.ActualFreightAmount <= 0 && existingShip != nil && existingShip.ActualFreightAmount > 0 {
+		summary.ActualFreightCurrency = firstNonEmptyTrade(strings.TrimSpace(existingShip.ActualFreightCurrency), "CNY")
+		summary.ActualFreightAmount = existingShip.ActualFreightAmount
+		summary.ActualFreightToCNYRate = existingShip.ActualFreightToCNYRate
+		if strings.EqualFold(summary.ActualFreightCurrency, "CNY") && summary.ActualFreightToCNYRate <= 0 {
+			summary.ActualFreightToCNYRate = 1
+		}
 	}
+	return parcels, summary
+}
+
+func (s *TradeService) saveOrdoroParcel(orderID int64, row model.TradeOrdoroRow) error {
+	if strings.TrimSpace(row.TrackingNumber) == "" {
+		return nil
+	}
+	existingParcels, _ := s.repo.ListParcels(orderID)
+	existingShip, _ := s.repo.GetShipment(orderID)
+	groups, _ := s.repo.ListPackingGroups(orderID)
+	var shipDate *time.Time
+	if parsed, err := parseTradeDate(row.ShipDate); err == nil {
+		shipDate = parsed
+	}
+	parcels, summary := mergeOrdoroParcel(existingParcels, existingShip, groups, row.Carrier, row.TrackingNumber, shipDate)
 	if err := s.repo.ReplaceParcels(orderID, parcels, summary); err != nil {
 		return fmt.Errorf("订单已保存，但物流信息保存失败：%v", err)
 	}
 	s.notifyOrderUpdated(orderID)
 	return nil
+}
+
+// syncOrdoroTrackingOrder syncs DHL/UPS/FedEx tracking number and shipped status
+// from Ordoro onto an already-imported ERP order without modifying prices, costs,
+// freight amounts, or stage.
+func (s *TradeService) syncOrdoroTrackingOrder(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, string, error) {
+	if strings.TrimSpace(row.TrackingNumber) == "" {
+		return nil, "", fmt.Errorf("Ordoro 订单 %s 尚未填写快递运单号", row.OrderNumber)
+	}
+	order, err := s.repo.GetOrder(row.ExistingOrderID, userID, true)
+	if err != nil || !s.canViewTradeOrder(userID, order, access) {
+		return nil, "", fmt.Errorf("订单 %s 不存在或无权同步运单号", row.ExistingOrderNo)
+	}
+	canSync := access.profile.CanViewAllOrders ||
+		order.OwnerID == userID ||
+		access.positionCodes["logistics"] ||
+		access.positionCodes["forwarder"]
+	if !canSync {
+		return nil, "", fmt.Errorf("无权同步订单 %s 的快递运单号", order.OrderNo)
+	}
+	if order.Stage == model.TradeStageCancelled {
+		return nil, "", fmt.Errorf("订单 %s 已取消，不能同步运单号", order.OrderNo)
+	}
+	if order.OrdoroOrderNumber == "" {
+		_ = s.repo.AttachOrdoroImportIdentity(order.ID, row.ImportKey, row.OrderNumber, userID)
+	}
+	if err := s.saveOrdoroParcel(order.ID, row); err != nil {
+		return nil, "", err
+	}
+	updated, err := s.GetOrder(userID, order.ID)
+	if err != nil {
+		return order, "", nil
+	}
+	carrierLabel := strings.TrimSpace(firstNonEmptyTrade(row.Carrier, ordoroCarrierName("", row.TrackingNumber)))
+	trackLabel := strings.TrimSpace(strings.TrimSpace(carrierLabel+" "+row.TrackingNumber))
+	msg := fmt.Sprintf("已同步运单号 %s（已发货），原运费与成本已保留", trackLabel)
+	if updated.Stage == model.TradeStageShipment {
+		blockers := tradeOrderAdvanceBlockersWith(updated, tradeModulesForOrder(updated, s.Modules()))
+		if len(blockers) == 0 {
+			msg = fmt.Sprintf("已同步运单号 %s（已发货），已满足完结条件，可直接点击「完成」", trackLabel)
+		}
+	}
+	return updated, msg, nil
+}
+
+// SyncOrderOrdoroTracking fetches the latest tracking info directly from Ordoro
+// for a single ERP order (triggered from the shipment panel inside order details).
+func (s *TradeService) SyncOrderOrdoroTracking(userID, orderID int64, realActorID ...int64) (*model.TradeOrder, string, error) {
+	order, err := s.GetOrder(userID, orderID)
+	if err != nil {
+		return nil, "", fmt.Errorf("业务单不存在或无权访问")
+	}
+	if order.Stage == model.TradeStageCancelled {
+		return nil, "", fmt.Errorf("已取消的业务单不能同步运单号")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, "", err
+	}
+	canSync := access.profile.CanViewAllOrders ||
+		order.OwnerID == userID ||
+		access.positionCodes["logistics"] ||
+		access.positionCodes["forwarder"]
+	if !canSync && order.Stage == model.TradeStageShipment {
+		allowed, _, _ := s.canOperateStageForStage(userID, order, model.TradeStageShipment)
+		canSync = allowed
+	}
+	if !canSync {
+		return nil, "", fmt.Errorf("当前岗位无权同步该订单的 Ordoro 运单号")
+	}
+	ordoroNo := orderOrdoroNumber(order)
+	if ordoroNo == "" {
+		return nil, "", fmt.Errorf("该订单尚未关联 Ordoro 单号，请先关联后再同步")
+	}
+	client, _, clientErr := s.ordoroClientForOrder(userID, order, realActorID...)
+	if clientErr != nil {
+		return nil, "", clientErr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	liveOrder, err := client.getOrder(ctx, ordoroNo)
+	if err != nil {
+		return nil, "", fmt.Errorf("读取 Ordoro 订单 %s 失败：%v", ordoroNo, err)
+	}
+	row := buildOrdoroRow(*liveOrder, nil)
+	row.ExistingOrderID = order.ID
+	row.ExistingOrderNo = order.OrderNo
+	if strings.TrimSpace(row.TrackingNumber) == "" {
+		return nil, "", fmt.Errorf("Ordoro 订单 %s 目前尚未填写快递运单号（当前状态：%s）", ordoroNo, ordoroStatusLabel(row.Status))
+	}
+	return s.syncOrdoroTrackingOrder(userID, access, row)
 }
 
 func (s *TradeService) loadOrdoroRecord(userID int64, access *tradeUserAccess, row model.TradeOrdoroRow) (*model.TradeOrder, error) {
@@ -1145,11 +1386,10 @@ func (s *TradeService) reimportOrdoroOrder(
 			return nil, err
 		}
 	}
-	// Attach Ordoro tracking parcel only if the order doesn't already have parcels.
-	if row.TrackingNumber != "" {
-		if existingParcels, pErr := s.repo.ListParcels(order.ID); pErr == nil && len(existingParcels) == 0 {
-			_ = s.saveOrdoroParcel(order.ID, row)
-		}
+	// Always merge Ordoro tracking number (DHL / UPS / FedEx / etc.) safely without
+	// overwriting existing freight costs, boxes, or multi-parcel entries.
+	if strings.TrimSpace(row.TrackingNumber) != "" {
+		_ = s.saveOrdoroParcel(order.ID, row)
 	}
 	s.notifyOrderUpdated(order.ID)
 	return s.GetOrder(userID, order.ID)
@@ -1345,17 +1585,28 @@ func ordoroCountryName(code string) string {
 }
 
 func ordoroCarrierName(name, tracking string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "ups":
-		return "UPS"
-	case "fedex":
-		return "FedEx"
-	case "dhl", "dhl_ecommerce":
-		return "DHL"
-	case "usps":
-		return "USPS"
-	case "":
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case lower == "":
 		return tradeSheetCarrier(tracking)
+	case lower == "ups" || strings.HasPrefix(lower, "ups_") || strings.HasPrefix(lower, "ups "):
+		return "UPS"
+	case lower == "fedex" || strings.HasPrefix(lower, "fedex_") || strings.HasPrefix(lower, "fedex "):
+		return "FedEx"
+	case lower == "dhl" || strings.HasPrefix(lower, "dhl_") || strings.HasPrefix(lower, "dhl "):
+		return "DHL"
+	case lower == "usps" || strings.HasPrefix(lower, "usps_") || strings.HasPrefix(lower, "usps "):
+		return "USPS"
+	case lower == "tnt" || strings.HasPrefix(lower, "tnt_") || strings.HasPrefix(lower, "tnt "):
+		return "TNT"
+	case lower == "ems" || strings.HasPrefix(lower, "ems_"):
+		return "EMS"
+	case lower == "sf" || lower == "sf_express" || strings.Contains(lower, "sf express"):
+		return "顺丰"
+	case lower == "aramex":
+		return "Aramex"
+	case lower == "dpd":
+		return "DPD"
 	default:
 		return strings.ToUpper(strings.TrimSpace(name))
 	}

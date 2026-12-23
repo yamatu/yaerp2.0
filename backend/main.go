@@ -595,6 +595,7 @@ func main() {
 		api.GET("/trade/orders/:id/ordoro-label", tradeHandler.OrdoroLabel)
 		api.GET("/trade/orders/:id/ordoro-info", tradeHandler.GetOrderOrdoroInfo)
 		api.PUT("/trade/orders/:id/ordoro-link", tradeHandler.LinkOrderOrdoro)
+		api.POST("/trade/orders/:id/ordoro-sync-tracking", tradeHandler.SyncOrderOrdoroTracking)
 		api.GET("/trade/company-packing-lists", tradeHandler.GetCompanyPackingLists)
 		api.PUT("/trade/company-packing-lists", tradeHandler.SaveCompanyPackingLists)
 		api.POST("/trade/company-packing-lists/logo", tradeHandler.UploadCompanyPackingListLogo)

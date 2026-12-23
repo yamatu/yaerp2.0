@@ -109,8 +109,12 @@ func TestApplyOrdoroExisting(t *testing.T) {
 		{1, waiting, model.TradeOrdoroActionUpgrade},
 		{4, waiting, model.TradeOrdoroActionCancel},
 		{0, waiting, ""},
-		{1, model.TradeImportedOrder{ID: 8, OrderNo: "T-8", Stage: model.TradeStageCompleted, Dealt: true}, ""},
-		{1, model.TradeImportedOrder{ID: 9, OrderNo: "T-9", Stage: model.TradeStagePurchase}, ""},
+		{1, model.TradeImportedOrder{ID: 8, OrderNo: "T-8", Stage: model.TradeStageCompleted, Dealt: true, TrackingNumbers: []string{"1Z2R5G010412537702"}, ShippingStatus: tradeParcelShipped, ParcelCount: 1}, ""},
+		{1, model.TradeImportedOrder{ID: 9, OrderNo: "T-9", Stage: model.TradeStagePurchase, TrackingNumbers: []string{"1Z2R5G010412537702"}, ShippingStatus: tradeParcelShipped, ParcelCount: 1}, ""},
+		// Existing shipment/purchase order missing Ordoro's tracking number must offer sync_tracking.
+		{1, model.TradeImportedOrder{ID: 10, OrderNo: "T-10", Stage: model.TradeStageShipment, Dealt: true, ShippingStatus: "待订舱", ParcelCount: 0}, model.TradeOrdoroActionSyncTracking},
+		// Existing shipment order with matching tracking number but still 待订舱 / 0 parcels must offer sync_tracking.
+		{1, model.TradeImportedOrder{ID: 11, OrderNo: "T-11", Stage: model.TradeStageShipment, Dealt: true, TrackingNumbers: []string{"1Z2R5G010412537702"}, ShippingStatus: "待订舱", ParcelCount: 0}, model.TradeOrdoroActionSyncTracking},
 	}
 	for _, item := range cases {
 		row := buildOrdoroRow(orders[item.order], nil)
@@ -513,5 +517,68 @@ func TestApplyOrdoroExistingCancelledInERPButActiveInOrdoro(t *testing.T) {
 	}
 	if got := ordoroCountryName("ZA"); got != "南非" {
 		t.Fatalf("ZA country name = %q, want 南非", got)
+	}
+}
+
+func TestMergeOrdoroParcelPreservesFreightAndAssignsBoxes(t *testing.T) {
+	shipDate := time.Date(2026, 12, 22, 0, 0, 0, 0, time.Local)
+	groups := []model.TradePackingGroup{{ID: 1, GroupNo: 1, Copies: 2}}
+
+	// Case 1: No parcels yet, existing shipment holds freight 1060 CNY and hub, order has 2 packed boxes.
+	existingShip := &model.TradeShipment{
+		ForwarderHub:           "上海货代",
+		ActualFreightCurrency:  "CNY",
+		ActualFreightAmount:    1060,
+		ActualFreightToCNYRate: 1,
+		ActualFreightNotes:     "货代报价",
+	}
+	parcels, summary := mergeOrdoroParcel(nil, existingShip, groups, "DHL", "4993641122", &shipDate)
+	if len(parcels) != 1 {
+		t.Fatalf("expected 1 parcel, got %d", len(parcels))
+	}
+	if parcels[0].Carrier != "DHL" || parcels[0].TrackingNo != "4993641122" || parcels[0].ShippingStatus != tradeParcelShipped {
+		t.Fatalf("unexpected parcel: %+v", parcels[0])
+	}
+	if parcels[0].ActualFreightAmount != 1060 || summary.ActualFreightAmount != 1060 {
+		t.Fatalf("freight lost: parcel=%v summary=%v", parcels[0].ActualFreightAmount, summary.ActualFreightAmount)
+	}
+	if len(parcels[0].Boxes) != 1 || parcels[0].Boxes[0].GroupNo != 1 || parcels[0].Boxes[0].Copies != 2 {
+		t.Fatalf("expected packing group boxes auto-assigned, got %+v", parcels[0].Boxes)
+	}
+	if blockers := tradeParcelBlockers(parcels, groups); len(blockers) != 0 {
+		t.Fatalf("expected 0 parcel blockers after Ordoro sync, got %v", blockers)
+	}
+
+	// Case 2: Existing parcel with empty tracking + freight 500 CNY -> fills tracking in-place without duplicating.
+	existingEmpty := []model.TradeParcel{{
+		ParcelNo:               1,
+		ForwarderHub:           "宁波货代",
+		ActualFreightCurrency:  "CNY",
+		ActualFreightAmount:    500,
+		ActualFreightToCNYRate: 1,
+		Boxes:                  []model.TradeParcelBox{{GroupNo: 1, Copies: 2}},
+	}}
+	parcels2, summary2 := mergeOrdoroParcel(existingEmpty, nil, groups, "UPS", "1Z2R3J230414563699", &shipDate)
+	if len(parcels2) != 1 || parcels2[0].TrackingNo != "1Z2R3J230414563699" || parcels2[0].ActualFreightAmount != 500 || parcels2[0].ForwarderHub != "宁波货代" {
+		t.Fatalf("case 2 mismatch: %+v summary=%+v", parcels2, summary2)
+	}
+
+	// Case 3: Existing parcel already has a different tracking number -> appends Parcel #2 cleanly.
+	existingOther := []model.TradeParcel{{
+		ParcelNo:               1,
+		Carrier:                "UPS",
+		TrackingNo:             "1ZOLD123",
+		ShippingStatus:         tradeParcelShipped,
+		ActualFreightCurrency:  "CNY",
+		ActualFreightAmount:    300,
+		ActualFreightToCNYRate: 1,
+		Boxes:                  []model.TradeParcelBox{{GroupNo: 1, Copies: 2}},
+	}}
+	parcels3, summary3 := mergeOrdoroParcel(existingOther, nil, groups, "DHL", "4993641122", &shipDate)
+	if len(parcels3) != 2 || parcels3[0].TrackingNo != "1ZOLD123" || parcels3[1].TrackingNo != "4993641122" || summary3.ActualFreightAmount != 300 {
+		t.Fatalf("case 3 mismatch: %+v summary=%+v", parcels3, summary3)
+	}
+	if ordoroCarrierName("dhl_express", "") != "DHL" || ordoroCarrierName("fedex_ground", "") != "FedEx" {
+		t.Fatalf("carrier normalization failed")
 	}
 }

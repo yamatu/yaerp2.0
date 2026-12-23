@@ -59,6 +59,9 @@ const (
 	TradeOrdoroActionUpgrade = "upgrade"
 	// A record imported earlier whose Ordoro order was cancelled since.
 	TradeOrdoroActionCancel = "cancel"
+	// An already-imported active order in ERP whose Ordoro order now carries a
+	// tracking number (DHL / UPS / FedEx / etc.) or shipped status not yet synced.
+	TradeOrdoroActionSyncTracking = "sync_tracking"
 	// An already-imported order explicitly re-imported to refresh its Ordoro
 	// bundled gross total / PayPal fee / pricing mode while keeping costs.
 	TradeOrdoroActionReimport = "reimport"
@@ -96,10 +99,12 @@ type TradeOrdoroRow struct {
 	ChannelCustomerID   int64   `json:"channel_customer_id,omitempty"`
 	ChannelCustomerName string  `json:"channel_customer_name,omitempty"`
 	ImportKey           string  `json:"import_key"`
-	ExistingOrderID     int64   `json:"existing_order_id,omitempty"`
-	ExistingOrderNo     string  `json:"existing_order_no,omitempty"`
-	ExistingStage       string  `json:"existing_stage,omitempty"`
-	ExistingPricingMode string  `json:"existing_pricing_mode,omitempty"`
+	ExistingOrderID        int64   `json:"existing_order_id,omitempty"`
+	ExistingOrderNo        string  `json:"existing_order_no,omitempty"`
+	ExistingStage          string  `json:"existing_stage,omitempty"`
+	ExistingTracking       string  `json:"existing_tracking,omitempty"`
+	ExistingShippingStatus string  `json:"existing_shipping_status,omitempty"`
+	ExistingPricingMode    string  `json:"existing_pricing_mode,omitempty"`
 	ExistingGrossAmount float64 `json:"existing_gross_amount,omitempty"`
 	MatchType           string  `json:"match_type,omitempty"`
 	MatchReason         string  `json:"match_reason,omitempty"`
@@ -174,6 +179,9 @@ type TradeImportedOrder struct {
 	PricingMode       string
 	OrdoroGrossAmount float64
 	MatchedToken      string
+	TrackingNumbers   []string
+	ShippingStatus    string
+	ParcelCount       int
 }
 
 type TradeOrdoroPackingListProfile struct {

@@ -515,6 +515,23 @@ func (h *TradeHandler) LinkOrderOrdoro(c *gin.Context) {
 	response.OK(c, order)
 }
 
+func (h *TradeHandler) SyncOrderOrdoroTracking(c *gin.Context) {
+	orderID, err := parseIDParam(c, "id")
+	if err != nil {
+		response.BadRequest(c, "无效的业务单编号")
+		return
+	}
+	order, msg, err := h.service.SyncOrderOrdoroTracking(c.GetInt64("user_id"), orderID, realOperatorID(c))
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.OK(c, gin.H{
+		"order":   order,
+		"message": msg,
+	})
+}
+
 func (h *TradeHandler) PreviewOrdoroImport(c *gin.Context) {
 	preview, err := h.service.PreviewOrdoroOrders(c.GetInt64("user_id"), c.Query("since"))
 	if err != nil {
