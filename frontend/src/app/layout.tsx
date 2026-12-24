@@ -6,11 +6,12 @@ import AppShellNav from '@/components/nav/AppShellNav'
 import GlobalQuickNav from '@/components/nav/GlobalQuickNav'
 import MobileTabBar from '@/components/nav/MobileTabBar'
 import ViewportMetrics from '@/components/nav/ViewportMetrics'
+import { PlatformProvider } from '@/components/platform/PlatformProvider'
 import DialogMover from '@/components/ui/DialogMover'
 
 export const metadata: Metadata = {
   title: 'YaERP 2.0',
-  description: 'YaERP 2.0 - Enterprise Resource Planning',
+  description: 'YaERP 2.0 - 企业级模块化资源协同系统',
   applicationName: 'YaERP',
   appleWebApp: { capable: true, title: 'YaERP', statusBarStyle: 'default' },
   formatDetection: { telephone: false },
@@ -38,14 +39,16 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className="h-full bg-[#F8F9FB] text-slate-900 antialiased">
-        <AppShellNav />
-        <div className="app-shell-main min-h-full">{children}</div>
-        <ViewportMetrics />
-        <DialogMover />
-        <GlobalQuickNav />
-        <MobileTabBar />
-        <FloatingChannelWrapper />
-        <AIChatWrapper />
+        <PlatformProvider>
+          <AppShellNav />
+          <div className="app-shell-main min-h-full">{children}</div>
+          <ViewportMetrics />
+          <DialogMover />
+          <GlobalQuickNav />
+          <MobileTabBar />
+          <FloatingChannelWrapper />
+          <AIChatWrapper />
+        </PlatformProvider>
       </body>
     </html>
   )

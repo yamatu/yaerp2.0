@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Building2,
   ChevronDown,
   ChevronRight,
   Command,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { usePlatform } from '@/components/platform/PlatformProvider'
 import { formatUserDisplayName } from '@/lib/formatUserName'
 import { AI_CONTEXT_DROP_EVENT, isContextDrag, readContextDrag } from '@/lib/dataEvents'
 import { dispatchWebNotification } from '@/lib/webNotifications'
@@ -59,6 +61,7 @@ import {
 
 const HIDDEN_PREFIXES = ['/login', '/sheets/', '/trade/labels/']
 const SIDEBAR_STORAGE_KEY = 'yaerp:sidebar-collapsed'
+const SIDEBAR_GROUPS_KEY = 'yaerp:sidebar-collapsed-groups'
 
 export function isAppTopBarHidden(pathname: string) {
   return HIDDEN_PREFIXES.some((prefix) => pathname.startsWith(prefix))
@@ -150,6 +153,7 @@ function FullscreenImpersonationBanner({ pathname }: { pathname: string }) {
 
 function AppShellNavInner({ pathname }: { pathname: string }) {
   const router = useRouter()
+  const { isModuleEnabled, can, company } = usePlatform()
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser())
   const [actAs, setActAs] = useState<ImpersonationTarget | null>(() => getActAsUser())
   const [targets, setTargets] = useState<ImpersonationTarget[]>([])
@@ -160,6 +164,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const [targetSearch, setTargetSearch] = useState('')
   const [profileOpen, setProfileOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [searchQuery, setSearchQuery] = useState('')
   const [badges, setBadges] = useState<ShellBadges>({ tasks: 0, mail: 0, channels: 0 })
   const [tradeAccess, setTradeAccess] = useState<TradeAccessProfile | null>(null)
@@ -173,10 +178,27 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   useEffect(() => {
     try {
       setCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1')
+      const rawGroups = window.localStorage.getItem(SIDEBAR_GROUPS_KEY)
+      if (rawGroups) {
+        const parsed = JSON.parse(rawGroups) as Record<string, boolean>
+        if (parsed && typeof parsed === 'object') setCollapsedGroups(parsed)
+      }
     } catch {
       setCollapsed(false)
     }
   }, [])
+
+  const toggleGroupCollapsed = (groupId: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] }
+      try {
+        window.localStorage.setItem(SIDEBAR_GROUPS_KEY, JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -393,35 +415,41 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
   const navGroups = useMemo(
     () =>
-      ENTERPRISE_NAV_GROUPS.filter((g) => !g.adminOnly || admin).map((g) => ({
-        ...g,
-        items: g.items.filter((i) => {
-          if (i.adminOnly && !admin) return false
-          if (i.id === 'trade-boss') {
-            return Boolean(tradeAccess?.can_view_boss_panel)
-          }
-          if (i.id === 'trade-customers') {
-            return tradeAccess ? Boolean(tradeAccess.can_view_customers) : admin
-          }
-          if (i.id === 'trade-suppliers') {
-            return tradeAccess ? Boolean(tradeAccess.can_view_suppliers) : admin
-          }
-          if (i.id === 'trade-quotes' || i.id === 'trade-products') {
-            return tradeAccess
-              ? Boolean(
-                  tradeAccess.is_admin ||
-                    tradeAccess.is_manager ||
-                    tradeAccess.can_view_boss_panel ||
-                    tradeAccess.can_create_orders ||
-                    tradeAccess.can_view_customer_pricing ||
-                    tradeAccess.can_view_supplier_pricing,
-                )
-              : admin
-          }
-          return true
-        }),
-      })),
-    [admin, tradeAccess],
+      ENTERPRISE_NAV_GROUPS.filter((g) => !g.adminOnly || admin)
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((i) => {
+            if (i.adminOnly && !admin) return false
+            if (i.moduleKey) {
+              if (!isModuleEnabled(i.moduleKey)) return false
+              if (!can(i.moduleKey, 'read')) return false
+            }
+            if (i.id === 'trade-boss') {
+              return Boolean(tradeAccess?.can_view_boss_panel)
+            }
+            if (i.id === 'trade-customers') {
+              return tradeAccess ? Boolean(tradeAccess.can_view_customers) : admin
+            }
+            if (i.id === 'trade-suppliers') {
+              return tradeAccess ? Boolean(tradeAccess.can_view_suppliers) : admin
+            }
+            if (i.id === 'trade-quotes' || i.id === 'trade-products') {
+              return tradeAccess
+                ? Boolean(
+                    tradeAccess.is_admin ||
+                      tradeAccess.is_manager ||
+                      tradeAccess.can_view_boss_panel ||
+                      tradeAccess.can_create_orders ||
+                      tradeAccess.can_view_customer_pricing ||
+                      tradeAccess.can_view_supplier_pricing,
+                  )
+                : admin
+            }
+            return true
+          }),
+        }))
+        .filter((g) => g.items.length > 0),
+    [admin, can, isModuleEnabled, tradeAccess],
   )
 
   const breadcrumb = useMemo(
@@ -507,9 +535,13 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       >
         {/* Brand Header */}
         <div className={`flex h-[48px] shrink-0 items-center border-b border-slate-200/80 ${collapsed ? 'justify-center px-2' : 'justify-between px-3.5'}`}>
-          <Link href="/" className="group flex min-w-0 items-center gap-2.5">
+          <Link
+            href={isModuleEnabled('erp_workspace') ? '/erp' : '/'}
+            title={company?.company_name || 'YaERP 2.0'}
+            className="group flex min-w-0 items-center gap-2.5"
+          >
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2F567E] text-[11px] font-bold leading-none tracking-tight text-white shadow-2xs transition group-hover:bg-[#254566]">
-              YA
+              {(company?.abbr || 'YA').slice(0, 3)}
             </span>
             {!collapsed && (
               <span className="flex items-center truncate text-sm font-bold tracking-tight text-slate-900">
@@ -524,17 +556,43 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
         {/* Modular Domain Groups */}
         <div className="app-scroll min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
-          <div className="space-y-4">
-            {navGroups.map((group) => (
+          <div className="space-y-3.5">
+            {navGroups.map((group) => {
+              const hasActiveItem = group.items.some((item) =>
+                isEnterpriseNavItemActive(item, pathname, searchQuery),
+              )
+              const allowGroupCollapse = navGroups.length > 4
+              const isGroupCollapsed =
+                !collapsed && allowGroupCollapse && Boolean(collapsedGroups[group.id]) && !hasActiveItem
+              return (
               <div key={group.id}>
                 {!collapsed ? (
-                  <div className="mb-1.5 flex items-center gap-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-slate-500">
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${group.dotColor || 'bg-slate-400'}`} />
-                    <span className="truncate leading-none">{group.label}</span>
-                  </div>
+                  allowGroupCollapse ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupCollapsed(group.id)}
+                      className="mb-1 flex w-full items-center justify-between gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold tracking-wide text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${group.dotColor || 'bg-slate-400'}`} />
+                        <span className="truncate leading-none">{group.label}</span>
+                      </span>
+                      <ChevronRight
+                        className={`h-3 w-3 shrink-0 text-slate-400 transition-transform ${
+                          isGroupCollapsed ? '' : 'rotate-90'
+                        }`}
+                      />
+                    </button>
+                  ) : (
+                    <div className="mb-1.5 flex items-center gap-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-slate-500">
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${group.dotColor || 'bg-slate-400'}`} />
+                      <span className="truncate leading-none">{group.label}</span>
+                    </div>
+                  )
                 ) : (
                   <div className="mx-2 my-1.5 h-px bg-slate-100" />
                 )}
+                {!isGroupCollapsed && (
                 <div className="space-y-0.5">
                   {group.items.map((item) => {
                     const Icon = item.icon
@@ -573,8 +631,10 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                     )
                   })}
                 </div>
+                )}
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
 
@@ -923,14 +983,24 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                       个人设置与我的权限
                     </Link>
                     {admin && (
-                      <Link
-                        href="/admin/permissions?tab=trade"
-                        onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
-                      >
-                        <Settings className="h-3.5 w-3.5 text-slate-400" />
-                        订单与附着权限配置
-                      </Link>
+                      <>
+                        <Link
+                          href="/admin/company"
+                          onClick={() => setProfileOpen(false)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          <Building2 className="h-3.5 w-3.5 text-[#2F567E]" />
+                          企业模式与模块中心
+                        </Link>
+                        <Link
+                          href="/admin/permissions?tab=trade"
+                          onClick={() => setProfileOpen(false)}
+                          className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          <Settings className="h-3.5 w-3.5 text-slate-400" />
+                          权限与授权中心
+                        </Link>
+                      </>
                     )}
                     <button
                       type="button"

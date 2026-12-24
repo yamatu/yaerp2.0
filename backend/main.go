@@ -1016,6 +1016,10 @@ func main() {
 			admin.POST("/admin/app-releases/:id/push", appReleaseHandler.AdminPush)
 			admin.DELETE("/admin/app-releases/:id", appReleaseHandler.AdminDelete)
 		}
+		wireERPModules(erpWiringDeps{
+			db: db, userRepo: userRepo, automationRepo: automationRepo, tradeRepo: tradeRepo, departmentRepo: departmentRepo,
+			tradeService: tradeService, sheetService: sheetService, automationService: automationService, aiHandler: aiHandler, pushNotifications: pushTaskNotifications, api: api, admin: admin,
+		})
 	}
 
 	// WebSocket

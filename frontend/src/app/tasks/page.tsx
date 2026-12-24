@@ -15,6 +15,7 @@ import {
   Clock3,
   ExternalLink,
   FileSpreadsheet,
+  GitPullRequestArrow,
   Inbox,
   Loader2,
   MessageSquare,
@@ -47,6 +48,8 @@ import {
   useMediaQuery,
 } from "@/hooks/useMobileGestures";
 import api from "@/lib/api";
+import platformApi from "@/lib/erp/platformApi";
+import { getDoctypeMeta, resolveDoctypeHref } from "@/components/platform/erpModuleRegistry";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   focusFirstInvalidAfterRender,
@@ -71,11 +74,13 @@ import type {
   TaskCenterSummary,
   UserNotification,
 } from "@/types";
+import type { ErpWorkflowTask } from "@/types/erpPlatform";
 
-type TaskTab = "sheetApprovals" | "erpTasks" | "notifications" | "runs";
+type TaskTab = "erpApprovals" | "sheetApprovals" | "erpTasks" | "notifications" | "runs";
 type ReadFilter = "all" | "unread" | "read";
 
 interface CachedTabData {
+  erpApprovals?: ErpWorkflowTask[];
   approvals?: ApprovalRequest[];
   notifications?: UserNotification[];
   runs?: AutomationRun[];
@@ -408,7 +413,7 @@ function TaskCenterContent() {
     requestedTab === "approvals"
       ? "sheetApprovals"
       : requestedTab &&
-          ["sheetApprovals", "erpTasks", "notifications", "runs"].includes(
+          ["erpApprovals", "sheetApprovals", "erpTasks", "notifications", "runs"].includes(
             requestedTab,
           )
         ? (requestedTab as TaskTab)
@@ -420,6 +425,13 @@ function TaskCenterContent() {
     unread_system_notifications: 0,
     unread_notifications: 0,
   });
+  const [erpApprovalCount, setErpApprovalCount] = useState(0);
+  const [erpApprovals, setErpApprovals] = useState<ErpWorkflowTask[]>([]);
+  const [erpDecisionTarget, setErpDecisionTarget] = useState<{
+    task: ErpWorkflowTask;
+    decision: "approve" | "reject";
+  } | null>(null);
+  const [quickApprovingErpId, setQuickApprovingErpId] = useState<number | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
@@ -464,12 +476,13 @@ function TaskCenterContent() {
   const closeDetail = useCallback(() => setDetail(null), []);
   const closeDecision = useCallback(() => {
     setDecisionTarget(null);
+    setErpDecisionTarget(null);
     setDecisionCommentError("");
   }, []);
   useHistoryLayer(filterOpen, closeFilter);
   useHistoryLayer(createOpen, closeCreate);
   useHistoryLayer(Boolean(detail), closeDetail);
-  useHistoryLayer(Boolean(decisionTarget), closeDecision);
+  useHistoryLayer(Boolean(decisionTarget || erpDecisionTarget), closeDecision);
   useBodyClass("fab-hidden", isPhone);
 
   const showNotice = useCallback((msg: string) => {
@@ -480,8 +493,16 @@ function TaskCenterContent() {
   }, []);
 
   const loadSummary = useCallback(async () => {
-    const response = await api.get<TaskCenterSummary>("/tasks/summary");
-    if (response.code === 0 && response.data) setSummary(response.data);
+    const [summaryRes, erpWfRes] = await Promise.allSettled([
+      api.get<TaskCenterSummary>("/tasks/summary"),
+      platformApi.listWorkflowTasks({ status: "pending", page: 1, size: 1 }),
+    ]);
+    if (summaryRes.status === "fulfilled" && summaryRes.value.code === 0 && summaryRes.value.data) {
+      setSummary(summaryRes.value.data);
+    }
+    if (erpWfRes.status === "fulfilled" && erpWfRes.value.code === 0 && erpWfRes.value.data) {
+      setErpApprovalCount(Number(erpWfRes.value.data.total || 0));
+    }
   }, []);
 
   const loadCurrentTab = useCallback(
@@ -491,6 +512,7 @@ function TaskCenterContent() {
       const reqId = ++loadSeqRef.current;
 
       if (cached && !silent) {
+        if (cached.erpApprovals) setErpApprovals(cached.erpApprovals);
         if (cached.approvals) setApprovals(cached.approvals);
         if (cached.notifications) setNotifications(cached.notifications);
         if (cached.runs) setRuns(cached.runs);
@@ -506,6 +528,20 @@ function TaskCenterContent() {
 
       try {
         const fetchList = async () => {
+          if (tab === "erpApprovals") {
+            const response = await platformApi.listWorkflowTasks({
+              status: "pending",
+              page,
+              size: pageSize,
+            });
+            if (response.code !== 0 || !response.data) {
+              throw new Error(response.message);
+            }
+            return {
+              erpApprovals: response.data.list || [],
+              total: response.data.total || 0,
+            } as CachedTabData;
+          }
           if (tab === "sheetApprovals") {
             const response = await api.get<PageData<ApprovalRequest>>(
               `/tasks/approvals?page=${page}&size=${pageSize}`,
@@ -548,6 +584,7 @@ function TaskCenterContent() {
         if (loadSeqRef.current !== reqId) return;
 
         tabCacheRef.current.set(cacheKey, data);
+        if (data.erpApprovals) setErpApprovals(data.erpApprovals);
         if (data.approvals) setApprovals(data.approvals);
         if (data.notifications) setNotifications(data.notifications);
         if (data.runs) setRuns(data.runs);
@@ -631,6 +668,21 @@ function TaskCenterContent() {
     [normalizedKeyword],
   );
 
+  const visibleErpApprovals = useMemo(
+    () =>
+      erpApprovals.filter((task) =>
+        matchesKeyword(
+          task.definition_name,
+          task.step_name,
+          task.doc_no,
+          task.doc_title,
+          task.doctype_label,
+          task.submitted_by_name,
+        ),
+      ),
+    [erpApprovals, matchesKeyword],
+  );
+
   const visibleApprovals = useMemo(
     () =>
       approvals.filter((approval) =>
@@ -702,11 +754,13 @@ function TaskCenterContent() {
   );
 
   const currentVisibleCount =
-    tab === "sheetApprovals"
-      ? visibleApprovals.length
-      : tab === "runs"
-        ? visibleRuns.length
-        : visibleNotifications.length;
+    tab === "erpApprovals"
+      ? visibleErpApprovals.length
+      : tab === "sheetApprovals"
+        ? visibleApprovals.length
+        : tab === "runs"
+          ? visibleRuns.length
+          : visibleNotifications.length;
 
   const activeFilterCount =
     (normalizedKeyword ? 1 : 0) +
@@ -717,11 +771,13 @@ function TaskCenterContent() {
 
   const filteredOut =
     activeFilterCount > 0 &&
-    (tab === "sheetApprovals"
-      ? approvals.length > 0 && visibleApprovals.length === 0
-      : tab === "runs"
-        ? runs.length > 0 && visibleRuns.length === 0
-        : notifications.length > 0 && visibleNotifications.length === 0);
+    (tab === "erpApprovals"
+      ? erpApprovals.length > 0 && visibleErpApprovals.length === 0
+      : tab === "sheetApprovals"
+        ? approvals.length > 0 && visibleApprovals.length === 0
+        : tab === "runs"
+          ? runs.length > 0 && visibleRuns.length === 0
+          : notifications.length > 0 && visibleNotifications.length === 0);
 
   const resetFilters = () => {
     setKeyword("");
@@ -762,6 +818,7 @@ function TaskCenterContent() {
       setCanManageAutomation(isAdmin(getStoredUser()));
       setReadOnlyImpersonation(isReadOnlyImpersonation());
       setDecisionTarget(null);
+      setErpDecisionTarget(null);
       setDetail(null);
       if (reload) {
         void loadCurrentTab(true);
@@ -779,6 +836,89 @@ function TaskCenterContent() {
       window.removeEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
     };
   }, [loadCurrentTab]);
+
+  const handleQuickApproveErpTask = async (task: ErpWorkflowTask) => {
+    if (readOnlyImpersonation) {
+      setError("当前处于只读代操作视角，无法审批。");
+      return;
+    }
+    if (approvalActionLockRef.current || quickApprovingErpId !== null || submitting) return;
+    approvalActionLockRef.current = true;
+    setQuickApprovingErpId(task.id);
+    setError("");
+    try {
+      const response = await platformApi.decideWorkflowTask(task.id, {
+        decision: "approve",
+        comment: "",
+      });
+      if (response.code !== 0) {
+        setError(response.message || "快速通过失败");
+        return;
+      }
+      setErpApprovals((prev) => prev.filter((item) => item.id !== task.id));
+      setErpApprovalCount((c) => Math.max(0, c - 1));
+      setSummary((prev) => ({
+        ...prev,
+        pending_approvals: Math.max(0, prev.pending_approvals - 1),
+      }));
+      showNotice(`已通过「${task.doc_no || task.definition_name || "业务单据"}」审批`);
+      window.dispatchEvent(new Event("yaerp:refresh-shell-badges"));
+      void loadCurrentTab(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "快速通过失败，请检查网络后重试");
+    } finally {
+      approvalActionLockRef.current = false;
+      setQuickApprovingErpId(null);
+    }
+  };
+
+  const submitErpDecision = async () => {
+    if (readOnlyImpersonation) {
+      setError("当前处于只读代操作视角，无法提交审批。");
+      return;
+    }
+    if (!erpDecisionTarget || approvalActionLockRef.current || submitting || quickApprovingErpId !== null) return;
+    if (erpDecisionTarget.decision === "reject" && isBlank(comment)) {
+      setDecisionCommentError("请填写驳回原因，以便制单人修改重提");
+      focusFirstInvalidAfterRender(() => decisionDialogRef.current);
+      return;
+    }
+    setDecisionCommentError("");
+    approvalActionLockRef.current = true;
+    setSubmitting(true);
+    setError("");
+    const target = erpDecisionTarget;
+    try {
+      const response = await platformApi.decideWorkflowTask(target.task.id, {
+        decision: target.decision,
+        comment: comment.trim(),
+      });
+      if (response.code !== 0) {
+        setError(response.message || "提交审批失败");
+        return;
+      }
+      setErpDecisionTarget(null);
+      setComment("");
+      setErpApprovals((prev) => prev.filter((item) => item.id !== target.task.id));
+      setErpApprovalCount((c) => Math.max(0, c - 1));
+      setSummary((prev) => ({
+        ...prev,
+        pending_approvals: Math.max(0, prev.pending_approvals - 1),
+      }));
+      showNotice(
+        target.decision === "approve"
+          ? `已通过「${target.task.doc_no || target.task.definition_name}」`
+          : `已驳回「${target.task.doc_no || target.task.definition_name}」`,
+      );
+      window.dispatchEvent(new Event("yaerp:refresh-shell-badges"));
+      void loadCurrentTab(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "提交审批失败，请检查网络后重试");
+    } finally {
+      approvalActionLockRef.current = false;
+      setSubmitting(false);
+    }
+  };
 
   const handleQuickApprove = async (approval: ApprovalRequest) => {
     if (readOnlyImpersonation) {
@@ -935,21 +1075,31 @@ function TaskCenterContent() {
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const sheetApprovalCount = Math.max(0, summary.pending_approvals - erpApprovalCount);
   const tabs = useMemo(
     () => [
       {
+        id: "erpApprovals" as const,
+        label: "ERP 单据审批",
+        shortLabel: "单据审",
+        desc: "采购、报销、请假等业务审批流",
+        icon: GitPullRequestArrow,
+        count: erpApprovalCount,
+        accent: "text-[#2F567E] bg-[#2F567E]/10",
+      },
+      {
         id: "sheetApprovals" as const,
         label: "表格审批",
-        shortLabel: "审批",
+        shortLabel: "表格审",
         desc: "待我审阅的单元格变更",
         icon: FileSpreadsheet,
-        count: summary.pending_approvals,
+        count: sheetApprovalCount,
         accent: "text-amber-700 bg-amber-50",
       },
       {
         id: "erpTasks" as const,
         label: "ERP 流程任务",
-        shortLabel: "ERP待办",
+        shortLabel: "流程单",
         desc: "外贸订单交接与跟进待办",
         icon: BriefcaseBusiness,
         count: summary.unread_erp_tasks,
@@ -974,7 +1124,7 @@ function TaskCenterContent() {
         accent: "text-slate-700 bg-slate-100",
       },
     ],
-    [summary],
+    [erpApprovalCount, sheetApprovalCount, summary],
   );
 
   const unreadCountInPage = useMemo(
@@ -1025,13 +1175,22 @@ function TaskCenterContent() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {canManageAutomation && (
-                  <Link
-                    href="/admin/automation"
-                    className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 md:inline-flex"
-                  >
-                    <Workflow className="h-3.5 w-3.5 text-[#2F567E]" />
-                    规则配置
-                  </Link>
+                  <>
+                    <Link
+                      href="/admin/workflows"
+                      className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 md:inline-flex"
+                    >
+                      <GitPullRequestArrow className="h-3.5 w-3.5 text-[#2F567E]" />
+                      审批流规则
+                    </Link>
+                    <Link
+                      href="/admin/automation"
+                      className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:bg-slate-50 lg:inline-flex"
+                    >
+                      <Workflow className="h-3.5 w-3.5 text-[#2F567E]" />
+                      表格自动化
+                    </Link>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1048,8 +1207,8 @@ function TaskCenterContent() {
               </div>
             </div>
 
-            {/* Mobile 4-column equal-width tabs (all 4 visible without horizontal clipping) */}
-            <nav className="mt-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-100/90 p-1 md:hidden">
+            {/* Mobile 5-column equal-width tabs (all 5 visible without horizontal clipping) */}
+            <nav className="mt-2.5 grid grid-cols-5 gap-1 rounded-xl bg-slate-100/90 p-1 md:hidden">
               {tabs.map((item) => {
                 const active = tab === item.id;
                 return (
@@ -1057,7 +1216,7 @@ function TaskCenterContent() {
                     key={item.id}
                     type="button"
                     onClick={() => switchTab(item.id)}
-                    className={`relative flex h-9 min-w-0 items-center justify-center gap-1 rounded-lg px-1 text-xs font-semibold transition active:scale-[0.98] ${
+                    className={`relative flex h-9 min-w-0 items-center justify-center gap-0.5 rounded-lg px-0.5 text-[11px] font-semibold transition active:scale-[0.98] ${
                       active
                         ? "bg-[#2F567E] text-white shadow-2xs"
                         : "text-slate-600 hover:text-slate-900"
@@ -1066,7 +1225,7 @@ function TaskCenterContent() {
                     <span className="truncate">{item.shortLabel}</span>
                     {item.count > 0 && (
                       <span
-                        className={`flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
+                        className={`flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[9px] font-bold ${
                           active ? "bg-white/25 text-white" : "bg-rose-500 text-white"
                         }`}
                       >
@@ -1079,8 +1238,8 @@ function TaskCenterContent() {
             </nav>
           </header>
 
-          {/* Desktop 4-card KPI & Quick Switch Strip */}
-          <div className="hidden grid-cols-4 gap-3 md:grid">
+          {/* Desktop 5-card KPI & Quick Switch Strip */}
+          <div className="hidden grid-cols-5 gap-2.5 md:grid">
             {tabs.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -1181,13 +1340,15 @@ function TaskCenterContent() {
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value)}
                     placeholder={
-                      tab === "sheetApprovals"
-                        ? "搜索审批规则、工作簿、提交人或变更值..."
-                        : tab === "runs"
-                          ? "搜索规则名称、工作簿或触发人..."
-                          : tab === "erpTasks"
-                            ? "搜索订单号、成员姓名、修改内容或型号..."
-                            : "搜索通知标题或任务内容..."
+                      tab === "erpApprovals"
+                        ? "搜索 ERP 单号、单据标题、审批流或提交人..."
+                        : tab === "sheetApprovals"
+                          ? "搜索审批规则、工作簿、提交人或变更值..."
+                          : tab === "runs"
+                            ? "搜索规则名称、工作簿或触发人..."
+                            : tab === "erpTasks"
+                              ? "搜索订单号、成员姓名、修改内容或型号..."
+                              : "搜索通知标题或任务内容..."
                     }
                     className="h-full min-w-0 flex-1 bg-transparent px-2 text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-xs"
                   />
@@ -1373,6 +1534,139 @@ function TaskCenterContent() {
                   清除筛选
                 </button>
               </div>
+            ) : tab === "erpApprovals" ? (
+              erpApprovals.length === 0 ? (
+                <EmptyState
+                  icon={CheckCircle2}
+                  title="暂无待审批的 ERP 业务单据"
+                  description="采购订单、费用报销、客户超授信、员工请假等命中审批流规则的单据会实时推送到这里。"
+                />
+              ) : (
+                <div className={LIST_CLASS}>
+                  {visibleErpApprovals.map((task) => {
+                    const busy = quickApprovingErpId === task.id;
+                    const docHref =
+                      task.href ||
+                      (task.doctype
+                        ? resolveDoctypeHref(task.doctype, task.doc_id)
+                        : "/erp");
+                    const dtLabel =
+                      task.doctype_label ||
+                      (task.doctype ? getDoctypeMeta(task.doctype)?.label : "") ||
+                      task.doctype ||
+                      "业务单据";
+                    return (
+                      <article
+                        key={task.id}
+                        className={`p-4 transition hover:bg-slate-50/40 md:p-5 ${CARD_CLASS}`}
+                      >
+                        <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+                          <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.07] text-[#2F567E] lg:flex">
+                            <GitPullRequestArrow className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-md border border-sky-200/80 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                                {dtLabel}
+                              </span>
+                              <h2 className="text-sm font-semibold text-slate-900">
+                                {task.doc_no ? `${task.doc_no} · ` : ""}
+                                {task.doc_title || task.definition_name || "待审批单据"}
+                              </h2>
+                              <span className="rounded-md border border-amber-200/80 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                                第 {task.step_no}
+                                {task.total_steps ? `/${task.total_steps}` : ""} 步 · {task.step_name}
+                              </span>
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                              {task.definition_name && (
+                                <span className="font-medium text-slate-600">
+                                  规则：{task.definition_name}
+                                </span>
+                              )}
+                              {task.doc_amount !== undefined && task.doc_amount !== null && (
+                                <span className="font-mono font-semibold tabular-nums text-slate-900">
+                                  金额：{task.doc_currency || "CNY"}{" "}
+                                  {Number(task.doc_amount).toLocaleString("zh-CN", {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}
+                                </span>
+                              )}
+                              {task.submitted_by_name && (
+                                <span className="inline-flex items-center gap-1">
+                                  <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                                  提交人：{formatUserDisplayName(task.submitted_by_name)}
+                                </span>
+                              )}
+                              <span
+                                className="inline-flex items-center gap-1 text-slate-400"
+                                title={formatTime(task.created_at)}
+                              >
+                                <Clock3 className="h-3.5 w-3.5" />
+                                {formatRelativeTime(task.created_at)}
+                              </span>
+                              <Link
+                                href={docHref}
+                                className="inline-flex items-center gap-1 font-medium text-[#2F567E] hover:underline"
+                              >
+                                查看原单
+                                <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 lg:min-w-[148px] lg:flex-col lg:items-stretch">
+                            {!readOnlyImpersonation && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleQuickApproveErpTask(task)}
+                                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#264768] disabled:opacity-50 md:h-9 lg:flex-none"
+                              >
+                                {busy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <ThumbsUp className="h-3.5 w-3.5" />
+                                )}
+                                一键通过
+                              </button>
+                            )}
+                            {!readOnlyImpersonation && (
+                              <div className="flex flex-1 gap-1.5 lg:flex-none">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setErpDecisionTarget({ task, decision: "approve" });
+                                    setComment("");
+                                  }}
+                                  className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50 md:h-8"
+                                >
+                                  写意见
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setErpDecisionTarget({ task, decision: "reject" });
+                                    setComment("");
+                                  }}
+                                  className="inline-flex h-10 flex-1 items-center justify-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 md:h-8"
+                                >
+                                  <ThumbsDown className="h-3.5 w-3.5" />
+                                  驳回
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
             ) : tab === "sheetApprovals" ? (
               approvals.length === 0 ? (
                 <EmptyState
@@ -1670,6 +1964,116 @@ function TaskCenterContent() {
             )}
           </section>
         </div>
+
+        {/* ERP Workflow Approval Decision Modal */}
+        {erpDecisionTarget && (
+          <div
+            data-movable-dialog
+            className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !submitting)
+                closeDecision();
+            }}
+          >
+            <div
+              ref={decisionDialogRef}
+              className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-lg sm:rounded-xl sm:p-5"
+            >
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    {erpDecisionTarget.decision === "approve"
+                      ? "填写意见并通过 ERP 单据审批"
+                      : "驳回 ERP 单据审批"}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {erpDecisionTarget.task.doc_no
+                      ? `${erpDecisionTarget.task.doc_no} · `
+                      : ""}
+                    {erpDecisionTarget.task.doc_title || erpDecisionTarget.task.definition_name}
+                    {" · "}
+                    {erpDecisionTarget.task.step_name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeDecision}
+                  disabled={submitting}
+                  className="-mr-1 -mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:h-8 sm:w-8"
+                  title="关闭"
+                  aria-label="关闭"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <label className="mt-4 block">
+                <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                  <span>
+                    {erpDecisionTarget.decision === "reject" ? (
+                      <>
+                        驳回原因<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                      </>
+                    ) : (
+                      "审批意见（选填）"
+                    )}
+                  </span>
+                </span>
+                <textarea
+                  value={comment}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setComment(next);
+                    if (decisionCommentError && !isBlank(next)) setDecisionCommentError("");
+                  }}
+                  maxLength={1000}
+                  rows={3}
+                  placeholder={
+                    erpDecisionTarget.decision === "reject"
+                      ? "请说明驳回原因（必填）"
+                      : "说明通过意见（选填）"
+                  }
+                  {...requiredFieldDataAttrs(
+                    Boolean(decisionCommentError),
+                    erpDecisionTarget.decision === "reject" && isBlank(comment),
+                  )}
+                  className={`w-full resize-y rounded-lg border px-3 py-2 text-sm outline-none transition ${requiredFieldClass({
+                    error: Boolean(decisionCommentError),
+                    missing: erpDecisionTarget.decision === "reject" && isBlank(comment),
+                    normalClass: "border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10",
+                  })}`}
+                />
+                {decisionCommentError && (
+                  <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                    {decisionCommentError}
+                  </span>
+                )}
+              </label>
+              <div className="mt-4 flex gap-2 sm:justify-end">
+                <button
+                  type="button"
+                  onClick={closeDecision}
+                  disabled={submitting}
+                  className="h-10 flex-1 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-600 hover:bg-slate-50 sm:h-9 sm:flex-none"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitErpDecision()}
+                  disabled={submitting}
+                  className={`inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-9 sm:flex-none ${
+                    erpDecisionTarget.decision === "approve"
+                      ? "bg-[#2F567E] hover:bg-[#264768]"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  确认{erpDecisionTarget.decision === "approve" ? "通过" : "驳回"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Approval Decision Modal */}
         {decisionTarget && (

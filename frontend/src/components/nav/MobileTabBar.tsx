@@ -2,9 +2,18 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useEffect, useState } from 'react'
-import { BriefcaseBusiness, FolderKanban, Mail, MessageSquare, UserRound, type LucideIcon } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  BriefcaseBusiness,
+  FolderKanban,
+  LayoutDashboard,
+  Mail,
+  MessageSquare,
+  UserRound,
+  type LucideIcon,
+} from 'lucide-react'
 import { isAuthenticated } from '@/lib/auth'
+import { usePlatform } from '@/components/platform/PlatformProvider'
 
 interface MobileTab {
   href: string
@@ -13,14 +22,6 @@ interface MobileTab {
   badgeKey?: 'channels' | 'mail' | 'tasks'
   match: (pathname: string) => boolean
 }
-
-const TABS: MobileTab[] = [
-  { href: '/', label: '工作台', icon: FolderKanban, match: (path) => path === '/' },
-  { href: '/trade', label: '外贸', icon: BriefcaseBusiness, match: (path) => path.startsWith('/trade') },
-  { href: '/channels', label: '消息', icon: MessageSquare, badgeKey: 'channels', match: (path) => path.startsWith('/channels') || path.startsWith('/whatsapp') },
-  { href: '/mail', label: '邮件', icon: Mail, badgeKey: 'mail', match: (path) => path.startsWith('/mail') },
-  { href: '/settings', label: '我的', icon: UserRound, badgeKey: 'tasks', match: (path) => path.startsWith('/settings') || path.startsWith('/admin') },
-]
 
 // Full-screen tools (sheet editor, label printing, login) keep the whole viewport.
 const HIDDEN_PREFIXES = ['/login', '/sheets/', '/trade/labels/']
@@ -36,6 +37,7 @@ export function isMobileTabBarHidden(pathname: string) {
  */
 export default function MobileTabBar() {
   const pathname = usePathname() || '/'
+  const { isModuleEnabled, defaultHomeRoute } = usePlatform()
   const [mounted, setMounted] = useState(false)
   const [inNativeShell, setInNativeShell] = useState(false)
   const [badges, setBadges] = useState<{ tasks: number; mail: number; channels: number }>({
@@ -64,6 +66,57 @@ export default function MobileTabBar() {
     return () => window.removeEventListener('yaerp:shell-badges-updated', onBadges)
   }, [])
 
+  const tradeEnabled = isModuleEnabled('trade')
+  const erpHomePreferred = defaultHomeRoute === '/erp' && isModuleEnabled('erp_workspace')
+
+  const tabs = useMemo<MobileTab[]>(() => {
+    const homeHref = erpHomePreferred ? '/erp' : '/'
+    const secondTab: MobileTab = tradeEnabled
+      ? {
+          href: '/trade',
+          label: '外贸',
+          icon: BriefcaseBusiness,
+          match: (path) => path.startsWith('/trade') || (path.startsWith('/erp/') && path !== '/erp'),
+        }
+      : {
+          href: '/erp',
+          label: '业务',
+          icon: LayoutDashboard,
+          match: (path) => path.startsWith('/erp'),
+        }
+
+    return [
+      {
+        href: homeHref,
+        label: '工作台',
+        icon: erpHomePreferred ? LayoutDashboard : FolderKanban,
+        match: (path) => path === '/' || path === '/erp',
+      },
+      secondTab,
+      {
+        href: '/channels',
+        label: '消息',
+        icon: MessageSquare,
+        badgeKey: 'channels',
+        match: (path) => path.startsWith('/channels') || path.startsWith('/whatsapp'),
+      },
+      {
+        href: '/mail',
+        label: '邮件',
+        icon: Mail,
+        badgeKey: 'mail',
+        match: (path) => path.startsWith('/mail'),
+      },
+      {
+        href: '/settings',
+        label: '我的',
+        icon: UserRound,
+        badgeKey: 'tasks',
+        match: (path) => path.startsWith('/settings') || path.startsWith('/admin') || path.startsWith('/tasks'),
+      },
+    ]
+  }, [erpHomePreferred, tradeEnabled])
+
   const authenticated = mounted && isAuthenticated()
   const hidden = !authenticated || inNativeShell || isMobileTabBarHidden(pathname)
 
@@ -80,13 +133,13 @@ export default function MobileTabBar() {
       className="mobile-tabbar fixed inset-x-0 bottom-0 z-[60] border-t border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_10px_rgba(15,23,42,0.04)] backdrop-blur md:hidden print:hidden"
     >
       <div className="grid h-14 grid-cols-5">
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Icon = tab.icon
           const active = tab.match(pathname)
           const badgeCount = tab.badgeKey ? badges[tab.badgeKey] : 0
           return (
             <Link
-              key={tab.href}
+              key={tab.href + tab.label}
               href={tab.href}
               aria-current={active ? 'page' : undefined}
               className={`flex select-none flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition [-webkit-tap-highlight-color:transparent] active:scale-95 ${active ? 'font-semibold text-[#2F567E]' : 'text-slate-500'}`}

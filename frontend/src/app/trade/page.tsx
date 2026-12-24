@@ -206,6 +206,7 @@ const TradePurchaseWorkbench = dynamic(
   { ssr: false },
 );
 import { TradePurchaseOrderPanel } from "@/components/trade/TradePurchaseOrderPanel";
+import { TradeErpConnectionsStrip } from "@/components/trade/TradeErpConnectionsStrip";
 import { getItemEffectiveQty } from "@/components/trade/TradePurchaseHelpers";
 import { CompanyPackingListConfigPanel } from "@/components/trade/CompanyPackingListConfigPanel";
 import {
@@ -1849,12 +1850,19 @@ function TradeWorkspacePageContent() {
     if (querySearch) {
       setSearch(querySearch);
     }
-    const queryOrderID = Number(initParams.get("order"));
+    const rawQueryOrderID = initParams.get("orderId") || initParams.get("order");
+    const queryOrderID = Number(rawQueryOrderID);
     const restoredOrderID =
       Number.isInteger(queryOrderID) && queryOrderID > 0
         ? queryOrderID
         : saved?.detailOrderId;
     if (restoredOrderID) detailOrderIDRef.current = restoredOrderID;
+    if (rawQueryOrderID) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("orderId");
+      cleanUrl.searchParams.delete("order");
+      window.history.replaceState({}, "", cleanUrl.toString());
+    }
     restoredRef.current = true;
     setWorkspaceRestored(true);
   }, []);
@@ -1869,8 +1877,13 @@ function TradeWorkspacePageContent() {
         setSearch(qSearch);
         setActiveView("orders");
       }
-      const qOrderID = Number(params.get("order"));
+      const rawQOrderID = params.get("orderId") || params.get("order");
+      const qOrderID = Number(rawQOrderID);
       if (Number.isInteger(qOrderID) && qOrderID > 0) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("orderId");
+        cleanUrl.searchParams.delete("order");
+        window.history.replaceState({}, "", cleanUrl.toString());
         void openOrderByIDRef.current(qOrderID);
       }
     };
@@ -2061,7 +2074,7 @@ function TradeWorkspacePageContent() {
       procurementDefaultAppliedRef.current = true;
       const params = new URLSearchParams(window.location.search);
       const saved = readTradeWorkspaceState();
-      if (!params.get("view") && !params.get("order") && !saved?.activeView) {
+      if (!params.get("view") && !params.get("order") && !params.get("orderId") && !detailOrderIDRef.current && !saved?.activeView) {
         setActiveView("procurement");
         return;
       }
@@ -12051,6 +12064,13 @@ function TradeWorkspacePageContent() {
                       {detailOrder.stage !== "cancelled" && detailViewStage!==detailOrder.stage && <button type="button" className="mt-1 text-sm text-blue-700" onClick={()=>setDetailViewStage(safeDetailViewStage(detailOrder.stage))}>正在查看{stageDefinition(detailViewStage, detailOrder)?.shortLabel} · 回到当前环节</button>}
                       {error && <div role="alert" className="text-sm text-rose-700">{error}</div>}
                     </div>
+                    <TradeErpConnectionsStrip
+                      order={detailOrder}
+                      tradeAccess={tradeAccess}
+                      readOnly={readOnlyImpersonation}
+                      onNotice={setNotice}
+                      onError={setError}
+                    />
                     {isOrderEffectivelyCancelled(detailOrder) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
                         <div className="flex items-center gap-2 font-semibold">

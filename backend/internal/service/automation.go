@@ -44,9 +44,10 @@ type AutomationService struct {
 	cron              *cron.Cron
 	mu                sync.RWMutex
 	entryIDs          map[int64]cron.EntryID
-	notificationHook  func([]int64)
-	cellBroadcastHook func(int64, []model.CellUpdate)
-	approvalStateHook func([]int64)
+	notificationHook   func([]int64)
+	cellBroadcastHook  func(int64, []model.CellUpdate)
+	approvalStateHook  func([]int64)
+	erpApprovalCounter func(userID int64) (int64, error)
 }
 
 func NewAutomationService(
@@ -77,6 +78,10 @@ func (s *AutomationService) SetCellBroadcastHook(hook func(int64, []model.CellUp
 
 func (s *AutomationService) SetApprovalStateHook(hook func([]int64)) {
 	s.approvalStateHook = hook
+}
+
+func (s *AutomationService) SetERPApprovalCounter(counter func(userID int64) (int64, error)) {
+	s.erpApprovalCounter = counter
 }
 
 func (s *AutomationService) Start() error {
@@ -1305,7 +1310,16 @@ func (s *AutomationService) MarkAllNotificationsRead(userID int64, category stri
 }
 
 func (s *AutomationService) TaskCenterSummary(userID int64) (*model.TaskCenterSummary, error) {
-	return s.repo.TaskCenterSummary(userID)
+	summary, err := s.repo.TaskCenterSummary(userID)
+	if err != nil {
+		return nil, err
+	}
+	if s.erpApprovalCounter != nil {
+		if erpPending, countErr := s.erpApprovalCounter(userID); countErr == nil && erpPending > 0 {
+			summary.PendingApprovals += erpPending
+		}
+	}
+	return summary, nil
 }
 
 func (s *AutomationService) ensureRuleManage(userID int64, rule *model.AutomationRule) error {

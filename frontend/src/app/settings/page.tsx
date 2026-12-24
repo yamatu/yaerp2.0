@@ -2,10 +2,12 @@
 
 import {
   ArrowLeftRight,
+  Building2,
   Camera,
   ChevronDown,
   ChevronRight,
   KeyRound,
+  Layers,
   Loader2,
   LogOut,
   ShieldCheck,
@@ -20,6 +22,8 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AuthGuard } from '@/components/auth/AuthGuard'
 import { ADMIN_MODULES, BUSINESS_MODULES, type AppModule } from '@/components/nav/appModules'
+import { getCompanyModePreset, getModuleMeta } from '@/components/platform/erpModuleRegistry'
+import { usePlatform } from '@/components/platform/PlatformProvider'
 import MyPermissionsCard from '@/components/settings/MyPermissionsCard'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
@@ -45,10 +49,39 @@ import type { AuthUser, ImpersonationTarget } from '@/types'
 const TAB_BAR_MODULE_IDS = new Set(['workbench', 'trade', 'mail', 'channels', 'settings'])
 
 /** Preferred order for the "more apps" grid. */
-const APP_ORDER = ['tasks', 'gallery', 'whatsapp', 'admin-proxy', 'recycle-bin', 'ai-summaries']
+const APP_ORDER = [
+  'erp-workspace',
+  'tasks',
+  'crm',
+  'wms',
+  'procurement',
+  'finance',
+  'manufacturing',
+  'quality',
+  'projects',
+  'support',
+  'hr',
+  'assets',
+  'gallery',
+  'whatsapp',
+  'admin-proxy',
+  'recycle-bin',
+  'ai-summaries',
+]
 
 const APP_TINTS: Record<string, string> = {
+  'erp-workspace': 'bg-[#2F567E]/10 text-[#2F567E]',
   tasks: 'bg-emerald-50 text-emerald-700',
+  crm: 'bg-sky-50 text-sky-700',
+  wms: 'bg-teal-50 text-teal-700',
+  procurement: 'bg-cyan-50 text-cyan-700',
+  finance: 'bg-emerald-50 text-emerald-700',
+  manufacturing: 'bg-amber-50 text-amber-700',
+  quality: 'bg-emerald-50 text-emerald-700',
+  projects: 'bg-violet-50 text-violet-700',
+  support: 'bg-rose-50 text-rose-700',
+  hr: 'bg-indigo-50 text-indigo-700',
+  assets: 'bg-slate-100 text-slate-700',
   gallery: 'bg-violet-50 text-violet-700',
   whatsapp: 'bg-green-50 text-green-700',
   'admin-proxy': 'bg-indigo-50 text-indigo-700',
@@ -57,7 +90,18 @@ const APP_TINTS: Record<string, string> = {
 }
 
 const APP_SHORT_LABELS: Record<string, string> = {
-  tasks: '任务',
+  'erp-workspace': '企业台',
+  tasks: '审批',
+  crm: 'CRM',
+  wms: '仓储',
+  procurement: '采购',
+  finance: '财务',
+  manufacturing: '生产',
+  quality: '质检',
+  projects: '项目',
+  support: '售后',
+  hr: '人事',
+  assets: '资产',
   'admin-proxy': '代理',
 }
 
@@ -81,6 +125,8 @@ export default function SettingsPage() {
   const [switchingTargetId, setSwitchingTargetId] = useState<number | 'self' | null>(null)
   const avatarInputRef = useRef<HTMLInputElement | null>(null)
   const admin = isRealAdmin(profile)
+  const { company, mode, enabledModules, isModuleEnabled, can } = usePlatform()
+  const activeModePreset = getCompanyModePreset(mode)
 
   useEffect(() => {
     const fetchProfile = async () => {
@@ -123,7 +169,14 @@ export default function SettingsPage() {
 
   const apps = useMemo(() => {
     const candidates: AppModule[] = [
-      ...BUSINESS_MODULES.filter((module) => !TAB_BAR_MODULE_IDS.has(module.id)),
+      ...BUSINESS_MODULES.filter((module) => {
+        if (TAB_BAR_MODULE_IDS.has(module.id)) return false
+        if (module.moduleKey) {
+          if (!isModuleEnabled(module.moduleKey)) return false
+          if (!can(module.moduleKey, 'read')) return false
+        }
+        return true
+      }),
       ...(admin ? ADMIN_MODULES.filter((module) => module.id === 'admin-proxy') : []),
     ]
     return candidates.sort((left, right) => {
@@ -131,7 +184,7 @@ export default function SettingsPage() {
       const b = APP_ORDER.indexOf(right.id)
       return (a === -1 ? 99 : a) - (b === -1 ? 99 : b)
     })
-  }, [admin])
+  }, [admin, can, isModuleEnabled])
 
   const adminModules = useMemo(
     () => (admin ? ADMIN_MODULES.filter((module) => module.id !== 'admin-proxy') : []),
@@ -435,7 +488,50 @@ export default function SettingsPage() {
                   </Section>
                 )}
 
-                <Section title="更多应用">
+                {admin && (
+                  <Section title="企业模式与模块中心">
+                    <div className="p-3.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#2F567E]/10 text-[#2F567E]">
+                            <Building2 className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-slate-900">
+                                {company?.company_name || 'YaERP 企业版'}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#2F567E]/10 px-2 py-0.5 text-[10px] font-semibold text-[#2F567E]">
+                                <Layers className="h-2.5 w-2.5" />
+                                {activeModePreset.label}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              已开启 {enabledModules.size} 个模块 · 支持一键切换 6 大企业模式，关闭模块不删数据
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Link
+                          href="/admin/company"
+                          className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white transition hover:bg-[#254566]"
+                        >
+                          切换企业模式 / 开关模块
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </Link>
+                        <Link
+                          href="/admin/permissions?tab=erp"
+                          className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          ERP 权限
+                        </Link>
+                      </div>
+                    </div>
+                  </Section>
+                )}
+
+                <Section title={`更多应用（已启用 ${apps.length} 项）`}>
                   <div className="grid grid-cols-4 gap-1 p-2 sm:grid-cols-6 lg:grid-cols-3">
                     {apps.map((module) => (
                       <AppTile key={module.id} module={module} />
@@ -601,6 +697,7 @@ function Section({ title, children }: { title?: string; children: ReactNode }) {
 
 function AppTile({ module, compact = false }: { module: AppModule; compact?: boolean }) {
   const Icon = module.icon
+  const erpMeta = module.moduleKey ? getModuleMeta(module.moduleKey) : undefined
   return (
     <Link
       href={module.href}
@@ -609,13 +706,15 @@ function AppTile({ module, compact = false }: { module: AppModule; compact?: boo
     >
       <span
         className={`flex shrink-0 items-center justify-center ${
-          compact ? 'h-10 w-10 rounded-xl bg-slate-100 text-slate-600' : `h-11 w-11 rounded-2xl ${APP_TINTS[module.id] || 'bg-sky-50 text-sky-700'}`
+          compact
+            ? 'h-10 w-10 rounded-xl bg-slate-100 text-slate-600'
+            : `h-11 w-11 rounded-2xl ${APP_TINTS[module.id] || erpMeta?.tileClass || 'bg-sky-50 text-sky-700'}`
         }`}
       >
         <Icon className="h-5 w-5" />
       </span>
       <span className={`line-clamp-2 w-full font-medium leading-tight text-slate-700 ${compact ? 'text-[11px]' : 'text-xs'}`}>
-        {APP_SHORT_LABELS[module.id] || module.label}
+        {APP_SHORT_LABELS[module.id] || erpMeta?.shortLabel || module.label}
       </span>
     </Link>
   )

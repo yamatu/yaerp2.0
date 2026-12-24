@@ -15,9 +15,15 @@ export interface AdminNavGroup {
 export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
   { id: 'overview', label: '总览', description: '后台入口与推荐配置顺序', moduleIds: ['admin'] },
   {
+    id: 'enterprise',
+    label: '企业与模块',
+    description: '企业模式切换、模块开关、审批流规则、编号与打印模板',
+    moduleIds: ['admin-company', 'admin-workflows', 'admin-templates'],
+  },
+  {
     id: 'access',
     label: '账号与权限',
-    description: '谁能登录、属于什么岗位、能看到哪些表格数据',
+    description: '谁能登录、属于什么岗位、能看到哪些表格与 ERP 模块数据',
     moduleIds: ['admin-users', 'admin-roles', 'admin-permissions'],
   },
   {

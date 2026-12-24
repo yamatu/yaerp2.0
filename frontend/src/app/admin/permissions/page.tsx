@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Layers,
   PencilLine,
   Plus,
   RefreshCw,
@@ -27,6 +28,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { DelegationsTab } from '@/components/admin/DelegationsTab'
+import { ErpPermissionsTab } from '@/components/admin/ErpPermissionsTab'
 import { TradePermissionsTab } from '@/components/admin/TradePermissionsTab'
 import { formatUserDisplayName } from '@/lib/formatUserName'
 import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
@@ -64,7 +66,7 @@ type PrincipalType = 'department' | 'user'
 type RangePermission = 'none' | 'read' | 'write'
 type ScopeType = 'column' | 'row' | 'cell'
 type SheetPermissionKey = 'can_view' | 'can_edit' | 'can_delete' | 'can_export'
-type PermissionCenterTab = 'sheets' | 'trade' | 'delegations'
+type PermissionCenterTab = 'sheets' | 'trade' | 'delegations' | 'erp'
 
 interface SheetOption {
   id: number
@@ -243,7 +245,7 @@ export default function PermissionsPage() {
     if (typeof window === 'undefined') return
     const syncFromUrl = () => {
       const tabParam = new URLSearchParams(window.location.search).get('tab')
-      if (tabParam === 'trade' || tabParam === 'delegations' || tabParam === 'sheets') {
+      if (tabParam === 'trade' || tabParam === 'delegations' || tabParam === 'sheets' || tabParam === 'erp') {
         setActiveTab(tabParam)
       } else {
         setActiveTab('sheets')
@@ -819,15 +821,16 @@ export default function PermissionsPage() {
   return (
     <AdminShell
       title="权限与授权中心"
-      description="统一配置部门与表格权限、订单与 Ordoro 权限（含管理员）、以及附着业务员操控权限"
+      description="统一配置部门与表格权限、订单与 Ordoro 权限、附着业务员操控权限以及 ERP 模块角色权限矩阵"
       help={permissionsHelp}
       actions={<IconButton icon={RefreshCw} label="重新加载" spin={loading} onClick={() => void loadInitialData()} />}
     >
-      <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1.5">
+      <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1.5">
         {[
           { id: 'sheets' as const, label: '部门与表格权限', shortLabel: '部门与表格', icon: FileSpreadsheet },
           { id: 'trade' as const, label: '订单与 Ordoro 权限', shortLabel: '订单与Ordoro', icon: Briefcase },
           { id: 'delegations' as const, label: '附着业务员权限', shortLabel: '附着业务员', icon: UserCheck },
+          { id: 'erp' as const, label: 'ERP 模块权限矩阵', shortLabel: 'ERP模块权', icon: Layers },
         ].map((tab) => {
           const Icon = tab.icon
           const active = activeTab === tab.id
@@ -852,6 +855,7 @@ export default function PermissionsPage() {
 
       {activeTab === 'trade' && <TradePermissionsTab users={activeUsers} />}
       {activeTab === 'delegations' && <DelegationsTab users={activeUsers} />}
+      {activeTab === 'erp' && <ErpPermissionsTab />}
 
       {activeTab === 'sheets' && (
         <>

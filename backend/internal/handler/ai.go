@@ -21,10 +21,15 @@ const (
 	maxSpreadsheetOps   = 10000
 )
 
+type ERPPlatformPermissionsProvider interface {
+	GetUserPermissionSummary(userID int64) (companyMode string, enabledModules []string, erpModules map[string]model.ERPEffectivePermission, err error)
+}
+
 type AIHandler struct {
 	aiService     *service.AIService
 	conversations *service.AIConversationService
 	hub           *ws.Hub
+	erpPlatform   ERPPlatformPermissionsProvider
 }
 
 func NewAIHandler(aiService *service.AIService, hub *ws.Hub) *AIHandler {
@@ -33,6 +38,10 @@ func NewAIHandler(aiService *service.AIService, hub *ws.Hub) *AIHandler {
 
 func (h *AIHandler) SetConversations(conversations *service.AIConversationService) {
 	h.conversations = conversations
+}
+
+func (h *AIHandler) SetERPPlatform(provider ERPPlatformPermissionsProvider) {
+	h.erpPlatform = provider
 }
 
 // ChatStream answers a legacy chat turn as a request-bound SSE stream. The web
@@ -189,10 +198,18 @@ func (h *AIHandler) Chat(c *gin.Context) {
 // web client can show every employee exactly which features and data they may
 // use (the agent reads the same snapshot through get_my_permissions).
 func (h *AIHandler) MyPermissions(c *gin.Context) {
-	snapshot, err := h.aiService.BuildUserPermissionSnapshot(c.GetInt64("user_id"))
+	userID := c.GetInt64("user_id")
+	snapshot, err := h.aiService.BuildUserPermissionSnapshot(userID)
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
+	}
+	if h.erpPlatform != nil {
+		if companyMode, enabledModules, erpModules, pErr := h.erpPlatform.GetUserPermissionSummary(userID); pErr == nil {
+			snapshot["company_mode"] = companyMode
+			snapshot["enabled_erp_modules"] = enabledModules
+			snapshot["erp_modules"] = erpModules
+		}
 	}
 	response.OK(c, snapshot)
 }

@@ -55,6 +55,7 @@ async function gzipText(text: string): Promise<ArrayBuffer | null> {
 const MICRO_CACHE_TTL_MS = 2500
 const MICRO_CACHE_PREFIXES = [
   '/auth/me',
+  '/platform/bootstrap',
   '/tasks/summary',
   '/mail/summary',
   '/channels/unread-summary',
@@ -267,7 +268,11 @@ class ApiClient {
       }
     }
     try {
-      const parsed = (await res.json()) as ApiResponse<T> & { error?: string }
+      const parsed = (await res.json()) as ApiResponse<T> & {
+        error?: string
+        error_code?: string
+        module_key?: string
+      }
       if (!res.ok && (typeof parsed.code !== 'number' || parsed.code === 0)) {
         return {
           ...parsed,
@@ -563,6 +568,20 @@ class ApiClient {
     formData.append('file', file)
     return this.form<{ id: number; url: string }>('/upload', formData, 'POST')
   }
+}
+
+export function getApiErrorCode(res: unknown): string | undefined {
+  if (!res || typeof res !== 'object') return undefined
+  const record = res as { error_code?: unknown }
+  return typeof record.error_code === 'string' && record.error_code.trim()
+    ? record.error_code.trim()
+    : undefined
+}
+
+export function isModuleDisabledResponse(res: unknown): boolean {
+  if (!res || typeof res !== 'object') return false
+  const record = res as { code?: unknown; error_code?: unknown }
+  return record.error_code === 'MODULE_DISABLED' || record.code === 40301
 }
 
 export const api = new ApiClient()

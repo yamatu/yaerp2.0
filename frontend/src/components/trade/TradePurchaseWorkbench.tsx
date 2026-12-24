@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  FilePlus2,
   FileSpreadsheet,
   ImageOff,
   Layers,
@@ -27,7 +29,9 @@ import {
   Warehouse,
   X,
 } from "lucide-react";
+import { usePlatform } from "@/components/platform";
 import api from "@/lib/api";
+import { isReadOnlyImpersonation } from "@/lib/auth";
 import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
@@ -112,6 +116,16 @@ interface QueueRow {
   missingCost: boolean;
 }
 
+interface ConsolidatedFormalPoResult {
+  id: number;
+  po_no: string;
+  supplier_name?: string;
+  total_amount?: number;
+  currency?: string;
+  status?: string;
+  scorecard_warning?: string;
+}
+
 interface TradePurchaseWorkbenchProps {
   suppliers: TradeSupplier[];
   readOnly?: boolean;
@@ -137,6 +151,13 @@ export function TradePurchaseWorkbench({
   onNotice,
   onError,
 }: TradePurchaseWorkbenchProps) {
+  const { isModuleEnabled, can, isAdmin } = usePlatform();
+  const effectiveReadOnly = Boolean(readOnly || isReadOnlyImpersonation());
+  const canConsolidateFormalPO =
+    !effectiveReadOnly &&
+    isModuleEnabled("procurement") &&
+    (isAdmin || can("procurement", "create"));
+
   const [queueData, setQueueData] = useState<TradeProcurementQueueResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -147,6 +168,17 @@ export function TradePurchaseWorkbench({
   const [savingItemKey, setSavingItemKey] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [consolidateModalOpen, setConsolidateModalOpen] = useState(false);
+  const [consolidateSupplierId, setConsolidateSupplierId] = useState(0);
+  const [consolidateCurrency, setConsolidateCurrency] = useState("CNY");
+  const [consolidateExpectedDate, setConsolidateExpectedDate] = useState("");
+  const [consolidatePaymentTerms, setConsolidatePaymentTerms] = useState("");
+  const [consolidateNotes, setConsolidateNotes] = useState("");
+  const [consolidateAutoSubmit, setConsolidateAutoSubmit] = useState(false);
+  const [consolidateBusy, setConsolidateBusy] = useState(false);
+  const [consolidateError, setConsolidateError] = useState("");
+  const [lastConsolidatedPo, setLastConsolidatedPo] =
+    useState<ConsolidatedFormalPoResult | null>(null);
   const [quoteMatches, setQuoteMatches] = useState<Record<string, TradeQuoteSheetBatchSummary>>({});
   const [quoteBindingCount, setQuoteBindingCount] = useState(0);
   const [loadingMatches, setLoadingMatches] = useState(false);
@@ -184,6 +216,15 @@ export function TradePurchaseWorkbench({
       void loadQueue(true);
     }
   }, [loadQueue, refreshSignal]);
+
+  useEffect(() => {
+    if (!consolidateModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !consolidateBusy) setConsolidateModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [consolidateBusy, consolidateModalOpen]);
 
   useEffect(() => {
     if (!zoomPhoto) return;
@@ -339,17 +380,106 @@ export function TradePurchaseWorkbench({
     [filteredRows],
   );
 
+  const selectedRows = useMemo(
+    () => selectableRows.filter((r) => selectedKeys.has(r.key)),
+    [selectableRows, selectedKeys],
+  );
+
   const selectedTargets = useMemo<BatchPurchaseTarget[]>(() => {
-    return selectableRows
-      .filter((r) => selectedKeys.has(r.key))
-      .map((r) => ({
-        order_id: r.order.id,
-        order_no: r.order.order_no,
-        order_stage: r.order.stage,
-        order_item_id: r.item.id,
-        sku: r.sku,
-      }));
-  }, [selectableRows, selectedKeys]);
+    return selectedRows.map((r) => ({
+      order_id: r.order.id,
+      order_no: r.order.order_no,
+      order_stage: r.order.stage,
+      order_item_id: r.item.id,
+      sku: r.sku,
+    }));
+  }, [selectedRows]);
+
+  const distinctSelectedSuppliers = useMemo(() => {
+    const groups = new Map<string, { name: string; count: number; supplierId: number }>();
+    for (const r of selectedRows) {
+      const name = (r.item.supplier_name || "").trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const prev = groups.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        groups.set(key, {
+          name,
+          count: 1,
+          supplierId: supplierIdByName.get(key) || 0,
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [selectedRows, supplierIdByName]);
+
+  const hasConflictingSuppliers = distinctSelectedSuppliers.length > 1;
+
+  const openConsolidatePoModal = () => {
+    if (selectedRows.length === 0) {
+      onNotice("请先在下方列表勾选同一供应商的待采购明细，再点击「合并生成正式 PO」。");
+      return;
+    }
+    const singleSupplier =
+      distinctSelectedSuppliers.length === 1 ? distinctSelectedSuppliers[0] : null;
+    const firstCurrency =
+      (selectedRows.find((r) => r.item.purchase_currency)?.item.purchase_currency || "CNY").toUpperCase();
+    setConsolidateSupplierId(singleSupplier?.supplierId || 0);
+    setConsolidateCurrency(firstCurrency);
+    setConsolidateExpectedDate("");
+    setConsolidatePaymentTerms("");
+    setConsolidateNotes("");
+    setConsolidateAutoSubmit(false);
+    setConsolidateError("");
+    setConsolidateModalOpen(true);
+  };
+
+  const handleConsolidateFormalPo = async () => {
+    if (consolidateBusy || selectedRows.length === 0) return;
+    if (hasConflictingSuppliers) {
+      setConsolidateError("所选明细包含多个不同供应商，请先筛选仅保留同一供应商的明细。");
+      return;
+    }
+    if (consolidateSupplierId <= 0) {
+      setConsolidateError("请先选择一个已建档的正式供应商。");
+      return;
+    }
+    setConsolidateBusy(true);
+    setConsolidateError("");
+    try {
+      const res = await api.post<ConsolidatedFormalPoResult>(
+        "/erp/buying/purchase-orders/consolidate-from-trade",
+        {
+          supplier_id: consolidateSupplierId,
+          trade_order_item_ids: selectedRows.map((r) => r.item.id),
+          expected_date: consolidateExpectedDate.trim() || undefined,
+          currency: consolidateCurrency.trim().toUpperCase() || undefined,
+          payment_terms: consolidatePaymentTerms.trim() || undefined,
+          auto_submit: consolidateAutoSubmit,
+          notes: consolidateNotes.trim() || undefined,
+        },
+      );
+      if (res.code !== 0 || !res.data) {
+        throw new Error(res.message || "合并生成正式 PO 失败");
+      }
+      const po = res.data;
+      setLastConsolidatedPo(po);
+      setConsolidateModalOpen(false);
+      setSelectedKeys(new Set());
+      const warnText = po.scorecard_warning ? `（${po.scorecard_warning}）` : "";
+      onNotice(`已合并生成正式采购订单 ${po.po_no}${warnText}`);
+      await loadQueue(true);
+      await onRefreshGlobalData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "合并生成正式 PO 失败";
+      setConsolidateError(msg);
+      onError(msg);
+    } finally {
+      setConsolidateBusy(false);
+    }
+  };
 
   const toggleSelectKey = (key: string) => {
     setSelectedKeys((prev) => {
@@ -663,6 +793,22 @@ export function TradePurchaseWorkbench({
             显示 <strong className="text-slate-900">{filteredRows.length}</strong> 项 /{" "}
             <strong className="text-slate-900">{filteredOrders.length}</strong> 单
           </span>
+          {canConsolidateFormalPO && (
+            <button
+              type="button"
+              onClick={openConsolidatePoModal}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-2.5 text-xs font-semibold text-cyan-800 transition hover:bg-cyan-100"
+              title="将勾选的同供应商待采外贸明细一键合并生成标准采购订单 PO"
+            >
+              <FilePlus2 className="h-3.5 w-3.5 shrink-0" />
+              合并生成正式 PO
+              {selectedRows.length > 0 && (
+                <span className="rounded-full bg-cyan-700 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums">
+                  {selectedRows.length}
+                </span>
+              )}
+            </button>
+          )}
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100/80 p-0.5">
             <button
               type="button"
@@ -692,6 +838,38 @@ export function TradePurchaseWorkbench({
         </div>
       </div>
 
+      {/* Formal PO consolidation success banner (module-gated) */}
+      {canConsolidateFormalPO && lastConsolidatedPo && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <CheckCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              已成功合并生成正式采购订单{" "}
+              <strong className="font-mono">{lastConsolidatedPo.po_no}</strong>
+              {lastConsolidatedPo.supplier_name ? ` · ${lastConsolidatedPo.supplier_name}` : ""}
+              {lastConsolidatedPo.scorecard_warning ? `（${lastConsolidatedPo.scorecard_warning}）` : ""}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              href={`/erp/buying?tab=purchase_orders&id=${lastConsolidatedPo.id}`}
+              className="inline-flex items-center gap-1 font-semibold text-[#2F567E] hover:underline"
+            >
+              查看正式 PO
+              <ExternalLink className="h-3 w-3" />
+            </Link>
+            <button
+              type="button"
+              onClick={() => setLastConsolidatedPo(null)}
+              aria-label="关闭提示"
+              className="text-emerald-700/70 hover:text-emerald-900"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Multi-Select Batch Procurement Action Bar */}
       {!readOnly && selectedTargets.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 px-3.5 py-2.5 text-xs text-white shadow-sm">
@@ -704,6 +882,17 @@ export function TradePurchaseWorkbench({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            {canConsolidateFormalPO && (
+              <button
+                type="button"
+                disabled={bulkBusy || consolidateBusy}
+                onClick={openConsolidatePoModal}
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-cyan-600 px-2.5 font-semibold text-white hover:bg-cyan-700 disabled:opacity-40"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                合并生成正式 PO
+              </button>
+            )}
             <button
               type="button"
               disabled={bulkBusy}
@@ -1660,6 +1849,240 @@ export function TradePurchaseWorkbench({
             </div>
           </div>
         </>
+      )}
+
+      {/* Consolidate Formal PO Modal (module-gated by procurement) */}
+      {canConsolidateFormalPO && consolidateModalOpen && selectedRows.length > 0 && (
+        <div
+          className="fixed inset-0 z-[95] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
+          onClick={() => {
+            if (!consolidateBusy) setConsolidateModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="合并生成正式采购订单"
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-3">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                  <FilePlus2 className="h-4 w-4 text-[#2F567E]" />
+                  合并生成正式采购订单 (PO)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  将选中的 {selectedRows.length} 项待采明细（跨{" "}
+                  {new Set(selectedRows.map((r) => r.order.id)).size} 笔外贸订单）合并为 1 张正式 PO 并双向回写。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={consolidateBusy}
+                onClick={() => setConsolidateModalOpen(false)}
+                aria-label="关闭弹窗"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+              {hasConflictingSuppliers && (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  <div className="flex items-start gap-2 font-semibold">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      当前勾选明细包含 {distinctSelectedSuppliers.length} 个不同供应商，正式 PO 仅支持同一供应商合并。点击下方快捷筛选仅保留单一供应商：
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {distinctSelectedSuppliers.map((sup) => (
+                      <button
+                        key={sup.name}
+                        type="button"
+                        onClick={() => {
+                          const kept = selectedRows
+                            .filter(
+                              (r) =>
+                                (r.item.supplier_name || "").trim().toLowerCase() ===
+                                sup.name.toLowerCase(),
+                            )
+                            .map((r) => r.key);
+                          setSelectedKeys(new Set(kept));
+                          setConsolidateSupplierId(sup.supplierId || 0);
+                          setConsolidateError("");
+                        }}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        仅保留「{sup.name}」({sup.count}项)
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  目标供应商 <span className="text-rose-500">*</span>
+                </label>
+                <SupplierInlineSelect
+                  suppliers={suppliers}
+                  value={consolidateSupplierId}
+                  pendingName={
+                    consolidateSupplierId
+                      ? ""
+                      : distinctSelectedSuppliers.length === 1
+                        ? distinctSelectedSuppliers[0].name
+                        : ""
+                  }
+                  onChange={(id) => {
+                    setConsolidateSupplierId(id);
+                    setConsolidateError("");
+                  }}
+                  onUseName={(name) => {
+                    const matchedId = supplierIdByName.get(name.trim().toLowerCase()) || 0;
+                    if (matchedId > 0) {
+                      setConsolidateSupplierId(matchedId);
+                      setConsolidateError("");
+                    } else {
+                      setConsolidateSupplierId(0);
+                      setConsolidateError(
+                        `供应商「${name}」尚未建档，请从下拉列表选择已建档的正式供应商。`,
+                      );
+                    }
+                  }}
+                />
+                {consolidateSupplierId === 0 && distinctSelectedSuppliers.length === 1 && (
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    原填写的供应商「{distinctSelectedSuppliers[0].name}」未匹配到正式供应商主档，请在上方下拉选择已建档供应商。
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">采购币种</label>
+                  <select
+                    value={consolidateCurrency}
+                    onChange={(e) => setConsolidateCurrency(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold outline-none focus:border-[#2F567E]"
+                  >
+                    {PURCHASE_CURRENCY_OPTIONS.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">预计到货日期</label>
+                  <input
+                    type="date"
+                    value={consolidateExpectedDate}
+                    onChange={(e) => setConsolidateExpectedDate(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">付款条款</label>
+                  <input
+                    value={consolidatePaymentTerms}
+                    onChange={(e) => setConsolidatePaymentTerms(e.target.value)}
+                    placeholder="如：款到发货 / 月结30天"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">合并采购备注</label>
+                <input
+                  value={consolidateNotes}
+                  onChange={(e) => setConsolidateNotes(e.target.value)}
+                  placeholder="选填，默认自动记录合并的外贸订单数量与明细数"
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={consolidateAutoSubmit}
+                  onChange={(e) => setConsolidateAutoSubmit(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 accent-[#2F567E]"
+                />
+                <span>生成后立即提交为正式采购订单（不勾选则保存为草稿供复核）</span>
+              </label>
+
+              <div className="overflow-hidden rounded-xl border border-slate-200/80">
+                <div className="bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600">
+                  待合并明细清单（{selectedRows.length} 项）
+                </div>
+                <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto">
+                  {selectedRows.map((row) => (
+                    <div
+                      key={row.key}
+                      className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-mono font-bold text-[#2F567E]">
+                          {row.order.order_no}
+                        </span>
+                        <span className="mx-1.5 text-slate-300">/</span>
+                        <span className="font-mono font-semibold text-slate-800">{row.sku}</span>
+                        {row.item.supplier_name && (
+                          <span className="ml-2 text-slate-400">{row.item.supplier_name}</span>
+                        )}
+                      </div>
+                      <div className="shrink-0 font-mono tabular-nums text-slate-700">
+                        ×{row.meta.effQty}
+                        {row.item.purchase_price > 0
+                          ? ` · ${formatPurchaseMoney(row.item.purchase_currency, row.item.purchase_price)}`
+                          : " · 待录价"}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {consolidateError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                  <span>{consolidateError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-4 py-3">
+              <button
+                type="button"
+                disabled={consolidateBusy}
+                onClick={() => setConsolidateModalOpen(false)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={
+                  consolidateBusy ||
+                  hasConflictingSuppliers ||
+                  consolidateSupplierId <= 0
+                }
+                onClick={() => void handleConsolidateFormalPo()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white hover:bg-[#254566] disabled:opacity-45"
+              >
+                {consolidateBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {consolidateBusy ? "正在合并生成..." : "确认合并生成正式 PO"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Batch Modal */}
