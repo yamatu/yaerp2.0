@@ -13,6 +13,12 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import {
+  cleanDisplayText,
+  collectDuplicateCustomerNameKeys,
+  formatCustomerSubtitle,
+  normalizeDisplayKey,
+} from "@/lib/trade/customerDisplay";
 import type {
   TradeCustomer,
   TradeItemImage,
@@ -417,15 +423,18 @@ export function QuoteHistoryView({
             className="w-44"
             options={[
               { value: "0", label: "全部客户", badge: `${customers.length}` },
-              ...customers.map((customer) => ({
-                value: String(customer.id),
-                label: customer.name,
-                description:
-                  customer.company_name &&
-                  customer.company_name !== customer.name
-                    ? customer.company_name
-                    : customer.customer_code,
-              })),
+              ...(() => {
+                const dupKeys = collectDuplicateCustomerNameKeys(customers);
+                return customers.map((customer) => {
+                  const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                  const hasDuplicateName = dupKeys.has(normalizeDisplayKey(displayName));
+                  return {
+                    value: String(customer.id),
+                    label: displayName,
+                    description: formatCustomerSubtitle(customer, { hasDuplicateName }),
+                  };
+                });
+              })(),
             ]}
           />
         )}

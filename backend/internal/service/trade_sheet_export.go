@@ -527,7 +527,12 @@ func buildOrderPackingExcelSheet(f *excelize.File, order *model.TradeOrder) ([]s
 	})
 
 	// Row 1: Exact photo-style merged banner ("国家：" | "墨西哥Cristian")
-	countryCustomer := strings.TrimSpace(order.DestinationCountry + firstNonEmptyTrade(order.CustomerName, order.CustomerCompany))
+	custBanner := cleanTradePartyText(firstNonEmptyTrade(order.CustomerName, order.CustomerCompany))
+	destBanner := strings.TrimSpace(order.DestinationCountry)
+	countryCustomer := custBanner
+	if destBanner != "" && !strings.HasPrefix(strings.ToLower(custBanner), strings.ToLower(destBanner)) {
+		countryCustomer = strings.TrimSpace(destBanner + custBanner)
+	}
 	if countryCustomer == "" {
 		countryCustomer = order.OrderNo
 	}

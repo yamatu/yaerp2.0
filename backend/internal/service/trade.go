@@ -149,6 +149,95 @@ func (s *TradeService) ListCustomers(userID int64, search string) ([]model.Trade
 	return customers, nil
 }
 
+// normalizeTradePartyKey collapses whitespace and lowercases a party name so
+// redundant company/contact values and duplicate customer names compare equal.
+func normalizeTradePartyKey(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
+}
+
+// cleanTradePartyText trims whitespace and collapses corrupted middle-dot
+// self-duplications such as "俄罗斯Dmitry · 俄罗斯Dmitry" back to "俄罗斯Dmitry".
+func cleanTradePartyText(value string) string {
+	trimmed := strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.ContainsAny(trimmed, "·•") {
+		return trimmed
+	}
+	rawParts := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '·' || r == '•'
+	})
+	seen := make(map[string]bool, len(rawParts))
+	unique := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		cleaned := strings.Join(strings.Fields(strings.TrimSpace(part)), " ")
+		if cleaned == "" {
+			continue
+		}
+		key := strings.ToLower(cleaned)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, cleaned)
+	}
+	if len(unique) == 0 {
+		return trimmed
+	}
+	return strings.Join(unique, " · ")
+}
+
+// normalizeTradeDistinctCompany returns a cleaned company name only when it is
+// non-empty and genuinely distinct from the primary customer/party name.
+func normalizeTradeDistinctCompany(name, company string) string {
+	cleanName := cleanTradePartyText(name)
+	cleanCompany := cleanTradePartyText(company)
+	if cleanCompany == "" {
+		return ""
+	}
+	if cleanName != "" && normalizeTradePartyKey(cleanCompany) == normalizeTradePartyKey(cleanName) {
+		return ""
+	}
+	return cleanCompany
+}
+
+// formatTradePartyPair joins primary and secondary party strings using sep
+// while skipping blanks and case/space-insensitive duplicates.
+func formatTradePartyPair(primary, secondary, sep string) string {
+	first := cleanTradePartyText(primary)
+	second := cleanTradePartyText(secondary)
+	if first == "" {
+		return second
+	}
+	if second == "" || normalizeTradePartyKey(first) == normalizeTradePartyKey(second) {
+		return first
+	}
+	return first + sep + second
+}
+
+// matchExistingOwnerCustomerByName picks an existing same-owner customer when
+// the normalized name matches and the company name does not indicate a distinct
+// company entity (e.g., either company is blank/redundant or matches).
+func matchExistingOwnerCustomerByName(existing []model.TradeCustomer, name, company string) *model.TradeCustomer {
+	targetNameKey := normalizeTradePartyKey(cleanTradePartyText(name))
+	if targetNameKey == "" || len(existing) == 0 {
+		return nil
+	}
+	targetCompanyKey := normalizeTradePartyKey(normalizeTradeDistinctCompany(name, company))
+	for i := range existing {
+		candidate := &existing[i]
+		if normalizeTradePartyKey(cleanTradePartyText(candidate.Name)) != targetNameKey {
+			continue
+		}
+		existingCompanyKey := normalizeTradePartyKey(normalizeTradeDistinctCompany(candidate.Name, candidate.CompanyName))
+		if targetCompanyKey == "" || existingCompanyKey == "" || targetCompanyKey == existingCompanyKey {
+			return candidate
+		}
+	}
+	return nil
+}
+
 func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCustomerRequest) (*model.TradeCustomer, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
@@ -160,10 +249,11 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 	if request == nil {
 		return nil, fmt.Errorf("客户资料不能为空")
 	}
-	name := strings.TrimSpace(request.Name)
+	name := cleanTradePartyText(request.Name)
 	if name == "" {
 		return nil, fmt.Errorf("客户名称不能为空")
 	}
+	companyName := normalizeTradeDistinctCompany(name, request.CompanyName)
 	request.WhatsAppChatID = strings.TrimSpace(request.WhatsAppChatID)
 	if request.WhatsAppChatID != "" {
 		if existing, err := s.repo.GetCustomerByWhatsApp(userID, request.WhatsAppChatID); err == nil {
@@ -172,6 +262,12 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
+	}
+	if candidates, findErr := s.repo.FindCustomersByNormalizedName(userID, name); findErr != nil {
+		return nil, findErr
+	} else if existing := matchExistingOwnerCustomerByName(candidates, name, companyName); existing != nil {
+		existing.IntegrationWarning = fmt.Sprintf("客户「%s」已建档（%s），已直接为您选中原客户资料。", existing.Name, existing.CustomerCode)
+		return existing, nil
 	}
 
 	source := strings.ToLower(strings.TrimSpace(request.Source))
@@ -197,19 +293,13 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 		phone = phoneFromWhatsAppChat(request.WhatsAppChatID)
 	}
 	customer := &model.TradeCustomer{
-		OwnerID: userID, Name: name, CompanyName: strings.TrimSpace(request.CompanyName),
+		OwnerID: userID, Name: name, CompanyName: companyName,
 		Country: strings.TrimSpace(request.Country), Region: strings.TrimSpace(request.Region),
-		ContactName: strings.TrimSpace(request.ContactName), Email: strings.TrimSpace(request.Email),
+		ContactName: cleanTradePartyText(request.ContactName), Email: strings.TrimSpace(request.Email),
 		Phone: phone, Source: source, CustomerLevel: level, WhatsAppAccountID: request.WhatsAppAccountID,
 		WhatsAppChatID: request.WhatsAppChatID, WhatsAppChatName: strings.TrimSpace(request.WhatsAppChatName),
 		AvatarURL: strings.TrimSpace(request.AvatarURL),
 		Tags:      normalizeTradeTags(request.Tags), Notes: strings.TrimSpace(request.Notes),
-	}
-	if customer.CompanyName == "" {
-		customer.CompanyName = customer.Name
-	}
-	if customer.ContactName == "" && source == "whatsapp" {
-		customer.ContactName = customer.Name
 	}
 	if err := validateTradeCustomerLengths(customer); err != nil {
 		return nil, err
@@ -260,7 +350,7 @@ func normalizeTradeCustomerUpdate(request *model.UpdateTradeCustomerRequest) (*m
 	if request == nil {
 		return nil, fmt.Errorf("客户资料不能为空")
 	}
-	name := strings.TrimSpace(request.Name)
+	name := cleanTradePartyText(request.Name)
 	if name == "" {
 		return nil, fmt.Errorf("客户名称不能为空")
 	}
@@ -285,13 +375,10 @@ func normalizeTradeCustomerUpdate(request *model.UpdateTradeCustomerRequest) (*m
 	if level != "A" && level != "B" && level != "C" {
 		return nil, fmt.Errorf("客户等级仅支持 A、B、C")
 	}
-	companyName := strings.TrimSpace(request.CompanyName)
-	if companyName == "" {
-		companyName = name
-	}
+	companyName := normalizeTradeDistinctCompany(name, request.CompanyName)
 	customer := &model.TradeCustomer{
 		Name: name, CompanyName: companyName, Country: strings.TrimSpace(request.Country),
-		Region: strings.TrimSpace(request.Region), ContactName: strings.TrimSpace(request.ContactName),
+		Region: strings.TrimSpace(request.Region), ContactName: cleanTradePartyText(request.ContactName),
 		Email: strings.TrimSpace(request.Email), Phone: strings.TrimSpace(request.Phone), Source: source,
 		Status: status, CustomerLevel: level, WhatsAppAccountID: request.WhatsAppAccountID,
 		WhatsAppChatID:   strings.TrimSpace(request.WhatsAppChatID),
@@ -893,7 +980,7 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		}
 	}
 	order := &model.TradeOrder{
-		CustomerID: customer.ID, CustomerName: customer.Name, CustomerCompany: customer.CompanyName,
+		CustomerID: customer.ID, CustomerName: cleanTradePartyText(customer.Name), CustomerCompany: normalizeTradeDistinctCompany(customer.Name, customer.CompanyName),
 		OwnerID: orderOwnerID, OwnerName: orderOwnerName, Title: strings.TrimSpace(request.Title),
 		Priority: priority, InquiryDate: time.Now(), QuoteDeadline: quoteDeadline,
 		Currency: currency, Incoterm: "", DestinationCountry: destination,

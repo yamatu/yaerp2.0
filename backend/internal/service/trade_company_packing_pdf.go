@@ -142,7 +142,7 @@ func buildCompanyPackingLetter2UpHTML(docs []*companyPackingDoc) string {
 		p := d.Profile
 		code := firstNonEmptyTrade(d.OrderNo, d.ReferenceNo)
 		contact := strings.Join(nonEmptyOrdoroParts(p.ShipFromAddress, p.Email, p.Phone), "\n")
-		recipient := strings.Join(nonEmptyOrdoroParts(d.ShipToName, d.ShipToCompany), " - ")
+		recipient := formatTradePartyPair(d.ShipToName, d.ShipToCompany, " - ")
 		shipToLines := strings.Join(nonEmptyOrdoroParts(recipient, d.ShippingAddress), "\n")
 		if shipToLines == "" {
 			shipToLines = "-"
@@ -337,7 +337,7 @@ func buildCompanyPackingA4HTML(docs []*companyPackingDoc) string {
 		}
 		code := firstNonEmptyTrade(d.OrderNo, d.ReferenceNo)
 		shipFromContact := strings.Join(nonEmptyOrdoroParts(p.ShipFromAddress, p.Phone, p.Email, p.Website), "\n")
-		recipient := strings.Join(nonEmptyOrdoroParts(d.ShipToCompany, d.ShipToName), "\n")
+		recipient := formatTradePartyPair(d.ShipToCompany, d.ShipToName, "\n")
 		shipToBody := strings.Join(nonEmptyOrdoroParts(recipient, d.ShippingAddress), "\n")
 		if d.ShipToPhone != "" {
 			shipToBody = strings.Join(nonEmptyOrdoroParts(shipToBody, "Tel: "+d.ShipToPhone), "\n")
@@ -555,7 +555,7 @@ func buildCompanyPackingThermalHTML(docs []*companyPackingDoc) string {
 		}
 		code := firstNonEmptyTrade(d.OrderNo, d.ReferenceNo)
 		contactLine := strings.Join(nonEmptyOrdoroParts(p.Phone, p.Email, p.Website), " · ")
-		recipient := firstNonEmptyTrade(d.ShipToCompany, d.ShipToName, "-")
+		recipient := firstNonEmptyTrade(cleanTradePartyText(d.ShipToCompany), cleanTradePartyText(d.ShipToName), "-")
 
 		var rows strings.Builder
 		totalQty := 0.0

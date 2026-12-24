@@ -1117,8 +1117,17 @@ func (s *AIService) executeERPImportCompletedOrders(userID int64, payload erpBat
 			}
 		}
 		if customerID <= 0 {
-			custKey := tradeSheetNameKey(ord.Country + ord.CustomerName)
+			cleanName := cleanTradePartyText(ord.CustomerName)
+			custKey := tradeSheetNameKey(ord.Country + cleanName)
 			customerID = createdCustomers[custKey]
+			if customerID == 0 {
+				if candidates, findErr := s.tradeService.repo.FindCustomersByNormalizedName(ownerID, cleanName); findErr == nil {
+					if existing := matchExistingOwnerCustomerByName(candidates, cleanName, ""); existing != nil {
+						customerID = existing.ID
+						createdCustomers[custKey] = customerID
+					}
+				}
+			}
 			if customerID == 0 {
 				if !access.profile.CanCreateCustomers {
 					failedNotes = append(failedNotes, fmt.Sprintf("%s %s：未找到已有客户且无建客户权限", ord.DealDate, ord.CustomerName))
@@ -1126,8 +1135,8 @@ func (s *AIService) executeERPImportCompletedOrders(userID int64, payload erpBat
 				}
 				customer := &model.TradeCustomer{
 					OwnerID:       ownerID,
-					Name:          ord.CustomerName,
-					CompanyName:   ord.CustomerName,
+					Name:          cleanName,
+					CompanyName:   "",
 					Country:       ord.Country,
 					Source:        "other",
 					CustomerLevel: "B",

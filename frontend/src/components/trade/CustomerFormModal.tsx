@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Check, Loader2, MessageCircle, Search, X } from "lucide-react";
 import { WhatsAppAvatarImage } from "@/components/whatsapp/WhatsAppAvatarImage";
+import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
 import { matchesWhatsAppChat } from "@/lib/whatsappSearch";
 import type { TradeCustomer, WhatsAppAccount, WhatsAppChat } from "@/types";
 
@@ -46,12 +47,13 @@ function draftFor(customer: TradeCustomer | null): CustomerDraft {
       avatar_url: "",
     };
   }
+  const cleanedName = cleanDisplayText(customer.name);
   return {
-    name: customer.name,
-    company_name: customer.company_name,
+    name: cleanedName,
+    company_name: getDistinctCompanyName(cleanedName, customer.company_name),
     country: customer.country,
     region: customer.region,
-    contact_name: customer.contact_name,
+    contact_name: getDistinctCompanyName(cleanedName, customer.contact_name),
     email: customer.email,
     phone: customer.phone,
     source: customer.source,
@@ -123,11 +125,12 @@ export function CustomerFormModal({
 
   const chooseChat = (chat: WhatsAppChat) => {
     const phone = chat.id.split("@")[0].replace(/\D/g, "");
+    const chatName = cleanDisplayText(chat.name);
     setDraft((current) => ({
       ...current,
-      name: chat.name || phone,
-      company_name: chat.name || "",
-      contact_name: chat.name || "",
+      name: chatName || phone,
+      company_name: "",
+      contact_name: "",
       phone,
       source: "whatsapp",
       whatsapp_account_id: whatsAppAccount?.id,
@@ -142,6 +145,7 @@ export function CustomerFormModal({
     label: string,
     key: "name" | "company_name" | "contact_name" | "phone" | "email" | "country" | "region",
     required = false,
+    placeholder?: string,
   ) => (
     <label className="text-sm font-medium text-slate-700">
       {label}
@@ -149,6 +153,7 @@ export function CustomerFormModal({
       <input
         value={draft[key]}
         onChange={(event) => set(key, event.target.value)}
+        placeholder={placeholder}
         className={INPUT_CLASS}
       />
     </label>
@@ -289,9 +294,9 @@ export function CustomerFormModal({
             </div>
           )}
           <div className="grid gap-4 sm:grid-cols-2">
-            {textField("客户简称", "name", true)}
-            {textField("公司全称", "company_name")}
-            {textField("联系人", "contact_name")}
+            {textField("客户简称", "name", true, "例如：俄罗斯Dmitry")}
+            {textField("公司全称", "company_name", false, "选填，与客户简称不同时填写")}
+            {textField("联系人", "contact_name", false, "选填，与客户简称不同时填写")}
             {textField("电话 / WhatsApp", "phone")}
             {textField("邮箱", "email")}
             {textField("国家/地区", "country")}

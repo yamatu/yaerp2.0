@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, Plus, X } from "lucide-react";
 import api from "@/lib/api";
+import { cleanDisplayText, formatSupplierSubtitle } from "@/lib/trade/customerDisplay";
 import type { TradeSupplier } from "@/types";
 
 interface SupplierInlineSelectProps {
@@ -219,7 +220,9 @@ export function SupplierInlineSelect({ suppliers, value, pendingName = "", onCha
             {results.length === 0 && !canUseName && (
               <div className="px-3 py-4 text-center text-xs text-slate-400">{keyword ? "没有匹配的供应商" : "输入名称搜索供应商"}</div>
             )}
-            {results.map((supplier, index) => (
+            {results.map((supplier, index) => {
+              const subtitle = formatSupplierSubtitle(supplier);
+              return (
               <button
                 key={supplier.id}
                 type="button"
@@ -229,16 +232,17 @@ export function SupplierInlineSelect({ suppliers, value, pendingName = "", onCha
                 className={`flex w-full items-center gap-2 px-3 py-1.5 text-left ${index === active ? "bg-sky-50" : ""}`}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-slate-800">{supplier.name}</span>
-                  {(supplier.company_name && supplier.company_name !== supplier.name) || supplier.supplier_code ? (
+                  <span className="block truncate text-sm font-medium text-slate-800">{cleanDisplayText(supplier.name) || supplier.supplier_code}</span>
+                  {subtitle ? (
                     <span className="block truncate text-[11px] text-slate-400">
-                      {[supplier.supplier_code, supplier.company_name !== supplier.name ? supplier.company_name : ""].filter(Boolean).join(" · ")}
+                      {subtitle}
                     </span>
                   ) : null}
                 </span>
                 {value === supplier.id && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />}
               </button>
-            ))}
+              );
+            })}
             {canUseName && (
               <button
                 type="button"

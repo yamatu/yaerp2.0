@@ -237,14 +237,14 @@ func renderTradePIHTML(document *tradePIDocument) string {
 	if totalAmount <= 0 {
 		totalAmount = goodsAmount + quote.FreightAmount
 	}
-	customerName := firstNonEmptyTrade(order.CustomerCompany, order.CustomerName, "-")
+	customerName := cleanTradePartyText(firstNonEmptyTrade(order.CustomerCompany, order.CustomerName, "-"))
 	customerContact := ""
 	customerEmail := ""
 	customerPhone := ""
 	customerAddress := ""
 	if order.Customer != nil {
-		customerName = firstNonEmptyTrade(order.Customer.CompanyName, order.Customer.Name, customerName)
-		customerContact = order.Customer.ContactName
+		customerName = cleanTradePartyText(firstNonEmptyTrade(order.Customer.CompanyName, order.Customer.Name, customerName))
+		customerContact = cleanTradePartyText(order.Customer.ContactName)
 		customerEmail = order.Customer.Email
 		customerPhone = order.Customer.Phone
 		customerAddress = mergeTradeDestination(order.Customer.Country, order.Customer.Region)

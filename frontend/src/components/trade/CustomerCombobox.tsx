@@ -3,6 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Loader2, Search, Trash2 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  cleanDisplayText,
+  collectDuplicateCustomerNameKeys,
+  formatCustomerSelectedLabel,
+  formatCustomerSubtitle,
+  normalizeDisplayKey,
+} from "@/lib/trade/customerDisplay";
 import type { TradeCustomer } from "@/types";
 
 interface CustomerComboboxProps {
@@ -86,24 +93,43 @@ export function CustomerCombobox({
     };
   }, [open, query]);
 
+  const sourceList = useMemo(
+    () => remoteCustomers || customers,
+    [customers, remoteCustomers],
+  );
+
+  const duplicateNameKeys = useMemo(
+    () => collectDuplicateCustomerNameKeys(sourceList),
+    [sourceList],
+  );
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase();
-    const source = remoteCustomers || customers;
-    if (!keyword) return source.slice(0, 100);
-    return source
+    if (!keyword) return sourceList.slice(0, 100);
+    return sourceList
       .filter((customer) =>
         [
           customer.customer_code,
           customer.name,
           customer.company_name,
           customer.contact_name,
+          customer.country,
+          customer.owner_name,
           customer.phone,
           customer.email,
           customer.whatsapp_chat_name,
         ].some((field) => field?.toLocaleLowerCase().includes(keyword)),
       )
       .slice(0, 100);
-  }, [customers, query, remoteCustomers]);
+  }, [query, sourceList]);
+
+  const selectedLabel = useMemo(() => {
+    if (!selected) return "";
+    const hasDuplicateName = duplicateNameKeys.has(
+      normalizeDisplayKey(cleanDisplayText(selected.name)),
+    );
+    return formatCustomerSelectedLabel(selected, { hasDuplicateName });
+  }, [duplicateNameKeys, selected]);
 
   return (
     <div ref={rootRef} className="relative min-w-0 flex-1">
@@ -119,10 +145,9 @@ export function CustomerCombobox({
         <Search className="h-4 w-4 shrink-0 text-slate-400" />
         <span
           className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : "text-slate-400"}`}
+          title={selectedLabel || undefined}
         >
-          {selected
-            ? `${selected.name} · ${selected.company_name || selected.customer_code}`
-            : "搜索并选择客户"}
+          {selectedLabel || "搜索并选择客户"}
         </span>
         <ChevronDown
           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
@@ -160,6 +185,11 @@ export function CustomerCombobox({
               filtered.map((customer) => {
                 const isNew = Boolean(isRecentlyCreated?.(customer));
                 const deletable = Boolean(onDeleteCustomer && canDeleteCustomer?.(customer));
+                const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                const hasDuplicateName = duplicateNameKeys.has(
+                  normalizeDisplayKey(displayName),
+                );
+                const subtitle = formatCustomerSubtitle(customer, { hasDuplicateName });
                 return (
                   <div
                     key={customer.id}
@@ -178,7 +208,7 @@ export function CustomerCombobox({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-slate-800">
-                            {customer.name}
+                            {displayName}
                           </span>
                           {isNew && (
                             <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200/80">
@@ -186,15 +216,11 @@ export function CustomerCombobox({
                             </span>
                           )}
                         </span>
-                        <span className="block truncate text-xs text-slate-400">
-                          {[
-                            customer.customer_code,
-                            customer.company_name,
-                            customer.contact_name || customer.phone,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
+                        {subtitle && (
+                          <span className="block truncate text-xs text-slate-400">
+                            {subtitle}
+                          </span>
+                        )}
                       </span>
                       {value === customer.id && (
                         <Check className="h-4 w-4 shrink-0 text-emerald-600" />

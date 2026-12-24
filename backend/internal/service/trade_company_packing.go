@@ -546,14 +546,15 @@ func buildCompanyPackingDoc(order *model.TradeOrder, profile model.TradeCompanyP
 	shipToPhone := ""
 	shipToEmail := ""
 	if canViewCustomer {
-		shipToName = strings.TrimSpace(order.CustomerName)
-		shipToCompany = strings.TrimSpace(order.CustomerCompany)
+		shipToName = cleanTradePartyText(order.CustomerName)
+		shipToCompany = normalizeTradeDistinctCompany(shipToName, order.CustomerCompany)
 		if order.Customer != nil {
 			if shipToCompany == "" {
-				shipToCompany = strings.TrimSpace(order.Customer.CompanyName)
+				shipToCompany = normalizeTradeDistinctCompany(shipToName, order.Customer.CompanyName)
 			}
 			if shipToName == "" {
-				shipToName = strings.TrimSpace(order.Customer.ContactName)
+				shipToName = cleanTradePartyText(order.Customer.ContactName)
+				shipToCompany = normalizeTradeDistinctCompany(shipToName, shipToCompany)
 			}
 			if canViewContact {
 				shipToPhone = strings.TrimSpace(order.Customer.Phone)

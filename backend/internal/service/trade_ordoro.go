@@ -826,15 +826,16 @@ func (s *TradeService) ordoroCustomer(ownerID int64, mode string, row model.Trad
 	var customer *model.TradeCustomer
 	if mode == model.TradeOrdoroCustomerChannel {
 		customerID = row.ChannelCustomerID
-		name := firstNonEmptyTrade(row.SalesChannel, "Ordoro")
+		name := cleanTradePartyText(firstNonEmptyTrade(row.SalesChannel, "Ordoro"))
 		customer = &model.TradeCustomer{
-			OwnerID: ownerID, Name: name, CompanyName: name,
+			OwnerID: ownerID, Name: name, CompanyName: "",
 			Source: "manual", CustomerLevel: "B", Tags: []string{}, Notes: "由 Ordoro 导入（销售渠道）",
 		}
 	} else {
 		customerID = row.MatchedCustomerID
+		cleanShipTo := cleanTradePartyText(shipTo)
 		customer = &model.TradeCustomer{
-			OwnerID: ownerID, Name: shipTo, CompanyName: row.ShipToCompany, ContactName: row.ShipToName,
+			OwnerID: ownerID, Name: cleanShipTo, CompanyName: normalizeTradeDistinctCompany(cleanShipTo, row.ShipToCompany), ContactName: cleanTradePartyText(row.ShipToName),
 			Country: row.Country, Source: "manual", CustomerLevel: "B", Tags: []string{}, Notes: "由 Ordoro 导入（收货方）",
 		}
 	}
@@ -844,6 +845,12 @@ func (s *TradeService) ordoroCustomer(ownerID int64, mode string, row model.Trad
 	key := tradeSheetNameKey(customer.Country + customer.Name)
 	if id := createdCustomers[key]; id > 0 {
 		return id, nil
+	}
+	if candidates, findErr := s.repo.FindCustomersByNormalizedName(ownerID, customer.Name); findErr == nil {
+		if existing := matchExistingOwnerCustomerByName(candidates, customer.Name, customer.CompanyName); existing != nil {
+			createdCustomers[key] = existing.ID
+			return existing.ID, nil
+		}
 	}
 	if err := validateTradeCustomerLengths(customer); err != nil {
 		return 0, err

@@ -395,7 +395,7 @@ func (s *TradeService) importTradeSheetRow(
 	if goods <= 0 {
 		return nil, fmt.Errorf("订单金额必须大于零")
 	}
-	customerName := firstNonEmptyTrade(strings.TrimSpace(input.CustomerName), row.CustomerName, row.CustomerLabel)
+	customerName := cleanTradePartyText(firstNonEmptyTrade(strings.TrimSpace(input.CustomerName), row.CustomerName, row.CustomerLabel))
 	customerID := firstPositiveTradeID(sharedCustomerID, input.CustomerID, row.MatchedCustomerID)
 	if customerID == 0 {
 		if access, accErr := s.loadTradeUserAccess(userID); accErr != nil || !access.profile.CanCreateCustomers {
@@ -404,8 +404,16 @@ func (s *TradeService) importTradeSheetRow(
 		key := tradeSheetNameKey(row.Country + customerName)
 		customerID = createdCustomers[key]
 		if customerID == 0 {
+			if candidates, findErr := s.repo.FindCustomersByNormalizedName(ownerID, customerName); findErr == nil {
+				if existing := matchExistingOwnerCustomerByName(candidates, customerName, ""); existing != nil {
+					customerID = existing.ID
+					createdCustomers[key] = customerID
+				}
+			}
+		}
+		if customerID == 0 {
 			customer := &model.TradeCustomer{
-				OwnerID: ownerID, Name: customerName, CompanyName: customerName, Country: row.Country,
+				OwnerID: ownerID, Name: customerName, CompanyName: "", Country: row.Country,
 				Source: "manual", CustomerLevel: "B", Tags: []string{}, Notes: "由月度订单表导入",
 			}
 			if err := validateTradeCustomerLengths(customer); err != nil {

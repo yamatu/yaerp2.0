@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import { formatCustomerLabel } from "@/lib/trade/customerDisplay";
 import { labelPartNumber } from "@/lib/trade/parts";
 import { orderItemLabelQty } from "@/components/trade/labelCanvasModel";
 import {
@@ -274,7 +275,7 @@ export function CompanyPackingListModal({
                 )}
               </div>
               <p className="mt-0.5 truncate text-xs text-slate-500">
-                {order.customer_company || order.customer_name || "本公司订单"} · {order.title}
+                {formatCustomerLabel(order) || "本公司订单"} · {order.title}
               </p>
             </div>
             <button
@@ -490,7 +491,7 @@ export function CompanyPackingListModal({
                       <div>
                         <span className="text-slate-400">收件客户：</span>
                         <span className="font-medium text-slate-900">
-                          {order.customer_company || order.customer_name || "-"}
+                          {formatCustomerLabel(order) || "-"}
                         </span>
                       </div>
                     )}

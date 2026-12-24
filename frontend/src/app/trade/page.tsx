@@ -242,6 +242,16 @@ import {
   TradeImageViewer,
   type TradeImageTarget,
 } from "@/components/trade/TradeImageViewer";
+import {
+  cleanDisplayText,
+  collectDuplicateCustomerNameKeys,
+  dedupeDisplayParts,
+  formatCustomerLabel,
+  formatCustomerSubtitle,
+  formatSupplierSubtitle,
+  getDistinctCompanyName,
+  normalizeDisplayKey,
+} from "@/lib/trade/customerDisplay";
 import { amountValue, parseAmountText } from "@/lib/tradeNumbers";
 import {
   CustomerQuoteRoundModal,
@@ -2674,14 +2684,16 @@ function TradeWorkspacePageContent() {
   );
 
   const saveCustomer = async (customerDraft: CustomerDraft) => {
-    if (!customerDraft.name.trim()) return setError("请输入客户名称。");
+    const cleanedName = cleanDisplayText(customerDraft.name);
+    if (!cleanedName) return setError("请输入客户名称。");
     setSavingCustomer(true);
     setError("");
     try {
       const payload = {
         ...customerDraft,
-        name: customerDraft.name.trim(),
-        company_name: customerDraft.company_name.trim(),
+        name: cleanedName,
+        company_name: getDistinctCompanyName(cleanedName, customerDraft.company_name),
+        contact_name: cleanDisplayText(customerDraft.contact_name),
         tags: customerDraft.tags
           .split(/[,，]/)
           .map((tag) => tag.trim())
@@ -2706,14 +2718,17 @@ function TradeWorkspacePageContent() {
       );
       const saved = response.data;
       if (!editingCustomer) {
+        const alreadyExisted = customers.some((item) => item.id === saved.id);
         setOrderDraft((current) => ({
           ...current,
           customer_id: saved.id,
         }));
         setLastCreatedCustomerID(saved.id);
-        setSessionCreatedCustomerIDs((current) =>
-          current.includes(saved.id) ? current : [saved.id, ...current],
-        );
+        if (!alreadyExisted && !saved.integration_warning) {
+          setSessionCreatedCustomerIDs((current) =>
+            current.includes(saved.id) ? current : [saved.id, ...current],
+          );
+        }
       }
       setCustomers((current) =>
         editingCustomer
@@ -6326,20 +6341,23 @@ function TradeWorkspacePageContent() {
                         label: "全部客户",
                         badge: customers.length > 0 ? `${customers.length}` : undefined,
                       },
-                      ...customers.map((customer) => ({
-                        value: String(customer.id),
-                        label: customer.name,
-                        description:
-                          customer.company_name &&
-                          customer.company_name !== customer.name
-                            ? customer.company_name
-                            : customer.customer_code,
-                        keywords: `${customer.customer_code} ${customer.company_name} ${customer.phone}`,
-                        badge:
-                          customer.order_count > 0
-                            ? `${customer.order_count} 单`
-                            : undefined,
-                      })),
+                      ...(() => {
+                        const dupKeys = collectDuplicateCustomerNameKeys(customers);
+                        return customers.map((customer) => {
+                          const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                          const hasDuplicateName = dupKeys.has(normalizeDisplayKey(displayName));
+                          return {
+                            value: String(customer.id),
+                            label: displayName,
+                            description: formatCustomerSubtitle(customer, { hasDuplicateName }),
+                            keywords: `${customer.customer_code} ${customer.company_name} ${customer.owner_name} ${customer.country} ${customer.phone}`,
+                            badge:
+                              customer.order_count > 0
+                                ? `${customer.order_count} 单`
+                                : undefined,
+                          };
+                        });
+                      })(),
                     ]}
                   />
                 )}
@@ -6947,7 +6965,7 @@ function TradeWorkspacePageContent() {
                                   {order.title}
                                 </div>
                                 <div className="truncate text-xs text-slate-500">
-                                  {order.customer_name}
+                                  {cleanDisplayText(order.customer_name)}
                                   {order.owner_name ? ` · ${order.owner_name}` : ""}
                                 </div>
                                 {(order.deal_date || order.total_amount > 0) && (
@@ -7576,15 +7594,22 @@ function TradeWorkspacePageContent() {
                                   </div>
                                 </td>
                                 <td className="px-2 py-2.5">
-                                  <div className="max-w-[96px] truncate text-xs font-semibold text-slate-800 xl:max-w-[115px]" title={order.customer_name}>
-                                    {order.customer_name}
-                                  </div>
-                                  {order.customer_company &&
-                                    order.customer_company !== order.customer_name && (
-                                      <div className="mt-0.5 max-w-[96px] truncate text-[11px] text-slate-400 xl:max-w-[115px]" title={order.customer_company}>
-                                        {order.customer_company}
-                                      </div>
-                                    )}
+                                  {(() => {
+                                    const primaryName = cleanDisplayText(order.customer_name);
+                                    const distinctCompany = getDistinctCompanyName(primaryName, order.customer_company);
+                                    return (
+                                      <>
+                                        <div className="max-w-[96px] truncate text-xs font-semibold text-slate-800 xl:max-w-[115px]" title={primaryName}>
+                                          {primaryName}
+                                        </div>
+                                        {distinctCompany && (
+                                          <div className="mt-0.5 max-w-[96px] truncate text-[11px] text-slate-400 xl:max-w-[115px]" title={distinctCompany}>
+                                            {distinctCompany}
+                                          </div>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="px-2 py-2.5">
                                   {isCancelledOrder ? (
@@ -8484,15 +8509,16 @@ function TradeWorkspacePageContent() {
                   </div>
                 ) : (
                   filteredCustomers.map((customer) => {
-                    const companyDifferent =
-                      Boolean(customer.company_name?.trim()) &&
-                      customer.company_name.trim() !== customer.name.trim();
-                    const contactBits = [
-                      companyDifferent ? customer.company_name : "",
-                      customer.contact_name,
-                      customer.phone,
-                      customer.email,
-                    ].filter(Boolean);
+                    const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                    const contactBits = dedupeDisplayParts(
+                      [
+                        customer.company_name,
+                        customer.contact_name,
+                        customer.phone,
+                        customer.email,
+                      ],
+                      [displayName],
+                    );
                     return (
                       <div
                         key={customer.id}
@@ -8510,7 +8536,7 @@ function TradeWorkspacePageContent() {
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="truncate text-sm font-semibold text-slate-900">
-                                {customer.name}
+                                {displayName}
                               </span>
                               <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500">
                                 {customer.customer_code}
@@ -8779,9 +8805,9 @@ function TradeWorkspacePageContent() {
                           className="border-t border-slate-100 hover:bg-slate-50/70"
                         >
                           <td className="px-4 py-3">
-                            <div className="font-semibold">{supplier.name}</div>
+                            <div className="font-semibold">{cleanDisplayText(supplier.name) || supplier.supplier_code}</div>
                             <div className="mt-0.5 text-xs text-slate-400">
-                              {supplier.supplier_code} · {supplier.company_name}
+                              {formatSupplierSubtitle(supplier) || supplier.supplier_code}
                             </div>
                           </td>
                           <td className="px-4 py-3">
@@ -9279,8 +9305,8 @@ function TradeWorkspacePageContent() {
                                   ? {
                                       ...current,
                                       customer_id: customerID,
-                                      customer_name: customer.name,
-                                      customer_query: customer.name,
+                                      customer_name: cleanDisplayText(customer.name),
+                                      customer_query: cleanDisplayText(customer.name),
                                       country: current.country || customer.country,
                                       destination_country: current.destination_country || customer.country,
                                     }
@@ -11691,16 +11717,7 @@ function TradeWorkspacePageContent() {
                     </h2>
                     <div className="mt-0.5 truncate text-xs text-slate-500">
                       {detailOrder.access?.can_view_customer
-                        ? [
-                            detailOrder.customer_name,
-                            detailOrder.customer_company &&
-                            detailOrder.customer_company !==
-                              detailOrder.customer_name
-                              ? detailOrder.customer_company
-                              : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")
+                        ? formatCustomerLabel(detailOrder)
                         : detailOrder.access?.scope_label || "受限任务视图"}
                     </div>
                   </div>
@@ -14892,19 +14909,22 @@ function TradeWorkspacePageContent() {
                           className="h-11 w-full"
                           options={[
                             { value: "all", label: "全部客户", badge: `${customers.length}` },
-                            ...customers.map((customer) => ({
-                              value: String(customer.id),
-                              label: customer.name,
-                              description:
-                                customer.company_name &&
-                                customer.company_name !== customer.name
-                                  ? customer.company_name
-                                  : customer.customer_code,
-                              badge:
-                                customer.order_count > 0
-                                  ? `${customer.order_count} 单`
-                                  : undefined,
-                            })),
+                            ...(() => {
+                              const dupKeys = collectDuplicateCustomerNameKeys(customers);
+                              return customers.map((customer) => {
+                                const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                                const hasDuplicateName = dupKeys.has(normalizeDisplayKey(displayName));
+                                return {
+                                  value: String(customer.id),
+                                  label: displayName,
+                                  description: formatCustomerSubtitle(customer, { hasDuplicateName }),
+                                  badge:
+                                    customer.order_count > 0
+                                      ? `${customer.order_count} 单`
+                                      : undefined,
+                                };
+                              });
+                            })(),
                           ]}
                         />
                       </div>
@@ -15441,7 +15461,7 @@ function TradeWorkspacePageContent() {
                               "Company:",
                               selectedPISellerProfile.company_name,
                               "Company:",
-                              detailOrder.customer_company || detailOrder.customer_name,
+                              cleanDisplayText(detailOrder.customer_company || detailOrder.customer_name),
                             ],
                             [
                               "Add:",

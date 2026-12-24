@@ -21,6 +21,7 @@ import {
   FOLLOWUP_STATUS_META,
   getFollowupUrgency,
 } from "@/components/trade/TradeQuoteFollowupPanel";
+import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
 import type { TradeAccessProfile, TradeOrder } from "@/types";
 
 type QuoteSubFilter = "all" | "pending_sourcing" | "quoting" | "due_followup" | "lost";
@@ -424,14 +425,18 @@ export function TradeQuotesWorkspace({
                         </td>
                         {canViewAnyCustomer && (
                           <td className="px-3 py-3">
-                            {rowCanViewCustomer ? (
-                              <>
-                                <div className="text-xs font-semibold text-slate-800">{q.customer_name}</div>
-                                {q.customer_company && q.customer_company !== q.customer_name && (
-                                  <div className="max-w-[150px] truncate text-[11px] text-slate-400">{q.customer_company}</div>
-                                )}
-                              </>
-                            ) : (
+                            {rowCanViewCustomer ? (() => {
+                              const primaryName = cleanDisplayText(q.customer_name);
+                              const secondaryCompany = getDistinctCompanyName(primaryName, q.customer_company);
+                              return (
+                                <>
+                                  <div className="text-xs font-semibold text-slate-800">{primaryName}</div>
+                                  {secondaryCompany && (
+                                    <div className="max-w-[150px] truncate text-[11px] text-slate-400">{secondaryCompany}</div>
+                                  )}
+                                </>
+                              );
+                            })() : (
                               <div className="text-xs text-slate-400">受限客户</div>
                             )}
                             <div className="mt-0.5 text-[11px] text-slate-500">业务员：{q.owner_name || "-"}</div>
@@ -643,7 +648,7 @@ export function TradeQuotesWorkspace({
                       </div>
                       {rowCanViewCustomer && (
                         <div className="mt-1 text-sm font-semibold text-slate-900">
-                          {q.customer_name}
+                          {cleanDisplayText(q.customer_name)}
                           <span className="ml-1.5 text-xs font-normal text-slate-400">· {q.owner_name}</span>
                         </div>
                       )}

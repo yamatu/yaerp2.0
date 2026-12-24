@@ -219,6 +219,35 @@ func (r *TradeRepo) GetCustomerByWhatsApp(ownerID int64, chatID string) (*model.
 	return customer, nil
 }
 
+// FindCustomersByNormalizedName returns active customers owned by ownerID whose
+// normalized name (trimmed, internal spaces collapsed, case-insensitive) equals
+// name, prioritizing customers with existing orders then earliest ID.
+func (r *TradeRepo) FindCustomersByNormalizedName(ownerID int64, name string) ([]model.TradeCustomer, error) {
+	normalized := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(name)), " "))
+	if ownerID <= 0 || normalized == "" {
+		return nil, nil
+	}
+	query := tradeCustomerSelect + `
+		WHERE c.owner_id = $1
+		  AND c.deleted_at IS NULL
+		  AND LOWER(REGEXP_REPLACE(BTRIM(c.name), '\s+', ' ', 'g')) = $2
+	` + tradeCustomerGroupBy + ` ORDER BY COUNT(o.id) DESC, c.id ASC`
+	rows, err := r.db.Query(query, ownerID, normalized)
+	if err != nil {
+		return nil, fmt.Errorf("find trade customers by normalized name: %w", err)
+	}
+	defer rows.Close()
+	customers := make([]model.TradeCustomer, 0)
+	for rows.Next() {
+		customer, scanErr := scanTradeCustomer(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan trade customer: %w", scanErr)
+		}
+		customers = append(customers, *customer)
+	}
+	return customers, rows.Err()
+}
+
 func (r *TradeRepo) GetCustomer(customerID, userID int64, isAdmin bool) (*model.TradeCustomer, error) {
 	query := tradeCustomerSelect + ` WHERE c.id = $1 AND c.deleted_at IS NULL AND ($2 OR c.owner_id = $3) ` + tradeCustomerGroupBy
 	customer, err := scanTradeCustomer(r.db.QueryRow(query, customerID, isAdmin, userID))

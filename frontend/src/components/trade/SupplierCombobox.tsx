@@ -3,6 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Loader2, Search } from "lucide-react";
 import api from "@/lib/api";
+import {
+  cleanDisplayText,
+  formatSupplierSelectedLabel,
+  formatSupplierSubtitle,
+} from "@/lib/trade/customerDisplay";
 import type { TradeSupplier } from "@/types";
 
 interface SupplierComboboxProps {
@@ -112,7 +117,7 @@ export function SupplierCombobox({
           className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : "text-slate-400"}`}
         >
           {selected
-            ? `${selected.name} · ${selected.company_name || selected.supplier_code}`
+            ? formatSupplierSelectedLabel(selected)
             : "搜索并选择供应商"}
         </span>
         <ChevronDown
@@ -148,7 +153,9 @@ export function SupplierCombobox({
                 没有匹配的供应商
               </div>
             ) : (
-              filtered.map((supplier) => (
+              filtered.map((supplier) => {
+                const subtitle = formatSupplierSubtitle(supplier);
+                return (
                 <button
                   key={supplier.id}
                   type="button"
@@ -162,23 +169,20 @@ export function SupplierCombobox({
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-slate-800">
-                      {supplier.name}
+                      {cleanDisplayText(supplier.name) || supplier.supplier_code}
                     </span>
-                    <span className="block truncate text-xs text-slate-400">
-                      {[
-                        supplier.supplier_code,
-                        supplier.company_name,
-                        supplier.contact_name || supplier.phone,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
+                    {subtitle && (
+                      <span className="block truncate text-xs text-slate-400">
+                        {subtitle}
+                      </span>
+                    )}
                   </span>
                   {value === supplier.id && (
                     <Check className="h-4 w-4 shrink-0 text-emerald-600" />
                   )}
                 </button>
-              ))
+                );
+              })
             )}
           </div>
         </div>

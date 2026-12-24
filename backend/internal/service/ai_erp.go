@@ -409,7 +409,7 @@ func (s *AIService) prepareERPCreateCustomer(userID int64, raw map[string]any) (
 		Description: "确认后才会写入客户资料。",
 		TargetLabel: request.Name,
 		Details: compactERPDetails([]string{
-			"公司：" + firstNonEmptyTrade(request.CompanyName, request.Name),
+			"公司：" + emptyERPLabel(normalizeTradeDistinctCompany(request.Name, request.CompanyName)),
 			"联系人：" + emptyERPLabel(request.ContactName),
 			"电话 / WhatsApp：" + emptyERPLabel(request.Phone),
 			"邮箱：" + emptyERPLabel(request.Email),
@@ -478,7 +478,7 @@ func (s *AIService) prepareERPCreateSupplier(userID int64, raw map[string]any) (
 		Description: "确认后才会写入供应商资料。",
 		TargetLabel: request.Name,
 		Details: compactERPDetails([]string{
-			"公司：" + firstNonEmptyTrade(request.CompanyName, request.Name),
+			"公司：" + emptyERPLabel(normalizeTradeDistinctCompany(request.Name, request.CompanyName)),
 			"联系人：" + emptyERPLabel(request.ContactName),
 			"电话 / WhatsApp：" + emptyERPLabel(firstNonEmptyTrade(request.Phone, request.WhatsApp)),
 			"默认币种：" + strings.ToUpper(request.DefaultCurrency),

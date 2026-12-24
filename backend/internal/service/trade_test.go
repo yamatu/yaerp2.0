@@ -20,8 +20,28 @@ func TestNormalizeTradeCustomerUpdateAllowsEditingAndClearingNotes(t *testing.T)
 	if err != nil {
 		t.Fatalf("normalize customer update: %v", err)
 	}
-	if customer.Name != "New customer name" || customer.CompanyName != "New customer name" {
-		t.Fatalf("customer name fields were not normalized: %#v", customer)
+	if customer.Name != "New customer name" || customer.CompanyName != "" {
+		t.Fatalf("customer name fields were not normalized (empty company must stay empty, not copy name): %#v", customer)
+	}
+	// Redundant company_name matching name (case/space-insensitive) must also be cleared.
+	redundant, err := normalizeTradeCustomerUpdate(&model.UpdateTradeCustomerRequest{
+		Name: " 俄罗斯Dmitry · 俄罗斯Dmitry ", CompanyName: "  俄罗斯dmitry  ", Source: "manual", Status: "lead", CustomerLevel: "B",
+	})
+	if err != nil {
+		t.Fatalf("normalize redundant customer update: %v", err)
+	}
+	if redundant.Name != "俄罗斯Dmitry" || redundant.CompanyName != "" {
+		t.Fatalf("expected deduplicated name with empty redundant company, got %#v", redundant)
+	}
+	// Distinct company_name must be preserved.
+	distinct, err := normalizeTradeCustomerUpdate(&model.UpdateTradeCustomerRequest{
+		Name: "Dmitry", CompanyName: "RusTech LLC", Source: "manual", Status: "active", CustomerLevel: "A",
+	})
+	if err != nil {
+		t.Fatalf("normalize distinct customer update: %v", err)
+	}
+	if distinct.Name != "Dmitry" || distinct.CompanyName != "RusTech LLC" {
+		t.Fatalf("expected distinct company preserved, got %#v", distinct)
 	}
 	if customer.Notes != "" {
 		t.Fatalf("notes should be clearable, got %q", customer.Notes)
@@ -501,5 +521,102 @@ func TestTradeProfitKeepsCNYCostWhateverTheRate(t *testing.T) {
 	profit = buildTradeProfitSummary(order, []model.TradeOrderItem{item})
 	if math.Abs(profit.TotalCostCNY-13000) > 0.001 {
 		t.Fatalf("a real USD cost converts at the order rate: %v", profit.TotalCostCNY)
+	}
+}
+
+func TestTradeCustomerPartyNormalizationAndDeduplication(t *testing.T) {
+	// cleanTradePartyText collapses whitespace and self-duplicated "X · X" strings.
+	cleanCases := map[string]string{
+		"  俄罗斯Dmitry  ":                  "俄罗斯Dmitry",
+		"俄罗斯Dmitry · 俄罗斯Dmitry":          "俄罗斯Dmitry",
+		"俄罗斯Dmitry · 俄罗斯dmitry":          "俄罗斯Dmitry",
+		"Acme   Corp · acme corp · East": "Acme Corp · East",
+		"Dmitry · RusTech LLC":           "Dmitry · RusTech LLC",
+		"   ":                            "",
+	}
+	for in, want := range cleanCases {
+		if got := cleanTradePartyText(in); got != want {
+			t.Errorf("cleanTradePartyText(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// normalizeTradeDistinctCompany drops redundant company names equal to primary name.
+	if got := normalizeTradeDistinctCompany("俄罗斯Dmitry", "俄罗斯Dmitry"); got != "" {
+		t.Errorf("expected empty company for exact match, got %q", got)
+	}
+	if got := normalizeTradeDistinctCompany("俄罗斯Dmitry", "  俄罗斯dmitry "); got != "" {
+		t.Errorf("expected empty company for case/space match, got %q", got)
+	}
+	if got := normalizeTradeDistinctCompany("俄罗斯Dmitry", "俄罗斯Dmitry · 俄罗斯Dmitry"); got != "" {
+		t.Errorf("expected empty company for corrupted duplicate match, got %q", got)
+	}
+	if got := normalizeTradeDistinctCompany("Dmitry", "RusTech LLC"); got != "RusTech LLC" {
+		t.Errorf("expected distinct company preserved, got %q", got)
+	}
+
+	// formatTradePartyPair never produces "X - X" or "X\nX".
+	if got := formatTradePartyPair("俄罗斯Dmitry", "俄罗斯Dmitry", " - "); got != "俄罗斯Dmitry" {
+		t.Errorf("formatTradePartyPair duplicate = %q, want 俄罗斯Dmitry", got)
+	}
+	if got := formatTradePartyPair("Dmitry", "RusTech LLC", " - "); got != "Dmitry - RusTech LLC" {
+		t.Errorf("formatTradePartyPair distinct = %q", got)
+	}
+
+	// matchExistingOwnerCustomerByName reuses same-owner customer for duplicate name
+	// (including legacy DB rows where CompanyName == Name), while allowing distinct companies.
+	legacyList := []model.TradeCustomer{
+		{ID: 12, CustomerCode: "CUS-000012", OwnerID: 9, Name: "俄罗斯Dmitry", CompanyName: "俄罗斯Dmitry"},
+		{ID: 15, CustomerCode: "CUS-000015", OwnerID: 9, Name: "John", CompanyName: "Alpha Corp"},
+	}
+	if matched := matchExistingOwnerCustomerByName(legacyList, " 俄罗斯dmitry ", ""); matched == nil || matched.ID != 12 {
+		t.Fatalf("expected legacy duplicate match ID=12, got %#v", matched)
+	}
+	if matched := matchExistingOwnerCustomerByName(legacyList, "俄罗斯Dmitry · 俄罗斯Dmitry", "俄罗斯Dmitry"); matched == nil || matched.ID != 12 {
+		t.Fatalf("expected corrupted duplicate input to match ID=12, got %#v", matched)
+	}
+	if matched := matchExistingOwnerCustomerByName(legacyList, "John", ""); matched == nil || matched.ID != 15 {
+		t.Fatalf("expected blank-company match ID=15, got %#v", matched)
+	}
+	if matched := matchExistingOwnerCustomerByName(legacyList, "John", "Alpha Corp"); matched == nil || matched.ID != 15 {
+		t.Fatalf("expected same-company match ID=15, got %#v", matched)
+	}
+	if matched := matchExistingOwnerCustomerByName(legacyList, "John", "Beta Corp"); matched != nil {
+		t.Fatalf("distinct company Beta Corp must NOT collide with Alpha Corp: got %#v", matched)
+	}
+}
+
+func TestCompanyPackingDocDeduplicatesIdenticalCustomerNameAndCompany(t *testing.T) {
+	order := &model.TradeOrder{
+		ID:              201,
+		OrderNo:         "FT-20261224-000201",
+		CustomerName:    "俄罗斯Dmitry",
+		CustomerCompany: "俄罗斯Dmitry",
+		Currency:        "USD",
+		CreatedAt:       time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
+		Access: &model.TradeOrderAccess{
+			CanViewCustomer: true,
+			CanViewPacking:  true,
+		},
+		Customer: &model.TradeCustomer{
+			Name:        "俄罗斯Dmitry",
+			CompanyName: "俄罗斯Dmitry",
+			ContactName: "俄罗斯Dmitry",
+		},
+		Items: []model.TradeOrderItem{{
+			ID: 1, LineNo: 1, SKU: "ABC-100", ProductName: "Motor", Quantity: 2, Unit: "PCS",
+		}},
+	}
+	profiles := defaultCompanyPackingListProfiles(model.TradePIProfile{CompanyName: "Seller Co."})
+	doc := buildCompanyPackingDoc(order, profiles[0], "", 1)
+	if doc.ShipToName != "俄罗斯Dmitry" || doc.ShipToCompany != "" {
+		t.Fatalf("expected deduplicated ShipToName=俄罗斯Dmitry and empty ShipToCompany, got name=%q company=%q", doc.ShipToName, doc.ShipToCompany)
+	}
+	html2Up := buildCompanyPackingLetter2UpHTML([]*companyPackingDoc{doc})
+	if strings.Contains(html2Up, "俄罗斯Dmitry - 俄罗斯Dmitry") {
+		t.Fatalf("letter_2up HTML repeated customer name: %s", html2Up)
+	}
+	htmlA4 := buildCompanyPackingA4HTML([]*companyPackingDoc{doc})
+	if strings.Contains(htmlA4, "俄罗斯Dmitry<br>俄罗斯Dmitry") || strings.Contains(htmlA4, "俄罗斯Dmitry\n俄罗斯Dmitry") {
+		t.Fatalf("A4 HTML repeated customer name: %s", htmlA4)
 	}
 }

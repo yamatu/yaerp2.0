@@ -342,8 +342,8 @@ func (s *TradeService) ensureSupplierByName(userID int64, name, currency, orderN
 	}
 	sup := &model.TradeSupplier{
 		OwnerID:         userID,
-		Name:            trimmed,
-		CompanyName:     trimmed,
+		Name:            cleanTradePartyText(trimmed),
+		CompanyName:     "",
 		DefaultCurrency: cur,
 		Status:          "active",
 		Notes:           fmt.Sprintf("采购执行（%s）时自动建档", orderNo),
