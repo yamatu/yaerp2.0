@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Loader2, Plus, RefreshCw, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeCustomerCreditEntry, TradeCustomerCreditLedger } from "@/types";
 
@@ -358,7 +359,7 @@ export function TradeCustomerCreditModal({
                         <td className="px-3 py-2.5 text-slate-600">
                           <div>{entry.note || "-"}</div>
                           {entry.created_by_name && (
-                            <div className="mt-0.5 text-[10px] text-slate-400">操作人：{entry.created_by_name}</div>
+                            <div className="mt-0.5 text-[10px] text-slate-400">操作人：{formatUserDisplayName(entry.created_by_name)}</div>
                           )}
                         </td>
                       </tr>

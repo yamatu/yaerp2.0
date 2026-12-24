@@ -453,7 +453,7 @@ func (s *TradeService) importTradeSheetRow(
 		}
 	}
 	order, err := s.CreateOrder(userID, &model.CreateTradeOrderRequest{
-		CustomerID: customerID, Title: title, Currency: currency, Confirmed: true,
+		CustomerID: customerID, OwnerID: ownerID, Title: title, Currency: currency, Confirmed: true,
 		ExchangeRateCNY: rate, PaymentFeeAmount: nonNegativeTradeValue(input.PaymentFee),
 		DealDate: dealDate, SettlementMonth: month, ShippingAddress: row.ShippingAddress,
 		Notes: row.Notes, ImportKey: row.ImportKey, ImportStage: stage,

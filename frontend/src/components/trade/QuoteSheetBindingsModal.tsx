@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type {
   TradeQuoteSheetBinding,
   TradeQuoteSheetCandidateWorkbook,
@@ -562,7 +563,7 @@ export function QuoteSheetBindingsModal({
                         </span>
                         {wb.owner_name && (
                           <span className="shrink-0 text-[10px] text-slate-400">
-                            {wb.owner_name}
+                            {formatUserDisplayName(wb.owner_name)}
                           </span>
                         )}
                       </div>

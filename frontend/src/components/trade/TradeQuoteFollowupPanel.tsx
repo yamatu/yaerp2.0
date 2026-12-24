@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type {
   TradeDeliveryScope,
   TradeOrder,
@@ -396,7 +397,7 @@ export function TradeQuoteFollowupPanel({
                     <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${stMeta.badge}`}>
                       {stMeta.label}
                     </span>
-                    <span className="font-medium text-slate-700">{entry.created_by_name || "业务员"}</span>
+                    <span className="font-medium text-slate-700">{formatUserDisplayName(entry.created_by_name) || "业务员"}</span>
                     <span className="tabular-nums text-slate-400">{formatDateTime(entry.created_at)}</span>
                   </div>
                   <div className="flex items-center gap-2">

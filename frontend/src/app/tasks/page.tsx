@@ -47,6 +47,7 @@ import {
   useMediaQuery,
 } from "@/hooks/useMobileGestures";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   ACT_AS_CHANGED_EVENT,
   AUTH_CLEARED_EVENT,
@@ -2051,10 +2052,10 @@ function NotificationList({
         );
         const targetMembersLabel =
           erpMeta && erpMeta.targetMemberNames.length > 0
-            ? `${erpMeta.targetMemberNames.join("、")}${erpMeta.positionName ? `（${erpMeta.positionName}）` : ""}`
+            ? `${erpMeta.targetMemberNames.map((n) => formatUserDisplayName(n) || n).join("、")}${erpMeta.positionName ? `（${erpMeta.positionName}）` : ""}`
             : erpMeta?.positionName || "";
         const actorLabel = erpMeta?.actorName
-          ? `${erpMeta.actorName}${erpMeta.actorPosition ? `（${erpMeta.actorPosition}）` : ""}`
+          ? `${formatUserDisplayName(erpMeta.actorName)}${erpMeta.actorPosition ? `（${erpMeta.actorPosition}）` : ""}`
           : "";
         return (
           <div
@@ -2405,7 +2406,7 @@ function RunDetailDialog({
                                 className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-xs"
                               >
                                 <span className="font-medium text-slate-700">
-                                  {assignee.username}
+                                  {formatUserDisplayName(assignee.username)}
                                 </span>
                                 <span className="text-slate-500">
                                   {statusLabels[assignee.status] ||

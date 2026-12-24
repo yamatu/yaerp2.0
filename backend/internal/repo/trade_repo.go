@@ -543,7 +543,7 @@ func (r *TradeRepo) DeleteNewlyCreatedCustomerByOwner(customerID, ownerID int64,
 	return r.GetCustomerDeleteRequest(requestID)
 }
 
-func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrderItem) error {
+func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrderItem, actorID ...int64) error {
 	source := strings.TrimSpace(order.Source)
 	if source == "" {
 		source = "manual"
@@ -627,11 +627,15 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 		item.UpdatedAt = now
 	}
 
+	eventActorID := order.OwnerID
+	if len(actorID) > 0 && actorID[0] > 0 {
+		eventActorID = actorID[0]
+	}
 	snapshot, _ := json.Marshal(map[string]any{"order_no": order.OrderNo, "title": order.Title})
 	if _, err := tx.Exec(
 		`INSERT INTO trade_order_stage_events (order_id, from_stage, to_stage, actor_id, note, snapshot)
 		 VALUES ($1, '', 'inquiry', $2, '创建询价业务单', $3)`,
-		order.ID, order.OwnerID, snapshot,
+		order.ID, eventActorID, snapshot,
 	); err != nil {
 		return fmt.Errorf("create trade stage event: %w", err)
 	}
@@ -2772,6 +2776,21 @@ func (r *TradeRepo) UpdateOrderDeal(orderID int64, dealDate *time.Time, settleme
 	)
 	if err != nil {
 		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (r *TradeRepo) UpdateOrderOwner(orderID, ownerID int64) error {
+	result, err := r.db.Exec(
+		`UPDATE trade_orders SET owner_id=$2, updated_at=NOW()
+		 WHERE id=$1 AND deleted_at IS NULL`,
+		orderID, ownerID,
+	)
+	if err != nil {
+		return fmt.Errorf("update trade order owner: %w", err)
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		return sql.ErrNoRows

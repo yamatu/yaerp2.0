@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Image as ImageIcon, Loader2, Upload, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { formatSettlementMonth } from "@/lib/tradeSettlement";
@@ -186,7 +187,11 @@ export function OrderSheetImportModal({
     }
   };
 
-  const ownerChoices = users.filter((user) => user.id !== currentUserId);
+  const currentUser = users.find((user) => user.id === currentUserId);
+  const currentUserLabel = currentUser?.username
+    ? `${formatUserDisplayName(currentUser.username)}（我）`
+    : "我自己";
+  const ownerChoices = users.filter((user) => user.id !== currentUserId && user.status !== 0);
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
@@ -267,14 +272,14 @@ export function OrderSheetImportModal({
                     {preview.exchange_rate > 0 ? `表格中的汇率 ${preview.exchange_rate}` : "表格里没有汇率，请手动填写"}
                   </span>
                 </label>
-                {canAssignOwner && ownerChoices.length > 0 ? (
+                {canAssignOwner && (ownerChoices.length > 0 || currentUser) ? (
                   <label className="block text-sm">
-                    <span className="mb-1 block text-xs font-medium text-slate-500">新客户归属业务员</span>
+                    <span className="mb-1 block text-xs font-medium text-slate-500">归属业务员</span>
                     <select value={ownerId} onChange={(event) => setOwnerId(Number(event.target.value))} className={inputClass}>
-                      <option value={0}>我自己</option>
+                      <option value={0}>{currentUserLabel}</option>
                       {ownerChoices.map((user) => (
                         <option key={user.id} value={user.id}>
-                          {user.username}
+                          {formatUserDisplayName(user.username)}
                         </option>
                       ))}
                     </select>

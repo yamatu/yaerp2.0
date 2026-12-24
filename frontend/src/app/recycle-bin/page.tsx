@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AuthGuard } from '@/components/auth/AuthGuard'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { DeletedTradeOrder, DeletedTradePaymentProof, Folder as FolderResource, RecycleBinContents, Workbook } from '@/types'
 
 const TRADE_STAGE_LABELS: Record<string, string> = {
@@ -170,8 +171,8 @@ function RecycleBinPageContent() {
         <div className="min-w-0">
           <div className="break-words text-sm font-semibold text-slate-900 sm:truncate">{workbook.name}</div>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-            <span>所有者：{workbook.owner_name || `用户 #${workbook.owner_id}`}</span>
-            <span>删除人：{workbook.deleted_by_name || `用户 #${workbook.deleted_by_id || '-'}`}</span>
+            <span>所有者：{formatUserDisplayName(workbook.owner_name) || `用户 #${workbook.owner_id}`}</span>
+            <span>删除人：{formatUserDisplayName(workbook.deleted_by_name) || `用户 #${workbook.deleted_by_id || '-'}`}</span>
             <span>{formatDate(workbook.deleted_at)}</span>
           </div>
         </div>
@@ -188,7 +189,7 @@ function RecycleBinPageContent() {
           <div className="break-words text-sm font-semibold text-slate-900 sm:truncate">{folder.name}</div>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
             <span>包含删除时的子目录和工作簿</span>
-            <span>删除人：{folder.deleted_by_name || `用户 #${folder.deleted_by_id || '-'}`}</span>
+            <span>删除人：{formatUserDisplayName(folder.deleted_by_name) || `用户 #${folder.deleted_by_id || '-'}`}</span>
             <span>{formatDate(folder.deleted_at)}</span>
           </div>
         </div>
@@ -212,8 +213,8 @@ function RecycleBinPageContent() {
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
               <span>客户：{customer}</span>
               <span>阶段：{TRADE_STAGE_LABELS[order.stage] || order.stage}</span>
-              <span>负责人：{order.owner_name || `用户 #${order.owner_id}`}</span>
-              <span>删除人：{order.deleted_by_name || `用户 #${order.deleted_by_id || '-'}`}</span>
+              <span>负责人：{formatUserDisplayName(order.owner_name) || `用户 #${order.owner_id}`}</span>
+              <span>删除人：{formatUserDisplayName(order.deleted_by_name) || `用户 #${order.deleted_by_id || '-'}`}</span>
               <span>{formatDate(order.deleted_at)}</span>
             </div>
             <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium text-slate-600">
@@ -245,11 +246,11 @@ function RecycleBinPageContent() {
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
               <span>业务单：{proof.order_no} {proof.order_title}</span>
               <span>第 {proof.quote_round_no} 轮报价</span>
-              <span>上传人：{proof.uploaded_by_name || `用户 #${proof.uploaded_by}`}</span>
+              <span>上传人：{formatUserDisplayName(proof.uploaded_by_name) || `用户 #${proof.uploaded_by}`}</span>
               {proof.size > 0 && <span>{formatFileSize(proof.size)}</span>}
             </div>
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">
-              <span>删除人：{proof.deleted_by_name || `用户 #${proof.deleted_by_id || '-'}`}</span>
+              <span>删除人：{formatUserDisplayName(proof.deleted_by_name) || `用户 #${proof.deleted_by_id || '-'}`}</span>
               <span>{formatDate(proof.deleted_at)}</span>
               {proof.note && <span className="min-w-0 break-words">备注：{proof.note}</span>}
             </div>

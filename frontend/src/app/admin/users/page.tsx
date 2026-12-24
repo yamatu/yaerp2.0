@@ -27,6 +27,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { getStoredUser, switchActAsUser } from '@/lib/auth'
 import type { AuthUser, PageData, Role } from '@/types'
 
@@ -172,7 +173,7 @@ export default function UsersManagementPage() {
       })
       ensureOk(response, '创建员工账号失败')
       setCreateOpen(false)
-      toast.success(`员工「${createForm.username.trim()}」已创建，请把初始密码告知本人。`)
+      toast.success(`员工「${formatUserDisplayName(createForm.username.trim())}」已创建，请把初始密码告知本人。`)
       await loadData()
     } catch (error) {
       setCreateError(errorText(error, '创建员工账号失败'))
@@ -213,7 +214,7 @@ export default function UsersManagementPage() {
     const wasActive = editingUser.status === 1
     if (wasActive && !editActive) {
       const ok = await confirm({
-        title: `停用员工「${editingUser.username}」？`,
+        title: `停用员工「${formatUserDisplayName(editingUser.username)}」？`,
         message: '停用后：',
         consequences: ['该账号立即在所有设备上退出登录，且无法再登录', '数据完整保留，之后可以随时重新启用', '不能再被加入部门、选为审批人或自动化规则负责人'],
         confirmText: '停用并保存',
@@ -260,7 +261,7 @@ export default function UsersManagementPage() {
           window.localStorage.setItem('current_user', JSON.stringify(nextStored))
         }
       }
-      const finalName = usernameChanged ? username : editingUser.username
+      const finalName = formatUserDisplayName(usernameChanged ? username : editingUser.username)
       toast.success(
         usernameChanged
           ? `员工已更名为「${finalName}」并保存，下次登录请使用新账号名`
@@ -284,7 +285,7 @@ export default function UsersManagementPage() {
       return
     }
     const ok = await confirm({
-      title: `重置「${editingUser.username}」的密码？`,
+      title: `重置「${formatUserDisplayName(editingUser.username)}」的密码？`,
       consequences: ['该员工所有已登录的设备会被强制退出', '请通过安全渠道把新密码告知员工，并提醒其登录后自行修改'],
       confirmText: '重置密码',
       tone: 'primary',
@@ -295,7 +296,7 @@ export default function UsersManagementPage() {
     try {
       ensureOk(await api.post(`/users/${editingUser.id}/password`, { new_password: newPassword.trim() }), '重置密码失败')
       setNewPassword('')
-      toast.success(isSelf(editingUser) ? '密码已重置，你需要用新密码重新登录。' : `已重置「${editingUser.username}」的密码`)
+      toast.success(isSelf(editingUser) ? '密码已重置，你需要用新密码重新登录。' : `已重置「${formatUserDisplayName(editingUser.username)}」的密码`)
     } catch (error) {
       setEditError(errorText(error, '重置密码失败'))
     } finally {
@@ -307,7 +308,7 @@ export default function UsersManagementPage() {
 
   const handleDelete = async (user: AuthUser) => {
     const ok = await confirm({
-      title: `永久删除员工「${user.username}」？`,
+      title: `永久删除员工「${formatUserDisplayName(user.username)}」？`,
       message: '此操作不可撤销。如只是员工离职或暂停使用，建议改为“停用”。',
       consequences: [
         '账号立即失效，所有设备退出登录',
@@ -321,7 +322,7 @@ export default function UsersManagementPage() {
     setDeletingId(user.id)
     try {
       ensureOk(await api.delete(`/users/${user.id}`), '删除员工账号失败')
-      toast.success(`员工「${user.username}」已删除，名下数据已转交给你`)
+      toast.success(`员工「${formatUserDisplayName(user.username)}」已删除，名下数据已转交给你`)
       await loadData()
     } catch (error) {
       toast.error(errorText(error, '删除员工账号失败'))
@@ -340,11 +341,11 @@ export default function UsersManagementPage() {
       render: (user) => (
         <div className="flex min-w-0 items-center gap-3">
           <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${user.status === 1 ? 'bg-[#2F567E] text-white' : 'bg-slate-200 text-slate-500'}`}>
-            {user.username.slice(0, 1).toUpperCase()}
+            {(formatUserDisplayName(user.username) || user.username).slice(0, 1).toUpperCase()}
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate font-semibold text-slate-900">{user.username}</span>
+              <span className="truncate font-semibold text-slate-900">{formatUserDisplayName(user.username)}</span>
               {isSelf(user) && <StatusBadge tone="sky">当前账号</StatusBadge>}
               {isDefaultAdmin(user) && <StatusBadge tone="violet">默认管理员</StatusBadge>}
             </div>
@@ -585,7 +586,7 @@ export default function UsersManagementPage() {
         onClose={() => setEditingUser(null)}
         busy={saving || resetting}
         variant="drawer"
-        title={editingUser ? `编辑员工：${editingUser.username}` : ''}
+        title={editingUser ? `编辑员工：${formatUserDisplayName(editingUser.username)}` : ''}
         description={editingUser ? `ID ${editingUser.id} · 创建于 ${formatDateTime(editingUser.created_at)}` : ''}
         icon={PencilLine}
         footer={

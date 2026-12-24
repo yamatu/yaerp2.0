@@ -28,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { DelegationsTab } from '@/components/admin/DelegationsTab'
 import { TradePermissionsTab } from '@/components/admin/TradePermissionsTab'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { URL_QUERY_CHANGED_EVENT } from '@/components/nav/appModules'
 import { permissionsHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
@@ -323,7 +324,7 @@ export default function PermissionsPage() {
     () =>
       principalType === 'department'
         ? departments.map((department) => ({ id: department.id, label: `${department.name}（${department.member_count} 人）` }))
-        : users.map((user) => ({ id: user.id, label: user.username })),
+        : users.map((user) => ({ id: user.id, label: formatUserDisplayName(user.username) })),
     [departments, principalType, users],
   )
 
@@ -716,14 +717,14 @@ export default function PermissionsPage() {
     () =>
       principalType === 'department'
         ? departments.map((department) => ({ id: department.id, label: department.name, description: `${department.member_count} 名成员${department.description ? ` · ${department.description}` : ''}` }))
-        : users.map((user) => ({ id: user.id, label: user.username, description: user.email })),
+        : users.map((user) => ({ id: user.id, label: formatUserDisplayName(user.username), description: user.email })),
     [departments, principalType, users],
   )
-  const userSelectOptions = useMemo(() => users.map((user) => ({ id: user.id, label: user.username, description: user.email })), [users])
+  const userSelectOptions = useMemo(() => users.map((user) => ({ id: user.id, label: formatUserDisplayName(user.username), description: user.email })), [users])
   const principalName = (type: PrincipalType, id: number) =>
     type === 'department'
       ? departments.find((department) => department.id === id)?.name || `已删除的部门 #${id}`
-      : allUsers.find((user) => user.id === id)?.username || `员工 #${id}`
+      : formatUserDisplayName(allUsers.find((user) => user.id === id)?.username) || `员工 #${id}`
   const legacyCount = (overview?.legacy.roles.length || 0) + (overview?.legacy.users.length || 0)
 
   const ruleColumns: Array<DataColumn<RangeRule>> = [
@@ -1012,9 +1013,9 @@ export default function PermissionsPage() {
                         ))}
                         {overview.legacy.users.map((user) => (
                           <li key={`user-${user.user_id}`} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs">
-                            <span className="font-semibold text-slate-800">员工「{user.username || `#${user.user_id}`}」</span>
+                            <span className="font-semibold text-slate-800">员工「{formatUserDisplayName(user.username) || `#${user.user_id}`}」</span>
                             <span className="text-slate-500">整表：{describeFlags(user)}</span>
-                            <IconButton icon={Trash2} label={`清理员工 ${user.username} 的旧版权限`} variant="danger-outline" className="ml-auto md:h-7 md:w-7" loading={busy === `legacy-user-${user.user_id}`} onClick={() => void deleteLegacy('user', { id: user.user_id, name: user.username || `#${user.user_id}` })} />
+                            <IconButton icon={Trash2} label={`清理员工 ${formatUserDisplayName(user.username) || `#${user.user_id}`} 的旧版权限`} variant="danger-outline" className="ml-auto md:h-7 md:w-7" loading={busy === `legacy-user-${user.user_id}`} onClick={() => void deleteLegacy('user', { id: user.user_id, name: formatUserDisplayName(user.username) || `#${user.user_id}` })} />
                           </li>
                         ))}
                       </ul>
@@ -1272,7 +1273,7 @@ export default function PermissionsPage() {
                         className="h-4 w-4 accent-slate-900"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-slate-800">{user.username}</span>
+                        <span className="block truncate text-sm font-medium text-slate-800">{formatUserDisplayName(user.username)}</span>
                         <span className="block truncate text-xs text-slate-400">{user.email}</span>
                       </span>
                     </label>

@@ -107,6 +107,7 @@ import {
   textToComposeHTML,
 } from "@/lib/mailComposeImages";
 import { getStoredUser, isAdmin, saveCurrentUser } from "@/lib/auth";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { sanitizeRichHtml } from "@/lib/sanitizeHtml";
 import type { AuthUser } from "@/types";
 
@@ -5704,7 +5705,7 @@ export default function MailPage() {
             <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3 sm:px-6">
               <MailAvatar
                 src={currentUser?.avatar}
-                label={currentUser?.username || account?.email_address || "我"}
+                label={formatUserDisplayName(currentUser?.username) || account?.email_address || "我"}
                 className="h-12 w-12"
               />
               <div className="min-w-0 flex-1">
@@ -5990,7 +5991,7 @@ export default function MailPage() {
                       }))
                     }
                     onUploadImage={uploadSignatureImage}
-                    displayName={account?.display_name || account?.username}
+                    displayName={account?.display_name || formatUserDisplayName(account?.username)}
                     emailAddress={account?.email_address}
                   />
                 </div>

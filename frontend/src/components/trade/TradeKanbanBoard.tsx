@@ -12,6 +12,7 @@ import {
   UserRound,
 } from "lucide-react";
 import type { TradeOrder, TradeStage } from "@/types";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { getForwarderBadgeInfo } from "./TradeForwarderPanel";
 import {
   getOrderProfitMissingFields,
@@ -287,7 +288,7 @@ const TradeKanbanBoard = memo(function TradeKanbanBoard({
                         <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pl-1 pt-2">
                           <span className="inline-flex min-w-0 items-center gap-1 text-[11px] text-slate-500">
                             <UserRound className="h-3 w-3 shrink-0 text-slate-400" />
-                            <span className="truncate">{order.owner_name || "负责人"}</span>
+                            <span className="truncate">{formatUserDisplayName(order.owner_name) || "负责人"}</span>
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
                             {Boolean(

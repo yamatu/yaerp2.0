@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { CalendarDays, Copy, Loader2, MapPin, Pencil, Save, X } from "lucide-react";
+import { CalendarDays, Copy, Loader2, MapPin, Pencil, Save, UserRound, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { formatSettlementMonth, settlementMonthFor } from "@/lib/tradeSettlement";
-import type { TradeOrder } from "@/types";
+import type { TradeOrder, User } from "@/types";
 
 const fieldClass =
   "h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm outline-none focus:border-slate-400";
@@ -23,18 +24,44 @@ export function OrderDealInfo({
   order,
   canEdit,
   canSeeAddress,
+  canAssignOwner = false,
+  users = [],
   startDay,
   onSaved,
 }: {
   order: TradeOrder;
   canEdit: boolean;
   canSeeAddress: boolean;
+  canAssignOwner?: boolean;
+  users?: User[];
   startDay?: number;
   onSaved: (order: TradeOrder) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [savingOwner, setSavingOwner] = useState(false);
+  const [ownerError, setOwnerError] = useState("");
   const address = order.shipping_address || "";
+  const activeUsers = users.filter((u) => u.status !== 0);
+
+  const changeOwner = async (nextOwnerID: number) => {
+    if (!nextOwnerID || nextOwnerID === order.owner_id) return;
+    setSavingOwner(true);
+    setOwnerError("");
+    try {
+      const response = await api.put<TradeOrder>(`/trade/orders/${order.id}/owner`, {
+        owner_id: nextOwnerID,
+      });
+      if (response.code !== 0 || !response.data) {
+        throw new Error(response.message || "更新负责业务员失败");
+      }
+      onSaved(response.data);
+    } catch (err) {
+      setOwnerError(err instanceof Error ? err.message : "更新负责业务员失败");
+    } finally {
+      setSavingOwner(false);
+    }
+  };
 
   const copyAddress = async () => {
     try {
@@ -47,7 +74,43 @@ export function OrderDealInfo({
   };
 
   return (
-    <div className="grid gap-px border-b border-slate-200 bg-slate-200 sm:grid-cols-[1fr_1fr_2fr]">
+    <div className="grid gap-px border-b border-slate-200 bg-slate-200 sm:grid-cols-[1fr_1fr_1fr_2fr]">
+      <div className="bg-white px-4 py-3">
+        <div className="flex items-center gap-1 text-xs text-slate-400">
+          <UserRound className="h-3.5 w-3.5" />
+          负责业务员
+        </div>
+        <div className="mt-1">
+          {canAssignOwner && activeUsers.length > 0 ? (
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="更改订单负责业务员"
+                value={order.owner_id || 0}
+                disabled={savingOwner}
+                onChange={(event) => void changeOwner(Number(event.target.value))}
+                className="h-7 max-w-[140px] rounded-md border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 outline-none focus:border-[#2F567E] disabled:opacity-50"
+              >
+                {!activeUsers.some((u) => u.id === order.owner_id) && order.owner_id > 0 && (
+                  <option value={order.owner_id}>
+                    {formatUserDisplayName(order.owner_name) || `用户 #${order.owner_id}`}
+                  </option>
+                )}
+                {activeUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {formatUserDisplayName(u.username)}
+                  </option>
+                ))}
+              </select>
+              {savingOwner && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2F567E]" />}
+            </div>
+          ) : (
+            <div className="text-sm font-semibold text-slate-900">
+              {formatUserDisplayName(order.owner_name) || "-"}
+            </div>
+          )}
+          {ownerError && <div className="mt-1 text-[11px] text-rose-600">{ownerError}</div>}
+        </div>
+      </div>
       <div className="bg-white px-4 py-3">
         <div className="flex items-center gap-1 text-xs text-slate-400">
           <CalendarDays className="h-3.5 w-3.5" />

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { ArrowRightLeft, RefreshCw, Save, Trash2, UserCheck, Users } from 'lucide-react'
 import api from '@/lib/api'
 import { switchActAsUser } from '@/lib/auth'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { ImpersonationTarget, User, UserDelegation } from '@/types'
 import {
   Button,
@@ -71,7 +72,7 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
         const isAdminUser = u.roles?.some((r) => r.code === 'admin')
         return {
           id: u.id,
-          label: `${u.username}${isAdminUser ? '（管理员）' : ''}`,
+          label: `${formatUserDisplayName(u.username)}${isAdminUser ? '（管理员）' : ''}`,
           description: u.email,
         }
       }),
@@ -232,7 +233,7 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-semibold text-slate-900">{target.username}</span>
+                    <span className="truncate text-sm font-semibold text-slate-900">{formatUserDisplayName(target.username)}</span>
                     {target.ordoro_configured && <StatusBadge tone="emerald">Ordoro</StatusBadge>}
                   </div>
                   <div className="truncate text-xs text-slate-500">
@@ -313,7 +314,7 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
                     key={user.id}
                     checked={selectedTargetIds.includes(user.id)}
                     onChange={() => toggleTarget(user.id)}
-                    label={user.username}
+                    label={formatUserDisplayName(user.username)}
                     hint={user.email}
                   />
                 ))}
@@ -352,9 +353,9 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
                 <tbody className="divide-y divide-slate-100">
                   {delegations.map((row) => (
                     <tr key={row.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 pr-3 font-medium text-slate-900">{row.operator_username}</td>
+                      <td className="py-2.5 pr-3 font-medium text-slate-900">{formatUserDisplayName(row.operator_username)}</td>
                       <td className="py-2.5 pr-3">
-                        <div className="font-medium text-slate-800">{row.target_username}</div>
+                        <div className="font-medium text-slate-800">{formatUserDisplayName(row.target_username)}</div>
                         <div className="text-xs text-slate-400">{row.target_email}</div>
                       </td>
                       <td className="py-2.5 pr-3">

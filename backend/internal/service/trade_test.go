@@ -620,3 +620,53 @@ func TestCompanyPackingDocDeduplicatesIdenticalCustomerNameAndCompany(t *testing
 		t.Fatalf("A4 HTML repeated customer name: %s", htmlA4)
 	}
 }
+
+func TestResolveTradeOrderOwnerDefaultsToOperatorNeverCustomerOwner(t *testing.T) {
+	users := map[int64]*model.User{
+		1: {ID: 1, Username: "admin", Status: 1},
+		2: {ID: 2, Username: "flora", Status: 1},
+		5: {ID: 5, Username: "calara", Status: 1},
+		9: {ID: 9, Username: "janice", Status: 1},
+		8: {ID: 8, Username: "disabled_user", Status: 0},
+	}
+	lookup := func(id int64) (*model.User, error) {
+		u, ok := users[id]
+		if !ok {
+			return nil, errors.New("not found")
+		}
+		return u, nil
+	}
+
+	// Boss janice (id=9, admin) creates an order without explicit owner_id
+	// (even if the selected customer belongs to admin id=1): MUST belong to janice!
+	ownerID, ownerName, err := resolveTradeOrderOwner(9, true, 0, lookup)
+	if err != nil || ownerID != 9 || ownerName != "janice" {
+		t.Fatalf("admin creating order must default to operator (9, janice), got (%d, %q, %v)", ownerID, ownerName, err)
+	}
+
+	// Admin janice explicitly assigns order to flora (id=2): honored.
+	ownerID, ownerName, err = resolveTradeOrderOwner(9, true, 2, lookup)
+	if err != nil || ownerID != 2 || ownerName != "flora" {
+		t.Fatalf("admin explicit assign must honor target (2, flora), got (%d, %q, %v)", ownerID, ownerName, err)
+	}
+
+	// Admin assigning inactive/unknown user fails cleanly.
+	if _, _, err := resolveTradeOrderOwner(9, true, 8, lookup); err == nil {
+		t.Fatal("expected error when assigning disabled user")
+	}
+	if _, _, err := resolveTradeOrderOwner(9, true, 999, lookup); err == nil {
+		t.Fatal("expected error when assigning nonexistent user")
+	}
+
+	// Non-admin salesperson calara (id=5) cannot reassign to another owner; stays calara.
+	ownerID, ownerName, err = resolveTradeOrderOwner(5, false, 2, lookup)
+	if err != nil || ownerID != 5 || ownerName != "calara" {
+		t.Fatalf("non-admin must always own own created order (5, calara), got (%d, %q, %v)", ownerID, ownerName, err)
+	}
+
+	// Impersonation: effective userID is calara (5), so created order belongs to calara.
+	ownerID, ownerName, err = resolveTradeOrderOwner(5, false, 0, lookup)
+	if err != nil || ownerID != 5 || ownerName != "calara" {
+		t.Fatalf("impersonated operator must own created order (5, calara), got (%d, %q, %v)", ownerID, ownerName, err)
+	}
+}

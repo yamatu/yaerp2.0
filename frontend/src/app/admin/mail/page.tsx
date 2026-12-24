@@ -25,6 +25,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 
 interface MailServerSettings {
   enabled: boolean
@@ -180,7 +181,7 @@ export default function AdminMailPage() {
       mobile: 'title',
       render: (account) => (
         <div className="min-w-0">
-          <div className="truncate font-semibold text-slate-900">{account.username}</div>
+          <div className="truncate font-semibold text-slate-900">{formatUserDisplayName(account.username)}</div>
           <div className="truncate text-xs text-slate-500">{account.email_address}</div>
         </div>
       ),

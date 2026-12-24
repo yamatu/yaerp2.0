@@ -22,6 +22,7 @@ import {
   getFollowupUrgency,
 } from "@/components/trade/TradeQuoteFollowupPanel";
 import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeAccessProfile, TradeOrder } from "@/types";
 
 type QuoteSubFilter = "all" | "pending_sourcing" | "quoting" | "due_followup" | "lost";
@@ -439,7 +440,7 @@ export function TradeQuotesWorkspace({
                             })() : (
                               <div className="text-xs text-slate-400">受限客户</div>
                             )}
-                            <div className="mt-0.5 text-[11px] text-slate-500">业务员：{q.owner_name || "-"}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">业务员：{formatUserDisplayName(q.owner_name) || "-"}</div>
                           </td>
                         )}
                         <td className="px-3 py-3">
@@ -649,7 +650,7 @@ export function TradeQuotesWorkspace({
                       {rowCanViewCustomer && (
                         <div className="mt-1 text-sm font-semibold text-slate-900">
                           {cleanDisplayText(q.customer_name)}
-                          <span className="ml-1.5 text-xs font-normal text-slate-400">· {q.owner_name}</span>
+                          <span className="ml-1.5 text-xs font-normal text-slate-400">· {formatUserDisplayName(q.owner_name)}</span>
                         </div>
                       )}
                     </div>

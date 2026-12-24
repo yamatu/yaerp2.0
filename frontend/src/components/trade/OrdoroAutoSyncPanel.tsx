@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { ACT_AS_CHANGED_EVENT } from "@/lib/auth";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import {
@@ -557,7 +558,7 @@ export function OrdoroAutoSyncPanel({
               : "已暂停";
       return {
         value: String(acc.user_id),
-        label: acc.username || `用户 #${acc.user_id}`,
+        label: formatUserDisplayName(acc.username) || `用户 #${acc.user_id}`,
         description: acc.company_name || undefined,
         badge,
       };
@@ -669,7 +670,7 @@ export function OrdoroAutoSyncPanel({
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <Users className="h-3.5 w-3.5 text-[#2F567E]" />
-                查看已开通员工账号（{overview.accounts[0].username}）
+                查看已开通员工账号（{formatUserDisplayName(overview.accounts[0].username)}）
               </button>
             )}
           </div>
@@ -680,7 +681,7 @@ export function OrdoroAutoSyncPanel({
             <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                该员工（{state.username}）的 Ordoro 账号目前处于停用状态，自动定时任务不会调度执行。如需恢复，请在「流程与权限 → Ordoro」中重新启用账号。
+                该员工（{formatUserDisplayName(state.username)}）的 Ordoro 账号目前处于停用状态，自动定时任务不会调度执行。如需恢复，请在「流程与权限 → Ordoro」中重新启用账号。
               </span>
             </div>
           )}
@@ -735,7 +736,7 @@ export function OrdoroAutoSyncPanel({
                     <span className="font-semibold text-slate-800">
                       {state.company_name || "Ordoro 店铺"}
                     </span>
-                    {state.username && <span> · 负责人 {state.username}</span>}
+                    {state.username && <span> · 负责人 {formatUserDisplayName(state.username)}</span>}
                   </div>
                 </div>
 
@@ -1369,7 +1370,7 @@ export function OrdoroAutoSyncPanel({
               </h2>
               {state?.configured && (
                 <span className="hidden rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 sm:inline-block">
-                  {state.company_name || state.username}
+                  {state.company_name || formatUserDisplayName(state.username)}
                 </span>
               )}
               {effectiveReadOnly && (

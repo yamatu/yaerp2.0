@@ -4,6 +4,7 @@ import { useState } from "react";
 import { FlipHorizontal2, ImagePlus, Loader2, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import api from "@/lib/api";
 import { FilePreviewModal, type FilePreviewItem } from "@/components/ui/FilePreviewModal";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { imageTransformLabel, transformRemoteImage, type ImageTransform } from "@/lib/imageTransform";
 import type { TradeOrder } from "@/types";
 
@@ -34,7 +35,7 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
         name: photo.filename,
         url: photo.attachment_url,
         mimeType: "image/jpeg",
-        meta: ["📦 装箱完成图（箱子+标签）", photo.sku, photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+        meta: ["📦 装箱完成图（箱子+标签）", photo.sku, formatUserDisplayName(photo.uploaded_by_name), photo.note].filter(Boolean).join(" · "),
         attachmentID: photo.attachment_id,
         deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
         editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),
@@ -72,7 +73,7 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
         name: photo.filename,
         url: photo.attachment_url,
         mimeType: "image/jpeg",
-        meta: ["📷 产品实拍", photo.sku, photo.uploaded_by_name, photo.note].filter(Boolean).join(" · "),
+        meta: ["📷 产品实拍", photo.sku, formatUserDisplayName(photo.uploaded_by_name), photo.note].filter(Boolean).join(" · "),
         attachmentID: photo.attachment_id,
         deletePath: `/trade/orders/${order.id}/inspection-photos/${photo.id}`,
         editable: Boolean(access?.can_manage_inspection_photos || photo.uploaded_by === userID),
@@ -89,7 +90,7 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
       meta: [
         photo.photo_category === "packing" ? "📦 装箱完成图（箱子+标签）" : "📷 产品实拍",
         photo.sku || (photo.photo_category === "packing" ? "整单装箱" : "整单实拍"),
-        photo.uploaded_by_name,
+        formatUserDisplayName(photo.uploaded_by_name),
         photo.note,
       ]
         .filter(Boolean)

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { imageThumbnailUrl } from '@/lib/imageTransform'
 import type { Channel, ChannelMember, ChannelMessage, WhatsAppChannelLink } from '@/types'
 
@@ -162,21 +163,24 @@ export function ChannelInfoDrawer({
               )}
             </div>
             <div className="grid grid-cols-5 gap-2.5">
-              {members.slice(0, 14).map((member) => (
-                <div key={member.user_id} className="flex flex-col items-center gap-1" title={`${member.username}${member.role === 'owner' ? '（群主）' : ''}`}>
+              {members.slice(0, 14).map((member) => {
+                const memberDisplayName = formatUserDisplayName(member.username) || member.username
+                return (
+                <div key={member.user_id} className="flex flex-col items-center gap-1" title={`${memberDisplayName}${member.role === 'owner' ? '（群主）' : ''}`}>
                   <div className="relative flex h-10 w-10 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#2F6EA5] to-[#1E3A5F] text-xs font-semibold text-white">
                     {member.avatar ? (
-                      <img src={member.avatar} alt={member.username} className="h-full w-full object-cover" />
+                      <img src={member.avatar} alt={memberDisplayName} className="h-full w-full object-cover" />
                     ) : (
-                      initials(member.username)
+                      initials(memberDisplayName)
                     )}
                     {member.role === 'owner' && (
                       <span className="absolute -bottom-0.5 rounded-full bg-amber-500 px-1 text-[8px] font-bold leading-tight text-white">主</span>
                     )}
                   </div>
-                  <span className="w-full truncate text-center text-[10px] text-slate-600">{member.username}</span>
+                  <span className="w-full truncate text-center text-[10px] text-slate-600">{memberDisplayName}</span>
                 </div>
-              ))}
+                )
+              })}
               {channel.can_manage && (
                 <button
                   type="button"
@@ -262,7 +266,7 @@ export function ChannelInfoDrawer({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-slate-800">{item.attachment_filename || '附件'}</div>
                     <div className="text-[10px] text-slate-400">
-                      {item.sender_name || '成员'} · {formatSize(item.attachment_size)}
+                      {formatUserDisplayName(item.sender_name) || '成员'} · {formatSize(item.attachment_size)}
                     </div>
                   </div>
                   <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" />

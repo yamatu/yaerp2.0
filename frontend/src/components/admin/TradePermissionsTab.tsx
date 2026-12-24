@@ -17,6 +17,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type {
   TradeModules,
   TradeOwnerVisibility,
@@ -374,7 +375,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
       if (hasBuy && hasSell) {
         alerts.push({
           userId: user.id,
-          username: user.username,
+          username: formatUserDisplayName(user.username),
           kind: 'mixed',
           message:
             '同时分配了「卖价侧（业务员/对客报价）」与「采购侧（寻源/采购员）」岗位。系统虽已开启互斥保护，仍建议将销售与采购账号分离，避免跨环节比对利润。',
@@ -384,7 +385,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
       if (hasBuy && !hasSell && payAccess !== 'none') {
         alerts.push({
           userId: user.id,
-          username: user.username,
+          username: formatUserDisplayName(user.username),
           kind: 'payment',
           message:
             '该采购账号被额外授予了「收款水单」查看权限，客户打款水单可能暴露销售收款总额，建议将水单权限设为「不可见」。',
@@ -427,7 +428,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
     }
     setError('')
     setNotice(
-      `已为「${target?.username || `账号 #${presetUserId}`}」套用【${preset.name}】模板，请点击右上角「保存岗位分配」使其生效。`,
+      `已为「${formatUserDisplayName(target?.username) || `账号 #${presetUserId}`}」套用【${preset.name}】模板，请点击右上角「保存岗位分配」使其生效。`,
     )
   }
 
@@ -564,7 +565,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
                   const isAdm = u.roles?.some((r) => r.code === 'admin')
                   return (
                     <option key={u.id} value={String(u.id)}>
-                      {u.username}
+                      {formatUserDisplayName(u.username)}
                       {isAdm ? '（管理员）' : ''}
                     </option>
                   )
@@ -778,7 +779,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
                         onChange={() => togglePositionMember(pos.code, user.id)}
                         label={
                           <span className="flex items-center gap-1.5">
-                            <span className="truncate">{user.username}</span>
+                            <span className="truncate">{formatUserDisplayName(user.username)}</span>
                             {isAdminUser && (
                               <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
                                 Admin
@@ -916,7 +917,7 @@ export function TradePermissionsTab({ users }: TradePermissionsTabProps) {
                 return (
                   <div key={user.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
                     <div className="min-w-0">
-                      <div className="truncate font-medium text-slate-800">{user.username}</div>
+                      <div className="truncate font-medium text-slate-800">{formatUserDisplayName(user.username)}</div>
                       <div className="truncate text-xs text-slate-400">{user.email}</div>
                     </div>
                     <SelectInput

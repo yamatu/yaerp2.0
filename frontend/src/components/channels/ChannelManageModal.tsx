@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type {
   AIAssistant,
   AuthUser,
@@ -494,7 +495,7 @@ export function ChannelManageModal({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <span className="truncate text-xs font-semibold text-slate-900">
-                                {member.username}
+                                {formatUserDisplayName(member.username)}
                               </span>
                               {member.role === 'owner' && (
                                 <span className="shrink-0 rounded bg-[#2F567E]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
@@ -574,7 +575,7 @@ export function ChannelManageModal({
                               {initials(user.username)}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-semibold text-slate-800">{user.username}</div>
+                              <div className="truncate text-xs font-semibold text-slate-800">{formatUserDisplayName(user.username)}</div>
                               <div className="truncate text-[11px] text-slate-400">{user.email}</div>
                             </div>
                             <span

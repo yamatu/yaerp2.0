@@ -80,6 +80,7 @@ import { useFileManager } from '@/hooks/useFileManager'
 import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPreference } from '@/hooks/useUserPreference'
 import api from '@/lib/api'
 import { getStoredUser, isAdmin } from '@/lib/auth'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { notifyDataChanged } from '@/lib/dataEvents'
 import { consumeReturnTarget } from '@/lib/returnNavigation'
 import { imageThumbnailUrl, imageTransformLabel, transformRemoteImage, type ImageTransform } from '@/lib/imageTransform'
@@ -683,7 +684,7 @@ export default function ChannelsPage() {
     for (const member of channelMembers) {
       if (member.user_id === currentUserId) continue
       if (!kw || member.username.toLowerCase().includes(kw)) {
-        list.push({ key: `u-${member.user_id}`, label: member.username, kind: 'member', avatar: member.avatar })
+        list.push({ key: `u-${member.user_id}`, label: formatUserDisplayName(member.username) || member.username, kind: 'member', avatar: member.avatar })
       }
     }
     return list.slice(0, 8)
@@ -3244,7 +3245,7 @@ export default function ChannelsPage() {
     const selected = messages.filter((m) => selectedMessageIds.includes(m.id) && !m.recalled_at)
     if (selected.length === 0) return
     const text = selected
-      .map((m) => `${m.sender_name || m.assistant_name || m.external_sender_name || '成员'} (${formatTime(m.created_at)}): ${messagePreview(m)}`)
+      .map((m) => `${formatUserDisplayName(m.sender_name) || m.assistant_name || m.external_sender_name || '成员'} (${formatTime(m.created_at)}): ${messagePreview(m)}`)
       .join('\n')
     await copyText(text, `已合并复制 ${selected.length} 条消息`)
   }
@@ -3317,9 +3318,9 @@ export default function ChannelsPage() {
                       className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#2481CC] to-[#2F567E] text-xs font-bold text-white shadow-2xs ring-2 ring-[#2481CC]/15 transition hover:opacity-90"
                     >
                       {currentUser?.avatar ? (
-                        <img src={currentUser.avatar} alt={currentUser.username} className="h-full w-full object-cover" />
+                        <img src={currentUser.avatar} alt={formatUserDisplayName(currentUser.username) || currentUser.username} className="h-full w-full object-cover" />
                       ) : (
-                        initials(currentUser?.username || 'ME')
+                        initials(formatUserDisplayName(currentUser?.username) || 'ME')
                       )}
                     </a>
                     <div className="min-w-0">
@@ -3446,7 +3447,7 @@ export default function ChannelsPage() {
                           <span className="shrink-0 text-[10.5px] text-slate-400">{formatChannelTime(result.created_at)}</span>
                         </div>
                         <div className="mt-0.5 line-clamp-1 text-xs text-slate-600">{result.content || result.attachment_filename || result.linked_sheet_name || result.linked_workbook_name || '消息'}</div>
-                        <div className="mt-0.5 truncate text-[10.5px] text-slate-400">{result.sender_name || `用户 #${result.sender_id}`}</div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-slate-400">{formatUserDisplayName(result.sender_name) || `用户 #${result.sender_id}`}</div>
                       </div>
                     </button>
                   ))
@@ -3461,10 +3462,10 @@ export default function ChannelsPage() {
                   const isActive = channel.id === activeChannelId && !compactLayout
                   const displayName = channelDisplayName(channel)
                   const subtitle = channel.last_message_preview
-                    ? `${channel.last_message_sender_name ? `${channel.last_message_sender_name}: ` : ''}${channel.last_message_preview}`
+                    ? `${channel.last_message_sender_name ? `${formatUserDisplayName(channel.last_message_sender_name)}: ` : ''}${channel.last_message_preview}`
                     : channel.channel_type === 'ai_private'
                       ? 'AI 专属助手对话'
-                      : (channel.remark || channel.description || `${channel.owner_name || '成员'} 创建的群聊`)
+                      : (channel.remark || channel.description || `${formatUserDisplayName(channel.owner_name) || '成员'} 创建的群聊`)
                   return (
                   <div
                     key={channel.id}
@@ -3805,7 +3806,7 @@ export default function ChannelsPage() {
                         {messages.map((message, idx) => {
                           const isAI = message.sender_type === 'ai'
                           const isMine = !isAI && message.sender_type !== 'whatsapp' && currentUserId === message.sender_id
-                          const senderName = isAI ? (message.assistant_name || 'AI 助手') : (message.external_sender_name || message.sender_name || `用户 #${message.sender_id}`)
+                          const senderName = isAI ? (message.assistant_name || 'AI 助手') : (message.external_sender_name || formatUserDisplayName(message.sender_name) || `用户 #${message.sender_id}`)
                           const prevMessage = idx > 0 ? messages[idx - 1] : null
                           const showTimeDivider = !prevMessage || (new Date(message.created_at).getTime() - new Date(prevMessage.created_at).getTime()) > 8 * 60 * 1000
                           const sameSenderAsPrev = Boolean(
@@ -3893,7 +3894,7 @@ export default function ChannelsPage() {
                                           }}
                                           className={`mb-1.5 block w-full min-w-0 rounded-lg border-l-[3px] px-2.5 py-1 text-left text-xs transition ${isMine ? 'border-[#2481CC] bg-[#2481CC]/8 text-slate-700 hover:bg-[#2481CC]/12' : 'border-[#2481CC] bg-sky-50/80 text-slate-600 hover:bg-sky-50'}`}
                                         >
-                                          <span className="block truncate font-semibold text-[#1D6FA5]">{message.reply_sender_name || message.reply_snapshot_sender || '引用消息'}</span>
+                                          <span className="block truncate font-semibold text-[#1D6FA5]">{formatUserDisplayName(message.reply_sender_name) || message.reply_snapshot_sender || '引用消息'}</span>
                                           <span className="mt-0.5 block max-w-[min(28rem,70vw)] truncate opacity-80">{message.reply_recalled_at ? '原消息已撤回' : (message.reply_content || message.reply_attachment_filename || message.reply_snapshot_content || '引用消息')}</span>
                                         </button>
                                       )}
@@ -4058,7 +4059,7 @@ export default function ChannelsPage() {
                         <div className="flex items-center gap-3 border-b border-sky-100 bg-sky-50 px-3 py-2">
                           <Reply className="h-4 w-4 shrink-0 text-sky-600" />
                           <div className="min-w-0 flex-1">
-                            <div className="text-xs font-semibold text-sky-800">回复 {replyingToMessage.sender_name || `用户 #${replyingToMessage.sender_id}`}</div>
+                            <div className="text-xs font-semibold text-sky-800">回复 {formatUserDisplayName(replyingToMessage.sender_name) || `用户 #${replyingToMessage.sender_id}`}</div>
                             <div className="mt-0.5 truncate text-xs text-slate-500">{messagePreview(replyingToMessage)}</div>
                           </div>
                           <button type="button" onClick={() => setReplyingToMessage(null)} className="inline-flex h-10 w-10 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-slate-700" title="取消回复"><X className="h-3.5 w-3.5" /></button>
@@ -4241,7 +4242,7 @@ export default function ChannelsPage() {
                         <button type="button" onClick={() => setComposerSheetOpen(true)} disabled={sending || Boolean(editingMessage)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="添加图片、文件或表格" aria-label="添加图片、文件或表格">
                           <Plus className="h-6 w-6" />
                         </button>
-                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${replyingToMessage.sender_name || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-32 md:min-h-[52px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
+                        <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${formatUserDisplayName(replyingToMessage.sender_name) || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-32 md:min-h-[52px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
                         <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
                           <Camera className="h-5 w-5" />
                         </button>
@@ -4349,7 +4350,7 @@ export default function ChannelsPage() {
                     <span className="mb-1.5 block text-xs font-medium text-slate-600">发送账号</span>
                     <select value={historySenderId} onChange={(event) => setHistorySenderId(event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none focus:border-sky-300">
                       <option value="">全部账号</option>
-                      {historyUsers.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
+                      {historyUsers.map((user) => <option key={user.id} value={user.id}>{formatUserDisplayName(user.username)}</option>)}
                     </select>
                   </label>
                 </div>
@@ -4390,7 +4391,7 @@ export default function ChannelsPage() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                            <span className="min-w-0 flex-1 truncate font-medium text-slate-600">#{result.channel_name} · {result.sender_name || `用户 #${result.sender_id}`}</span>
+                            <span className="min-w-0 flex-1 truncate font-medium text-slate-600">#{result.channel_name} · {formatUserDisplayName(result.sender_name) || `用户 #${result.sender_id}`}</span>
                             <span className="shrink-0">{formatTime(result.created_at)}</span>
                           </div>
                           <div className="mt-1 line-clamp-2 text-xs leading-5 text-slate-700">{result.content || result.attachment_filename || result.linked_sheet_name || result.linked_workbook_name || '消息'}</div>
@@ -4692,7 +4693,7 @@ export default function ChannelsPage() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-[13.5px] font-semibold text-slate-800">{folder.name}</div>
-                          <div className="mt-0.5 truncate text-[11px] text-slate-400">文件夹 · {folder.owner_name || `用户 #${folder.owner_id}`}</div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400">文件夹 · {formatUserDisplayName(folder.owner_name) || `用户 #${folder.owner_id}`}</div>
                         </div>
                         <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
                       </button>
@@ -4724,7 +4725,7 @@ export default function ChannelsPage() {
                               {workbook.name}
                             </div>
                             <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
-                              <span className="min-w-0 flex-1 truncate">{workbook.owner_name || `用户 #${workbook.owner_id}`}</span>
+                              <span className="min-w-0 flex-1 truncate">{formatUserDisplayName(workbook.owner_name) || `用户 #${workbook.owner_id}`}</span>
                               <span className="shrink-0">{formatChannelTime(workbook.updated_at)}</span>
                             </div>
                           </div>

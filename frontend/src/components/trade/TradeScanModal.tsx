@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeOrder, TradeOrderItem } from "@/types";
 
 export interface TradeScanOrderHit {
@@ -478,7 +479,7 @@ export function TradeScanModal({
                   <div>
                     <div className="text-[10px] text-slate-400">负责业务员</div>
                     <div className="font-medium text-slate-700">
-                      {order.owner_name || "-"}
+                      {formatUserDisplayName(order.owner_name) || "-"}
                     </div>
                   </div>
                   {order.ordoro_order_number && (

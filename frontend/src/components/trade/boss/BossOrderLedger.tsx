@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { TradeBossOrderItemSummary, TradeBossOrderSummary } from "@/types";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   cnySymbol,
   formatDate,
@@ -318,7 +319,7 @@ export function BossOrderLedger({
                 onClick={() => onClearCrossFilter("owner")}
                 className="inline-flex items-center gap-1 rounded-md bg-[#2F567E]/10 px-2 py-0.5 font-medium text-[#2F567E]"
               >
-                业务员: {selectedOwner} <X className="h-3 w-3" />
+                业务员: {formatUserDisplayName(selectedOwner) || selectedOwner} <X className="h-3 w-3" />
               </button>
             )}
             {selectedCustomer && (
@@ -488,7 +489,7 @@ export function BossOrderLedger({
                             <p className="max-w-[160px] truncate font-medium text-slate-800">
                               {ord.customer_name || "未命名客户"}
                             </p>
-                            <p className="text-[10px] text-slate-400">{ord.owner_name || "未分配"}</p>
+                            <p className="text-[10px] text-slate-400">{formatUserDisplayName(ord.owner_name) || "未分配"}</p>
                           </td>
                           <td className="px-2 py-2.5">
                             <span
@@ -719,7 +720,7 @@ export function BossOrderLedger({
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-600">
-                          {ord.customer_name} · {ord.owner_name} · {formatDate(ord.deal_date || ord.completed_at)}
+                          {ord.customer_name} · {formatUserDisplayName(ord.owner_name) || "未分配"} · {formatDate(ord.deal_date || ord.completed_at)}
                         </p>
                       </div>
                       <div className="shrink-0 text-right tabular-nums">
@@ -836,7 +837,7 @@ export function BossOrderLedger({
                     </td>
                     <td className="px-2 py-2.5">
                       <p className="max-w-[140px] truncate text-slate-800">{order.customer_name}</p>
-                      <p className="text-[10px] text-slate-400">{order.owner_name}</p>
+                      <p className="text-[10px] text-slate-400">{formatUserDisplayName(order.owner_name) || "未分配"}</p>
                     </td>
                     <td className="px-2 py-2.5 text-slate-600">{item.supplier_name || "-"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums text-slate-700">
@@ -887,7 +888,7 @@ export function BossOrderLedger({
                       </span>
                     </p>
                     <p className="truncate text-[11px] text-slate-500">
-                      {order.order_no} · {order.customer_name} · {order.owner_name}
+                      {order.order_no} · {order.customer_name} · {formatUserDisplayName(order.owner_name) || "未分配"}
                     </p>
                   </div>
                   <div className="shrink-0 text-right tabular-nums">

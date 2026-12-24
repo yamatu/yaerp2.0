@@ -9,6 +9,7 @@ import { useWorkbooks } from '@/hooks/useSheet'
 import { useAIConversations } from '@/hooks/useAIConversations'
 import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPreference } from '@/hooks/useUserPreference'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { acquirePageScrollLock } from '@/lib/scrollLock'
 import { ACT_AS_CHANGED_EVENT, getActAsUserId, getStoredUser } from '@/lib/auth'
 import { AI_CONTEXT_DROP_EVENT, getActiveSelection, getActiveSheet, isContextDrag, prepareDataMutation, publishAIPanelOpen, readContextDrag, subscribeActiveSelection, subscribeActiveSheet, subscribeDataChanged, type ActiveSelectionDetail, type ActiveSheetDetail, type AIContextDragPayload } from '@/lib/dataEvents'
@@ -1997,7 +1998,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
                           <span className="mt-0.5 flex items-center gap-1.5">
                             {renderPermissionBadge(permBadge, true)}
                             {!contextOnlyMine && workbook.owner_id !== effectiveUserId && (
-                              <span className="truncate text-[10px] text-slate-400">{workbook.owner_name || '共享成员'}</span>
+                              <span className="truncate text-[10px] text-slate-400">{formatUserDisplayName(workbook.owner_name) || '共享成员'}</span>
                             )}
                           </span>
                         </span>

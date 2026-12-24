@@ -25,6 +25,7 @@ import {
 import { getStoredUser, isAuthenticated, isRealAdmin } from '@/lib/auth'
 import { acquirePageScrollLock } from '@/lib/scrollLock'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { Workbook } from '@/types'
 import {
   ADMIN_MODULES,
@@ -123,7 +124,7 @@ function workbookToItem(workbook: Workbook): PaletteItem {
     ? `/sheets/${workbook.id}/${firstSheet.id}`
     : `/sheets/${workbook.id}`
   const description = workbook.owner_name
-    ? `所有者：${workbook.owner_name}`
+    ? `所有者：${formatUserDisplayName(workbook.owner_name)}`
     : workbook.description || '工作簿'
 
   return {

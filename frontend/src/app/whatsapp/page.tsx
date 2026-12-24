@@ -57,6 +57,7 @@ import { WhatsAppForwardChatModal } from '@/components/whatsapp/WhatsAppForwardC
 import { WhatsAppInfoDrawer } from '@/components/whatsapp/WhatsAppInfoDrawer'
 import { useBodyClass, useHistoryLayer, useMediaQuery } from '@/hooks/useMobileGestures'
 import api, { resolveApiPath } from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { setActiveConversationContext } from '@/lib/webNotifications'
 import { matchesWhatsAppChat } from '@/lib/whatsappSearch'
 import { wsClient } from '@/lib/ws'
@@ -1241,7 +1242,7 @@ export default function WhatsAppWorkspacePage() {
                       <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-[#25D366] ring-2 ring-[#F0F2F5]" />
                     </div>
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-bold text-[#111B21]">{account?.display_name || account?.username || 'WhatsApp'}</div>
+                      <div className="truncate text-[13px] font-bold text-[#111B21]">{account?.display_name || formatUserDisplayName(account?.username) || 'WhatsApp'}</div>
                       <div className="flex items-center gap-1 text-[11px] text-[#008069]">
                         <Wifi className="h-3 w-3" />
                         <span className="truncate">{account?.phone_number ? `+${account.phone_number}` : '已连接'}</span>
@@ -2327,7 +2328,7 @@ export default function WhatsAppWorkspacePage() {
                     <WhatsAppAvatarImage src={account?.profile_pic_url} fallback={<UserRound className="h-6 w-6" />} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-base font-bold text-slate-900">{account?.display_name || account?.username}</div>
+                    <div className="truncate text-base font-bold text-slate-900">{account?.display_name || formatUserDisplayName(account?.username)}</div>
                     <div className="mt-0.5 truncate text-xs text-slate-500">{account?.phone_number ? `+${account.phone_number}` : account?.email}</div>
                     <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#008069]">
                       <CheckCircle2 className="h-3.5 w-3.5" />

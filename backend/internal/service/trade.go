@@ -896,6 +896,36 @@ func (s *TradeService) DeleteOrder(userID, orderID int64) error {
 	return nil
 }
 
+// resolveTradeOrderOwner determines the owner of a newly created or imported
+// order. It ALWAYS defaults to the current effective operator (userID, which
+// respects X-Act-As-User-Id impersonation) instead of silently inheriting
+// customer.OwnerID, and honors an explicit requestedOwnerID only when the
+// operator is allowed to assign orders across users (admin/manager).
+func resolveTradeOrderOwner(
+	userID int64,
+	canAssignAnyOwner bool,
+	requestedOwnerID int64,
+	lookupUser func(int64) (*model.User, error),
+) (int64, string, error) {
+	targetID := userID
+	explicit := false
+	if canAssignAnyOwner && requestedOwnerID > 0 && requestedOwnerID != userID {
+		targetID = requestedOwnerID
+		explicit = true
+	}
+	if lookupUser == nil || targetID <= 0 {
+		return targetID, "", nil
+	}
+	targetUser, err := lookupUser(targetID)
+	if err != nil || targetUser == nil || targetUser.Status != 1 {
+		if explicit {
+			return 0, "", fmt.Errorf("指定的负责业务员不存在或已停用")
+		}
+		return targetID, "", nil
+	}
+	return targetUser.ID, targetUser.Username, nil
+}
+
 func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrderRequest) (*model.TradeOrder, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
@@ -971,13 +1001,18 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		pricingMode = model.TradePricingModeItemized
 	}
 	deliveryScope := model.NormalizeTradeDeliveryScope(strings.TrimSpace(request.DeliveryScope))
-	orderOwnerID := customer.OwnerID
-	orderOwnerName := customer.OwnerName
-	if access.profile.CanViewAllOrders && request.OwnerID > 0 && request.OwnerID != orderOwnerID {
-		if targetOwner, ownerErr := s.userRepo.GetByID(request.OwnerID); ownerErr == nil && targetOwner != nil && targetOwner.Status == 1 {
-			orderOwnerID = targetOwner.ID
-			orderOwnerName = targetOwner.Username
-		}
+	var lookupUser func(int64) (*model.User, error)
+	if s.userRepo != nil {
+		lookupUser = s.userRepo.GetByID
+	}
+	orderOwnerID, orderOwnerName, err := resolveTradeOrderOwner(
+		userID,
+		access.profile.CanViewAllOrders,
+		request.OwnerID,
+		lookupUser,
+	)
+	if err != nil {
+		return nil, err
 	}
 	order := &model.TradeOrder{
 		CustomerID: customer.ID, CustomerName: cleanTradePartyText(customer.Name), CustomerCompany: normalizeTradeDistinctCompany(customer.Name, customer.CompanyName),
@@ -1012,7 +1047,7 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 		order.AIMissingFields = append([]string(nil), request.AIMissingFields...)
 		order.AIImportModel = strings.TrimSpace(request.AIImportModel)
 	}
-	if err := s.repo.CreateOrder(order, items); err != nil {
+	if err := s.repo.CreateOrder(order, items, userID); err != nil {
 		return nil, err
 	}
 	if err := s.attachRequestedItemImages(userID, order.ID, items, request.Items); err != nil {

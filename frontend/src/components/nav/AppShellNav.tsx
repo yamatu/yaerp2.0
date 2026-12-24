@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { AI_CONTEXT_DROP_EVENT, isContextDrag, readContextDrag } from '@/lib/dataEvents'
 import { dispatchWebNotification } from '@/lib/webNotifications'
 import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
@@ -123,7 +124,7 @@ function FullscreenImpersonationBanner({ pathname }: { pathname: string }) {
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
             <span className="truncate">
-              正在附着：<strong className="font-semibold">{actAs.username}</strong>
+              正在附着：<strong className="font-semibold">{formatUserDisplayName(actAs.username)}</strong>
             </span>
             <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
               {readOnly ? '只读查看' : '完全编辑'}
@@ -486,7 +487,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
     handleHrefClick(event, item.href)
   }
 
-  const realDisplayName = user?.real_user?.username || user?.username || '账号'
+  const realDisplayName = formatUserDisplayName(user?.real_user?.username || user?.username) || '账号'
   const totalBadgeUnread = badges.tasks + badges.mail + badges.channels
 
   return (
@@ -767,7 +768,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
                     <span className={hasActiveTicker ? 'hidden xl:inline' : ''}>
-                      {actAs ? `附着：${actAs.username}` : '附着业务员'}
+                      {actAs ? `附着：${formatUserDisplayName(actAs.username)}` : '附着业务员'}
                     </span>
                     <ChevronDown className="h-3 w-3 opacity-60" />
                   </button>
@@ -840,11 +841,11 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                                     selected ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
                                   }`}
                                 >
-                                  {target.username.slice(0, 1).toUpperCase()}
+                                  {(formatUserDisplayName(target.username) || target.username).slice(0, 1).toUpperCase()}
                                 </span>
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-1.5 truncate text-xs font-semibold">
-                                    {target.username}
+                                    {formatUserDisplayName(target.username)}
                                     {!target.can_edit && (
                                       <span
                                         className={`rounded px-1 py-0.2 text-[10px] font-medium ${
@@ -955,7 +956,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
               <div className="flex min-w-0 items-center gap-2">
                 <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-amber-500" />
                 <span className="truncate">
-                  正在附着操控业务员 <strong className="font-semibold">{actAs.username}</strong> 的账号
+                  正在附着操控业务员 <strong className="font-semibold">{formatUserDisplayName(actAs.username)}</strong> 的账号
                 </span>
                 <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-950">
                   {user?.impersonation_can_edit === false || actAs.can_edit === false ? '只读查看' : '完全编辑'}
@@ -993,7 +994,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
             <span className="truncate">
-              附着：<strong className="font-semibold">{actAs.username}</strong>
+              附着：<strong className="font-semibold">{formatUserDisplayName(actAs.username)}</strong>
             </span>
             <span className="shrink-0 rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] font-semibold">
               {user?.impersonation_can_edit === false || actAs.can_edit === false ? '只读' : '编辑'}

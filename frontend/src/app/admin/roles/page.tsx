@@ -23,6 +23,7 @@ import {
   type DataColumn,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { AuthUser, PageData, Role } from '@/types'
 
 const BUILTIN_CODES = new Set(['admin', 'editor', 'viewer'])
@@ -126,7 +127,7 @@ export default function RolesManagementPage() {
   }
 
   const handleDelete = async (role: RoleRow) => {
-    const memberNames = role.members.map((user) => user.username)
+    const memberNames = role.members.map((user) => formatUserDisplayName(user.username) || user.username)
     const ok = await confirm({
       title: `删除角色「${role.name}」？`,
       message:
@@ -187,7 +188,7 @@ export default function RolesManagementPage() {
       header: '使用人数',
       mobile: 'badge',
       render: (role) => (
-        <span title={role.members.map((user) => user.username).join('、')}>
+        <span title={role.members.map((user) => formatUserDisplayName(user.username) || user.username).join('、')}>
           <StatusBadge tone={role.members.length ? 'sky' : 'slate'}>
             <Users className="h-3 w-3" />
             {role.members.length} 人

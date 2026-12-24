@@ -1803,6 +1803,11 @@ type UpdateTradeOrderDealRequest struct {
 	DealDate        string  `json:"deal_date"`
 	SettlementMonth string  `json:"settlement_month"`
 	ShippingAddress *string `json:"shipping_address"`
+	OwnerID         *int64  `json:"owner_id,omitempty"`
+}
+
+type UpdateTradeOrderOwnerRequest struct {
+	OwnerID int64 `json:"owner_id" binding:"required"`
 }
 
 type TradeSettlementMonth struct {

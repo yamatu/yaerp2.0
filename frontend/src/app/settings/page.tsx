@@ -22,6 +22,7 @@ import { AuthGuard } from '@/components/auth/AuthGuard'
 import { ADMIN_MODULES, BUSINESS_MODULES, type AppModule } from '@/components/nav/appModules'
 import MyPermissionsCard from '@/components/settings/MyPermissionsCard'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import {
   clearTokens,
   fetchCurrentUser,
@@ -288,7 +289,7 @@ export default function SettingsPage() {
                       </span>
                     </button>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-lg font-semibold">{profile.username}</div>
+                      <div className="truncate text-lg font-semibold">{formatUserDisplayName(profile.username)}</div>
                       <div className="mt-0.5 truncate text-sm text-slate-300">{profile.email || '未设置邮箱'}</div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {admin && (
@@ -356,13 +357,13 @@ export default function SettingsPage() {
                         <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                              <span className="truncate">当前正在附着：{actAs.username}</span>
+                              <span className="truncate">当前正在附着：{formatUserDisplayName(actAs.username)}</span>
                               <span className="shrink-0 whitespace-nowrap rounded bg-amber-200/70 px-1.5 py-0.5 text-[10px]">
                                 {profile.impersonation_can_edit === false ? '只读查看' : '完全编辑'}
                               </span>
                             </div>
                             <div className="mt-0.5 text-[11px] text-amber-800">
-                              切回本人账号后恢复 {profile.real_user?.username || '本人'} 视角
+                              切回本人账号后恢复 {formatUserDisplayName(profile.real_user?.username) || '本人'} 视角
                             </div>
                           </div>
                           <button
@@ -394,7 +395,7 @@ export default function SettingsPage() {
                               <span className="min-w-0 flex-1">
                                 <span className="flex items-center gap-1.5 font-semibold">
                                   <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                                  <span className="truncate">{target.username}</span>
+                                  <span className="truncate">{formatUserDisplayName(target.username)}</span>
                                   {!target.can_edit && (
                                     <span className={`rounded px-1.5 py-0.5 text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'}`}>
                                       只读
@@ -459,7 +460,7 @@ export default function SettingsPage() {
 
               <div className="mt-3 space-y-3 lg:mt-0">
                 <Section title="账号">
-                  <InfoRow label="用户名" value={profile.username} />
+                  <InfoRow label="用户名" value={formatUserDisplayName(profile.username)} />
                   <InfoRow label="邮箱" value={profile.email || '未设置'} />
                   <InfoRow label="角色" value={roleNames.join('、') || '无'} />
                 </Section>

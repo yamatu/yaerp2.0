@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, KeyRound, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeOrdoroAccount, User } from "@/types";
 import type { TradeOrdoroAutoSyncOverview, TradeOrdoroAutoSyncOverviewAccount } from "@/types/ordoroSync";
 import { OrdoroAutoSyncPanel } from "./OrdoroAutoSyncPanel";
@@ -250,7 +251,7 @@ export function OrdoroAccountsPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-sm font-semibold text-slate-800">{user.username}</span>
+                      <span className="truncate text-sm font-semibold text-slate-800">{formatUserDisplayName(user.username)}</span>
                       {account && syncInfo && (
                         syncInfo.status.is_running ? (
                           <span className="inline-flex items-center gap-1 rounded-full border border-[#2F567E]/30 bg-[#2F567E]/[0.08] px-2 py-0.5 text-[10.5px] font-medium text-[#2F567E]">
@@ -327,7 +328,7 @@ export function OrdoroAccountsPanel({
                         disabled={removing === user.id}
                         className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
                         title="移除 Ordoro 账号"
-                        aria-label={`移除 ${user.username} 的 Ordoro 账号`}
+                        aria-label={`移除 ${formatUserDisplayName(user.username)} 的 Ordoro 账号`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

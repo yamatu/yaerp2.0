@@ -82,7 +82,7 @@ test("formatCustomerSelectedLabel fixes the combobox trigger duplication bug", (
       },
       { hasDuplicateName: true },
     ),
-    "俄罗斯Dmitry · 负责:flora · 俄罗斯",
+    "俄罗斯Dmitry · 负责:Flora · 俄罗斯",
   );
 });
 
@@ -113,7 +113,7 @@ test("formatCustomerSubtitle removes redundant company and contact equal to name
       },
       { hasDuplicateName: true },
     ),
-    "CUS-000025 · 俄罗斯 · 负责:flora · dmitry@example.ru",
+    "CUS-000025 · 俄罗斯 · 负责:Flora · dmitry@example.ru",
   );
 });
 

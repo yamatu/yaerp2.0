@@ -9,6 +9,7 @@ import {
   Upload,
 } from "lucide-react";
 import { FilePreviewModal, type FilePreviewItem } from "@/components/ui/FilePreviewModal";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradePaymentProof } from "@/types";
 
 interface PaymentProofPanelProps {
@@ -64,7 +65,7 @@ export function PaymentProofPanel({
     url: proof.attachment_url,
     mimeType: proof.mime_type || undefined,
     size: proof.size,
-    meta: proof.uploaded_by_name || undefined,
+    meta: formatUserDisplayName(proof.uploaded_by_name) || undefined,
   }));
   const previewIndex = previewKey ? Math.max(0, previewItems.findIndex((item) => item.key === previewKey)) : -1;
   const previewProof = previewIndex >= 0 ? proofs[previewIndex] : null;
@@ -136,7 +137,7 @@ export function PaymentProofPanel({
                       {proof.filename || "付款凭证"}
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                      {[proof.uploaded_by_name, formatFileSize(proof.size)]
+                      {[formatUserDisplayName(proof.uploaded_by_name), formatFileSize(proof.size)]
                         .filter(Boolean)
                         .join(" · ") || "点击预览"}
                     </div>

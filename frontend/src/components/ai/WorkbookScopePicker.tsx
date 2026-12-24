@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, FileSpreadsheet, FolderOpen, Home, Loader2, Search, Table2, UserRound, X } from 'lucide-react'
 import api from '@/lib/api'
 import { getStoredUser } from '@/lib/auth'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { Folder, FolderContents, Sheet, Workbook } from '@/types'
 
 export interface ScopeItem { id: number; name: string }
@@ -196,7 +197,7 @@ export default function WorkbookScopePicker({ workbooks, value, onChange }: Prop
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-medium text-slate-800">{workbook.name}</span>
               <span className="block truncate text-xs text-slate-400">
-                {workbook.owner_name || `用户 #${workbook.owner_id}`} · {new Date(workbook.updated_at).toLocaleDateString('zh-CN')}
+                {formatUserDisplayName(workbook.owner_name) || `用户 #${workbook.owner_id}`} · {new Date(workbook.updated_at).toLocaleDateString('zh-CN')}
                 {pickedSheets > 0 && <span className="text-sky-700"> · 已选 {pickedSheets} 张表</span>}
               </span>
             </span>
@@ -279,7 +280,7 @@ export default function WorkbookScopePicker({ workbooks, value, onChange }: Prop
                       <FolderOpen className="h-4 w-4 shrink-0 text-amber-500" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-slate-800">{folder.name}</span>
-                        <span className="block truncate text-xs text-slate-400">文件夹{folder.owner_name ? ` · ${folder.owner_name}` : ''}</span>
+                        <span className="block truncate text-xs text-slate-400">文件夹{folder.owner_name ? ` · ${formatUserDisplayName(folder.owner_name)}` : ''}</span>
                       </span>
                       <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
                     </button>

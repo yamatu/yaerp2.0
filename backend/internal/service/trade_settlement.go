@@ -78,10 +78,61 @@ func (s *TradeService) UpdateOrderDeal(userID, orderID int64, request *model.Upd
 		trimmed := strings.TrimSpace(*request.ShippingAddress)
 		address = &trimmed
 	}
+	var nextOwnerID int64
+	if request.OwnerID != nil && *request.OwnerID > 0 && *request.OwnerID != order.OwnerID {
+		if !access.profile.CanViewAllOrders {
+			return nil, fmt.Errorf("%w：仅管理员或业务负责人可以更改订单负责业务员", ErrTradeProcurementForbidden)
+		}
+		if s.userRepo == nil {
+			return nil, fmt.Errorf("用户服务不可用")
+		}
+		targetOwner, ownerErr := s.userRepo.GetByID(*request.OwnerID)
+		if ownerErr != nil || targetOwner == nil || targetOwner.Status != 1 {
+			return nil, fmt.Errorf("指定的负责业务员不存在或已停用")
+		}
+		nextOwnerID = targetOwner.ID
+	}
 	if err := s.repo.UpdateOrderDeal(orderID, dealDate, month, address); err != nil {
 		return nil, err
 	}
+	if nextOwnerID > 0 {
+		if err := s.repo.UpdateOrderOwner(orderID, nextOwnerID); err != nil {
+			return nil, err
+		}
+		s.bossCache.invalidate()
+	}
 	s.notifyOrderUpdated(orderID)
+	return s.GetOrder(userID, orderID)
+}
+
+// UpdateOrderOwner reassigns an existing order's responsible salesperson.
+// Strictly restricted to admins and trade managers (CanViewAllOrders).
+func (s *TradeService) UpdateOrderOwner(userID, orderID, ownerID int64) (*model.TradeOrder, error) {
+	if ownerID <= 0 {
+		return nil, fmt.Errorf("请选择有效的负责业务员")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	if !access.profile.CanViewAllOrders {
+		return nil, fmt.Errorf("%w：仅管理员或业务负责人可以更改订单负责业务员", ErrTradeProcurementForbidden)
+	}
+	order, err := s.repo.GetOrder(orderID, userID, true)
+	if err != nil {
+		return nil, sql.ErrNoRows
+	}
+	targetOwner, ownerErr := s.userRepo.GetByID(ownerID)
+	if ownerErr != nil || targetOwner == nil || targetOwner.Status != 1 {
+		return nil, fmt.Errorf("指定的负责业务员不存在或已停用")
+	}
+	if order.OwnerID != targetOwner.ID {
+		if err := s.repo.UpdateOrderOwner(orderID, targetOwner.ID); err != nil {
+			return nil, err
+		}
+		s.bossCache.invalidate()
+		s.notifyOrderUpdated(orderID)
+	}
 	return s.GetOrder(userID, orderID)
 }
 

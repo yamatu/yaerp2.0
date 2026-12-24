@@ -9,6 +9,7 @@ import { ensureOk, errorText, formatDateTime } from '@/components/admin/adminApi
 import { InlineOperationPreview } from '@/components/audit/OperationLogDetails'
 import { Button, EmptyState, Field, IconButton, LoadingState, Notice, Pagination, SectionCard, SelectInput, StatusBadge, TextInput, type Tone } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import type { OperationLog, PageData } from '@/types'
 
 const PAGE_SIZE = 50
@@ -332,7 +333,7 @@ export default function AuditPage() {
                   <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
                     <span className="inline-flex items-center gap-1 font-medium text-slate-500">
                       <UserRound className="h-3.5 w-3.5" />
-                      {log.username || `用户 #${log.user_id || '-'}`}
+                      {formatUserDisplayName(log.username) || `用户 #${log.user_id || '-'}`}
                     </span>
                     <span className="inline-flex min-w-0 items-center gap-1">
                       <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />

@@ -252,6 +252,7 @@ import {
   getDistinctCompanyName,
   normalizeDisplayKey,
 } from "@/lib/trade/customerDisplay";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { amountValue, parseAmountText } from "@/lib/tradeNumbers";
 import {
   CustomerQuoteRoundModal,
@@ -323,6 +324,7 @@ interface StageDefinition {
 
 interface OrderDraft {
   customer_id: number;
+  owner_id: number;
   title: string;
   priority: TradeOrder["priority"];
   quote_deadline: string;
@@ -684,11 +686,13 @@ function newAIImportItem(): AITradeOrderImportItem {
 function newOrderDraft(
   customerId = 0,
   paymentMethod = "T/T 电汇",
+  ownerId = 0,
 ): OrderDraft {
   const deadline = new Date();
   deadline.setDate(deadline.getDate() + 3);
   return {
     customer_id: customerId,
+    owner_id: ownerId,
     title: "",
     priority: "normal",
     quote_deadline: deadline.toISOString().slice(0, 10),
@@ -2862,7 +2866,7 @@ function TradeWorkspacePageContent() {
       return;
     }
     const selectedID = customerID || orderDraft.customer_id || customers[0].id;
-    setOrderDraft(newOrderDraft(selectedID, settings.payment_methods[0]));
+    setOrderDraft(newOrderDraft(selectedID, settings.payment_methods[0], profile?.id || 0));
     setOrderItems([newOrderItem()]);
     setOrderModalOpen(true);
     setError("");
@@ -3419,6 +3423,7 @@ function TradeWorkspacePageContent() {
     try {
       const response = await api.post<TradeOrder>("/trade/orders", {
         ...orderDraft,
+        owner_id: canManageTradeAll && orderDraft.owner_id > 0 ? orderDraft.owner_id : undefined,
         title: orderDraft.title.trim(),
         payment_terms: orderDraft.payment_method,
         submit_to_sourcing: submitToSourcing,
@@ -6316,7 +6321,7 @@ function TradeWorkspacePageContent() {
                         { value: "all", label: "全部业务员" },
                         ...orderOwners.map((owner) => ({
                           value: String(owner.id),
-                          label: owner.name || `用户 #${owner.id}`,
+                          label: formatUserDisplayName(owner.name) || `用户 #${owner.id}`,
                         })),
                       ]}
                     />
@@ -6966,7 +6971,7 @@ function TradeWorkspacePageContent() {
                                 </div>
                                 <div className="truncate text-xs text-slate-500">
                                   {cleanDisplayText(order.customer_name)}
-                                  {order.owner_name ? ` · ${order.owner_name}` : ""}
+                                  {order.owner_name ? ` · ${formatUserDisplayName(order.owner_name)}` : ""}
                                 </div>
                                 {(order.deal_date || order.total_amount > 0) && (
                                   <div className="mt-0.5 truncate text-xs tabular-nums text-slate-500">
@@ -7912,7 +7917,9 @@ function TradeWorkspacePageContent() {
                                     </div>
                                   )}
                                 </td>
-                                <td className="max-w-[72px] truncate px-2 py-2.5 text-xs font-medium text-slate-700">{order.owner_name}</td>
+                                <td className="max-w-[72px] truncate px-2 py-2.5 text-xs font-medium text-slate-700">
+                                  {formatUserDisplayName(order.owner_name)}
+                                </td>
                                 <td className="sticky right-0 z-10 whitespace-nowrap bg-white px-2.5 py-2.5 shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.16)] group-hover:bg-slate-50">
                                   <div className="flex justify-end gap-1">
                                     {!isCancelledOrder &&
@@ -8588,7 +8595,7 @@ function TradeWorkspacePageContent() {
                           <div>
                             <div className="text-[11px] text-slate-400">负责人</div>
                             <div className="mt-0.5 truncate font-medium text-slate-700">
-                              {customer.owner_name || "-"}
+                              {formatUserDisplayName(customer.owner_name) || "-"}
                             </div>
                           </div>
                           <div>
@@ -8828,7 +8835,7 @@ function TradeWorkspacePageContent() {
                           <td className="px-4 py-3">
                             {supplier.payment_method || "-"}
                           </td>
-                          <td className="px-4 py-3">{supplier.owner_name}</td>
+                          <td className="px-4 py-3">{formatUserDisplayName(supplier.owner_name)}</td>
                           <td className="px-4 py-3">
                             {tradeAccess?.can_manage_suppliers && !readOnlyImpersonation ? (
                               <div className="flex items-center gap-1.5">
@@ -8942,7 +8949,7 @@ function TradeWorkspacePageContent() {
                               </span>
                             </div>
                             <div className="mt-1 text-xs text-slate-500">
-                              申请人：{request.requester_name || "账号已删除"} ·{" "}
+                              申请人：{formatUserDisplayName(request.requester_name) || "账号已删除"} ·{" "}
                               {formatDate(request.requested_at)}
                             </div>
                             <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900">
@@ -9827,6 +9834,36 @@ function TradeWorkspacePageContent() {
                       placeholder="留空自动按「客户名 + 日期 + 客户报价」生成"
                     />
                   </label>
+                  {canManageTradeAll && (users.length > 0 || profile?.id) && (
+                    <label className="text-sm font-medium text-slate-700">
+                      负责业务员
+                      <select
+                        aria-label="负责业务员"
+                        value={orderDraft.owner_id || profile?.id || 0}
+                        onChange={(event) =>
+                          setOrderDraft((current) => ({
+                            ...current,
+                            owner_id: Number(event.target.value),
+                          }))
+                        }
+                        className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none"
+                      >
+                        {profile?.id && !users.some((u) => u.id === profile.id && u.status !== 0) && (
+                          <option value={profile.id}>
+                            {formatUserDisplayName(profile.username)}（我）
+                          </option>
+                        )}
+                        {users
+                          .filter((u) => u.status !== 0)
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {formatUserDisplayName(u.username)}
+                              {u.id === profile?.id ? "（我）" : ""}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
                   <label className="text-sm font-medium text-slate-700">
                     优先级
                     <select
@@ -10691,6 +10728,10 @@ function TradeWorkspacePageContent() {
           <ConfirmedOrderModal
             customers={customers}
             suppliers={suppliers}
+            users={users}
+            canAssignOwner={canManageTradeAll}
+            currentUserId={profile?.id}
+            currentUserName={profile?.username}
             showCost={canManageTradeAll}
             canManageQuoteSheets={adminMode}
             selectedCustomerID={lastCreatedCustomerID}
@@ -11265,7 +11306,7 @@ function TradeWorkspacePageContent() {
                                         className="inline-flex h-7 items-center gap-1 rounded-md bg-slate-100 px-2 text-xs font-medium text-slate-700"
                                         title="移除此职位"
                                       >
-                                        {user?.username || `员工 #${userID}`}
+                                        {formatUserDisplayName(user?.username) || `员工 #${userID}`}
                                         <X className="h-3 w-3" />
                                       </button>
                                     );
@@ -11292,7 +11333,7 @@ function TradeWorkspacePageContent() {
                                   )
                                   .map((user) => (
                                     <option key={user.id} value={user.id}>
-                                      {user.username} · {user.email}
+                                      {formatUserDisplayName(user.username)} · {user.email}
                                     </option>
                                   ))}
                               </select>
@@ -11346,7 +11387,7 @@ function TradeWorkspacePageContent() {
                             >
                               <div className="min-w-0">
                                 <div className="truncate text-sm font-semibold text-slate-800">
-                                  {user.username}
+                                  {formatUserDisplayName(user.username)}
                                 </div>
                                 <div className="mt-0.5 truncate text-xs text-slate-400">
                                   {[user.email, roleNames.join("、")]
@@ -11366,7 +11407,7 @@ function TradeWorkspacePageContent() {
                                   )
                                 }
                                 className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100"
-                                aria-label={`${user.username} 的付款记录权限`}
+                                aria-label={`${formatUserDisplayName(user.username)} 的付款记录权限`}
                               >
                                 <option value="none">不额外授权</option>
                                 <option value="own">当前任务仅本人凭证（可上传）</option>
@@ -11719,6 +11760,11 @@ function TradeWorkspacePageContent() {
                       {detailOrder.access?.can_view_customer
                         ? formatCustomerLabel(detailOrder)
                         : detailOrder.access?.scope_label || "受限任务视图"}
+                      {detailOrder.owner_name && (
+                        <span className="ml-1.5 text-slate-400">
+                          · 业务员 {formatUserDisplayName(detailOrder.owner_name)}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button
@@ -12050,11 +12096,17 @@ function TradeWorkspacePageContent() {
                         detailOrder.access?.can_view_customer ||
                           detailOrder.access?.can_view_shipment,
                       )}
+                      canAssignOwner={Boolean(
+                        !readOnlyImpersonation &&
+                          canManageTradeAll &&
+                          detailOrder.stage !== "cancelled",
+                      )}
+                      users={users}
                       startDay={settlementStartDay}
                       onSaved={(saved) => {
                         setDetailOrder(saved);
                         patchOrderInList(saved);
-                        setNotice(`${saved.order_no} 的成交日期与账期已保存。`);
+                        setNotice(`${saved.order_no} 的订单归属与成交信息已保存。`);
                         void refreshOrdersAndDashboard();
                       }}
                     />
@@ -13691,7 +13743,7 @@ function TradeWorkspacePageContent() {
                                             )}
                                         </div>
                                         <div className="mt-1 text-xs text-slate-400">
-                                          {quote.created_by_name || "系统"} ·{" "}
+                                          {formatUserDisplayName(quote.created_by_name) || "系统"} ·{" "}
                                           {new Date(
                                             quote.sent_at || quote.created_at,
                                           ).toLocaleString("zh-CN")}
@@ -14631,7 +14683,7 @@ function TradeWorkspacePageContent() {
                               if (!prev) return undefined;
                               if (prev === "inquiry") {
                                 return detailOrder.owner_name
-                                  ? `${detailOrder.owner_name}（业务员）`
+                                  ? `${formatUserDisplayName(detailOrder.owner_name)}（业务员）`
                                   : "业务员（订单负责人）";
                               }
                               const matchedPositions =
@@ -14649,7 +14701,7 @@ function TradeWorkspacePageContent() {
                                 new Set(
                                   matchedPositions.flatMap((p) =>
                                     (p.members || [])
-                                      .map((m) => m.username)
+                                      .map((m) => formatUserDisplayName(m.username))
                                       .filter(Boolean),
                                   ),
                                 ),
@@ -14664,7 +14716,7 @@ function TradeWorkspacePageContent() {
                                   : memberNames.join("、");
                               }
                               return detailOrder.owner_name
-                                ? `${detailOrder.owner_name}${posLabel ? `（${posLabel}）` : ""}`
+                                ? `${formatUserDisplayName(detailOrder.owner_name)}${posLabel ? `（${posLabel}）` : ""}`
                                 : posLabel || undefined;
                             })()}
                             advanceLabel={
@@ -14785,7 +14837,7 @@ function TradeWorkspacePageContent() {
                                 <p className="mt-1 text-xs leading-5 text-slate-500">
                                   {event.note || "阶段状态已更新"}
                                   {event.note &&
-                                    ` · ${event.actor_name || "系统"}`}
+                                    ` · ${formatUserDisplayName(event.actor_name) || "系统"}`}
                                 </p>
                               </div>
                             </div>
@@ -14885,7 +14937,7 @@ function TradeWorkspacePageContent() {
                               { value: "all", label: "全部业务员" },
                               ...orderOwners.map((owner) => ({
                                 value: String(owner.id),
-                                label: owner.name || `用户 #${owner.id}`,
+                                label: formatUserDisplayName(owner.name) || `用户 #${owner.id}`,
                               })),
                             ]}
                           />

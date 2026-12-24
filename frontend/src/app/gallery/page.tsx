@@ -39,6 +39,7 @@ import { AuthGuard } from '@/components/auth/AuthGuard'
 import { WhatsAppSendDialog, type WhatsAppSendResource } from '@/components/whatsapp/WhatsAppSendDialog'
 import api from '@/lib/api'
 import { getStoredUser, isAdmin } from '@/lib/auth'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { imageThumbnailUrl, imageTransformLabel, transformRemoteImage, type ImageTransform } from '@/lib/imageTransform'
 import { FilePreviewModal, type FilePreviewItem } from '@/components/ui/FilePreviewModal'
 import { MOBILE_QUERY, useBodyClass, useHistoryLayer, useLongPress, useMediaQuery } from '@/hooks/useMobileGestures'
@@ -1594,7 +1595,7 @@ export default function GalleryPage() {
                             <div key={user.id} className="flex items-center gap-3 border-b border-slate-100 px-3 py-2.5 last:border-b-0">
                               <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-100 text-xs font-semibold text-slate-600">{user.avatar ? <img src={user.avatar} alt="" className="h-full w-full object-cover" /> : user.username.slice(0, 2).toUpperCase()}</div>
                               <div className="min-w-0 flex-1">
-                                <div className="truncate text-sm font-medium text-slate-800">{user.username}</div>
+                                <div className="truncate text-sm font-medium text-slate-800">{formatUserDisplayName(user.username)}</div>
                                 <div className="truncate text-xs text-slate-400">{user.email}</div>
                               </div>
                               <select value={level} onChange={(event) => updateDirectoryUserAccess(user.id, event.target.value as 'none' | 'view' | 'edit')} className="h-9 shrink-0 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-600 outline-none focus:border-sky-300">

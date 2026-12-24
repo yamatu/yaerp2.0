@@ -159,6 +159,13 @@ export function collectDuplicateCustomerNameKeys(
   return duplicates;
 }
 
+function formatOwnerLabel(name?: string | null): string {
+  if (!name) return "";
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/(^|[\s-])([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+}
+
 /**
  * Formats the single-line label inside the CustomerCombobox trigger button.
  * Never repeats `name · name`; falls back cleanly to distinct company, owner /
@@ -175,9 +182,8 @@ export function formatCustomerSelectedLabel(
   if (!primary) return "";
 
   const distinctCompany = getDistinctCompanyName(primary, customer.company_name);
-  const ownerHint = customer.owner_name?.trim()
-    ? `负责:${customer.owner_name.trim()}`
-    : "";
+  const formattedOwner = formatOwnerLabel(customer.owner_name);
+  const ownerHint = formattedOwner ? `负责:${formattedOwner}` : "";
 
   const extras = options?.hasDuplicateName
     ? dedupeDisplayParts(
@@ -208,9 +214,10 @@ export function formatCustomerSubtitle(
   options?: { hasDuplicateName?: boolean },
 ): string {
   const primary = cleanDisplayText(customer.name);
+  const formattedOwner = formatOwnerLabel(customer.owner_name);
   const ownerHint =
-    options?.hasDuplicateName && customer.owner_name?.trim()
-      ? `负责:${customer.owner_name.trim()}`
+    options?.hasDuplicateName && formattedOwner
+      ? `负责:${formattedOwner}`
       : "";
   const parts = dedupeDisplayParts(
     [

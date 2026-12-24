@@ -103,6 +103,7 @@ import {
   uploadNewWorkbookXlsx,
 } from "@/components/spreadsheet/ImportXlsxButton";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   clearTokens,
   fetchCurrentUser,
@@ -729,7 +730,8 @@ export default function HomePage() {
 
     const groups = new Map<string, Workbook[]>();
     paginatedWorkbooks.forEach((workbook) => {
-      const label = workbook.owner_name || `用户 #${workbook.owner_id}`;
+      const label =
+        formatUserDisplayName(workbook.owner_name) || `用户 #${workbook.owner_id}`;
       const existing = groups.get(label) || [];
       existing.push(workbook);
       groups.set(label, existing);
@@ -832,7 +834,7 @@ export default function HomePage() {
       id: workbook.id,
       name: workbook.name,
       description: workbook.description?.trim() || undefined,
-      ownerName: workbook.owner_name,
+      ownerName: formatUserDisplayName(workbook.owner_name) || undefined,
       typeLabel: excelSource ? "Excel 工作簿" : "在线工作簿",
       createdAt: workbook.created_at,
       updatedAt: workbook.updated_at,
@@ -849,7 +851,8 @@ export default function HomePage() {
       isPublic: workbook.is_public,
       busy: movingWorkbookIds.includes(workbook.id),
       dimmed: workbook.is_hidden,
-      groupLabel: workbook.owner_name || `用户 #${workbook.owner_id}`,
+      groupLabel:
+        formatUserDisplayName(workbook.owner_name) || `用户 #${workbook.owner_id}`,
     };
   };
 
@@ -869,7 +872,7 @@ export default function HomePage() {
       kind: "folder",
       id: folder.id,
       name: folder.name,
-      ownerName: folder.owner_name,
+      ownerName: formatUserDisplayName(folder.owner_name) || undefined,
       typeLabel: shared ? "共享文件夹" : "文件夹",
       createdAt: folder.created_at,
       updatedAt: folder.updated_at,
@@ -2582,7 +2585,9 @@ export default function HomePage() {
         { label: "位置", value: item.shared ? "共享给我" : locationLabel },
         {
           label: "所有者",
-          value: folder?.owner_name || (folder ? `用户 #${folder.owner_id}` : "-"),
+          value:
+            formatUserDisplayName(folder?.owner_name) ||
+            (folder ? `用户 #${folder.owner_id}` : "-"),
         },
         { label: "我的权限", value: folder ? folderAccessLabel(folder) : "-" },
         { label: "创建时间", value: formatDateTime(item.createdAt) },
@@ -2594,10 +2599,10 @@ export default function HomePage() {
     const source = workbook ? getWorkbookImportSource(workbook) : null;
     const status = [
       workbook?.is_locked
-        ? `已锁定${workbook.locked_by_name ? `（${workbook.locked_by_name}）` : ""}`
+        ? `已锁定${workbook.locked_by_name ? `（${formatUserDisplayName(workbook.locked_by_name)}）` : ""}`
         : "",
       workbook?.is_hidden
-        ? `不可见${workbook.hidden_by_name ? `（${workbook.hidden_by_name}）` : ""}`
+        ? `不可见${workbook.hidden_by_name ? `（${formatUserDisplayName(workbook.hidden_by_name)}）` : ""}`
         : "",
       workbook?.is_public ? "公共工作簿" : "",
       workbook && isAssignedTaskWorkbook(workbook) ? "任务工作簿" : "",
@@ -2608,7 +2613,8 @@ export default function HomePage() {
       {
         label: "所有者",
         value:
-          workbook?.owner_name || (workbook ? `用户 #${workbook.owner_id}` : "-"),
+          formatUserDisplayName(workbook?.owner_name) ||
+          (workbook ? `用户 #${workbook.owner_id}` : "-"),
       },
       { label: "状态", value: status.length > 0 ? status.join("、") : "正常" },
       ...(source?.filename ? [{ label: "来源文件", value: source.filename }] : []),
@@ -2815,7 +2821,7 @@ export default function HomePage() {
                   {workbook.name}
                 </div>
                 <div className="truncate text-xs text-slate-400">
-                  {workbook.owner_name || workbook.description || "无描述"}
+                  {formatUserDisplayName(workbook.owner_name) || workbook.description || "无描述"}
                 </div>
               </div>
               <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
@@ -2839,7 +2845,7 @@ export default function HomePage() {
               YaERP 工作台
             </h1>
             <p className="truncate text-[11px] text-slate-500">
-              {greeting}，{profile?.username || "欢迎回来"}
+              {greeting}，{formatUserDisplayName(profile?.username) || "欢迎回来"}
             </p>
           </div>
         </div>
@@ -2966,7 +2972,7 @@ export default function HomePage() {
         kind: "workbook" as const,
         id: workbook.id,
         name: workbook.name,
-        meta: `${formatShortDate(workbook.updated_at)} 更新${workbook.owner_name && adminMode ? ` · ${workbook.owner_name}` : ""}`,
+        meta: `${formatShortDate(workbook.updated_at)} 更新${workbook.owner_name && adminMode ? ` · ${formatUserDisplayName(workbook.owner_name)}` : ""}`,
         pinned: false,
         excelSource: hasWorkbookSourceXlsx(workbook),
       })),
@@ -4014,7 +4020,7 @@ export default function HomePage() {
                     className="h-5 w-5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 md:h-4 md:w-4"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold text-slate-900">{user.username}</div>
+                    <div className="truncate text-sm font-semibold text-slate-900">{formatUserDisplayName(user.username)}</div>
                     <div className="truncate text-xs text-slate-500">{user.email}</div>
                   </div>
                   <select
@@ -4093,7 +4099,7 @@ export default function HomePage() {
                   className="h-5 w-5 rounded border-slate-300 text-sky-600 focus:ring-sky-500 md:h-4 md:w-4"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-slate-900">{user.username}</div>
+                  <div className="truncate text-sm font-semibold text-slate-900">{formatUserDisplayName(user.username)}</div>
                   <div className="truncate text-xs text-slate-500">{user.email}</div>
                 </div>
               </label>
@@ -4230,7 +4236,7 @@ export default function HomePage() {
             </button>
           )}
           <WorkbenchExecutiveOverview
-            username={profile?.username}
+            username={formatUserDisplayName(profile?.username)}
             greeting={greeting}
             roleLabel={profile?.roles?.[0]?.name || "普通用户"}
             taskUnread={totalTaskUnread}

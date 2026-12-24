@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { SupplierInlineSelect } from "@/components/trade/SupplierInlineSelect";
 import {
@@ -820,7 +821,7 @@ export function TradePurchaseWorkbench({
                         )}
                       </div>
                       <div className="mt-1 text-xs text-slate-500">
-                        业务员：{order.owner_name || "-"} · {order.settlement_month || "报价阶段"}
+                        业务员：{formatUserDisplayName(order.owner_name) || "-"} · {order.settlement_month || "报价阶段"}
                         {prog.costByCurrency.length > 0 && (
                           <span className="ml-2 font-mono font-semibold text-slate-800">
                             采{" "}
@@ -1237,7 +1238,7 @@ export function TradePurchaseWorkbench({
                             )}
                           </div>
                           <div className="mt-1 text-[11px] text-slate-400">
-                            {row.order.owner_name || "-"}
+                            {formatUserDisplayName(row.order.owner_name) || "-"}
                             {row.order.settlement_month ? ` · ${row.order.settlement_month}` : ""}
                           </div>
                         </td>

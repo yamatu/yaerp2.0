@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeDashboard } from "@/types";
 
 interface WorkbenchExecutiveOverviewProps {
@@ -95,7 +96,7 @@ export default function WorkbenchExecutiveOverview({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">
-              {greeting}，{username || "欢迎回来"}
+              {greeting}，{formatUserDisplayName(username) || "欢迎回来"}
             </h2>
             <span className="inline-flex h-5 items-center justify-center rounded-md bg-slate-100 px-2 text-[11px] font-medium leading-none text-slate-600 ring-1 ring-inset ring-slate-200/70">
               {roleLabel}

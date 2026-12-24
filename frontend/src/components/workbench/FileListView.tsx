@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { Fragment } from "react";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { ItemIcon } from "./ItemIcon";
 import {
   BADGE_TONE_CLASS,
@@ -202,10 +203,10 @@ export function FileListView({
                       <span className="truncate">
                         {item.kind === "folder"
                           ? item.shared
-                            ? `共享者：${item.ownerName || "他人"}`
+                            ? `共享者：${formatUserDisplayName(item.ownerName) || "他人"}`
                             : item.canDrop
                               ? "文件夹"
-                              : `只读 · ${item.ownerName || ""}`
+                              : `只读 · ${formatUserDisplayName(item.ownerName) || ""}`
                           : item.description || item.typeLabel}
                       </span>
                       {item.badges.length > 0 && (
@@ -224,7 +225,7 @@ export function FileListView({
 
                 <div className="hidden min-w-0 flex-wrap items-center gap-1 lg:flex">
                   {item.ownerName && (
-                    <span className="max-w-[120px] truncate text-xs text-slate-600">{item.ownerName}</span>
+                    <span className="max-w-[120px] truncate text-xs text-slate-600">{formatUserDisplayName(item.ownerName)}</span>
                   )}
                   {item.badges.map((badge) => {
                     const Icon = badge.icon;

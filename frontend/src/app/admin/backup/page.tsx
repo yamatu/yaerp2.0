@@ -28,6 +28,7 @@ import { errorText, formatDateTime, formatFileSize, translateApiMessage } from '
 import { useConfirm, useToast } from '@/components/admin/feedback'
 import { Button, CheckboxRow, IconButton, LoadingState, Notice, SectionCard, StatusBadge } from '@/components/admin/ui'
 import api, { resolveApiPath } from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 
 interface BackupJob {
   id: string
@@ -941,7 +942,7 @@ export default function BackupPage() {
                             </div>
                             <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500">
                               <span>格式：{item.format}</span>
-                              {item.actor_name && <span>· 操作人：{item.actor_name}</span>}
+                              {item.actor_name && <span>· 操作人：{formatUserDisplayName(item.actor_name)}</span>}
                             </div>
                           </td>
                           <td className="px-3 py-3 text-slate-700">

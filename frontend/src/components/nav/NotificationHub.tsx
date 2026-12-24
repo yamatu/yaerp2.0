@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { wsClient } from '@/lib/ws'
 import { ACT_AS_CHANGED_EVENT, AUTH_CLEARED_EVENT } from '@/lib/auth'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { URL_QUERY_CHANGED_EVENT } from './appModules'
 import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
 import {
@@ -368,7 +369,7 @@ export function GlobalNotificationProvider({
       const messageId = Number(raw.messageId || raw.message?.id || msg.messageId || 0)
       if (!channelId || !messageId) return
 
-      const senderName = (raw.senderName || raw.message?.sender_name || msg.username || '同事').trim()
+      const senderName = formatUserDisplayName(raw.senderName || raw.message?.sender_name || msg.username) || '同事'
       const channelName = (raw.channelName || '团队频道').trim()
       const preview =
         (raw.preview || raw.message?.content || '').trim() ||

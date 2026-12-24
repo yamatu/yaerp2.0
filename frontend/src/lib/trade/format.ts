@@ -1,3 +1,4 @@
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeOrder, TradeStage } from "@/types";
 
 export function formatTradeMoney(amount: number | undefined | null, currency = "CNY", digits = 2): string {
@@ -80,7 +81,7 @@ export function buildRoleAwareOrdersCsv(opts: RoleAwareOrderCsvOptions): string 
     { header: "国际运单号", value: (o) => o.shipping_tracking_no || "" },
     { header: "Ordoro单号", value: (o) => o.ordoro_order_number || "" },
     { header: "来源", value: (o) => (o.source === "ordoro" ? "Ordoro" : o.source === "ai_import" ? "AI自动导入" : "手工录入") },
-    { header: "业务员", value: (o) => o.owner_name || "" },
+    { header: "业务员", value: (o) => formatUserDisplayName(o.owner_name) || "" },
   );
 
   const lines = [

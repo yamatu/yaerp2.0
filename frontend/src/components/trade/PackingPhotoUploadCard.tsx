@@ -21,6 +21,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { preparePhoto } from "@/lib/photoPrepare";
 import {
   PackingPhotoPickerModal,
@@ -647,7 +648,7 @@ export function PackingPhotoUploadCard({
                   </div>
                   <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-slate-400">
                     <span className="truncate">
-                      {photo.uploaded_by_name || "已归档"}
+                      {formatUserDisplayName(photo.uploaded_by_name) || "已归档"}
                     </span>
                     <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
                   </div>

@@ -27,6 +27,7 @@ import { AdminShell } from '@/components/admin/AdminShell'
 import { automationHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText, formatDateTime } from '@/components/admin/adminApi'
 import { useConfirm, useToast } from '@/components/admin/feedback'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import {
   Button,
   Chip,
@@ -222,7 +223,7 @@ function MultiPicker({
           {visibleUsers.map((user) => (
             <label key={user.id} className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-sm text-slate-700 hover:bg-slate-50">
               <input type="checkbox" checked={userIds.includes(user.id)} onChange={() => onUsersChange(toggle(userIds, user.id))} className="h-4 w-4 accent-slate-900" />
-              <span className="truncate">{user.username}</span>
+              <span className="truncate">{formatUserDisplayName(user.username)}</span>
             </label>
           ))}
           {visibleUsers.length === 0 && <div className="px-2 py-2 text-xs text-slate-400">没有匹配员工</div>}
@@ -646,7 +647,7 @@ export default function AutomationAdminPage() {
                     <option value="">请选择</option>
                     {users.map((user) => (
                       <option key={user.id} value={user.id}>
-                        {user.username}
+                        {formatUserDisplayName(user.username)}
                       </option>
                     ))}
                   </SelectInput>
@@ -1152,7 +1153,7 @@ export default function AutomationAdminPage() {
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {approval.assignees.map((assignee) => (
                             <StatusBadge key={assignee.user_id} tone={assignee.status === 'approved' ? 'emerald' : assignee.status === 'rejected' ? 'rose' : 'slate'}>
-                              {assignee.username} · {assigneeStatus[assignee.status] || assignee.status}
+                              {formatUserDisplayName(assignee.username)} · {assigneeStatus[assignee.status] || assignee.status}
                             </StatusBadge>
                           ))}
                         </div>

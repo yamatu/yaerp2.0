@@ -253,6 +253,10 @@ func (h *TradeHandler) UpdateOrderDeal(c *gin.Context) {
 		response.NotFound(c, "业务单不存在或无权访问")
 		return
 	}
+	if errors.Is(err, service.ErrTradeProcurementForbidden) {
+		response.Forbidden(c, err.Error())
+		return
+	}
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

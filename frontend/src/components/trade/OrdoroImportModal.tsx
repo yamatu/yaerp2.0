@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Calculator, CheckCircle2, Clock, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, Truck, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
 import type { TradeOrdoroImportResult, TradeOrdoroPreview, TradeOrdoroRow, User } from "@/types";
@@ -475,7 +476,11 @@ export function OrdoroImportModal({
     }
   };
 
-  const ownerChoices = users.filter((user) => user.id !== currentUserId);
+  const currentUser = users.find((user) => user.id === currentUserId);
+  const currentUserLabel = currentUser?.username
+    ? `${formatUserDisplayName(currentUser.username)}（我）`
+    : "我自己";
+  const ownerChoices = users.filter((user) => user.id !== currentUserId && user.status !== 0);
   const submitButtonLabel = (() => {
     if (applying) return "正在同步/导入...";
     const parts: string[] = [];
@@ -622,14 +627,14 @@ export function OrdoroImportModal({
                   </span>
                 </div>
 
-                {canAssignOwner && ownerChoices.length > 0 ? (
+                {canAssignOwner && (ownerChoices.length > 0 || currentUser) ? (
                   <label className="block text-sm">
-                    <span className="mb-1 block text-xs font-medium text-slate-600">新客户归属业务员</span>
+                    <span className="mb-1 block text-xs font-medium text-slate-600">归属业务员</span>
                     <select value={ownerId} onChange={(event) => setOwnerId(Number(event.target.value))} className={inputClass}>
-                      <option value={0}>我自己</option>
+                      <option value={0}>{currentUserLabel}</option>
                       {ownerChoices.map((user) => (
                         <option key={user.id} value={user.id}>
-                          {user.username}
+                          {formatUserDisplayName(user.username)}
                         </option>
                       ))}
                     </select>

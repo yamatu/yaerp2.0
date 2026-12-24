@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronRight, Loader2, Lock, RefreshCw, Shield, ShieldCheck } from 'lucide-react'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 
 interface SheetPermissionEntry {
   sheet_id: number
@@ -222,7 +223,7 @@ export default function MyPermissionsCard({ embedded = false }: { embedded?: boo
                           <div className="truncate text-sm font-medium text-slate-800">{workbook.workbook_name}</div>
                           <div className="truncate text-xs text-slate-500">
                             {ACCESS_LABELS[workbook.access_level || 'granted'] || '被授权'}
-                            {workbook.owner_name ? ` · 负责人 ${workbook.owner_name}` : ''}
+                            {workbook.owner_name ? ` · 负责人 ${formatUserDisplayName(workbook.owner_name)}` : ''}
                             {` · ${stats.total} 张表，${stats.editable} 张可编辑`}
                             {stats.restricted > 0 ? ` · ${stats.restricted} 张表有列级限制` : ''}
                           </div>

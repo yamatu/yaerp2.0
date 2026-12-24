@@ -5,6 +5,7 @@ import { labelPartNumber, matchSupplierCosts } from "@/lib/trade/parts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Calculator, FileSpreadsheet, Globe2, Home, Link2, Loader2, Plus, Save, Search, Sparkles, Trash2, UserPlus, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
@@ -25,6 +26,7 @@ import type {
   TradeQuoteSheetMatch,
   TradeShortageSettlement,
   TradeSupplier,
+  User,
 } from "@/types";
 
 type ColumnKey = "sku" | "quantity" | "sales_price" | "freight_amount" | "purchase_price" | "supplier_name";
@@ -1689,6 +1691,10 @@ function ErrorBox({ message }: { message: string }) {
 export function ConfirmedOrderModal({
   customers,
   suppliers,
+  users = [],
+  canAssignOwner = false,
+  currentUserId,
+  currentUserName,
   showCost,
   canManageQuoteSheets = false,
   selectedCustomerID,
@@ -1701,6 +1707,10 @@ export function ConfirmedOrderModal({
 }: {
   customers: TradeCustomer[];
   suppliers: TradeSupplier[];
+  users?: User[];
+  canAssignOwner?: boolean;
+  currentUserId?: number;
+  currentUserName?: string;
   showCost: boolean;
   canManageQuoteSheets?: boolean;
   selectedCustomerID?: number;
@@ -1714,6 +1724,8 @@ export function ConfirmedOrderModal({
   const [pricingMode, setPricingMode] = useState<TradePricingMode>("itemized");
   const [deliveryScope, setDeliveryScope] = useState<TradeDeliveryScope>("international");
   const [customerID, setCustomerID] = useState(selectedCustomerID || 0);
+  const [ownerID, setOwnerID] = useState(currentUserId || 0);
+  const activeUsers = useMemo(() => users.filter((u) => u.status !== 0), [users]);
   const [title, setTitle] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [rate, setRate] = useState(() => rememberedRate("USD"));
@@ -1740,6 +1752,12 @@ export function ConfirmedOrderModal({
       setCustomerID(selectedCustomerID);
     }
   }, [selectedCustomerID]);
+
+  useEffect(() => {
+    if (!ownerID && currentUserId && currentUserId > 0) {
+      setOwnerID(currentUserId);
+    }
+  }, [currentUserId, ownerID]);
 
   useEffect(() => {
     if (customerID > 0 && !customers.some((c) => c.id === customerID)) {
@@ -1786,6 +1804,7 @@ export function ConfirmedOrderModal({
     try {
       const response = await api.post<TradeOrder>("/trade/orders", {
         customer_id: customerID,
+        ...(canAssignOwner && ownerID > 0 ? { owner_id: ownerID } : {}),
         title: title.trim(),
         currency,
         delivery_scope: deliveryScope,
@@ -1877,7 +1896,7 @@ export function ConfirmedOrderModal({
         </span>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className={`grid gap-3 sm:grid-cols-2 ${canAssignOwner && (activeUsers.length > 0 || currentUserId) ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
         <div className="block text-sm lg:col-span-2">
           <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600">
             客户
@@ -1897,6 +1916,29 @@ export function ConfirmedOrderModal({
             onDeleteCustomer={onDeleteCustomer}
           />
         </div>
+        {canAssignOwner && (activeUsers.length > 0 || currentUserId) && (
+          <label className="block text-sm">
+            <span className="mb-1 block text-xs font-medium text-slate-600">负责业务员</span>
+            <select
+              aria-label="负责业务员"
+              value={ownerID || currentUserId || 0}
+              onChange={(event) => setOwnerID(Number(event.target.value))}
+              className={fieldClass}
+            >
+              {currentUserId && !activeUsers.some((u) => u.id === currentUserId) && (
+                <option value={currentUserId}>
+                  {formatUserDisplayName(currentUserName) || `用户 #${currentUserId}`}（我）
+                </option>
+              )}
+              {activeUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {formatUserDisplayName(u.username)}
+                  {u.id === currentUserId ? "（我）" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="block text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600">订单标题（选填）</span>
           <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="不填自动生成" className={fieldClass} />

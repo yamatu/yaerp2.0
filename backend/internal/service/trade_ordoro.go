@@ -774,7 +774,7 @@ func (s *TradeService) importOrdoroOrder(
 		notes = append(notes, "客户备注："+row.CustomerNotes)
 	}
 	request := &model.CreateTradeOrderRequest{
-		CustomerID: customerID, Title: title, Currency: "USD", DestinationCountry: row.Country,
+		CustomerID: customerID, OwnerID: ownerID, Title: title, Currency: "USD", DestinationCountry: row.Country,
 		ShippingAddress: row.ShippingAddress, Notes: strings.Join(notes, "\n"),
 		ImportKey: row.ImportKey, Items: items,
 	}

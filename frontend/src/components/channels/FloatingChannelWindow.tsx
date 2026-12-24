@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { getStoredUser, isReadOnlyImpersonation } from '@/lib/auth'
 import { wsClient } from '@/lib/ws'
 import { setActiveConversationContext } from '@/lib/webNotifications'
@@ -827,7 +828,7 @@ export default function FloatingChannelWindow({
       name: m.attachment_filename || '频道图片',
       url: m.attachment_url || '',
       mimeType: m.attachment_mime_type || 'image/jpeg',
-      meta: `${m.sender_name || '成员'} · ${formatShortTime(m.created_at)}`,
+      meta: `${formatUserDisplayName(m.sender_name) || '成员'} · ${formatShortTime(m.created_at)}`,
     }))
     const idx = Math.max(
       0,
@@ -1208,7 +1209,7 @@ export default function FloatingChannelWindow({
                             const senderLabel =
                               msg.sender_type === 'ai'
                                 ? msg.assistant_name || 'AI 助手'
-                                : msg.sender_name || '成员'
+                                : formatUserDisplayName(msg.sender_name) || '成员'
                             const imgAttach = isImageAttachment(msg)
 
                             return (
@@ -1273,7 +1274,7 @@ export default function FloatingChannelWindow({
                                       {msg.reply_to_message_id && (
                                         <div className="mb-1.5 rounded-lg border-l-2 border-[#2F567E] bg-slate-900/5 px-2 py-1 text-[11px] text-slate-600">
                                           <div className="font-semibold text-[#2F567E]">
-                                            {msg.reply_sender_name || msg.reply_snapshot_sender || '引用消息'}
+                                            {formatUserDisplayName(msg.reply_sender_name) || msg.reply_snapshot_sender || '引用消息'}
                                           </div>
                                           <div className="line-clamp-2 break-words">
                                             {msg.reply_recalled_at
@@ -1431,7 +1432,7 @@ export default function FloatingChannelWindow({
                       <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border-l-2 border-[#2F567E] bg-slate-50 px-2.5 py-1 text-[11px]">
                         <div className="min-w-0 truncate text-slate-600">
                           <span className="font-semibold text-[#2F567E]">
-                            回复 {replyTo.sender_name || '成员'}：
+                            回复 {formatUserDisplayName(replyTo.sender_name) || '成员'}：
                           </span>
                           {replyTo.content || replyTo.attachment_filename || '附件'}
                         </div>

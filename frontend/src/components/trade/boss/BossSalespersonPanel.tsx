@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import type { TradeBossOrderSummary, TradeBossSalespersonSummary } from "@/types";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   cnySymbol,
   formatDate,
@@ -223,7 +224,7 @@ export function BossSalespersonPanel({
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                         )}
-                        <span>{sp.owner_name}</span>
+                        <span>{formatUserDisplayName(sp.owner_name) || sp.owner_name}</span>
                         {sp.ai_imported_orders > 0 && (
                           <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-[#2F567E]">
                             <Sparkles className="h-2.5 w-2.5" />
@@ -476,7 +477,7 @@ export function BossSalespersonPanel({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-slate-900">{sp.owner_name}</span>
+                    <span className="font-semibold text-slate-900">{formatUserDisplayName(sp.owner_name) || sp.owner_name}</span>
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 tabular-nums">
                       {sp.finalized_orders}/{sp.completed_orders} 单
                     </span>

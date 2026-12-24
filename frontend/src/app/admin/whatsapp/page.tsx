@@ -27,6 +27,7 @@ import {
   type Tone,
 } from '@/components/admin/ui'
 import api from '@/lib/api'
+import { formatUserDisplayName } from '@/lib/formatUserName'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import type { WhatsAppAccount, WhatsAppChat, WhatsAppSettings } from '@/types'
 
@@ -247,7 +248,7 @@ export default function WhatsAppAdminPage() {
     if (!selectedAccount) return
     if (action === 'logout') {
       const ok = await confirm({
-        title: `退出「${selectedAccount.username}」的 WhatsApp 登录？`,
+        title: `退出「${formatUserDisplayName(selectedAccount.username)}」的 WhatsApp 登录？`,
         consequences: ['注销该员工的 WhatsApp Web 登录，并清除服务器上保存的会话', '该账号会被标记为停用，员工需要重新扫码才能使用', '员工手机上的 WhatsApp 和聊天记录不受影响'],
         confirmText: '退出并清除',
       })
@@ -257,7 +258,7 @@ export default function WhatsAppAdminPage() {
     try {
       ensureOk(await api.post(`/admin/whatsapp/accounts/${selectedAccount.user_id}/${action}`), '账号操作失败')
       const labels = { start: '已提交启动，稍后会显示二维码或连接状态', restart: '已提交重启', logout: '已退出登录并清除会话' }
-      toast.success(`${selectedAccount.username}：${labels[action]}`)
+      toast.success(`${formatUserDisplayName(selectedAccount.username)}：${labels[action]}`)
       window.setTimeout(() => void loadAccounts(true), 700)
     } catch (error) {
       toast.error(errorText(error, '账号操作失败'))
@@ -276,11 +277,11 @@ export default function WhatsAppAdminPage() {
     <div className="space-y-4">
       <div className="flex items-center gap-3">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-50 text-emerald-700">
-          <WhatsAppAvatarImage src={selectedAccount.profile_pic_url} alt={selectedAccount.display_name || selectedAccount.username} fallback={<Smartphone className="h-6 w-6" />} />
+          <WhatsAppAvatarImage src={selectedAccount.profile_pic_url} alt={selectedAccount.display_name || formatUserDisplayName(selectedAccount.username)} fallback={<Smartphone className="h-6 w-6" />} />
         </div>
         <div className="min-w-0">
-          <div className="truncate text-base font-semibold text-slate-900">{selectedAccount.display_name || selectedAccount.username}</div>
-          <div className="truncate text-xs text-slate-500">员工：{selectedAccount.username}</div>
+          <div className="truncate text-base font-semibold text-slate-900">{selectedAccount.display_name || formatUserDisplayName(selectedAccount.username)}</div>
+          <div className="truncate text-xs text-slate-500">员工：{formatUserDisplayName(selectedAccount.username)}</div>
           <div className="mt-1">
             <StatusBadge tone={statusInfo(selectedAccount.status).tone} dot>
               {selectedAccount.status === 'ready' ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
@@ -431,10 +432,10 @@ export default function WhatsAppAdminPage() {
                         className={`flex min-h-14 w-full items-center gap-3 px-3 py-2.5 text-left transition ${selectedUserId === account.user_id && desktop ? 'bg-sky-50' : 'hover:bg-slate-50'}`}
                       >
                         <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 text-slate-500">
-                          <WhatsAppAvatarImage src={account.profile_pic_url} alt={account.display_name || account.username} fallback={<Smartphone className="h-4 w-4" />} />
+                          <WhatsAppAvatarImage src={account.profile_pic_url} alt={account.display_name || formatUserDisplayName(account.username)} fallback={<Smartphone className="h-4 w-4" />} />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-slate-900">{account.username}</div>
+                          <div className="truncate text-sm font-semibold text-slate-900">{formatUserDisplayName(account.username)}</div>
                           <div className="truncate text-xs text-slate-500">{account.display_name || (account.phone_number ? `+${account.phone_number}` : account.email)}</div>
                         </div>
                         <StatusBadge tone={info.tone}>{info.label}</StatusBadge>
@@ -502,7 +503,7 @@ export default function WhatsAppAdminPage() {
       </StickyActions>
 
       {!desktop && (
-        <Modal open={mobileDetailOpen && Boolean(selectedAccount)} onClose={() => setMobileDetailOpen(false)} title={selectedAccount?.username || '账号详情'} description="WhatsApp 登录状态与会话" icon={Smartphone} iconTone="emerald">
+        <Modal open={mobileDetailOpen && Boolean(selectedAccount)} onClose={() => setMobileDetailOpen(false)} title={formatUserDisplayName(selectedAccount?.username) || '账号详情'} description="WhatsApp 登录状态与会话" icon={Smartphone} iconTone="emerald">
           {detail}
         </Modal>
       )}
