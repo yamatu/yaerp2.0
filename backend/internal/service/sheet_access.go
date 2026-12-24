@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"yaerp/internal/model"
 )
@@ -69,25 +70,28 @@ func (c *sheetCellAccessCache) checkProtection(columnKey string, worksheetRowInd
 		return false, ""
 	}
 
-	checks := []struct {
-		scope string
-		info  protectionOwner
-	}{
-		{scope: "cell", info: c.protections.Cells[fmt.Sprintf("%d:%s", dataRowIndex, columnKey)]},
-		{scope: "row", info: c.protections.Rows[fmt.Sprintf("%d", dataRowIndex)]},
-		{scope: "column", info: c.protections.Columns[columnKey]},
-	}
-
-	for _, check := range checks {
-		if !protectionLocksEditing(check.info) || check.info.OwnerID == userID || protectionAllowsUser(check.info, userID, c.departmentIDs) {
-			continue
+	if len(c.protections.Cells) > 0 {
+		if info, ok := c.protections.Cells[strconv.Itoa(dataRowIndex)+":"+columnKey]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, c.departmentIDs) {
+			return true, buildProtectionMessage("cell", info.OwnerName, dataRowIndex, columnKey)
 		}
-		return true, buildProtectionMessage(check.scope, check.info.OwnerName, dataRowIndex, columnKey)
 	}
-
-	legacyKey := fmt.Sprintf("%d:%s", dataRowIndex, columnKey)
-	if c.legacyLocks[legacyKey] {
-		return true, fmt.Sprintf("单元格 %s%d 已被保护", columnKey, dataRowIndex+2)
+	if len(c.protections.Rows) > 0 {
+		if info, ok := c.protections.Rows[strconv.Itoa(dataRowIndex)]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, c.departmentIDs) {
+			return true, buildProtectionMessage("row", info.OwnerName, dataRowIndex, columnKey)
+		}
+	}
+	if len(c.protections.Columns) > 0 {
+		if info, ok := c.protections.Columns[columnKey]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, c.departmentIDs) {
+			return true, buildProtectionMessage("column", info.OwnerName, dataRowIndex, columnKey)
+		}
+	}
+	if len(c.legacyLocks) > 0 {
+		if c.legacyLocks[strconv.Itoa(dataRowIndex)+":"+columnKey] {
+			return true, fmt.Sprintf("单元格 %s%d 已被保护", columnKey, dataRowIndex+2)
+		}
 	}
 
 	return false, ""
@@ -124,18 +128,20 @@ func permissionMatrixAllowsCell(matrix *model.PermissionMatrix, columnKey string
 }
 
 func scopedPermissionValue(layer model.ScopedPermissionLayer, columnKey string, rowIndex int) (string, bool) {
-	cellKey := fmt.Sprintf("%d:%s", rowIndex, columnKey)
-	if cellPerm, ok := layer.Cells[cellKey]; ok {
-		return cellPerm, true
+	if len(layer.Cells) > 0 {
+		if cellPerm, ok := layer.Cells[strconv.Itoa(rowIndex)+":"+columnKey]; ok {
+			return cellPerm, true
+		}
 	}
-
-	rowKey := fmt.Sprintf("%d", rowIndex)
-	if rowPerm, ok := layer.Rows[rowKey]; ok {
-		return rowPerm, true
+	if len(layer.Rows) > 0 {
+		if rowPerm, ok := layer.Rows[strconv.Itoa(rowIndex)]; ok {
+			return rowPerm, true
+		}
 	}
-
-	if colPerm, ok := layer.Columns[columnKey]; ok {
-		return colPerm, true
+	if len(layer.Columns) > 0 {
+		if colPerm, ok := layer.Columns[columnKey]; ok {
+			return colPerm, true
+		}
 	}
 	return "", false
 }

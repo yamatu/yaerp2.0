@@ -1,10 +1,14 @@
 package service
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -222,7 +226,7 @@ func (s *SheetImportService) importWorkbookXLSXData(userID int64, data []byte, i
 		importedImages += snapshot.ImportedImages
 	}
 
-	workbook.Sheets, _ = s.sheetRepo.GetSheetsByWorkbook(workbook.ID)
+	workbook.Sheets, _ = s.sheetRepo.GetSheetSummariesByWorkbook(workbook.ID)
 	return &WorkbookImportResult{
 		Workbook:       workbook,
 		FirstSheetID:   firstSheetID,
@@ -300,7 +304,7 @@ func (s *SheetImportService) ensureWorkbookSourceXLSXDownloadAllowed(userID int6
 		return nil
 	}
 
-	sheets, err := s.sheetRepo.GetSheetsByWorkbook(workbook.ID)
+	sheets, err := s.sheetRepo.GetSearchSheets(workbook.ID)
 	if err != nil {
 		return err
 	}
@@ -458,6 +462,12 @@ func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName 
 	cellData := make(map[string]map[string]univerExportCell)
 	isLargeSheet := rowCount > 2000 || rowCount*columnCount > 40000
 
+	imageRows := make(map[int]bool, len(sheetImages))
+	for coord := range sheetImages {
+		imageRows[coord.Row] = true
+	}
+	hyperlinkIndex, hasHyperlinkIndex := extractSheetImportHyperlinks(opts.RawData, sheetName)
+
 	for row := startRow; row <= endRow; row++ {
 		targetRow := row - startRow
 		rowKey := strconv.Itoa(targetRow)
@@ -468,18 +478,8 @@ func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName 
 		if row-1 >= 0 && row-1 < len(rawRows) {
 			rawRow = rawRows[row-1]
 		}
-		if isLargeSheet && len(dispRow) == 0 && len(rawRow) == 0 {
-			// Still check if an image sits on this row
-			hasRowImg := false
-			for coord := range sheetImages {
-				if coord.Row == row {
-					hasRowImg = true
-					break
-				}
-			}
-			if !hasRowImg {
-				continue
-			}
+		if isLargeSheet && len(dispRow) == 0 && len(rawRow) == 0 && !imageRows[row] {
+			continue
 		}
 
 		rowMaxCol := endCol
@@ -513,9 +513,9 @@ func buildWorkbookImportSheetSnapshotWithOptions(file *excelize.File, sheetName 
 				cErr error
 			)
 			if isLargeSheet {
-				cell, ok, cErr = buildWorkbookImportCellFast(file, sheetName, axis, preDisp, preRaw, hasImportedImg, rowCount <= 10000, styles, styleIDs)
+				cell, ok, cErr = buildWorkbookImportCellFast(file, sheetName, axis, preDisp, preRaw, hasImportedImg, rowCount <= 10000, styles, styleIDs, hyperlinkIndex, hasHyperlinkIndex)
 			} else {
-				cell, ok, cErr = buildWorkbookImportCell(file, sheetName, axis, hasImportedImg, styles, styleIDs)
+				cell, ok, cErr = buildWorkbookImportCell(file, sheetName, axis, hasImportedImg, styles, styleIDs, hyperlinkIndex, hasHyperlinkIndex)
 			}
 			if cErr != nil {
 				return nil, cErr
@@ -767,10 +767,141 @@ func findExcelContentBounds(displayRows, rawRows [][]string, file *excelize.File
 	return maxRow, maxCol
 }
 
+// extractSheetImportHyperlinks builds an O(1) lookup map of cell axis -> URL
+// directly from the worksheet XML + .rels in rawZip, avoiding excelize's
+// O(hyperlinks) linear scan per cell (which becomes O(rows * links) quadratic
+// on 5,000+ row Taobao/1688 link workbooks).
+func extractSheetImportHyperlinks(rawZip []byte, sheetName string) (map[string]string, bool) {
+	if len(rawZip) == 0 {
+		return nil, false
+	}
+	archive, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil {
+		return nil, false
+	}
+	files := make(map[string]*zip.File, len(archive.File))
+	for _, f := range archive.File {
+		files[f.Name] = f
+	}
+	readEntry := func(name string) ([]byte, error) {
+		f := files[name]
+		if f == nil {
+			return nil, fmt.Errorf("missing %s", name)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		return io.ReadAll(io.LimitReader(rc, maxWorkbookImportRawBytes))
+	}
+	sheetPath, err := tradeSheetXMLPath(readEntry, sheetName)
+	if err != nil {
+		return nil, false
+	}
+	sheetXML, err := readEntry(sheetPath)
+	if err != nil {
+		return nil, false
+	}
+	startIdx := bytes.Index(sheetXML, []byte("<hyperlinks"))
+	if startIdx < 0 {
+		return map[string]string{}, true
+	}
+	endIdx := bytes.Index(sheetXML[startIdx:], []byte("</hyperlinks>"))
+	if endIdx < 0 {
+		return nil, false
+	}
+	hyperlinksBlock := sheetXML[startIdx : startIdx+endIdx+len("</hyperlinks>")]
+
+	// Parse worksheet relationships preserving external URL targets verbatim.
+	relTargets := map[string]string{}
+	relsPath := path.Join(path.Dir(sheetPath), "_rels", path.Base(sheetPath)+".rels")
+	if relsXML, relErr := readEntry(relsPath); relErr == nil {
+		var relDoc struct {
+			Relationships []struct {
+				ID     string `xml:"Id,attr"`
+				Target string `xml:"Target,attr"`
+			} `xml:"Relationship"`
+		}
+		if xml.Unmarshal(relsXML, &relDoc) == nil {
+			for _, rel := range relDoc.Relationships {
+				if rel.ID != "" && rel.Target != "" {
+					relTargets[rel.ID] = rel.Target
+				}
+			}
+		}
+	}
+
+	decoder := xml.NewDecoder(bytes.NewReader(hyperlinksBlock))
+	links := make(map[string]string)
+	for {
+		tok, tokErr := decoder.Token()
+		if tokErr != nil {
+			break
+		}
+		elem, ok := tok.(xml.StartElement)
+		if !ok || !strings.EqualFold(elem.Name.Local, "hyperlink") {
+			continue
+		}
+		var ref, rID, location string
+		for _, attr := range elem.Attr {
+			switch strings.ToLower(attr.Name.Local) {
+			case "ref":
+				ref = strings.TrimSpace(attr.Value)
+			case "id":
+				rID = strings.TrimSpace(attr.Value)
+			case "location":
+				location = strings.TrimSpace(attr.Value)
+			}
+		}
+		if ref == "" {
+			continue
+		}
+		target := ""
+		if rID != "" {
+			target = strings.TrimSpace(relTargets[rID])
+		}
+		if target == "" {
+			target = location
+		}
+		if target == "" {
+			continue
+		}
+		if colon := strings.IndexByte(ref, ':'); colon >= 0 {
+			c1, r1, err1 := excelize.CellNameToCoordinates(ref[:colon])
+			c2, r2, err2 := excelize.CellNameToCoordinates(ref[colon+1:])
+			if err1 == nil && err2 == nil && (c2-c1+1)*(r2-r1+1) <= 5000 {
+				for r := r1; r <= r2; r++ {
+					for c := c1; c <= c2; c++ {
+						if cellAxis, axErr := excelize.CoordinatesToCellName(c, r); axErr == nil {
+							links[cellAxis] = target
+						}
+					}
+				}
+			}
+			continue
+		}
+		links[strings.ToUpper(ref)] = target
+	}
+	return links, true
+}
+
+func lookupImportedCellHyperlink(file *excelize.File, sheetName, axis string, hyperlinkIndex map[string]string, hasHyperlinkIndex bool) (string, bool) {
+	if hasHyperlinkIndex {
+		target, ok := hyperlinkIndex[axis]
+		return target, ok && target != ""
+	}
+	hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis)
+	if linkErr != nil || !hasLink || strings.TrimSpace(linkTarget) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(linkTarget), true
+}
+
 // buildWorkbookImportCellFast uses pre-fetched row values from GetRows to avoid
 // redundant XML scans on 5,000–100,000 row sheets while keeping formulas, styles,
 // hyperlinks, and number formatting intact.
-func buildWorkbookImportCellFast(file *excelize.File, sheetName, axis, displayValue, rawValue string, hasImportedImage, includeRichText bool, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
+func buildWorkbookImportCellFast(file *excelize.File, sheetName, axis, displayValue, rawValue string, hasImportedImage, includeRichText bool, styles map[string]univerStyleData, styleIDs map[int]string, hyperlinkIndex map[string]string, hasHyperlinkIndex bool) (univerExportCell, bool, error) {
 	formula, _ := file.GetCellFormula(sheetName, axis)
 	cellType, err := file.GetCellType(sheetName, axis)
 	if err != nil {
@@ -790,9 +921,9 @@ func buildWorkbookImportCellFast(file *excelize.File, sheetName, axis, displayVa
 		if strings.TrimSpace(formula) != "" {
 			cell.Formula = normalizeUniverFormula(formula)
 		} else if !hasImportedImage && (strings.TrimSpace(displayValue) != "" || strings.TrimSpace(rawValue) != "") {
-			if hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis); linkErr == nil && hasLink && strings.TrimSpace(linkTarget) != "" {
-				label := firstNonEmpty(strings.TrimSpace(displayValue), firstNonEmpty(strings.TrimSpace(rawValue), strings.TrimSpace(linkTarget)))
-				cell.P = buildUniverHyperlinkDocument(label, strings.TrimSpace(linkTarget), "")
+			if linkTarget, hasLink := lookupImportedCellHyperlink(file, sheetName, axis, hyperlinkIndex, hasHyperlinkIndex); hasLink {
+				label := firstNonEmpty(strings.TrimSpace(displayValue), firstNonEmpty(strings.TrimSpace(rawValue), linkTarget))
+				cell.P = buildUniverHyperlinkDocument(label, linkTarget, "")
 				cell.Value = label
 				cell.T = intPtr(1)
 			} else if includeRichText {
@@ -815,7 +946,7 @@ func buildWorkbookImportCellFast(file *excelize.File, sheetName, axis, displayVa
 	return cell, true, nil
 }
 
-func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImportedImage bool, styles map[string]univerStyleData, styleIDs map[int]string) (univerExportCell, bool, error) {
+func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImportedImage bool, styles map[string]univerStyleData, styleIDs map[int]string, hyperlinkIndex map[string]string, hasHyperlinkIndex bool) (univerExportCell, bool, error) {
 	formula, err := file.GetCellFormula(sheetName, axis)
 	if err != nil {
 		return univerExportCell{}, false, fmt.Errorf("读取 %s!%s 公式失败: %w", sheetName, axis, err)
@@ -846,15 +977,15 @@ func buildWorkbookImportCell(file *excelize.File, sheetName, axis string, hasImp
 		if strings.TrimSpace(formula) != "" {
 			cell.Formula = normalizeUniverFormula(formula)
 		} else if !hasImportedImage && (strings.TrimSpace(displayValue) != "" || strings.TrimSpace(rawValue) != "") {
-			if hasLink, linkTarget, linkErr := file.GetCellHyperLink(sheetName, axis); linkErr == nil && hasLink && strings.TrimSpace(linkTarget) != "" {
+			if linkTarget, hasLink := lookupImportedCellHyperlink(file, sheetName, axis, hyperlinkIndex, hasHyperlinkIndex); hasLink {
 				label := strings.TrimSpace(displayValue)
 				if label == "" {
 					label = strings.TrimSpace(rawValue)
 				}
 				if label == "" {
-					label = strings.TrimSpace(linkTarget)
+					label = linkTarget
 				}
-				cell.P = buildUniverHyperlinkDocument(label, strings.TrimSpace(linkTarget), "")
+				cell.P = buildUniverHyperlinkDocument(label, linkTarget, "")
 				cell.Value = label
 				cell.T = intPtr(1)
 			} else if richRuns, rtErr := file.GetCellRichText(sheetName, axis); rtErr == nil && len(richRuns) > 1 {

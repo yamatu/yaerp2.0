@@ -120,7 +120,7 @@ export function IconButton({ icon: Icon, label, variant = 'secondary', loading, 
 /* ------------------------------------------------------------------ */
 
 export const controlClass =
-  'block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9'
+  'block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9'
 
 export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function TextInput({ className, ...rest }, ref) {
   return <input ref={ref} className={cx(controlClass, className)} {...rest} />
@@ -129,7 +129,7 @@ export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLIn
 export function SelectInput({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <span className={cx('relative inline-flex w-full items-center', className)}>
-      <select className={cx('ui-select h-10 w-full rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-800 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9')} {...rest}>
+      <select className={cx('ui-select h-10 w-full rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-800 outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9')} {...rest}>
         {children}
       </select>
       <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400" aria-hidden />
@@ -222,26 +222,38 @@ export function SearchSelect({ value, onChange, options, placeholder = '请选�
         <ChevronDown className={cx('h-4 w-4 shrink-0 text-slate-400 transition-transform', open && 'rotate-180')} />
       </button>
       {open && (
-        <div className="absolute left-0 right-0 top-full z-40 mt-1 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+        <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
           <div className="border-b border-slate-100 p-2">
-            <input
-              autoFocus
-              type="text"
-              inputMode="search"
-              value={query}
-              onChange={(event) => { setQuery(event.target.value); setActiveIndex(0) }}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex((index) => Math.min(index + 1, filtered.length - 1)) }
-                else if (event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex((index) => Math.max(index - 1, 0)) }
-                else if (event.key === 'Enter') { event.preventDefault(); choose(filtered[activeIndex]) }
-                else if (event.key === 'Escape') { event.preventDefault(); setOpen(false) }
-              }}
-              placeholder={searchPlaceholder}
-              aria-controls={listId}
-              className={cx(controlClass, 'h-9!')}
-            />
+            <div className="relative">
+              <input
+                autoFocus
+                type="text"
+                inputMode="search"
+                value={query}
+                onChange={(event) => { setQuery(event.target.value); setActiveIndex(0) }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex((index) => Math.min(index + 1, filtered.length - 1)) }
+                  else if (event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex((index) => Math.max(index - 1, 0)) }
+                  else if (event.key === 'Enter') { event.preventDefault(); choose(filtered[activeIndex]) }
+                  else if (event.key === 'Escape') { event.preventDefault(); setOpen(false) }
+                }}
+                placeholder={searchPlaceholder}
+                aria-controls={listId}
+                className={cx(controlClass, 'h-9! pr-8')}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => { setQuery(''); setActiveIndex(0) }}
+                  aria-label="清空搜索"
+                  className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-          <div ref={listRef} id={listId} role="listbox" className="max-h-72 overflow-y-auto py-1">
+          <div ref={listRef} id={listId} role="listbox" className="app-scroll max-h-72 overflow-y-auto py-1">
             {filtered.length === 0 ? (
               <div className="px-3 py-6 text-center text-xs text-slate-400">{emptyText}</div>
             ) : (
@@ -257,13 +269,13 @@ export function SearchSelect({ value, onChange, options, placeholder = '请选�
                       data-index={index}
                       onMouseEnter={() => setActiveIndex(index)}
                       onClick={() => choose(option)}
-                      className={cx('flex w-full items-center gap-2 px-3 py-2 text-left text-sm', index === activeIndex ? 'bg-sky-50 text-sky-900' : 'text-slate-700')}
+                      className={cx('flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition', index === activeIndex ? 'bg-[#2F567E]/[0.08] text-[#224264]' : 'text-slate-700')}
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{option.label}</span>
                         {option.description && <span className="block truncate text-xs text-slate-400">{option.description}</span>}
                       </span>
-                      {option.id === value && <Check className="h-4 w-4 shrink-0 text-sky-600" />}
+                      {option.id === value && <Check className="h-4 w-4 shrink-0 text-[#2F567E]" />}
                     </button>
                   </div>
                 )
@@ -281,7 +293,7 @@ export function TextArea({ className, ...rest }: TextareaHTMLAttributes<HTMLText
   return (
     <textarea
       className={cx(
-        'block w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-slate-50',
+        'block w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:bg-slate-50',
         className,
       )}
       {...rest}
@@ -376,7 +388,7 @@ export function CheckboxRow({ checked, onChange, label, hint, disabled, classNam
     <label
       className={cx(
         'flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition',
-        checked ? 'border-sky-300 bg-sky-50' : 'border-slate-200 bg-white hover:bg-slate-50',
+        checked ? 'border-[#2F567E]/40 bg-[#2F567E]/[0.06]' : 'border-slate-200 bg-white hover:bg-slate-50',
         disabled && 'cursor-not-allowed opacity-60',
         className,
       )}
@@ -386,7 +398,7 @@ export function CheckboxRow({ checked, onChange, label, hint, disabled, classNam
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
-        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-slate-900"
+        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#2F567E]"
       />
       <span className="min-w-0">
         <span className="block text-sm font-medium text-slate-800">{label}</span>
@@ -406,7 +418,7 @@ export function Chip({ active, onClick, children, disabled }: { active: boolean;
       aria-pressed={active}
       className={cx(
         'inline-flex min-h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9',
-        active ? 'border-sky-300 bg-sky-50 text-sky-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+        active ? 'border-[#2F567E]/40 bg-[#2F567E]/[0.07] text-[#224264]' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
       )}
     >
       {active && <CheckCircle2 className="h-3.5 w-3.5" />}
@@ -862,7 +874,7 @@ export function Modal({ open, onClose, title, description, icon: Icon, iconTone 
   return createPortal(
     <div
       data-movable-dialog={drawer ? undefined : true}
-      className={cx('fixed inset-0 z-[80] flex items-end justify-center bg-slate-950/45', drawer ? 'sm:items-stretch sm:justify-end' : 'sm:items-center sm:p-4')}
+      className={cx('fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/45', drawer ? 'sm:items-stretch sm:justify-end' : 'sm:items-center sm:p-4')}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose()
       }}

@@ -26,27 +26,27 @@ interface HelpPanelProps {
 /** Collapsible "使用说明" panel shown at the top of every admin page. */
 export function HelpPanel({ content, open, onToggle }: HelpPanelProps) {
   return (
-    <section id="admin-help" className="overflow-hidden rounded-lg border border-sky-200 bg-sky-50/50">
+    <section id="admin-help" className="overflow-hidden rounded-xl border border-[#2F567E]/20 bg-[#2F567E]/[0.03] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex min-h-12 w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-sky-50"
+        className="flex min-h-12 w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-[#2F567E]/[0.05]"
       >
-        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white text-sky-700 shadow-sm">
+        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white text-[#2F567E] shadow-2xs ring-1 ring-slate-200/70">
           <BookOpen className="h-4 w-4" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold text-slate-900">使用说明</span>
           <span className="mt-0.5 block text-xs leading-5 text-slate-600">{content.intro}</span>
         </span>
-        <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-sky-700">
+        <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#2F567E]">
           <span className="hidden sm:inline">{open ? '收起' : '展开详细说明'}</span>
           <ChevronDown className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} />
         </span>
       </button>
       {open && (
-        <div className="border-t border-sky-100 bg-white/70 px-4 py-4">
+        <div className="border-t border-[#2F567E]/10 bg-white/85 px-4 py-4">
           <div className="grid gap-4 lg:grid-cols-2">
             {content.sections.map((section) => (
               <div key={section.title} className={section.tone === 'warning' ? 'rounded-lg border border-amber-200 bg-amber-50/60 p-3' : ''}>

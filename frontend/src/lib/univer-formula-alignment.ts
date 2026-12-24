@@ -4,6 +4,7 @@ import { DeleteRangeMoveUpCommand, InsertRangeMoveDownCommand, InsertRangeMoveRi
 import { LexerTreeBuilder } from '@univerjs/engine-formula'
 import {
   findInconsistentFormulaColumns,
+  findInconsistentFormulaColumnsFromSparseMatrix,
   groupRepairsIntoRuns,
   planVerticalShiftRepairs,
   type FormulaGrid,
@@ -442,12 +443,26 @@ function repairVerticalShift(
 
 /**
  * Scans the used area for fill-down formula columns in which some cells
- * reference another row (or `#REF!`). The editor offers to repair them.
+ * reference another row (or `#REF!`). Prefers reading directly from Univer's
+ * sparse cellMatrix so 5,000–10,000 row sheets never allocate a dense 2D
+ * string matrix (and sheets with zero formulas exit in <1ms).
  */
 export function scanInconsistentFormulaColumns(sheet: FormulaSheetLike | null | undefined): InconsistentColumnResult | null {
   if (!sheet) return null
   const move = createMove()
   if (!move) return null
+
+  try {
+    const rawMatrix = (sheet as {
+      getSheet?: () => { getCellMatrix?: () => { getMatrix?: () => Record<string, Record<string, { f?: unknown } | null | undefined> | undefined> } } | null | undefined
+    }).getSheet?.()?.getCellMatrix?.()?.getMatrix?.()
+    if (rawMatrix && typeof rawMatrix === 'object') {
+      return findInconsistentFormulaColumnsFromSparseMatrix(rawMatrix, move)
+    }
+  } catch {
+    // Fall back to facade range reading below.
+  }
+
   const extent = readUsedExtent(sheet as FormulaGridSheetLike)
   if ((extent.lastRow + 1) * (extent.lastColumn + 1) > MAX_CAPTURED_CELLS) return null
   const grid = readFormulaGrid(sheet, 0, extent.lastRow, 0, extent.lastColumn)

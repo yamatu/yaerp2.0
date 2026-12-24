@@ -33,16 +33,23 @@ function accentForColor(colorClass: string): { bar: string; bg: string } {
 }
 
 export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
-  const desktopCols =
-    items.length >= 7
-      ? "lg:grid-cols-7"
-      : items.length === 5
-        ? "lg:grid-cols-5"
-        : "lg:grid-cols-6";
+  const isDense = items.length >= 8;
+  const gridCols =
+    items.length >= 9
+      ? "md:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9"
+      : items.length === 8
+        ? "md:grid-cols-4 xl:grid-cols-8"
+        : items.length === 7
+          ? "md:grid-cols-3 lg:grid-cols-7"
+          : items.length === 5
+            ? "md:grid-cols-3 lg:grid-cols-5"
+            : items.length <= 4
+              ? "md:grid-cols-2 lg:grid-cols-4"
+              : "md:grid-cols-3 lg:grid-cols-6";
   return (
     <section
       aria-label="外贸业务关键指标"
-      className={`flex snap-x snap-mandatory gap-2 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:grid md:grid-cols-3 md:gap-2.5 md:overflow-visible md:pb-0 ${desktopCols}`}
+      className={`flex snap-x snap-mandatory gap-2 overflow-x-auto pb-0.5 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] md:grid md:overflow-visible md:pb-0 ${isDense ? "md:gap-2" : "md:gap-2.5"} ${gridCols}`}
     >
       {items.map((metric) => {
         const Icon = metric.icon;
@@ -54,7 +61,9 @@ export default function TradeKpiStrip({ items }: { items: TradeKpiItem[] }) {
             type="button"
             disabled={!interactive}
             onClick={metric.onClick}
-            className={`group relative flex min-w-[122px] shrink-0 snap-start items-center gap-2.5 overflow-hidden rounded-xl border bg-white px-3 py-2 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition md:min-h-[74px] md:min-w-0 md:shrink md:gap-3 md:px-3.5 md:py-3 ${
+            className={`group relative flex min-w-[122px] shrink-0 snap-start items-center gap-2.5 overflow-hidden rounded-xl border bg-white px-3 py-2 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition md:min-h-[74px] md:min-w-0 md:shrink ${
+              isDense ? "md:gap-2 md:px-2.5 md:py-2.5" : "md:gap-3 md:px-3.5 md:py-3"
+            } ${
               metric.active
                 ? "border-[#2F567E] bg-slate-50/70 ring-1 ring-[#2F567E]/40"
                 : interactive

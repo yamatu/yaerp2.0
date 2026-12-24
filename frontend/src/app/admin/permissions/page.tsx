@@ -816,11 +816,11 @@ export default function PermissionsPage() {
       help={permissionsHelp}
       actions={<IconButton icon={RefreshCw} label="重新加载" spin={loading} onClick={() => void loadInitialData()} />}
     >
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:inline-flex sm:flex-wrap sm:items-center sm:gap-1.5">
         {[
-          { id: 'sheets' as const, label: '部门与表格权限', icon: FileSpreadsheet },
-          { id: 'trade' as const, label: '订单与 Ordoro 权限', icon: Briefcase },
-          { id: 'delegations' as const, label: '附着业务员权限', icon: UserCheck },
+          { id: 'sheets' as const, label: '部门与表格权限', shortLabel: '部门与表格', icon: FileSpreadsheet },
+          { id: 'trade' as const, label: '订单与 Ordoro 权限', shortLabel: '订单与Ordoro', icon: Briefcase },
+          { id: 'delegations' as const, label: '附着业务员权限', shortLabel: '附着业务员', icon: UserCheck },
         ].map((tab) => {
           const Icon = tab.icon
           const active = activeTab === tab.id
@@ -829,14 +829,15 @@ export default function PermissionsPage() {
               key={tab.id}
               type="button"
               onClick={() => switchTab(tab.id)}
-              className={`inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-medium transition sm:text-sm ${
+              className={`inline-flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition sm:justify-start sm:gap-2 sm:px-3.5 sm:text-sm ${
                 active
                   ? 'bg-[#2F567E] text-white shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              <Icon className={`h-4 w-4 ${active ? 'text-white' : 'text-slate-400'}`} />
-              {tab.label}
+              <Icon className={`hidden h-4 w-4 shrink-0 sm:inline-block ${active ? 'text-white' : 'text-slate-400'}`} />
+              <span className="truncate sm:hidden">{tab.shortLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
             </button>
           )
         })}

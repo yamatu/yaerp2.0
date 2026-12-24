@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"yaerp/internal/model"
 )
 
@@ -50,6 +51,67 @@ func (r *SheetHistoryRepo) LoadSheetSnapshot(sheetID int64) (json.RawMessage, er
 		return nil, fmt.Errorf("load sheet snapshot: %w", err)
 	}
 	return snapshot, nil
+}
+
+// LoadSheetRowsSnapshot loads only the legacy rows table for a sheet without
+// reading the multi-megabyte sheets.config blob. Used when the caller already
+// holds the before/after model.Sheet snapshots in memory.
+func (r *SheetHistoryRepo) LoadSheetRowsSnapshot(sheetID int64) ([]model.SheetVersionRowSnapshot, error) {
+	rows, err := r.db.Query(
+		`SELECT row_index, data FROM rows WHERE sheet_id = $1 ORDER BY row_index`,
+		sheetID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load sheet rows snapshot: %w", err)
+	}
+	defer rows.Close()
+
+	result := make([]model.SheetVersionRowSnapshot, 0)
+	for rows.Next() {
+		var row model.SheetVersionRowSnapshot
+		if err := rows.Scan(&row.RowIndex, &row.Data); err != nil {
+			return nil, fmt.Errorf("scan sheet row snapshot: %w", err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sheet rows snapshot: %w", err)
+	}
+	return result, nil
+}
+
+// GetSheetVersionMeta loads version metadata (including checksum) without
+// transferring the multi-megabyte snapshot JSONB payload.
+func (r *SheetHistoryRepo) GetSheetVersionMeta(sheetID, versionID int64) (*model.SheetVersion, error) {
+	version := &model.SheetVersion{}
+	var restoredVersion sql.NullInt64
+	err := r.db.QueryRow(
+		`SELECT v.id, v.sheet_id, v.version_number, v.created_by,
+		        COALESCE(u.username, '已删除账号'), v.source, v.summary,
+		        v.checksum, v.change_count, v.restored_from_id, restored.version_number,
+		        v.created_at, v.updated_at
+		 FROM sheet_versions v
+		 LEFT JOIN users u ON u.id = v.created_by
+		 LEFT JOIN sheet_versions restored ON restored.id = v.restored_from_id
+		 WHERE v.sheet_id = $1 AND v.id = $2`,
+		sheetID, versionID,
+	).Scan(
+		&version.ID, &version.SheetID, &version.VersionNumber, &version.CreatedBy,
+		&version.CreatedByName, &version.Source, &version.Summary,
+		&version.Checksum, &version.ChangeCount, &version.RestoredFromID, &restoredVersion,
+		&version.CreatedAt, &version.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("sheet version not found")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get sheet version meta: %w", err)
+	}
+	if restoredVersion.Valid {
+		value := restoredVersion.Int64
+		version.RestoredFrom = &value
+	}
+	return version, nil
 }
 
 func (r *SheetHistoryRepo) SaveSheetVersion(capture model.SheetVersionCapture, snapshot json.RawMessage, checksum string, coalesceWindow time.Duration) (*model.SheetVersion, bool, error) {
@@ -273,18 +335,31 @@ func (r *SheetHistoryRepo) RestoreSheetSnapshot(sheetID, userID int64, snapshot 
 		return fmt.Errorf("clear sheet rows for restore: %w", err)
 	}
 
-	stmt, err := tx.Prepare(
-		`INSERT INTO rows
-			(sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $4, NOW(), NOW())`,
-	)
-	if err != nil {
-		return fmt.Errorf("prepare restored rows: %w", err)
-	}
-	defer stmt.Close()
-	for _, row := range snapshot.Rows {
-		if _, err := stmt.Exec(sheetID, row.RowIndex, row.Data, nullablePositiveInt64(userID)); err != nil {
-			return fmt.Errorf("restore row %d: %w", row.RowIndex, err)
+	const restoreChunkSize = 1000
+	actorID := nullablePositiveInt64(userID)
+	for start := 0; start < len(snapshot.Rows); start += restoreChunkSize {
+		end := start + restoreChunkSize
+		if end > len(snapshot.Rows) {
+			end = len(snapshot.Rows)
+		}
+		chunk := snapshot.Rows[start:end]
+		rowIndexes := make([]int64, len(chunk))
+		rowData := make([]string, len(chunk))
+		for i, row := range chunk {
+			rowIndexes[i] = int64(row.RowIndex)
+			if len(row.Data) == 0 {
+				rowData[i] = `{}`
+			} else {
+				rowData[i] = string(row.Data)
+			}
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO rows (sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
+			 SELECT $1, u.row_index, u.data, $4, $4, NOW(), NOW()
+			 FROM UNNEST($2::int[], $3::jsonb[]) AS u(row_index, data)`,
+			sheetID, pq.Array(rowIndexes), pq.Array(rowData), actorID,
+		); err != nil {
+			return fmt.Errorf("restore rows batch [%d:%d]: %w", start, end, err)
 		}
 	}
 

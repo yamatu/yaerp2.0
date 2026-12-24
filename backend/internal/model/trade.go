@@ -767,6 +767,7 @@ type TradeOrderAccess struct {
 	CanViewCustomerPricing   bool   `json:"can_view_customer_pricing"`
 	CanViewSupplier          bool   `json:"can_view_supplier"`
 	CanViewSupplierPricing   bool   `json:"can_view_supplier_pricing"`
+	CanViewIncomingTracking  bool   `json:"can_view_incoming_tracking"`
 	CanViewReceiving         bool   `json:"can_view_receiving"`
 	CanViewInspection        bool   `json:"can_view_inspection"`
 	CanViewPacking           bool   `json:"can_view_packing"`
@@ -792,6 +793,8 @@ type TradeOrderAccess struct {
 	CanManageFollowups bool `json:"can_manage_followups"`
 	// Add / edit / adopt supplier purchase quotes across quotation stages.
 	CanEditSupplierQuotes bool `json:"can_edit_supplier_quotes"`
+	// Edit item-level supplier, purchase price, partial purchased qty, domestic supplier tracking, and purchase notes.
+	CanEditProcurement bool `json:"can_edit_procurement"`
 }
 
 type TradeOrder struct {
@@ -1791,6 +1794,8 @@ type TradeOrderFilter struct {
 	Kind string
 	// YYYY-MM settlement month; empty lists every month.
 	SettlementMonth string
+	// Service-internal RBAC flag: allow search matching against supplier_name / supplier_tracking_no.
+	CanSearchSupplier bool `json:"-"`
 }
 
 // UpdateTradeOrderDealRequest edits when an order was closed and where it ships.

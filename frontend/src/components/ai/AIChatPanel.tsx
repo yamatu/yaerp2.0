@@ -1393,7 +1393,7 @@ export default function AIChatPanel({ open, onClose }: AIChatPanelProps) {
       aria-label="AI 工作助手"
       // Phones: a full-screen sheet sized to the *visible* viewport, so the
       // on-screen keyboard pushes the composer up instead of covering it.
-      className={`fixed inset-x-0 top-[var(--vv-top)] z-[75] flex h-[var(--vv-height)] flex-col overflow-hidden bg-white md:inset-x-auto md:top-auto md:bottom-5 md:right-[76px] md:z-50 md:h-[var(--ai-panel-height)] md:max-h-[calc(100vh-40px)] md:w-[var(--ai-panel-width)] md:rounded-lg md:border md:border-slate-200 md:shadow-2xl ${resizing || panelDrag.dragging ? 'select-none' : ''}`}
+      className={`fixed inset-x-0 top-[var(--vv-top)] z-[75] flex h-[var(--vv-height)] flex-col overflow-hidden bg-white md:inset-x-auto md:top-auto md:bottom-5 md:right-5 md:z-[70] md:h-[var(--ai-panel-height)] md:max-h-[calc(100vh-40px)] md:w-[var(--ai-panel-width)] md:rounded-xl md:border md:border-slate-200/90 md:shadow-2xl ${resizing || panelDrag.dragging ? 'select-none' : ''}`}
       style={{
         '--ai-panel-width': `${panelSize.width}px`,
         '--ai-panel-height': `${panelSize.height}px`,

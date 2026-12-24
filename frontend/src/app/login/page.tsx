@@ -105,7 +105,7 @@ export default function LoginPage() {
             backgroundSize: '44px 44px',
           }}
         />
-        <div className="pointer-events-none absolute -right-28 -top-28 h-96 w-96 rounded-full bg-blue-600/20 blur-3xl" />
+        <div className="pointer-events-none absolute -right-28 -top-28 h-96 w-96 rounded-full bg-[#2F567E]/30 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-28 -left-20 h-80 w-80 rounded-full bg-slate-500/15 blur-3xl" />
 
         <div className="relative flex items-center gap-3">
@@ -118,13 +118,13 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <div className="relative max-w-md space-y-8">
+        <div className="relative max-w-lg space-y-8">
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-medium text-slate-300">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
               简约 · 高效 · 可控的企业协同工作台
             </div>
-            <h1 className="mt-5 text-3xl font-semibold leading-tight tracking-tight text-white">
+            <h1 className="mt-5 text-[26px] font-semibold leading-snug tracking-tight text-white xl:text-[30px]">
               以清晰秩序驱动每一笔国际贸易交付
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-400">
@@ -164,7 +164,7 @@ export default function LoginPage() {
 
       {/* Mobile Header */}
       <div className="relative overflow-hidden px-6 pb-8 pt-[calc(var(--safe-top)+2.5rem)] text-white lg:hidden">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_90%_10%,rgba(59,130,246,0.28),transparent_55%)]" />
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_90%_10%,rgba(47,86,126,0.42),transparent_55%)]" />
         <div className="relative flex items-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white text-sm font-bold text-slate-950 shadow-sm">
             YA
@@ -207,7 +207,7 @@ export default function LoginPage() {
                 <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600">
                   员工账号
                 </span>
-                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-slate-900 focus-within:bg-white focus-within:ring-2 focus-within:ring-slate-900/10">
+                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15">
                   <UserRound className="h-4 w-4 shrink-0 text-slate-400" />
                   <input
                     ref={usernameRef}
@@ -243,7 +243,7 @@ export default function LoginPage() {
                     </span>
                   )}
                 </div>
-                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-slate-900 focus-within:bg-white focus-within:ring-2 focus-within:ring-slate-900/10">
+                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15">
                   <LockKeyhole className="h-4 w-4 shrink-0 text-slate-400" />
                   <input
                     ref={passwordRef}
@@ -276,7 +276,7 @@ export default function LoginPage() {
                     type="checkbox"
                     checked={rememberUsername}
                     onChange={(event) => setRememberUsername(event.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                    className="h-4 w-4 rounded border-slate-300 accent-[#2F567E]"
                   />
                   记住员工账号
                 </label>

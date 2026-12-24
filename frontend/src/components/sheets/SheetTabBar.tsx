@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import {
   Archive,
@@ -96,7 +96,7 @@ function inputWidth(value: string) {
  * Spreadsheet-style sheet tabs along the bottom of the workbook, with a
  * WPS/Excel-like right-click menu, inline rename and drag reordering.
  */
-export default function SheetTabBar(props: Props) {
+function SheetTabBar(props: Props) {
   const {
     sheets,
     activeSheetId,
@@ -136,9 +136,16 @@ export default function SheetTabBar(props: Props) {
     () => sheets.filter((sheet) => sheet.is_hidden && sheet.id !== activeSheetId),
     [activeSheetId, sheets],
   );
+  const sheetIndexMap = useMemo(() => {
+    const map = new Map<number, number>();
+    for (let i = 0; i < sheets.length; i += 1) {
+      map.set(sheets[i].id, i);
+    }
+    return map;
+  }, [sheets]);
   const indexOf = useCallback(
-    (id: number) => sheets.findIndex((sheet) => sheet.id === id),
-    [sheets],
+    (id: number) => sheetIndexMap.get(id) ?? -1,
+    [sheetIndexMap],
   );
 
   useEffect(() => {
@@ -844,3 +851,5 @@ export default function SheetTabBar(props: Props) {
     </div>
   );
 }
+
+export default memo(SheetTabBar);

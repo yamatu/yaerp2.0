@@ -232,23 +232,27 @@ export default function WhatsAppWorkspacePage() {
   useHistoryLayer(compactLayout && Boolean(activeChatId), closeActiveChat)
   useBodyClass('fab-hidden', true)
 
-  // Close context menus on global click or Escape
+  // Close context menus & modals on global Escape
   useEffect(() => {
-    if (!chatContextMenu && !msgContextMenu) return
-    const close = () => {
+    if (!chatContextMenu && !msgContextMenu && !newChatOpen && !settingsModalOpen && !previewImageUrl) return
+    const closeMenus = () => {
       setChatContextMenu(null)
       setMsgContextMenu(null)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close()
+      if (e.key !== 'Escape') return
+      if (previewImageUrl) setPreviewImageUrl('')
+      else if (chatContextMenu || msgContextMenu) closeMenus()
+      else if (newChatOpen) setNewChatOpen(false)
+      else if (settingsModalOpen) setSettingsModalOpen(false)
     }
-    window.addEventListener('click', close)
+    if (chatContextMenu || msgContextMenu) window.addEventListener('click', closeMenus)
     window.addEventListener('keydown', onKey)
     return () => {
-      window.removeEventListener('click', close)
+      if (chatContextMenu || msgContextMenu) window.removeEventListener('click', closeMenus)
       window.removeEventListener('keydown', onKey)
     }
-  }, [chatContextMenu, msgContextMenu])
+  }, [chatContextMenu, msgContextMenu, newChatOpen, previewImageUrl, settingsModalOpen])
 
   // Auto-dismiss transient notices after 4s
   useEffect(() => {
@@ -1225,7 +1229,7 @@ export default function WhatsAppWorkspacePage() {
               {/* Left WhatsApp Chat List Sidebar */}
               <aside className={`${compactLayout && activeChatId ? 'hidden' : 'flex'} min-h-0 w-full shrink-0 flex-col border-r border-[#E9EDEF] bg-white lg:w-[340px] xl:w-[376px]`}>
                 {/* WhatsApp Top User Bar (#F0F2F5) */}
-                <div className="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-[#E9EDEF] bg-[#F0F2F5] px-3.5">
+                <div className="flex h-[calc(3.75rem+var(--safe-top))] shrink-0 items-center justify-between gap-2 border-b border-[#E9EDEF] bg-[#F0F2F5] px-3.5 pt-[var(--safe-top)] lg:h-[60px] lg:pt-0">
                   <button
                     type="button"
                     onClick={() => setSettingsModalOpen(true)}
@@ -1397,7 +1401,7 @@ export default function WhatsAppWorkspacePage() {
                 {activeChat ? (
                   <>
                     {/* WhatsApp Chat Header (#F0F2F5) */}
-                    <div className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-[#E9EDEF] bg-[#F0F2F5] px-4">
+                    <div className="flex h-[calc(3.75rem+var(--safe-top))] shrink-0 items-center justify-between gap-3 border-b border-[#E9EDEF] bg-[#F0F2F5] px-4 pt-[var(--safe-top)] lg:h-[60px] lg:pt-0">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <button
                           type="button"
@@ -2184,7 +2188,7 @@ export default function WhatsAppWorkspacePage() {
         {/* New Chat Modal */}
         {newChatOpen && (
           <div
-            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
             role="dialog"
             aria-modal="true"
             aria-label="发起 WhatsApp 新聊天"
@@ -2225,13 +2229,18 @@ export default function WhatsAppWorkspacePage() {
               </div>
               <div className="shrink-0 border-b border-slate-100 px-4 py-2.5">
                 <label className="flex h-8 items-center gap-2 rounded-lg bg-slate-100 px-2.5">
-                  <Search className="h-3.5 w-3.5 text-slate-400" />
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   <input
                     value={contactSearch}
                     onChange={(e) => setContactSearch(e.target.value)}
                     placeholder="搜索 WhatsApp 通讯录联系人..."
                     className="min-w-0 flex-1 bg-transparent text-xs text-slate-700 outline-none"
                   />
+                  {contactSearch && (
+                    <button type="button" onClick={() => setContactSearch('')} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:text-slate-700" aria-label="清空联系人搜索">
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </label>
               </div>
               <div className="app-scroll min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
@@ -2294,7 +2303,7 @@ export default function WhatsAppWorkspacePage() {
         {/* Account & Binding Settings Modal */}
         {settingsModalOpen && (
           <div
-            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]"
             role="dialog"
             aria-modal="true"
             aria-label="WhatsApp 账号设置"

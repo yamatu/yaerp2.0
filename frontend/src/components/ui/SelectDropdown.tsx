@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X } from "lucide-react";
+import { acquirePageScrollLock } from "@/lib/scrollLock";
 
 export interface SelectDropdownOption {
   value: string;
@@ -63,6 +64,7 @@ export function SelectDropdown({
   const [open, setOpen] = useState(false);
   const [isMobileSheet, setIsMobileSheet] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -72,6 +74,7 @@ export function SelectDropdown({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const shouldSearch = searchable ?? options.length > 8;
 
@@ -132,8 +135,11 @@ export function SelectDropdown({
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setActiveIndex(-1);
       return;
     }
+    const idx = filtered.findIndex((opt) => opt.value === value && !opt.disabled);
+    setActiveIndex(idx >= 0 ? idx : filtered.findIndex((opt) => !opt.disabled));
     if (shouldSearch && !isMobileSheet) {
       const timer = window.setTimeout(() => {
         searchInputRef.current?.focus();
@@ -141,6 +147,18 @@ export function SelectDropdown({
       return () => window.clearTimeout(timer);
     }
   }, [isMobileSheet, open, shouldSearch]);
+
+  useEffect(() => {
+    if (!open || !isMobileSheet) return;
+    return acquirePageScrollLock();
+  }, [isMobileSheet, open]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-option-index="${activeIndex}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -158,6 +176,35 @@ export function SelectDropdown({
       if (event.key === "Escape") {
         setOpen(false);
         triggerRef.current?.focus();
+        return;
+      }
+      if (isMobileSheet || filtered.length === 0) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveIndex((prev) => {
+          for (let step = 1; step <= filtered.length; step++) {
+            const next = (prev + step + filtered.length) % filtered.length;
+            if (!filtered[next]?.disabled) return next;
+          }
+          return prev;
+        });
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveIndex((prev) => {
+          for (let step = 1; step <= filtered.length; step++) {
+            const next = (prev - step + filtered.length) % filtered.length;
+            if (!filtered[next]?.disabled) return next;
+          }
+          return prev;
+        });
+      } else if (event.key === "Enter" && activeIndex >= 0) {
+        const target = filtered[activeIndex];
+        if (target && !target.disabled) {
+          event.preventDefault();
+          onChange(target.value);
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
       }
     };
     const onResizeOrScroll = (event: Event) => {
@@ -180,7 +227,7 @@ export function SelectDropdown({
       window.removeEventListener("resize", onResizeOrScroll);
       window.removeEventListener("scroll", onResizeOrScroll, true);
     };
-  }, [open, updatePosition]);
+  }, [activeIndex, filtered, isMobileSheet, onChange, open, updatePosition]);
 
   const heightCls = size === "sm" ? "h-8 text-xs" : "h-9 text-sm";
 
@@ -204,7 +251,10 @@ export function SelectDropdown({
             <input
               ref={searchInputRef}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIndex(0);
+              }}
               placeholder={searchPlaceholder}
               className="min-w-0 flex-1 bg-transparent text-base text-slate-800 outline-none placeholder:text-slate-400 sm:text-xs"
             />
@@ -222,21 +272,26 @@ export function SelectDropdown({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-1.5">
+      <div ref={listRef} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-1.5">
         {filtered.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-slate-400">
             {emptyText}
           </div>
         ) : (
-          filtered.map((opt) => {
+          filtered.map((opt, idx) => {
             const isActive = opt.value === value;
+            const isHighlighted = !mobile && idx === activeIndex;
             return (
               <button
                 key={opt.value}
                 type="button"
                 role="option"
+                data-option-index={idx}
                 aria-selected={isActive}
                 disabled={opt.disabled}
+                onMouseEnter={() => {
+                  if (!mobile && !opt.disabled) setActiveIndex(idx);
+                }}
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
@@ -246,7 +301,9 @@ export function SelectDropdown({
                 } ${
                   isActive
                     ? "bg-[#2F567E]/[0.09] font-semibold text-[#224264]"
-                    : "text-slate-700 hover:bg-slate-100/80 hover:text-slate-900 active:bg-slate-100"
+                    : isHighlighted
+                      ? "bg-slate-100/90 text-slate-900"
+                      : "text-slate-700 hover:bg-slate-100/80 hover:text-slate-900 active:bg-slate-100"
                 }`}
               >
                 <span className="min-w-0 flex-1">
@@ -287,7 +344,7 @@ export function SelectDropdown({
           isMobileSheet ? (
             <div
               className="fixed inset-0 z-[170] flex items-end bg-slate-950/40 backdrop-blur-[1px]"
-              onMouseDown={(event) => {
+              onPointerDown={(event) => {
                 if (event.target === event.currentTarget) setOpen(false);
               }}
             >

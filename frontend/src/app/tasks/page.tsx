@@ -1151,7 +1151,7 @@ function TaskCenterContent() {
             <div className="mb-2.5 flex flex-col gap-2 rounded-xl border border-slate-200/80 bg-white p-3 md:mb-0 md:flex-row md:items-center md:justify-between md:rounded-none md:border-0 md:border-b md:border-slate-100 md:px-5 md:py-3">
               <div className="flex flex-1 flex-wrap items-center gap-2">
                 <div
-                  className={`relative flex h-9 w-full items-center rounded-lg border bg-slate-50/70 transition md:max-w-sm ${
+                  className={`relative flex h-10 w-full items-center rounded-lg border bg-slate-50/70 transition md:h-9 md:max-w-sm ${
                     keyword.trim()
                       ? "border-[#2F567E]/60 bg-white ring-2 ring-[#2F567E]/10"
                       : "border-slate-200 focus-within:border-[#2F567E] focus-within:bg-white"
@@ -2460,7 +2460,7 @@ export default function TaskCenterPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-sm text-slate-400">
+        <div className="flex min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] items-center justify-center bg-[#F8F9FB] text-sm text-slate-400 md:min-h-[calc(100dvh-var(--app-topbar-height))]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           正在加载任务中心...
         </div>

@@ -11,8 +11,55 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+type exportStyleFastKey struct {
+	rowStyle     string
+	colStyle     string
+	cellStyle    string
+	colType      string
+	currencyCode string
+	valueKind    uint8 // 0=other, 1=percent string, 2=numeric string with comma, 3=date/time
+}
+
 type sheetExportStyleCache struct {
-	ids map[string]int
+	ids       map[string]int
+	fastIDs   map[exportStyleFastKey]int
+	defaultIs string
+	hasDefObj bool
+}
+
+func stringStyleRef(ref any) (string, bool) {
+	if ref == nil {
+		return "", true
+	}
+	s, ok := ref.(string)
+	return s, ok
+}
+
+func classifyExportCellFormatHint(cell univerExportCell, column *sheetColumnPayload) uint8 {
+	switch typed := cell.Value.(type) {
+	case time.Time:
+		return 3
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return 0
+		}
+		if strings.HasSuffix(trimmed, "%") {
+			return 1
+		}
+		if column != nil {
+			switch strings.ToLower(column.Type) {
+			case "date":
+				return 3
+			case "currency", "number", "formula":
+				return 2
+			}
+		}
+		if strings.ContainsAny(trimmed, "$¥€£") {
+			return 2
+		}
+	}
+	return 0
 }
 
 type excelNumberFormatSpec struct {
@@ -47,26 +94,85 @@ func applySheetExportSnapshotDecorations(file *excelize.File, sheetName string, 
 		}
 	}
 
-	cache := &sheetExportStyleCache{ids: make(map[string]int)}
+	defaultStyleStr, defaultIsStr := stringStyleRef(snapshot.DefaultStyle)
+	cache := &sheetExportStyleCache{
+		ids:       make(map[string]int),
+		fastIDs:   make(map[exportStyleFastKey]int),
+		defaultIs: defaultStyleStr,
+		hasDefObj: !defaultIsStr,
+	}
+
+	// Precompute column metadata lookups so the inner 10,000 x 20 cell loop
+	// avoids repeated strconv.Itoa and map lookups per cell.
+	colMetas := make([]univerExportColumn, len(matrix.Columns))
+	colStyleStrs := make([]string, len(matrix.Columns))
+	colStyleIsStr := make([]bool, len(matrix.Columns))
+	colPayloads := make([]*sheetColumnPayload, len(matrix.Columns))
+	for i, sourceColumn := range matrix.Columns {
+		colMetas[i] = snapshot.ColumnData[strconv.Itoa(sourceColumn)]
+		colStyleStrs[i], colStyleIsStr[i] = stringStyleRef(colMetas[i].Style)
+		if sourceColumn >= 0 && sourceColumn < len(columns) {
+			colPayloads[i] = &columns[sourceColumn]
+		}
+	}
+
 	for _, row := range matrix.Rows {
 		targetRow := rowTargets[row.SourceRowIndex]
 		rowMeta := snapshot.RowData[strconv.Itoa(row.SourceRowIndex)]
-		for _, sourceColumn := range matrix.Columns {
+		rowStyleStr, rowStyleIsStr := stringStyleRef(rowMeta.Style)
+		for colPos, sourceColumn := range matrix.Columns {
 			targetColumn := colTargets[sourceColumn]
 			cell := row.Cells[sourceColumn]
-			columnMeta := snapshot.ColumnData[strconv.Itoa(sourceColumn)]
-			style := composeUniverStyles(styles, snapshot.DefaultStyle, rowMeta.Style, columnMeta.Style, cell.Style)
-			if !isMeaningfulUniverStyle(style) {
-				style = nil
-			}
-			var column *sheetColumnPayload
-			if sourceColumn >= 0 && sourceColumn < len(columns) {
-				column = &columns[sourceColumn]
-			}
+			column := colPayloads[colPos]
+			cellStyleStr, cellStyleIsStr := stringStyleRef(cell.Style)
 
-			styleID, err := cache.styleID(file, style, column, cell)
-			if err != nil {
-				return err
+			var (
+				styleID int
+				err     error
+			)
+			canUseFastKey := !cache.hasDefObj && rowStyleIsStr && colStyleIsStr[colPos] && cellStyleIsStr
+			var fastKey exportStyleFastKey
+			if canUseFastKey {
+				colType := ""
+				currencyCode := ""
+				if column != nil {
+					colType = column.Type
+					currencyCode = column.CurrencyCode
+				}
+				fastKey = exportStyleFastKey{
+					rowStyle:     rowStyleStr,
+					colStyle:     colStyleStrs[colPos],
+					cellStyle:    cellStyleStr,
+					colType:      colType,
+					currencyCode: currencyCode,
+					valueKind:    classifyExportCellFormatHint(cell, column),
+				}
+				if cachedID, hit := cache.fastIDs[fastKey]; hit {
+					styleID = cachedID
+				} else {
+					style := composeUniverStyles(styles, snapshot.DefaultStyle, rowMeta.Style, colMetas[colPos].Style, cell.Style)
+					if !isMeaningfulUniverStyle(style) {
+						style = nil
+					}
+					styleID, err = cache.styleID(file, style, column, cell)
+					if err != nil {
+						return err
+					}
+					// Safe to cache whenever the cell didn't trigger a value-specific
+					// custom currency symbol outside the column schema.
+					if fastKey.valueKind != 2 || (column != nil && column.CurrencyCode != "") {
+						cache.fastIDs[fastKey] = styleID
+					}
+				}
+			} else {
+				style := composeUniverStyles(styles, snapshot.DefaultStyle, rowMeta.Style, colMetas[colPos].Style, cell.Style)
+				if !isMeaningfulUniverStyle(style) {
+					style = nil
+				}
+				styleID, err = cache.styleID(file, style, column, cell)
+				if err != nil {
+					return err
+				}
 			}
 			if styleID == 0 {
 				continue

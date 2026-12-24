@@ -1,10 +1,12 @@
 // Run with: node --experimental-strip-types src/lib/univer-formula-consistency.test.mjs
 // Uses Univer's own lexer so the moved formulas match what the editor produces.
 import assert from 'node:assert/strict'
+import { performance } from 'node:perf_hooks'
 import { test } from 'node:test'
 import { LexerTreeBuilder } from '@univerjs/engine-formula'
 import {
   findInconsistentFormulaColumns,
+  findInconsistentFormulaColumnsFromSparseMatrix,
   formulaShape,
   groupRepairsIntoRuns,
   planVerticalShiftRepairs,
@@ -168,4 +170,86 @@ test('the scan finds and repairs cells pointing at another row', () => {
 test('formula shapes ignore row numbers and string literals', () => {
   assert.equal(formulaShape('=M5*N5'), formulaShape('=#REF!*N9'))
   assert.equal(formulaShape('=IF(A1="B2",$C$3,LOG10(D4))'), '=IF(R="B2",R,LOG10(R))')
+  assert.equal(formulaShape('=S1!A5+Q1!B5'), '=S1!R+Q1!R')
+})
+
+test('short sheet names like S1!, Q1!, FY26! are never corrupted by fast row shifting or shape scanning', () => {
+  const formulasBefore = []
+  const formulasAfter = []
+  for (let row = 0; row <= 20; row += 1) {
+    const lineB = ['', '', '']
+    const lineA = ['', '', '']
+    if (row > 0) {
+      lineB[1] = `='S1'!A${row + 1}+'Q1'!B${row + 1}+'FY26'!C${row + 1}+Sheet1!D${row + 1}+FY26!$E$1`
+      // Simulate Univer moving column 1 cells down by 1 from row 5 (leaving old row refs)
+      lineA[1] = row >= 6 ? `='S1'!A${row}+'Q1'!B${row}+'FY26'!C${row}+Sheet1!D${row}+FY26!$E$1` : row === 5 ? '' : lineB[1]
+    }
+    formulasBefore.push(lineB)
+    formulasAfter.push(lineA)
+  }
+  formulasAfter.push(['', `='S1'!A21+'Q1'!B21+'FY26'!C21+Sheet1!D21+FY26!$E$1`, ''])
+
+  const repairs = planVerticalShiftRepairs(
+    { top: 0, left: 0, formulas: formulasBefore },
+    { top: 0, left: 0, formulas: formulasAfter },
+    { direction: 'down', startRow: 5, endRow: 5, startColumn: 1, endColumn: 1 },
+    move
+  )
+  assert.ok(repairs.length > 0)
+  for (const repair of repairs) {
+    assert.equal(
+      repair.expected,
+      `='S1'!A${repair.row + 1}+'Q1'!B${repair.row + 1}+'FY26'!C${repair.row + 1}+Sheet1!D${repair.row + 1}+FY26!$E$1`,
+      `sheet names S1!/Q1!/FY26!/Sheet1! must remain intact at row ${repair.row}`
+    )
+  }
+
+  // Also verify unquoted S1!/Q1! in inconsistent scan never turns S1 into S2.
+  const scanRows = Array.from({ length: 12 }, (_, row) => [
+    row === 0 ? '' : row === 7 ? '=S1!A9+Q1!B9' : `=S1!A${row + 1}+Q1!B${row + 1}`,
+  ])
+  const scanRes = findInconsistentFormulaColumns({ top: 0, left: 0, formulas: scanRows }, move)
+  assert.equal(scanRes.columns.length, 1)
+  assert.equal(scanRes.columns[0].repairs.length, 1)
+  assert.equal(scanRes.columns[0].repairs[0].row, 7)
+  assert.equal(scanRes.columns[0].repairs[0].expected, "='S1'!A8+'Q1'!B8")
+})
+
+test('5,000-row sparse formula scan (10k formulas + 0-formula URL sheet) stays accurate and fast', () => {
+  const ROWS_5K = 5000
+  const matrixWithFormulas = { '0': { '0': { v: 'SKU' }, '6': { v: 'Total' }, '7': { v: 'Profit' } } }
+  const matrixNoFormulas = { '0': { '0': { v: 'SKU' }, '1': { v: 'URL' } } }
+  const longUrl = 'https://item.taobao.com/item.htm?abbucket=7&id=566115204735&skuId=4689618384258&spm=a21n57.1.hoverItem.3'
+
+  for (let r = 1; r <= ROWS_5K; r += 1) {
+    matrixWithFormulas[String(r)] = {
+      '0': { v: `SKU-${r}` },
+      '2': { v: longUrl },
+      '6': { f: r === 2500 ? `=E${r + 2}*F${r + 2}` : `=E${r + 1}*F${r + 1}`, v: r * 10 },
+      '7': { f: r === 3000 ? '=#REF!*0.25+$H$1' : `=G${r + 1}*0.25+$H$1`, v: r * 2.5 },
+    }
+    matrixNoFormulas[String(r)] = {
+      '0': { v: `SKU-${r}` },
+      '1': { v: `${longUrl}&row=${r}` },
+    }
+  }
+
+  const tZero = performance.now()
+  const emptyRes = findInconsistentFormulaColumnsFromSparseMatrix(matrixNoFormulas, move)
+  const zeroMs = performance.now() - tZero
+  assert.equal(emptyRes.columns.length, 0)
+  assert.ok(zeroMs < 40, `5,000-row 0-formula sparse scan took ${zeroMs.toFixed(1)}ms`)
+
+  const tFormulas = performance.now()
+  const formulaRes = findInconsistentFormulaColumnsFromSparseMatrix(matrixWithFormulas, move)
+  const formulasMs = performance.now() - tFormulas
+  assert.equal(formulaRes.columns.length, 2)
+  assert.deepEqual(formulaRes.columns.map((c) => c.column), [6, 7])
+  assert.equal(formulaRes.columns[0].repairs.length, 1)
+  assert.equal(formulaRes.columns[0].repairs[0].row, 2500)
+  assert.equal(formulaRes.columns[0].repairs[0].expected, '=E2501*F2501')
+  assert.equal(formulaRes.columns[1].repairs.length, 1)
+  assert.equal(formulaRes.columns[1].repairs[0].row, 3000)
+  assert.equal(formulaRes.columns[1].repairs[0].expected, '=G3001*0.25+$H$1')
+  assert.ok(formulasMs < 150, `5,000-row 10k-formula sparse scan took ${formulasMs.toFixed(1)}ms`)
 })

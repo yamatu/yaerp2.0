@@ -876,8 +876,15 @@ export function TopbarNotificationBell({
         setOpen(false)
       }
     }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
     document.addEventListener('pointerdown', onOutside)
-    return () => document.removeEventListener('pointerdown', onOutside)
+    document.addEventListener('keydown', onEscape)
+    return () => {
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('keydown', onEscape)
+    }
   }, [])
 
   if (!ctx) return null
@@ -950,7 +957,7 @@ export function TopbarNotificationBell({
 
       {/* Rich Notification Center & OS Permission Popover */}
       {open && (
-        <div className="absolute right-0 top-full z-[80] mt-1.5 w-[356px] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/12">
+        <div className="absolute right-0 top-full z-[85] mt-1.5 w-[356px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/12">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
             <div className="flex items-center gap-2">

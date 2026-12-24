@@ -29,18 +29,38 @@ func readSheetProtections(config json.RawMessage) (protectionMaps, map[string]bo
 		Cells:   map[string]protectionOwner{},
 	}
 	legacyLocks := map[string]bool{}
-	if len(config) == 0 {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 {
 		return protections, legacyLocks, nil
 	}
-	var meta struct {
-		Protections json.RawMessage `json:"protections"`
-		LockedCells json.RawMessage `json:"lockedCells"`
+
+	var rawProtections, rawLockedCells json.RawMessage
+	fastParsed := false
+	if len(trimmed) > 2048 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		hasProt := bytes.Contains(trimmed, []byte(`"protections"`))
+		hasLegacy := bytes.Contains(trimmed, []byte(`"lockedCells"`))
+		if !hasProt && !hasLegacy {
+			return protections, legacyLocks, nil
+		}
+		if fields, ok := scanTopLevelRawFields(trimmed, "protections", "lockedCells"); ok {
+			rawProtections = fields["protections"]
+			rawLockedCells = fields["lockedCells"]
+			fastParsed = true
+		}
 	}
-	if err := json.Unmarshal(config, &meta); err != nil {
-		return protections, legacyLocks, fmt.Errorf("parse sheet config: %w", err)
+	if !fastParsed {
+		var meta struct {
+			Protections json.RawMessage `json:"protections"`
+			LockedCells json.RawMessage `json:"lockedCells"`
+		}
+		if err := json.Unmarshal(trimmed, &meta); err != nil {
+			return protections, legacyLocks, fmt.Errorf("parse sheet config: %w", err)
+		}
+		rawProtections = meta.Protections
+		rawLockedCells = meta.LockedCells
 	}
-	if hasRawJSONContent(meta.Protections) {
-		_ = json.Unmarshal(meta.Protections, &protections)
+	if hasRawJSONContent(rawProtections) {
+		_ = json.Unmarshal(rawProtections, &protections)
 		if protections.Rows == nil {
 			protections.Rows = map[string]protectionOwner{}
 		}
@@ -51,8 +71,8 @@ func readSheetProtections(config json.RawMessage) (protectionMaps, map[string]bo
 			protections.Cells = map[string]protectionOwner{}
 		}
 	}
-	if hasRawJSONContent(meta.LockedCells) {
-		_ = json.Unmarshal(meta.LockedCells, &legacyLocks)
+	if hasRawJSONContent(rawLockedCells) {
+		_ = json.Unmarshal(rawLockedCells, &legacyLocks)
 	}
 	return protections, legacyLocks, nil
 }
@@ -65,9 +85,22 @@ func protectionHidesFormula(protections protectionMaps, rowIndex int, columnKey 
 	if isAdmin {
 		return false
 	}
-	return protectionInfoHidesFormula(protections.Cells[fmt.Sprintf("%d:%s", rowIndex, columnKey)], userID, departmentIDs) ||
-		protectionInfoHidesFormula(protections.Rows[strconv.Itoa(rowIndex)], userID, departmentIDs) ||
-		protectionInfoHidesFormula(protections.Columns[columnKey], userID, departmentIDs)
+	if len(protections.Cells) > 0 {
+		if info, ok := protections.Cells[strconv.Itoa(rowIndex)+":"+columnKey]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+			return true
+		}
+	}
+	if len(protections.Rows) > 0 {
+		if info, ok := protections.Rows[strconv.Itoa(rowIndex)]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+			return true
+		}
+	}
+	if len(protections.Columns) > 0 {
+		if info, ok := protections.Columns[columnKey]; ok && protectionInfoHidesFormula(info, userID, departmentIDs) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasHiddenFormulaProtection(protections protectionMaps) bool {
@@ -175,14 +208,18 @@ func stripCellFormula(cell map[string]interface{}) {
 // realtimeCellFilter shares the sheet lookups of one broadcast between all of
 // its recipients, instead of loading and parsing the sheet once per user.
 type realtimeCellFilter struct {
-	service *SheetService
-	sheetID int64
-	changes []model.CellUpdate
+	service        *SheetService
+	sheetID        int64
+	changes        []model.CellUpdate
+	preloadedSheet *model.Sheet
 
-	loaded       bool
-	loadErr      error
-	protections  protectionMaps
-	storedValues map[string]json.RawMessage // "row:col" -> stored result
+	loaded           bool
+	loadErr          error
+	protections      protectionMaps
+	hasHiddenRules   bool
+	storedValues     map[string]json.RawMessage // "row:col" -> stored result
+	unrestrictedOnce bool
+	unrestricted     []model.CellUpdate
 }
 
 // RealtimeCellFilter returns a function producing the changes a given user may
@@ -192,24 +229,65 @@ func (s *SheetService) RealtimeCellFilter(sheetID int64, changes []model.CellUpd
 	return filter.forUser
 }
 
+// RealtimeCellFilterWithResult returns a filter that also reports whether the
+// recipient received the unmodified canonical changes, allowing broadcasters to
+// marshal the shared payload once across all unrestricted recipients.
+func (s *SheetService) RealtimeCellFilterWithResult(sheetID int64, preloadedSheet *model.Sheet, changes []model.CellUpdate) func(userID int64) (filtered []model.CellUpdate, unmodified bool, err error) {
+	filter := &realtimeCellFilter{
+		service:        s,
+		sheetID:        sheetID,
+		changes:        changes,
+		preloadedSheet: preloadedSheet,
+	}
+	return filter.forUserWithFlag
+}
+
+func (f *realtimeCellFilter) canonicalChanges() []model.CellUpdate {
+	if !f.unrestrictedOnce {
+		f.unrestrictedOnce = true
+		f.unrestricted = filterRealtimeCellChanges(f.sheetID, 0, f.changes, true, protectionMaps{}, nil, nil)
+	}
+	return f.unrestricted
+}
+
 func (f *realtimeCellFilter) load() error {
 	if f.loaded {
 		return f.loadErr
 	}
 	f.loaded = true
-	sheet, err := f.service.sheetRepo.GetSheet(f.sheetID)
-	if err != nil {
-		f.loadErr = err
-		return err
+	var (
+		sheet *model.Sheet
+		err   error
+	)
+	if f.preloadedSheet != nil {
+		sheet = f.preloadedSheet
+	} else {
+		// Load only lightweight sheet metadata (omitting multi-MB cellData &
+		// styles) so broadcasts on large sheets never transfer megabytes just
+		// to check whether protections exist.
+		sheet, err = f.service.sheetRepo.GetSearchSheet(f.sheetID)
+		if err != nil {
+			f.loadErr = err
+			return err
+		}
 	}
 	if f.protections, _, err = readSheetProtections(sheet.Config); err != nil {
 		f.loadErr = err
 		return err
 	}
+	f.hasHiddenRules = hasHiddenProtection(f.protections) || hasHiddenFormulaProtection(f.protections)
 	if !hasHiddenFormulaProtection(f.protections) {
 		return nil
 	}
-	columnKeys, err := parseColumnKeys(sheet.Columns)
+	fullSheet := f.preloadedSheet
+	if fullSheet == nil {
+		fullSheet, err = f.service.sheetRepo.GetSheet(f.sheetID)
+		if err != nil {
+			f.loadErr = err
+			return err
+		}
+	}
+	columnKeys, err := parseColumnKeys(fullSheet.Columns)
 	if err != nil {
 		f.loadErr = err
 		return err
@@ -218,14 +296,14 @@ func (f *realtimeCellFilter) load() error {
 	for index, key := range columnKeys {
 		columnIndexes[key] = index
 	}
-	cells, err := decodeRawCellData(sheet.Config)
+	cells, err := decodeRawCellData(fullSheet.Config)
 	if err != nil {
 		f.loadErr = err
 		return err
 	}
 	f.storedValues = make(map[string]json.RawMessage, len(f.changes))
 	for _, change := range f.changes {
-		key := fmt.Sprintf("%d:%s", change.Row, change.Col)
+		key := strconv.Itoa(change.Row) + ":" + change.Col
 		column, ok := columnIndexes[change.Col]
 		if !ok {
 			continue
@@ -242,48 +320,63 @@ func (f *realtimeCellFilter) load() error {
 }
 
 func (f *realtimeCellFilter) forUser(userID int64) ([]model.CellUpdate, error) {
+	filtered, _, err := f.forUserWithFlag(userID)
+	return filtered, err
+}
+
+func (f *realtimeCellFilter) forUserWithFlag(userID int64) ([]model.CellUpdate, bool, error) {
 	if len(f.changes) == 0 {
-		return nil, nil
+		return nil, true, nil
 	}
 	if err := f.load(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s := f.service
 	isAdmin, err := s.permService.IsAdmin(userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if isAdmin {
-		return filterRealtimeCellChanges(f.sheetID, userID, f.changes, true, protectionMaps{}, nil, nil), nil
+		return f.canonicalChanges(), true, nil
 	}
 	matrix, err := s.permService.GetPermissionMatrix(f.sheetID, userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if matrix == nil || !matrix.Sheet.CanView {
-		return nil, nil
+		return nil, false, nil
+	}
+	if !f.hasHiddenRules && !hasRestrictedPermission(matrix) {
+		return f.canonicalChanges(), true, nil
 	}
 	departmentIDs, err := s.permService.GetUserDepartmentIDs(userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	departmentSet := int64Set(departmentIDs)
-	filtered := filterRealtimeCellChanges(f.sheetID, userID, f.changes, false, f.protections, matrix, departmentSet)
+	filtered, maskedAny := filterRealtimeCellChangesFlagged(f.sheetID, userID, f.changes, false, f.protections, matrix, departmentSet)
 	if f.storedValues == nil || !hidesFormulaFromUser(f.protections, userID, departmentSet) {
-		return filtered, nil
+		if !maskedAny {
+			return f.canonicalChanges(), true, nil
+		}
+		return filtered, false, nil
 	}
 	for index := range filtered {
 		change := &filtered[index]
 		if isHiddenPlaceholderValue(change.Value) || !protectionHidesFormula(f.protections, change.Row, change.Col, userID, false, departmentSet) {
 			continue
 		}
-		if stored, ok := f.storedValues[fmt.Sprintf("%d:%s", change.Row, change.Col)]; ok {
+		maskedAny = true
+		if stored, ok := f.storedValues[strconv.Itoa(change.Row)+":"+change.Col]; ok {
 			change.Value = stored
 		} else {
 			change.Value = json.RawMessage(`""`)
 		}
 	}
-	return filtered, nil
+	if !maskedAny {
+		return f.canonicalChanges(), true, nil
+	}
+	return filtered, false, nil
 }
 
 func isHiddenPlaceholderValue(value json.RawMessage) bool {

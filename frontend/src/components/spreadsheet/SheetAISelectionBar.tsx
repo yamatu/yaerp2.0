@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
   BarChart3,
@@ -106,7 +106,7 @@ function actionIcon(kind: QuickAction['icon']) {
   }
 }
 
-export default function SheetAISelectionBar({
+function SheetAISelectionBar({
   selection,
   open,
   visible,
@@ -298,3 +298,5 @@ export default function SheetAISelectionBar({
     </div>
   )
 }
+
+export default memo(SheetAISelectionBar)

@@ -671,6 +671,92 @@ export default function WorkbookEditorShell({
     router.push(consumeReturnTarget("/"));
   }, [router]);
 
+  const workbookSheetList = useMemo(
+    () => sheets.map((item) => ({ id: item.id, name: item.name })),
+    [sheets],
+  );
+
+  const tabBarImportState = useMemo(
+    () => ({
+      active: sidebarDragImportActive,
+      uploading: sidebarDragImportUploading,
+      progress: sidebarDragImportProgress,
+    }),
+    [sidebarDragImportActive, sidebarDragImportProgress, sidebarDragImportUploading],
+  );
+
+  const tabBarDropHandlers = useMemo(
+    () => ({
+      onDragEnter: handleSidebarDragEnter,
+      onDragOver: handleSidebarDragOver,
+      onDragLeave: handleSidebarDragLeave,
+      onDrop: handleSidebarDrop,
+    }),
+    [handleSidebarDragEnter, handleSidebarDragLeave, handleSidebarDragOver, handleSidebarDrop],
+  );
+
+  const sheetTabActionsRef = useRef({
+    openSheet,
+    handleInsertSheet,
+    handleRenameSheet,
+    handleDeleteSheets,
+    handleDuplicateSheet,
+    handleReorderSheets,
+    handleSheetTabColor,
+    handleUpdateSheetStates,
+  });
+  sheetTabActionsRef.current = {
+    openSheet,
+    handleInsertSheet,
+    handleRenameSheet,
+    handleDeleteSheets,
+    handleDuplicateSheet,
+    handleReorderSheets,
+    handleSheetTabColor,
+    handleUpdateSheetStates,
+  };
+
+  const onTabOpen = useCallback((sheet: Sheet) => {
+    void sheetTabActionsRef.current.openSheet(sheet);
+  }, []);
+  const onTabInsert = useCallback((after: Sheet | null) => {
+    void sheetTabActionsRef.current.handleInsertSheet(after);
+  }, []);
+  const onTabRename = useCallback((sheet: Sheet, nextName: string) => {
+    return sheetTabActionsRef.current.handleRenameSheet(sheet, nextName);
+  }, []);
+  const onTabDelete = useCallback((targets: Sheet[]) => {
+    void sheetTabActionsRef.current.handleDeleteSheets(targets);
+  }, []);
+  const onTabDuplicate = useCallback((sheet: Sheet, beforeId?: number | null) => {
+    void sheetTabActionsRef.current.handleDuplicateSheet(sheet, beforeId);
+  }, []);
+  const onTabReorder = useCallback((ids: number[]) => {
+    void sheetTabActionsRef.current.handleReorderSheets(ids);
+  }, []);
+  const onTabColor = useCallback((targets: Sheet[], color: string) => {
+    void sheetTabActionsRef.current.handleSheetTabColor(targets, color);
+  }, []);
+  const onTabState = useCallback((targets: Sheet[], action: SheetStateAction) => {
+    void sheetTabActionsRef.current.handleUpdateSheetStates(targets, action);
+  }, []);
+  const workbookNameRef = useRef(workbook?.name || "");
+  workbookNameRef.current = workbook?.name || "";
+  const onTabShare = useCallback((sheet: Sheet) => {
+    const wbName = workbookNameRef.current;
+    setWhatsAppResource({
+      sheetId: sheet.id,
+      title: `${wbName} / ${sheet.name}`,
+      defaultContent: `工作表：${wbName} / ${sheet.name}`,
+    });
+  }, []);
+  const onTabAnalyze = useCallback(
+    (sheet: Sheet) => {
+      router.push(`/ai/summaries?workbook=${workbookId}&sheet=${sheet.id}`);
+    },
+    [router, workbookId],
+  );
+
   if (loading) {
     return (
       <AuthGuard>
@@ -948,13 +1034,13 @@ export default function WorkbookEditorShell({
                 key={activeSheet.id}
                 workbookId={workbookId}
                 workbookName={workbook.name}
-                workbookSheets={sheets.map((item) => ({
-                  id: item.id,
-                  name: item.name,
-                }))}
+                workbookSheets={workbookSheetList}
                 sheet={activeSheet}
                 reloadToken={String(reloadToken)}
                 permissionToken={permissionToken}
+                sheetPermissions={activeSheetPermissions}
+                sheetPermissionsLoading={permissionLoading}
+                onRefreshPermissions={refreshPermissions}
                 onExternalReload={refreshSilently}
                 optimisticCanEdit={
                   optimisticEditableSheetId === activeSheet.id ||
@@ -1005,33 +1091,18 @@ export default function WorkbookEditorShell({
             canManage={canManageWorkbook}
             isAdmin={isAdminUser}
             busy={sheetActionLoading}
-            importState={{
-              active: sidebarDragImportActive,
-              uploading: sidebarDragImportUploading,
-              progress: sidebarDragImportProgress,
-            }}
-            dropHandlers={{
-              onDragEnter: handleSidebarDragEnter,
-              onDragOver: handleSidebarDragOver,
-              onDragLeave: handleSidebarDragLeave,
-              onDrop: handleSidebarDrop,
-            }}
-            onOpen={openSheet}
-            onInsert={(after) => void handleInsertSheet(after)}
-            onRename={handleRenameSheet}
-            onDelete={(targets) => void handleDeleteSheets(targets)}
-            onDuplicate={(sheet, beforeId) => void handleDuplicateSheet(sheet, beforeId)}
-            onReorder={(ids) => void handleReorderSheets(ids)}
-            onColor={(targets, color) => void handleSheetTabColor(targets, color)}
-            onState={(targets, action) => void handleUpdateSheetStates(targets, action)}
-            onShare={(sheet) =>
-              setWhatsAppResource({
-                sheetId: sheet.id,
-                title: `${workbook.name} / ${sheet.name}`,
-                defaultContent: `工作表：${workbook.name} / ${sheet.name}`,
-              })
-            }
-            onAnalyze={(sheet) => router.push(`/ai/summaries?workbook=${workbookId}&sheet=${sheet.id}`)}
+            importState={tabBarImportState}
+            dropHandlers={tabBarDropHandlers}
+            onOpen={onTabOpen}
+            onInsert={onTabInsert}
+            onRename={onTabRename}
+            onDelete={onTabDelete}
+            onDuplicate={onTabDuplicate}
+            onReorder={onTabReorder}
+            onColor={onTabColor}
+            onState={onTabState}
+            onShare={onTabShare}
+            onAnalyze={onTabAnalyze}
           />
         </main>
 

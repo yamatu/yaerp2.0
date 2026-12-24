@@ -576,11 +576,11 @@ export default function AutomationAdminPage() {
       )}
 
       <div className="grid gap-3 xl:grid-cols-[300px_minmax(0,1fr)]">
-        <SectionCard title="自动化规则" description="点击规则进行编辑" icon={Workflow} flush className="xl:sticky xl:top-[84px] xl:self-start">
+        <SectionCard title="自动化规则" description="点击规则进行编辑" icon={Workflow} flush className="xl:sticky xl:top-[calc(var(--app-topbar-height)+104px)] xl:self-start">
           <div className="border-b border-slate-200 p-3">
             <SearchInput value={ruleSearch} onChange={setRuleSearch} placeholder="搜索规则、工作表或负责人" />
           </div>
-          <div className="max-h-[420px] overflow-y-auto xl:max-h-[calc(100vh-260px)]">
+          <div className="app-scroll max-h-[420px] overflow-y-auto xl:max-h-[calc(100dvh-var(--app-topbar-height)-220px)]">
             {loading && rules.length === 0 ? (
               <LoadingState compact />
             ) : filteredRules.length === 0 ? (
@@ -849,7 +849,7 @@ export default function AutomationAdminPage() {
                 draft.approvalSteps.map((step, index) => (
                   <div key={index} className="rounded-lg border border-slate-200 p-3">
                     <div className="mb-3 grid gap-2 sm:grid-cols-[36px_minmax(160px,1fr)_170px_auto] sm:items-center">
-                      <span className="hidden h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white sm:flex">{index + 1}</span>
+                      <span className="hidden h-9 w-9 items-center justify-center rounded-lg bg-[#2F567E] text-xs font-semibold text-white sm:flex">{index + 1}</span>
                       <TextInput value={step.name} onChange={(event) => updateApproval(index, { name: event.target.value })} placeholder={`审批步骤 ${index + 1}`} aria-label="步骤名称" />
                       <label className="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600 md:h-9">
                         需

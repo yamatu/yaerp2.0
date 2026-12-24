@@ -131,6 +131,10 @@ func (h *SheetHandler) broadcastProtectionUpdated(c *gin.Context, sheetIDs ...in
 }
 
 func (h *SheetHandler) broadcastSheetCellChanges(c *gin.Context, sheetIDs []int64, changes []model.CellUpdate) {
+	h.broadcastSheetCellChangesWithSheet(c, sheetIDs, nil, changes)
+}
+
+func (h *SheetHandler) broadcastSheetCellChangesWithSheet(c *gin.Context, sheetIDs []int64, preloadedSheet *model.Sheet, changes []model.CellUpdate) {
 	if h.broadcaster == nil || len(changes) == 0 {
 		return
 	}
@@ -162,15 +166,38 @@ func (h *SheetHandler) broadcastSheetCellChanges(c *gin.Context, sheetIDs []int6
 		if len(targetChanges) == 0 {
 			continue
 		}
-		filterForUser := h.sheetService.RealtimeCellFilter(sheetID, targetChanges)
+		var sheetHint *model.Sheet
+		if preloadedSheet != nil && preloadedSheet.ID == sheetID {
+			sheetHint = preloadedSheet
+		}
+		filterForUser := h.sheetService.RealtimeCellFilterWithResult(sheetID, sheetHint, targetChanges)
+		var sharedPayload []byte
+		var sharedReady bool
 		h.broadcaster.BroadcastToSheetByUser(sheetID, excludeClientID, func(recipientUserID int64) []byte {
-			filteredChanges, err := filterForUser(recipientUserID)
+			filteredChanges, unmodified, err := filterForUser(recipientUserID)
 			if err != nil {
 				log.Printf("failed to build realtime sheet changes for sheet %d user %d: %v", sheetID, recipientUserID, err)
 				return nil
 			}
 			if len(filteredChanges) == 0 {
 				return nil
+			}
+			if unmodified {
+				if !sharedReady {
+					sharedReady = true
+					payload, marshalErr := json.Marshal(gin.H{
+						"type":    "batch_update",
+						"sheetId": sheetID,
+						"userId":  userID,
+						"changes": filteredChanges,
+					})
+					if marshalErr != nil {
+						log.Printf("failed to marshal realtime sheet changes for sheet %d: %v", sheetID, marshalErr)
+						return nil
+					}
+					sharedPayload = payload
+				}
+				return sharedPayload
 			}
 			payload, err := json.Marshal(gin.H{
 				"type":    "batch_update",
@@ -206,13 +233,7 @@ func jsonRawEqual(left, right json.RawMessage) bool {
 	if bytes.Equal(left, right) {
 		return true
 	}
-
-	var compactLeft bytes.Buffer
-	compactLeft.Grow(len(left))
-	var compactRight bytes.Buffer
-	compactRight.Grow(len(right))
-	if json.Compact(&compactLeft, left) == nil && json.Compact(&compactRight, right) == nil &&
-		bytes.Equal(compactLeft.Bytes(), compactRight.Bytes()) {
+	if jsonBytesEqualIgnoreWS(left, right) {
 		return true
 	}
 
@@ -225,6 +246,39 @@ func jsonRawEqual(left, right json.RawMessage) bool {
 		return false
 	}
 	return reflect.DeepEqual(leftValue, rightValue)
+}
+
+func jsonBytesEqualIgnoreWS(left, right []byte) bool {
+	i, j := 0, 0
+	inString := false
+	for {
+		if !inString {
+			for i < len(left) && (left[i] == ' ' || left[i] == '\n' || left[i] == '\r' || left[i] == '\t') {
+				i++
+			}
+			for j < len(right) && (right[j] == ' ' || right[j] == '\n' || right[j] == '\r' || right[j] == '\t') {
+				j++
+			}
+		}
+		if i == len(left) || j == len(right) {
+			return i == len(left) && j == len(right)
+		}
+		if left[i] != right[j] {
+			return false
+		}
+		switch {
+		case inString && left[i] == '\\':
+			i++
+			j++
+			if i == len(left) || j == len(right) || left[i] != right[j] {
+				return false
+			}
+		case left[i] == '"':
+			inString = !inString
+		}
+		i++
+		j++
+	}
 }
 
 func (h *SheetHandler) ListWorkbooks(c *gin.Context) {
@@ -511,7 +565,51 @@ func (h *SheetHandler) GetSheet(c *gin.Context) {
 		return
 	}
 
+	if payload, ok := marshalSheetOKFast(sheet); ok {
+		c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
+		return
+	}
 	response.OK(c, sheet)
+}
+
+var sheetConfigNullNeedle = []byte(`"config":null`)
+
+// marshalSheetOKFast splices an already-valid sheet.Config JSONB blob directly
+// into the standard response.OK envelope without routing megabytes of worksheet
+// cells through encoding/json.Compact and HTML escaping. Falls back to standard
+// response.OK for empty, non-object/array, or ambiguous configs.
+func marshalSheetOKFast(sheet *model.Sheet) ([]byte, bool) {
+	if sheet == nil {
+		return nil, false
+	}
+	trimmed := bytes.TrimSpace(sheet.Config)
+	if len(trimmed) < 2 || !((trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') || (trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
+		return nil, false
+	}
+	meta := *sheet
+	meta.Config = nil
+	envelope, err := json.Marshal(response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    &meta,
+	})
+	if err != nil {
+		return nil, false
+	}
+	if bytes.Count(envelope, sheetConfigNullNeedle) != 1 {
+		return nil, false
+	}
+	idx := bytes.Index(envelope, sheetConfigNullNeedle)
+	if idx < 0 {
+		return nil, false
+	}
+	prefixEnd := idx + len(`"config":`)
+	suffixStart := idx + len(sheetConfigNullNeedle)
+	out := make([]byte, 0, len(envelope)-4+len(trimmed))
+	out = append(out, envelope[:prefixEnd]...)
+	out = append(out, trimmed...)
+	out = append(out, envelope[suffixStart:]...)
+	return out, true
 }
 
 func (h *SheetHandler) UpdateSheet(c *gin.Context) {
@@ -533,7 +631,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 	// Detect this BEFORE reading GetSheet(id) because ApplySheetCellPatchesForUser
 	// already performs a locked GetSheet(id) read inside the write mutex.
 	if len(req.CellPatches) > 0 && req.Config == nil && req.Columns == nil && !req.StructureChanged && len(req.StructureOps) == 0 {
-		_, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, &model.Sheet{ID: id}, &req)
+		updatedSheet, cellResult, outcome, err := h.sheetService.ApplySheetCellPatchesForUser(userID, &model.Sheet{ID: id}, &req)
 		if err != nil {
 			if errors.Is(err, service.ErrSheetStructureConflict) {
 				response.ErrorCode(c, http.StatusConflict, "sheet_structure_conflict", "表格的行列结构已被其他协作者修改，已为你同步最新内容，请重新操作。")
@@ -556,7 +654,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 			return
 		}
 		affectedSheetIDs := []int64{id}
-		syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
+		syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroupForSheet(userID, id, updatedSheet)
 		if syncErr != nil {
 			log.Printf("failed to sync assigned sheet group for sheet %d: %v", id, syncErr)
 		} else {
@@ -564,11 +662,11 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 		}
 		if len(cellResult.AppliedChanges) > 0 {
 			h.sheetService.NotifyCellChanges(userID, cellResult.AppliedChanges, "web")
-			h.broadcastSheetCellChanges(c, affectedSheetIDs, cellResult.AppliedChanges)
+			h.broadcastSheetCellChangesWithSheet(c, affectedSheetIDs, updatedSheet, cellResult.AppliedChanges)
 		}
 		if outcome != nil && len(outcome.ComputedValues) > 0 {
 			cellResult.ComputedChanges = outcome.ComputedValues
-			h.broadcastSheetCellChanges(c, []int64{id}, outcome.ComputedFormulas)
+			h.broadcastSheetCellChangesWithSheet(c, []int64{id}, updatedSheet, outcome.ComputedFormulas)
 		}
 		response.OK(c, cellResult)
 		return
@@ -682,7 +780,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 	// or dispatching hooks/broadcasts so only one sheet shard lock is ever held.
 	releaseSheetLock()
 	affectedSheetIDs := []int64{id}
-	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
+	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroupForSheet(userID, id, sheet)
 	if syncErr != nil {
 		log.Printf("failed to sync assigned sheet group for sheet %d: %v", id, syncErr)
 	} else {
@@ -693,7 +791,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 	layoutChanged := sheetStructureChanged(existing, sheet)
 	if len(req.CellChanges) > 0 && !layoutChanged && !req.StructureChanged {
 		h.sheetService.NotifyCellChanges(userID, req.CellChanges, "web")
-		h.broadcastSheetCellChanges(c, affectedSheetIDs, req.CellChanges)
+		h.broadcastSheetCellChangesWithSheet(c, affectedSheetIDs, sheet, req.CellChanges)
 	} else if layoutChanged || req.StructureChanged {
 		if len(req.CellChanges) > 0 && !layoutChanged {
 			h.sheetService.NotifyCellChanges(userID, req.CellChanges, "web")
@@ -703,7 +801,7 @@ func (h *SheetHandler) UpdateSheet(c *gin.Context) {
 	if outcome != nil && len(outcome.ComputedValues) > 0 {
 		cellResult.ComputedChanges = outcome.ComputedValues
 		if !layoutChanged && !req.StructureChanged {
-			h.broadcastSheetCellChanges(c, []int64{id}, outcome.ComputedFormulas)
+			h.broadcastSheetCellChangesWithSheet(c, []int64{id}, sheet, outcome.ComputedFormulas)
 		}
 	}
 	response.OK(c, cellResult)
@@ -791,7 +889,7 @@ func (h *SheetHandler) UpdateProtection(c *gin.Context) {
 		return
 	}
 	affectedSheetIDs := []int64{id}
-	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
+	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroupForSheet(userID, id, updatedSheet)
 	if syncErr != nil {
 		log.Printf("failed to sync assigned protections for sheet %d: %v", id, syncErr)
 	} else {
@@ -831,7 +929,7 @@ func (h *SheetHandler) UpdateProtectionBatch(c *gin.Context) {
 		return
 	}
 	affectedSheetIDs := []int64{id}
-	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroup(userID, id)
+	syncedSheetIDs, syncErr := h.sheetService.SyncAssignedSheetGroupForSheet(userID, id, updatedSheet)
 	if syncErr != nil {
 		log.Printf("failed to sync assigned protection batch for sheet %d: %v", id, syncErr)
 	} else {

@@ -40,6 +40,7 @@ import {
   Settings,
   Share2,
   Shield,
+  Sparkles,
   Square,
   Star,
   StarOff,
@@ -2640,7 +2641,7 @@ export default function HomePage() {
     badge?: number;
     badgeTone?: "rose" | "amber" | "sky";
   }> = [
-    { key: "trade", label: "外贸 ERP", meta: "询价 · 报价 · 发货", href: "/trade", icon: BriefcaseBusiness, tone: "bg-sky-600 text-white" },
+    { key: "trade", label: "外贸 ERP", meta: "询价 · 报价 · 发货", href: "/trade", icon: BriefcaseBusiness, tone: "bg-[#2F567E] text-white" },
     { key: "tasks", label: "任务中心", meta: totalTaskUnread > 0 ? `${totalTaskUnread} 项待处理` : "暂无待办", href: "/tasks", icon: CheckSquare, tone: "bg-amber-50 text-amber-700", badge: totalTaskUnread, badgeTone: "amber" },
     { key: "channels", label: "频道", meta: totalChannelUnread > 0 ? `${totalChannelUnread} 条未读` : "团队沟通", href: "/channels", icon: MessageSquare, tone: "bg-indigo-50 text-indigo-700", badge: totalChannelUnread },
     { key: "mail", label: "邮件", meta: mailSummary.configured ? (mailSummary.unread > 0 ? `${mailSummary.unread} 封未读` : "已全部阅读") : "未绑定邮箱", href: "/mail", icon: Mail, tone: "bg-sky-50 text-sky-700", badge: mailSummary.unread, badgeTone: "sky" },
@@ -2649,7 +2650,7 @@ export default function HomePage() {
     { key: "ai", label: "AI 总结", meta: "经营洞察", href: "/ai/summaries", icon: BarChart3, tone: "bg-slate-100 text-slate-700" },
     { key: "recycle", label: "回收站", meta: "30 天内可还原", href: "/recycle-bin", icon: Trash2, tone: "bg-rose-50 text-rose-600" },
     ...(adminMode
-      ? [{ key: "admin", label: "管理后台", meta: "用户与权限", href: "/admin", icon: Shield, tone: "bg-slate-900 text-white" }]
+      ? [{ key: "admin", label: "管理后台", meta: "用户与权限", href: "/admin", icon: Shield, tone: "bg-slate-800 text-white" }]
       : []),
   ];
 
@@ -2846,6 +2847,15 @@ export default function HomePage() {
         <div ref={notificationAreaRef} className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
+            onClick={() => window.dispatchEvent(new Event("yaerp:toggle-ai-panel"))}
+            className={headerIconButton}
+            title="AI 助手"
+            aria-label="打开 AI 助手"
+          >
+            <Sparkles className="h-[18px] w-[18px] text-indigo-600" />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setMailNotificationOpen(false);
               setChannelNotificationOpen((current) => !current);
@@ -2889,7 +2899,7 @@ export default function HomePage() {
 
   const appsSection = (
     <section aria-label="应用" className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:hidden">
-      <div className="flex gap-1 overflow-x-auto px-2 py-2 [scrollbar-width:none] md:grid md:grid-cols-5 md:gap-0 md:overflow-visible md:p-0 xl:grid-cols-9 [&::-webkit-scrollbar]:hidden">
+      <div className="grid grid-cols-4 gap-1 p-2">
         {apps.map((app) => {
           const Icon = app.icon;
           return (
@@ -2897,19 +2907,14 @@ export default function HomePage() {
               key={app.key}
               type="button"
               onClick={() => router.push(app.href)}
-              className="group flex w-[72px] shrink-0 flex-col items-center gap-1.5 rounded-lg px-1 py-2 text-center transition active:bg-slate-100 md:w-auto md:flex-row md:gap-3 md:rounded-none md:border-b md:border-r md:border-slate-100 md:px-4 md:py-3 md:text-left md:hover:bg-slate-50 xl:border-b-0 xl:last:border-r-0"
+              className="group flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-1 py-2 text-center transition active:bg-slate-100"
             >
-              <span className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl md:h-9 md:w-9 md:rounded-lg ${app.tone}`}>
-                <Icon className="h-5 w-5 md:h-[18px] md:w-[18px]" />
+              <span className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${app.tone}`}>
+                <Icon className="h-5 w-5" />
                 {app.badge ? <CountBadge value={app.badge} tone={app.badgeTone} /> : null}
               </span>
-              <span className="min-w-0">
-                <span className="block truncate text-xs font-medium text-slate-700 md:text-sm md:font-semibold md:text-slate-900">
-                  {app.label}
-                </span>
-                <span className="hidden truncate text-[11px] text-slate-500 md:block">
-                  {app.meta}
-                </span>
+              <span className="w-full truncate text-[11px] font-medium leading-tight text-slate-700">
+                {app.label}
               </span>
             </button>
           );
@@ -3306,7 +3311,7 @@ export default function HomePage() {
               type="button"
               onClick={() => workbookImportInputRef.current?.click()}
               disabled={!canWriteCurrentFolder || importBusy}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-3 text-sm font-semibold text-[#2F567E] transition hover:bg-sky-100/80 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-3 text-sm font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/[0.12] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Upload className="h-4 w-4" />
               {importingWorkbook ? `导入中 ${workbookImportProgress}%` : "上传 Excel"}
@@ -3337,7 +3342,7 @@ export default function HomePage() {
                   void navigateToFolder(null);
                 }
               }}
-              className={`${toolbarButton} ${showOnlyOwnResources ? "!border-sky-200 !bg-sky-50 !text-sky-700" : ""}`}
+              className={`${toolbarButton} ${showOnlyOwnResources ? "!border-[#2F567E]/40 !bg-[#2F567E]/[0.07] !text-[#224264]" : ""}`}
               title={showOnlyOwnResources ? "恢复查看全部工作簿和文件夹" : "仅显示自己创建的工作簿和文件夹"}
               aria-pressed={showOnlyOwnResources}
             >
@@ -3349,7 +3354,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setGroupByOwner((current) => !current)}
-              className={`${toolbarButton} ${groupByOwner ? "!border-sky-200 !bg-sky-50 !text-sky-700" : ""}`}
+              className={`${toolbarButton} ${groupByOwner ? "!border-[#2F567E]/40 !bg-[#2F567E]/[0.07] !text-[#224264]" : ""}`}
               aria-pressed={groupByOwner}
               title="按员工分组显示工作簿"
             >
@@ -3376,7 +3381,7 @@ export default function HomePage() {
             <select
               value={workbookSortBy}
               onChange={(event) => setWorkbookSortBy(event.target.value as WorkbenchSortKey)}
-              className="ui-select h-10 appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 outline-none transition hover:bg-slate-50 focus:border-sky-300 focus:ring-2 focus:ring-sky-100 md:h-9"
+              className="ui-select h-10 appearance-none rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 outline-none transition hover:bg-slate-50 focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 md:h-9"
             >
               {SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -3404,7 +3409,7 @@ export default function HomePage() {
                 setSelectedKeys([]);
               } else setSelectMode(true);
             }}
-            className={`${toolbarButton} ${selectMode ? "!border-sky-200 !bg-sky-50 !text-sky-700" : ""}`}
+            className={`${toolbarButton} ${selectMode ? "!border-[#2F567E]/40 !bg-[#2F567E]/[0.07] !text-[#224264]" : ""}`}
             aria-pressed={selectMode}
           >
             <CheckSquare className="h-4 w-4" />
@@ -3682,28 +3687,28 @@ export default function HomePage() {
   const selectionBar = selectionActive ? (
     <>
       {/* Phone: contextual bar covers the sticky header */}
-      <div className="fixed inset-x-0 top-0 z-[45] border-b border-sky-200 bg-sky-50 pt-[var(--safe-top)] md:hidden">
-        <div className="flex h-[104px] items-center gap-1 px-2">
+      <div className="fixed inset-x-0 top-[var(--mobile-impersonation-offset)] z-[45] border-b border-[#2F567E]/25 bg-[#F0F5FA] pt-[var(--safe-top)] shadow-xs md:hidden">
+        <div className="flex h-14 items-center gap-1 px-2">
           <button
             type="button"
             onClick={exitSelection}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 active:bg-sky-100"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 active:bg-slate-200/70"
             aria-label="退出选择"
           >
             <X className="h-5 w-5" />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold text-slate-900">
+            <div className="truncate text-sm font-semibold text-slate-900">
               {selectedKeys.length > 0 ? `已选 ${selectedKeys.length} 项` : "选择项目"}
             </div>
-            <div className="truncate text-xs text-slate-500">轻点项目进行选择，在底部执行批量操作</div>
+            <div className="truncate text-[11px] text-slate-500">轻点选择项目，在底部执行批量操作</div>
           </div>
           <button
             type="button"
             onClick={() =>
               setSelectedKeys(allVisibleSelected ? [] : browserItems.map((item) => item.key))
             }
-            className="inline-flex h-10 items-center rounded-lg px-3 text-sm font-semibold text-sky-700 active:bg-sky-100"
+            className="inline-flex h-10 items-center rounded-lg px-3 text-sm font-semibold text-[#2F567E] active:bg-[#2F567E]/10"
           >
             {allVisibleSelected ? "全不选" : "全选"}
           </button>
@@ -4195,33 +4200,33 @@ export default function HomePage() {
 
   return (
     <AuthGuard>
-      <div className="min-h-screen overflow-x-clip bg-[#F8F9FB] text-slate-900">
+      <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] overflow-x-clip bg-[#F8F9FB] text-slate-900 md:min-h-[calc(100dvh-var(--app-topbar-height))]">
         {header}
-        <main className="mx-auto max-w-[1600px] space-y-3 p-3 pb-36 md:p-5 md:pb-24">
+        <main className="mx-auto max-w-[1600px] space-y-3 p-3 pb-8 md:p-5 md:pb-10">
           {totalChannelUnread > 0 && unreadChannels.length > 0 && (
             <button
               type="button"
               onClick={() => openChannelFromNotification(unreadChannels[0].id)}
-              className="flex w-full items-center gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-left transition hover:bg-sky-100 md:px-4"
+              className="flex w-full items-center gap-3 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.05] px-3 py-2.5 text-left transition hover:bg-[#2F567E]/[0.09] md:px-4"
             >
-              <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-white">
+              <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#2F567E] text-white">
                 <MessageSquare className="h-4 w-4" />
-                <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-sky-50 bg-rose-500" />
+                <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-rose-500" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-sky-950">
+                <span className="block text-sm font-semibold text-slate-900">
                   频道有 {totalChannelUnread} 条未读消息
                 </span>
-                <span className="block truncate text-xs text-sky-700">
+                <span className="block truncate text-xs text-slate-600">
                   {unreadChannels.slice(0, 3).map((channel) => channel.name).join("、")}
                   {unreadChannels.length > 3 ? ` 等 ${unreadChannels.length} 个频道` : ""}
                 </span>
               </span>
-              <span className="hidden shrink-0 items-center gap-1 text-sm font-semibold text-sky-700 sm:inline-flex">
+              <span className="hidden shrink-0 items-center gap-1 text-sm font-semibold text-[#2F567E] sm:inline-flex">
                 查看消息
                 <ArrowRight className="h-4 w-4" />
               </span>
-              <ChevronRight className="h-5 w-5 shrink-0 text-sky-500 sm:hidden" />
+              <ChevronRight className="h-5 w-5 shrink-0 text-[#2F567E] sm:hidden" />
             </button>
           )}
           <WorkbenchExecutiveOverview

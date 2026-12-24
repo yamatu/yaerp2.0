@@ -21,6 +21,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { AuthGuard } from '@/components/auth/AuthGuard'
@@ -237,7 +238,7 @@ function ProxyPageContent() {
     >
       <div className="space-y-3">
         {/* Status ---------------------------------------------------------- */}
-        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+        <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:p-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 items-start gap-3">
               <span className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${status.enabled ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-100 text-slate-400'}`}>
@@ -330,7 +331,7 @@ function ProxyPageContent() {
 
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
           {/* Subscription ------------------------------------------------- */}
-          <section className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+          <section className="min-w-0 rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:p-5">
             <div className="flex flex-wrap items-center gap-2">
               <Link2 className="h-5 w-5 text-slate-500" />
               <h2 className="text-base font-semibold text-slate-900">订阅导入</h2>
@@ -344,7 +345,7 @@ function ProxyPageContent() {
             <div className="mt-4 grid gap-3">
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium text-slate-600">订阅名称（可选）</span>
-                <input value={subscriptionName} onChange={(event) => setSubscriptionName(event.target.value)} placeholder="例如：机场 A" className="h-11 w-full rounded-lg border border-slate-200 px-3 text-base sm:h-10 sm:text-sm" />
+                <input value={subscriptionName} onChange={(event) => setSubscriptionName(event.target.value)} placeholder="例如：机场 A" className="h-11 w-full rounded-lg border border-slate-200 px-3 text-base outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 sm:h-10 sm:text-sm" />
               </label>
 
               {useRawPayload ? (
@@ -355,7 +356,7 @@ function ProxyPageContent() {
                     onChange={(event) => setRawPayload(event.target.value)}
                     rows={8}
                     placeholder="粘贴 Clash/Mihomo YAML 配置，或 base64 编码的节点链接列表"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12"
                   />
                 </label>
               ) : (
@@ -368,13 +369,13 @@ function ProxyPageContent() {
                     inputMode="url"
                     autoCapitalize="off"
                     autoCorrect="off"
-                    className="h-11 w-full rounded-lg border border-slate-200 px-3 font-mono text-base sm:h-10 sm:text-sm"
+                    className="h-11 w-full rounded-lg border border-slate-200 px-3 font-mono text-base outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 sm:h-10 sm:text-sm"
                   />
                 </label>
               )}
 
               <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap [&>button]:justify-center [&>button:first-child]:col-span-2">
-                <button type="button" onClick={() => void importSubscription()} disabled={busy !== ''} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-50">
+                <button type="button" onClick={() => void importSubscription()} disabled={busy !== ''} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">
                   {busy === 'import' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                   {status.source_type === 'none' ? '导入订阅' : '替换订阅'}
                 </button>
@@ -396,7 +397,7 @@ function ProxyPageContent() {
 
           {/* Routing ------------------------------------------------------ */}
           <div className="space-y-3">
-          <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+          <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:p-5">
             <div className="flex items-center gap-2">
               <Globe2 className="h-5 w-5 text-slate-500" />
               <h2 className="text-base font-semibold text-slate-900">业务分流</h2>
@@ -424,7 +425,7 @@ function ProxyPageContent() {
                       checked={item.value}
                       disabled={busy !== '' || !status.enabled}
                       onChange={(event) => void updateToggle(item.key, event.target.checked)}
-                      className="h-5 w-5 shrink-0 accent-slate-900 disabled:opacity-40 sm:h-4 sm:w-4"
+                      className="h-5 w-5 shrink-0 accent-[#2F567E] disabled:opacity-40 sm:h-4 sm:w-4"
                     />
                   </label>
                 )
@@ -434,7 +435,7 @@ function ProxyPageContent() {
           </section>
 
           {/* Port --------------------------------------------------------- */}
-          <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+          <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] md:p-5">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="h-5 w-5 text-slate-500" />
               <h2 className="text-base font-semibold text-slate-900">代理端口</h2>
@@ -452,14 +453,14 @@ function ProxyPageContent() {
                   onChange={(event) => setPortDraft(event.target.value)}
                   placeholder="7890"
                   inputMode="numeric"
-                  className="h-11 w-full rounded-lg border border-slate-200 px-3 font-mono text-base sm:h-10 sm:text-sm"
+                  className="h-11 w-full rounded-lg border border-slate-200 px-3 font-mono text-base outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 sm:h-10 sm:text-sm"
                 />
               </label>
               <button
                 type="button"
                 onClick={savePort}
                 disabled={busy !== '' || !coreOnline || portDraft === '' || Number(portDraft) === status.mixed_port}
-                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40 sm:h-10"
+                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-40 sm:h-10"
               >
                 {busy === 'port' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}保存
               </button>
@@ -495,7 +496,7 @@ function ProxyPageContent() {
         </div>
 
         {/* Nodes ---------------------------------------------------------- */}
-        <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+        <section className="rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex flex-col gap-3 border-b border-slate-100 p-4 md:flex-row md:items-center md:justify-between md:p-5">
             <div className="flex items-center gap-2">
               <Activity className="h-5 w-5 text-slate-500" />
@@ -503,11 +504,16 @@ function ProxyPageContent() {
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">{nodes.length}</span>
             </div>
             <div className="flex items-center gap-2">
-              <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-500 md:h-9 md:min-w-48 md:flex-none">
-                <Search className="h-4 w-4 shrink-0" />
-                <input value={nodeSearch} onChange={(event) => setNodeSearch(event.target.value)} placeholder="搜索节点名称或协议" className="min-w-0 flex-1 text-base outline-none md:text-sm" />
+              <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-sm text-slate-500 transition focus-within:border-[#2F567E] focus-within:bg-white md:h-9 md:min-w-48 md:flex-none">
+                <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                <input value={nodeSearch} onChange={(event) => setNodeSearch(event.target.value)} placeholder="搜索节点名称或协议" className="min-w-0 flex-1 bg-transparent text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-sm" />
+                {nodeSearch && (
+                  <button type="button" onClick={() => setNodeSearch('')} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700" aria-label="清空节点搜索">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </label>
-              <button type="button" onClick={() => void testNodes()} disabled={testing || !coreOnline || nodes.length === 0} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white disabled:opacity-40 md:h-9">
+              <button type="button" onClick={() => void testNodes()} disabled={testing || !coreOnline || nodes.length === 0} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-[#2F567E] px-3 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-40 md:h-9">
                 {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Activity className="h-4 w-4" />}
                 {testing ? '测速中...' : <><span className="md:hidden">测速</span><span className="hidden md:inline">测试全部延迟</span></>}
               </button>

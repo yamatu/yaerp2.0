@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Eraser, Filter, FilterX, List, Move, Pencil, Redo2, Save, Scaling, Search, Undo2, X } from 'lucide-react'
 import { columnIndexToLetter } from '@/lib/spreadsheet'
-import { filterSearchCellsChunked } from '@/lib/spreadsheet-search'
+import { filterSearchCellsChunked, firstLineOfText, type PreviousSearchFilterState } from '@/lib/spreadsheet-search'
 
 export interface SheetSearchCell { row: number; column: number; text: string; /** text lowercased once when indexed */ lower: string }
 export interface SheetEditCell { row: number; column: number; value: string }
@@ -77,7 +77,7 @@ function writeSearchMemory(sheetId: number, memory: SearchMemory) {
   } catch { /* storage unavailable: the search simply is not remembered */ }
 }
 
-const firstLine = (text: string) => text.split('\n')[0]
+const firstLine = firstLineOfText
 const NO_HITS: SheetSearchCell[] = []
 
 function highlightMatch(text: string, query: string): ReactNode {
@@ -115,7 +115,7 @@ function useKeyboardInset(active: boolean) {
   return inset
 }
 
-export default function SheetMobileControls(props: Props) {
+function SheetMobileControls(props: Props) {
   const [remembered] = useState(() => readSearchMemory(props.sheetId))
   const [searchOpen, setSearchOpen] = useState(Boolean(remembered?.open))
   const [query, setQuery] = useState(remembered?.query ?? '')
@@ -144,6 +144,7 @@ export default function SheetMobileControls(props: Props) {
   // Whether the current result has been selected in the sheet already.
   const visitedRef = useRef(false)
   const memorySheetRef = useRef(props.sheetId)
+  const previousFilterRef = useRef<{ cellsRef: readonly SheetSearchCell[]; state: PreviousSearchFilterState } | null>(null)
   const latest = useRef(props)
   latest.current = props
   const keyboardInset = useKeyboardInset(editing)
@@ -228,8 +229,14 @@ export default function SheetMobileControls(props: Props) {
     if (!searchOpen) return
     let cancelled = false
     const timer = window.setTimeout(() => {
-      void filterSearchCellsChunked(cells, query, exactMatch, () => cancelled).then((result) => {
+      const needleLower = query.trim().toLocaleLowerCase()
+      const prev = previousFilterRef.current
+      const reusablePrev = prev && prev.cellsRef === cells ? prev.state : null
+      void filterSearchCellsChunked(cells, query, exactMatch, () => cancelled, 10, reusablePrev).then((result) => {
         if (cancelled || result === null) return
+        previousFilterRef.current = needleLower
+          ? { cellsRef: cells, state: { needleLower, exact: exactMatch, hits: result } }
+          : null
         const jump = jumpToFirstRef.current
         if (cells.length) jumpToFirstRef.current = false
         const anchor = anchorRef.current
@@ -250,7 +257,7 @@ export default function SheetMobileControls(props: Props) {
         setHits(result); setIndex(next)
         if (jump && cells.length) writeSearchMemory(memorySheetRef.current, { open: true, query, row: anchorRef.current?.row, column: anchorRef.current?.column })
       })
-    }, 180)
+    }, 150)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [query, exactMatch, cells, searchOpen])
 
@@ -371,7 +378,18 @@ export default function SheetMobileControls(props: Props) {
       <div className="flex shrink-0 items-center gap-1 border-b border-slate-100 p-1.5">
         <label className="relative flex min-w-0 flex-1 items-center">
           <Search className="pointer-events-none absolute left-2.5 h-4 w-4 text-slate-400" />
-          <input ref={inputRef} type="search" value={query} onChange={(event) => { jumpToFirstRef.current = true; setListOpen(true); setQuery(event.target.value); remember(true, event.target.value) }} placeholder="搜索当前表（仅你可见的数据）" className="h-10 w-full min-w-0 rounded-lg bg-slate-50 pl-8 pr-2 text-base text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-sky-200 md:h-8 md:text-sm [&::-webkit-search-cancel-button]:hidden" onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); navigate(event.shiftKey ? -1 : 1) } }} />
+          <input ref={inputRef} type="search" value={query} onChange={(event) => { jumpToFirstRef.current = true; setListOpen(true); setQuery(event.target.value); remember(true, event.target.value) }} placeholder="搜索当前表（仅你可见的数据）" className={`h-10 w-full min-w-0 rounded-lg bg-slate-50 pl-8 ${query ? 'pr-7' : 'pr-2'} text-base text-slate-800 outline-none focus:bg-white focus:ring-2 focus:ring-sky-200 md:h-8 md:text-sm [&::-webkit-search-cancel-button]:hidden`} onKeyDown={(event) => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); navigate(event.shiftKey ? -1 : 1) } }} />
+          {query && (
+            <button
+              type="button"
+              onClick={() => { jumpToFirstRef.current = true; setQuery(''); remember(true, ''); inputRef.current?.focus() }}
+              aria-label="清空搜索关键词"
+              title="清空"
+              className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </label>
         <button
           type="button"
@@ -422,3 +440,5 @@ export default function SheetMobileControls(props: Props) {
     {error && <button type="button" onClick={() => setError('')} className="absolute bottom-2 left-2 right-2 z-[80] rounded-lg bg-rose-50 p-3 text-left text-sm text-rose-700">{error} · 点击关闭</button>}
   </>
 }
+
+export default memo(SheetMobileControls)

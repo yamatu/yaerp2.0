@@ -273,7 +273,7 @@ func (s *SheetService) loadWorkbookExportContexts(userID, workbookID int64, shee
 		return nil, nil, err
 	}
 
-	sheets, err := s.sheetRepo.GetSheetsByWorkbook(workbookID)
+	sheets, err := s.sheetRepo.GetSheetSummariesByWorkbook(workbookID)
 	if err != nil {
 		return nil, nil, err
 	}

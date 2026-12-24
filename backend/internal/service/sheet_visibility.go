@@ -1,49 +1,108 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"yaerp/internal/model"
 )
 
 const hiddenCellPlaceholder = "••••"
 
+var (
+	maskedCellNoStyleJSON     = json.RawMessage(`{"t":1,"v":"` + hiddenCellPlaceholder + `"}`)
+	hiddenPlaceholderQuotedJS = json.RawMessage(`"` + hiddenCellPlaceholder + `"`)
+	styleKeyProbeBytes        = []byte(`"s"`)
+	formulaKeyProbeBytes      = []byte(`"f"`)
+	sharedKeyProbeBytes       = []byte(`"si"`)
+	hiddenPlaceholderBytes    = []byte(hiddenCellPlaceholder)
+)
+
 func protectionHidesCell(protections protectionMaps, rowIndex int, columnKey string, userID int64, isAdmin bool, departmentIDs map[int64]struct{}) bool {
 	if isAdmin {
 		return false
 	}
-	checks := []protectionOwner{
-		protections.Cells[fmt.Sprintf("%d:%s", rowIndex, columnKey)],
-		protections.Rows[strconv.Itoa(rowIndex)],
-		protections.Columns[columnKey],
-	}
-	for _, info := range checks {
-		if !info.Hidden || info.OwnerID == 0 || info.OwnerID == userID || protectionAllowsViewHidden(info, userID, departmentIDs) {
-			continue
+	if len(protections.Cells) > 0 {
+		if info, ok := protections.Cells[strconv.Itoa(rowIndex)+":"+columnKey]; ok &&
+			info.Hidden && info.OwnerID != 0 && info.OwnerID != userID && !protectionAllowsViewHidden(info, userID, departmentIDs) {
+			return true
 		}
-		return true
+	}
+	if len(protections.Rows) > 0 {
+		if info, ok := protections.Rows[strconv.Itoa(rowIndex)]; ok &&
+			info.Hidden && info.OwnerID != 0 && info.OwnerID != userID && !protectionAllowsViewHidden(info, userID, departmentIDs) {
+			return true
+		}
+	}
+	if len(protections.Columns) > 0 {
+		if info, ok := protections.Columns[columnKey]; ok &&
+			info.Hidden && info.OwnerID != 0 && info.OwnerID != userID && !protectionAllowsViewHidden(info, userID, departmentIDs) {
+			return true
+		}
 	}
 	return false
 }
 
 func protectionPreventsCellEdit(protections protectionMaps, rowIndex int, columnKey string, userID int64, departmentIDs map[int64]struct{}) bool {
-	checks := []protectionOwner{
-		protections.Cells[fmt.Sprintf("%d:%s", rowIndex, columnKey)],
-		protections.Rows[strconv.Itoa(rowIndex)],
-		protections.Columns[columnKey],
+	if len(protections.Cells) > 0 {
+		if info, ok := protections.Cells[strconv.Itoa(rowIndex)+":"+columnKey]; ok {
+			if protectionInfoHidesFormula(info, userID, departmentIDs) ||
+				(protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentIDs)) {
+				return true
+			}
+		}
 	}
-	for _, info := range checks {
-		if protectionInfoHidesFormula(info, userID, departmentIDs) {
-			return true
+	if len(protections.Rows) > 0 {
+		if info, ok := protections.Rows[strconv.Itoa(rowIndex)]; ok {
+			if protectionInfoHidesFormula(info, userID, departmentIDs) ||
+				(protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentIDs)) {
+				return true
+			}
 		}
-		if !protectionLocksEditing(info) || info.OwnerID == userID || protectionAllowsUser(info, userID, departmentIDs) {
-			continue
+	}
+	if len(protections.Columns) > 0 {
+		if info, ok := protections.Columns[columnKey]; ok {
+			if protectionInfoHidesFormula(info, userID, departmentIDs) ||
+				(protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentIDs)) {
+				return true
+			}
 		}
-		return true
 	}
 	return false
+}
+
+func hidesAnyCellFromUser(protections protectionMaps, userID int64, departmentIDs map[int64]struct{}) bool {
+	for _, items := range []map[string]protectionOwner{protections.Rows, protections.Columns, protections.Cells} {
+		for _, info := range items {
+			if info.Hidden && info.OwnerID != 0 && info.OwnerID != userID && !protectionAllowsViewHidden(info, userID, departmentIDs) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsVisibilityMaskForUser(protections protectionMaps, matrix *model.PermissionMatrix, userID int64, departmentIDs map[int64]struct{}) bool {
+	return hasRestrictedPermission(matrix) ||
+		hidesAnyCellFromUser(protections, userID, departmentIDs) ||
+		hidesFormulaFromUser(protections, userID, departmentIDs)
+}
+
+func isMaskedPlaceholderRawCell(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, hiddenPlaceholderBytes) {
+		return false
+	}
+	var cell struct {
+		V any              `json:"v"`
+		F *json.RawMessage `json:"f"`
+	}
+	if err := json.Unmarshal(raw, &cell); err != nil {
+		return false
+	}
+	return cell.V == hiddenCellPlaceholder && cell.F == nil
 }
 
 func isMaskedPlaceholderCell(value interface{}) bool {
@@ -56,7 +115,7 @@ func isMaskedPlaceholderCell(value interface{}) bool {
 }
 
 func (s *SheetService) GetSheetForUser(sheetID, userID int64) (*model.Sheet, error) {
-	sheet, err := s.GetSheet(sheetID)
+	sheet, err := s.getSheetCoalesced(sheetID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,9 +252,219 @@ func (s *SheetService) maskRowsForUser(sheet *model.Sheet, rows []model.Row, use
 }
 
 func maskUniverSheetConfig(config json.RawMessage, columnKeys []string, protections protectionMaps, matrix *model.PermissionMatrix, userID int64, isAdmin bool, departmentIDs map[int64]struct{}) (json.RawMessage, error) {
-	if isAdmin || !needsVisibilityMask(protections, matrix) || len(config) == 0 {
+	if isAdmin || len(config) == 0 || !needsVisibilityMaskForUser(protections, matrix, userID, departmentIDs) {
 		return config, nil
 	}
+	payload, ok := splitJSONObjectRaw(config)
+	if !ok {
+		return maskUniverSheetConfigFallback(config, columnKeys, protections, matrix, userID, departmentIDs)
+	}
+	sheetRaw, ok := payload["univerSheetData"]
+	if !ok || len(bytes.TrimSpace(sheetRaw)) == 0 || bytes.Equal(bytes.TrimSpace(sheetRaw), []byte("null")) {
+		return config, nil
+	}
+	sheetData, ok := splitJSONObjectRaw(sheetRaw)
+	if !ok {
+		return maskUniverSheetConfigFallback(config, columnKeys, protections, matrix, userID, departmentIDs)
+	}
+	cellRaw, ok := sheetData["cellData"]
+	if !ok || len(bytes.TrimSpace(cellRaw)) == 0 || bytes.Equal(bytes.TrimSpace(cellRaw), []byte("null")) {
+		return config, nil
+	}
+	rawRows, ok := splitJSONObjectRaw(cellRaw)
+	if !ok {
+		return maskUniverSheetConfigFallback(config, columnKeys, protections, matrix, userID, departmentIDs)
+	}
+	if len(rawRows) == 0 {
+		return config, nil
+	}
+
+	cellData := make(map[string]map[string]json.RawMessage, len(rawRows))
+	for rowKey, rowVal := range rawRows {
+		rowCells, rowOK := splitJSONObjectRaw(rowVal)
+		if !rowOK {
+			return maskUniverSheetConfigFallback(config, columnKeys, protections, matrix, userID, departmentIDs)
+		}
+		cellData[rowKey] = rowCells
+	}
+
+	hidesFormulas := hidesFormulaFromUser(protections, userID, departmentIDs)
+	mutated := false
+	mutatedRows := make(map[string]bool)
+	if hidesFormulas {
+		if expandedRows := expandSharedFormulaMembersRaw(cellData); len(expandedRows) > 0 {
+			mutated = true
+			for rk := range expandedRows {
+				mutatedRows[rk] = true
+			}
+		}
+	}
+
+	for worksheetRowKey, rowCells := range cellData {
+		worksheetRow, err := strconv.Atoi(worksheetRowKey)
+		if err != nil || worksheetRow < 0 || len(rowCells) == 0 {
+			continue
+		}
+		dataRowIndex := worksheetRow - 1
+		rowChanged := false
+		for columnIndexKey, rawCell := range rowCells {
+			columnIndex, err := strconv.Atoi(columnIndexKey)
+			if err != nil || columnIndex < 0 {
+				continue
+			}
+			var columnKey string
+			if columnIndex < len(columnKeys) {
+				columnKey = columnKeys[columnIndex]
+			} else {
+				columnKey = columnIndexToLetters(columnIndex)
+			}
+			if !protectionHidesCell(protections, dataRowIndex, columnKey, userID, false, departmentIDs) &&
+				permissionMatrixAllowsCell(matrix, columnKey, dataRowIndex, "read") {
+				if hidesFormulas && protectionHidesFormula(protections, dataRowIndex, columnKey, userID, false, departmentIDs) {
+					if bytes.Contains(rawCell, formulaKeyProbeBytes) || bytes.Contains(rawCell, sharedKeyProbeBytes) {
+						cellMap, cellOK := splitJSONObjectRaw(rawCell)
+						if cellOK && cellMap != nil {
+							delete(cellMap, "f")
+							delete(cellMap, "si")
+							if _, hasV := cellMap["v"]; !hasV {
+								cellMap["v"] = json.RawMessage(`""`)
+							}
+							if encoded, encErr := marshalRawObjectMap(cellMap); encErr == nil {
+								rowCells[columnIndexKey] = encoded
+								rowChanged = true
+							}
+						}
+					}
+				}
+				continue
+			}
+			rowCells[columnIndexKey] = buildMaskedRawCell(rawCell)
+			rowChanged = true
+		}
+		if rowChanged {
+			mutated = true
+			mutatedRows[worksheetRowKey] = true
+		}
+	}
+
+	if !mutated {
+		return config, nil
+	}
+	for rk := range mutatedRows {
+		encodedRow, err := marshalRawObjectMap(cellData[rk])
+		if err != nil {
+			return nil, err
+		}
+		rawRows[rk] = encodedRow
+	}
+	encodedCells, err := marshalRawObjectMap(rawRows)
+	if err != nil {
+		return nil, err
+	}
+	sheetData["cellData"] = encodedCells
+	encodedSheet, err := marshalRawObjectMap(sheetData)
+	if err != nil {
+		return nil, err
+	}
+	payload["univerSheetData"] = encodedSheet
+	return marshalRawObjectMap(payload)
+}
+
+func buildMaskedRawCell(rawCell json.RawMessage) json.RawMessage {
+	if bytes.Contains(rawCell, styleKeyProbeBytes) {
+		var styleOnly struct {
+			S json.RawMessage `json:"s"`
+		}
+		if json.Unmarshal(rawCell, &styleOnly) == nil && len(bytes.TrimSpace(styleOnly.S)) > 0 {
+			var buf bytes.Buffer
+			buf.Grow(len(styleOnly.S) + 28)
+			buf.WriteString(`{"s":`)
+			buf.Write(bytes.TrimSpace(styleOnly.S))
+			buf.WriteString(`,"t":1,"v":"`)
+			buf.WriteString(hiddenCellPlaceholder)
+			buf.WriteString(`"}`)
+			return buf.Bytes()
+		}
+	}
+	return maskedCellNoStyleJSON
+}
+
+// expandSharedFormulaMembersRaw expands `si`-only shared formula members inside
+// a raw cellData map without decoding non-formula cells, returning the set of
+// modified row keys.
+func expandSharedFormulaMembersRaw(cellData map[string]map[string]json.RawMessage) map[string]bool {
+	type owner struct {
+		row, column int
+		formula     string
+	}
+	owners := map[string]owner{}
+	type memberPos struct {
+		rowKey, colKey string
+		row, col       int
+		si             string
+	}
+	var members []memberPos
+	for rowKey, rowCells := range cellData {
+		row, err := strconv.Atoi(rowKey)
+		if err != nil || len(rowCells) == 0 {
+			continue
+		}
+		for colKey, rawCell := range rowCells {
+			if !bytes.Contains(rawCell, sharedKeyProbeBytes) {
+				continue
+			}
+			col, err := strconv.Atoi(colKey)
+			if err != nil {
+				continue
+			}
+			var fields struct {
+				F  string `json:"f"`
+				SI string `json:"si"`
+			}
+			if json.Unmarshal(rawCell, &fields) != nil || fields.SI == "" {
+				continue
+			}
+			if strings.HasPrefix(fields.F, "=") {
+				current, exists := owners[fields.SI]
+				if !exists || row < current.row || (row == current.row && col < current.column) {
+					owners[fields.SI] = owner{row: row, column: col, formula: fields.F}
+				}
+			} else {
+				members = append(members, memberPos{rowKey: rowKey, colKey: colKey, row: row, col: col, si: fields.SI})
+			}
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	changedRows := make(map[string]bool)
+	for _, m := range members {
+		source, exists := owners[m.si]
+		if !exists {
+			continue
+		}
+		cellMap, ok := splitJSONObjectRaw(cellData[m.rowKey][m.colKey])
+		if !ok || cellMap == nil {
+			continue
+		}
+		moved := moveFormulaRelativeRefs(source.formula, m.col-source.column, m.row-source.row)
+		encodedFormula, err := json.Marshal(moved)
+		if err != nil {
+			continue
+		}
+		cellMap["f"] = encodedFormula
+		delete(cellMap, "si")
+		if encodedCell, err := marshalRawObjectMap(cellMap); err == nil {
+			cellData[m.rowKey][m.colKey] = encodedCell
+			changedRows[m.rowKey] = true
+		}
+	}
+	return changedRows
+}
+
+// maskUniverSheetConfigFallback handles legacy snapshots whose cellData rows
+// contain non-object entries rejected by the typed raw decode above.
+func maskUniverSheetConfigFallback(config json.RawMessage, columnKeys []string, protections protectionMaps, matrix *model.PermissionMatrix, userID int64, departmentIDs map[int64]struct{}) (json.RawMessage, error) {
 	var payload map[string]interface{}
 	if err := json.Unmarshal(config, &payload); err != nil {
 		return nil, err
@@ -280,21 +549,140 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 		return nil, err
 	}
 	departmentSet := int64Set(departmentIDs)
+	if !needsVisibilityMaskForUser(protections, matrix, userID, departmentSet) {
+		return nextConfig, nil
+	}
 	columnKeys, err := parseColumnKeys(columns)
 	if err != nil {
 		return nil, err
 	}
+
+	// Fast raw-JSON path: untouched visible cells are never decoded or
+	// re-marshaled; only cells subject to restoration are inspected.
+	existingCells, existingOK := decodeRawCellDataFast(existingConfig)
+	if existingOK {
+		if nextPayload, pOK := splitJSONObjectRaw(nextConfig); pOK {
+			if nextSheet, sOK := splitJSONObjectRaw(nextPayload["univerSheetData"]); sOK {
+				if nextRawRows, rOK := splitJSONObjectRaw(nextSheet["cellData"]); rOK {
+					nextCells := make(map[string]map[string]json.RawMessage, len(nextRawRows))
+					allRowsOK := true
+					for rk, rv := range nextRawRows {
+						rm, ok := splitJSONObjectRaw(rv)
+						if !ok {
+							allRowsOK = false
+							break
+						}
+						nextCells[rk] = rm
+					}
+					if allRowsOK {
+						resolveColKey := func(columnIndex int) string {
+							if columnIndex >= 0 && columnIndex < len(columnKeys) {
+								return columnKeys[columnIndex]
+							}
+							return columnIndexToLetters(columnIndex)
+						}
+						mutatedRows := make(map[string]bool)
+						for worksheetRowKey, existingRow := range existingCells {
+							worksheetRow, err := strconv.Atoi(worksheetRowKey)
+							if err != nil || worksheetRow < 0 {
+								continue
+							}
+							dataRowIndex := worksheetRow - 1
+							nextRow := nextCells[worksheetRowKey]
+							for columnIndexKey, original := range existingRow {
+								columnIndex, err := strconv.Atoi(columnIndexKey)
+								if err != nil || columnIndex < 0 {
+									continue
+								}
+								colKey := resolveColKey(columnIndex)
+								if !cellIsRestored(protections, matrix, dataRowIndex, colKey, userID, departmentSet) {
+									continue
+								}
+								nextValue, nextExists := nextRow[columnIndexKey]
+								if nextExists && sameJSONText(original, nextValue) {
+									continue
+								}
+								if !protectionPreventsCellEdit(protections, dataRowIndex, colKey, userID, departmentSet) &&
+									nextExists && !isMaskedPlaceholderRawCell(nextValue) {
+									continue
+								}
+								if nextRow == nil {
+									nextRow = map[string]json.RawMessage{}
+									nextCells[worksheetRowKey] = nextRow
+								}
+								nextRow[columnIndexKey] = original
+								mutatedRows[worksheetRowKey] = true
+							}
+						}
+						for worksheetRowKey, nextRow := range nextCells {
+							worksheetRow, err := strconv.Atoi(worksheetRowKey)
+							if err != nil || worksheetRow < 0 {
+								continue
+							}
+							dataRowIndex := worksheetRow - 1
+							existingRow := existingCells[worksheetRowKey]
+							for columnIndexKey, nextValue := range nextRow {
+								columnIndex, err := strconv.Atoi(columnIndexKey)
+								if err != nil || columnIndex < 0 {
+									continue
+								}
+								colKey := resolveColKey(columnIndex)
+								if !cellIsRestored(protections, matrix, dataRowIndex, colKey, userID, departmentSet) {
+									continue
+								}
+								if !protectionPreventsCellEdit(protections, dataRowIndex, colKey, userID, departmentSet) &&
+									!isMaskedPlaceholderRawCell(nextValue) {
+									continue
+								}
+								if original, exists := existingRow[columnIndexKey]; exists {
+									if !sameJSONText(original, nextValue) {
+										nextRow[columnIndexKey] = original
+										mutatedRows[worksheetRowKey] = true
+									}
+									continue
+								}
+								delete(nextRow, columnIndexKey)
+								mutatedRows[worksheetRowKey] = true
+							}
+						}
+						if len(mutatedRows) == 0 {
+							return nextConfig, nil
+						}
+						for rk := range mutatedRows {
+							encodedRow, err := marshalRawObjectMap(nextCells[rk])
+							if err != nil {
+								return nil, err
+							}
+							nextRawRows[rk] = encodedRow
+						}
+						encodedCells, err := marshalRawObjectMap(nextRawRows)
+						if err != nil {
+							return nil, err
+						}
+						nextSheet["cellData"] = encodedCells
+						encodedSheet, err := marshalRawObjectMap(nextSheet)
+						if err != nil {
+							return nil, err
+						}
+						nextPayload["univerSheetData"] = encodedSheet
+						return marshalRawObjectMap(nextPayload)
+					}
+				}
+			}
+		}
+	}
+
 	var existingPayload map[string]interface{}
-	var nextPayload map[string]interface{}
+	var fallbackNextPayload map[string]interface{}
 	if err := json.Unmarshal(existingConfig, &existingPayload); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(nextConfig, &nextPayload); err != nil {
+	if err := json.Unmarshal(nextConfig, &fallbackNextPayload); err != nil {
 		return nil, err
 	}
-	existingCells := nestedCellData(existingPayload)
-	nextCells := nestedCellData(nextPayload)
-	if nextCells == nil {
+	existingFallbackCells := nestedCellData(existingPayload)
+	nextFallbackCells := nestedCellData(fallbackNextPayload)
+	if nextFallbackCells == nil {
 		return nextConfig, nil
 	}
 	resolveColKey := func(columnIndex int) string {
@@ -303,7 +691,7 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 		}
 		return columnIndexToLetters(columnIndex)
 	}
-	for worksheetRowKey, existingRowValue := range existingCells {
+	for worksheetRowKey, existingRowValue := range existingFallbackCells {
 		worksheetRow, err := strconv.Atoi(worksheetRowKey)
 		if err != nil || worksheetRow < 0 {
 			continue
@@ -312,10 +700,10 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 		if !ok {
 			continue
 		}
-		nextRow, _ := nextCells[worksheetRowKey].(map[string]interface{})
+		nextRow, _ := nextFallbackCells[worksheetRowKey].(map[string]interface{})
 		if nextRow == nil {
 			nextRow = map[string]interface{}{}
-			nextCells[worksheetRowKey] = nextRow
+			nextFallbackCells[worksheetRowKey] = nextRow
 		}
 		dataRowIndex := worksheetRow - 1
 		for columnIndexKey, original := range existingRow {
@@ -335,7 +723,7 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 			nextRow[columnIndexKey] = original
 		}
 	}
-	for worksheetRowKey, nextRowValue := range nextCells {
+	for worksheetRowKey, nextRowValue := range nextFallbackCells {
 		worksheetRow, err := strconv.Atoi(worksheetRowKey)
 		if err != nil || worksheetRow < 0 {
 			continue
@@ -358,7 +746,7 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 				!isMaskedPlaceholderCell(nextRow[columnIndexKey]) {
 				continue
 			}
-			if existingRow, ok := existingCells[worksheetRowKey].(map[string]interface{}); ok {
+			if existingRow, ok := existingFallbackCells[worksheetRowKey].(map[string]interface{}); ok {
 				if original, exists := existingRow[columnIndexKey]; exists {
 					nextRow[columnIndexKey] = original
 					continue
@@ -367,7 +755,7 @@ func (s *SheetService) restoreHiddenCellsForUser(sheetID, userID int64, existing
 			delete(nextRow, columnIndexKey)
 		}
 	}
-	return json.Marshal(nextPayload)
+	return json.Marshal(fallbackNextPayload)
 }
 
 func nestedCellData(payload map[string]interface{}) map[string]interface{} {
@@ -461,7 +849,21 @@ func filterRealtimeCellChanges(
 	matrix *model.PermissionMatrix,
 	departmentIDs map[int64]struct{},
 ) []model.CellUpdate {
+	filtered, _ := filterRealtimeCellChangesFlagged(sheetID, userID, changes, isAdmin, protections, matrix, departmentIDs)
+	return filtered
+}
+
+func filterRealtimeCellChangesFlagged(
+	sheetID int64,
+	userID int64,
+	changes []model.CellUpdate,
+	isAdmin bool,
+	protections protectionMaps,
+	matrix *model.PermissionMatrix,
+	departmentIDs map[int64]struct{},
+) ([]model.CellUpdate, bool) {
 	filtered := make([]model.CellUpdate, 0, len(changes))
+	maskedAny := false
 	for _, change := range changes {
 		if change.Row < 0 || change.Col == "" {
 			continue
@@ -469,9 +871,10 @@ func filterRealtimeCellChanges(
 		next := change
 		next.SheetID = sheetID
 		if !isAdmin && cellIsMasked(protections, matrix, change.Row, change.Col, userID, departmentIDs) {
-			next.Value = json.RawMessage(strconv.Quote(hiddenCellPlaceholder))
+			next.Value = hiddenPlaceholderQuotedJS
+			maskedAny = true
 		}
 		filtered = append(filtered, next)
 	}
-	return filtered
+	return filtered, maskedAny
 }

@@ -98,6 +98,29 @@ type ordoroWarehouse struct {
 
 var errOrdoroNoLabelData = errors.New("Ordoro 中这单还没有生成面单（无电子面单 PDF）")
 
+// ordoroTag tolerates both plain string tags ("unpaid") and Ordoro v3 object
+// tags ({"text":"unpaid"} / {"name":"unpaid"}).
+type ordoroTag struct {
+	Text string `json:"text"`
+	Name string `json:"name"`
+}
+
+func (t *ordoroTag) UnmarshalJSON(data []byte) error {
+	var rawStr string
+	if err := json.Unmarshal(data, &rawStr); err == nil {
+		t.Text = strings.TrimSpace(rawStr)
+		return nil
+	}
+	type alias ordoroTag
+	var obj alias
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	t.Text = strings.TrimSpace(firstNonEmptyTrade(obj.Text, obj.Name))
+	t.Name = strings.TrimSpace(obj.Name)
+	return nil
+}
+
 type ordoroOrder struct {
 	ShippingAmount          float64       `json:"shipping_amount"`
 	TaxAmount               float64       `json:"tax_amount"`
@@ -106,6 +129,10 @@ type ordoroOrder struct {
 	Barcode                 string        `json:"barcode"`
 	OrderPlacedDate         string        `json:"order_placed_date"`
 	Status                  string        `json:"status"`
+	PaymentStatus           string        `json:"payment_status"`
+	FinancialStatus         string        `json:"financial_status"`
+	Paid                    *bool         `json:"paid"`
+	Tags                    []ordoroTag   `json:"tags"`
 	RequestedShippingMethod string        `json:"requested_shipping_method"`
 	ParentOrderNumber       string        `json:"parent_order_number"`
 	SiblingOrderNumbers     []string      `json:"sibling_order_numbers"`

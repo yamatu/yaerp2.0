@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, LocateFixed, Wrench, X } from 'lucide-react'
 import { columnIndexToLetter } from '@/lib/spreadsheet'
 import { applyFormulaRepairs, scanInconsistentFormulaColumns, type FormulaSheetLike } from '@/lib/univer-formula-alignment'
@@ -26,7 +26,7 @@ function summarize(columns: InconsistentFormulaColumn[]) {
  * reference another row (a partial shift, a mis-anchored paste, an old import).
  * Scanning is debounced and runs in idle time so typing is never slowed down.
  */
-export default function FormulaConsistencyBanner({ scanToken, ready, editable, getSheet, focusCell, onRepaired }: Props) {
+function FormulaConsistencyBanner({ scanToken, ready, editable, getSheet, focusCell, onRepaired }: Props) {
   const [columns, setColumns] = useState<InconsistentFormulaColumn[]>([])
   const [expanded, setExpanded] = useState(false)
   const [notice, setNotice] = useState('')
@@ -141,3 +141,5 @@ export default function FormulaConsistencyBanner({ scanToken, ready, editable, g
     </div>
   )
 }
+
+export default memo(FormulaConsistencyBanner)

@@ -71,10 +71,10 @@ func resolveOrdoroImportStage(status string, modules model.TradeModules) (confir
 	return true, confirmedOrderStartStage(modules)
 }
 
-func (s *TradeService) fetchOrdoroRows(ctx context.Context, client *ordoroClient, since time.Time) ([]model.TradeOrdoroRow, int, []string, error) {
+func (s *TradeService) fetchOrdoroOrdersWithRows(ctx context.Context, client *ordoroClient, since time.Time) ([]ordoroOrder, []model.TradeOrdoroRow, int, []string, error) {
 	orders, total, err := client.ordersSince(ctx, since)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, nil, 0, nil, err
 	}
 	warnings := []string{}
 	channels, err := client.channelNames(ctx)
@@ -86,7 +86,12 @@ func (s *TradeService) fetchOrdoroRows(ctx context.Context, client *ordoroClient
 		rows = append(rows, buildOrdoroRow(order, channels))
 	}
 	flagOrdoroSplitAmounts(rows)
-	return rows, total, warnings, nil
+	return orders, rows, total, warnings, nil
+}
+
+func (s *TradeService) fetchOrdoroRows(ctx context.Context, client *ordoroClient, since time.Time) ([]model.TradeOrdoroRow, int, []string, error) {
+	_, rows, total, warnings, err := s.fetchOrdoroOrdersWithRows(ctx, client, since)
+	return rows, total, warnings, err
 }
 
 func parseOrdoroSince(value string) (time.Time, error) {

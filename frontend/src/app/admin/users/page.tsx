@@ -339,7 +339,7 @@ export default function UsersManagementPage() {
       mobile: 'title',
       render: (user) => (
         <div className="flex min-w-0 items-center gap-3">
-          <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${user.status === 1 ? 'bg-slate-900 text-white' : 'bg-slate-200 text-slate-500'}`}>
+          <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-semibold ${user.status === 1 ? 'bg-[#2F567E] text-white' : 'bg-slate-200 text-slate-500'}`}>
             {user.username.slice(0, 1).toUpperCase()}
           </span>
           <div className="min-w-0">

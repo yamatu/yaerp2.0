@@ -1,9 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, KeyRound, Loader2, Search, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, KeyRound, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
 import api from "@/lib/api";
 import type { TradeOrdoroAccount, User } from "@/types";
+import type { TradeOrdoroAutoSyncOverview, TradeOrdoroAutoSyncOverviewAccount } from "@/types/ordoroSync";
+import { OrdoroAutoSyncPanel } from "./OrdoroAutoSyncPanel";
+import { ORDORO_AUTO_SYNC_UPDATED_EVENT, formatIntervalLabel } from "./OrdoroAutoSyncHelpers";
 
 const inputClass =
   "h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-300 focus:ring-2 focus:ring-sky-100";
@@ -123,14 +126,37 @@ export function OrdoroKeyForm({
 }
 
 // OrdoroAccountsPanel lets an admin open Ordoro for chosen employees, each
-// with their own Ordoro API key pair.
-export function OrdoroAccountsPanel({ users }: { users: User[] }) {
+// with their own Ordoro API key pair, and configure scheduled auto-sync.
+export function OrdoroAccountsPanel({
+  users,
+  readOnly = false,
+  onSynced,
+}: {
+  users: User[];
+  readOnly?: boolean;
+  onSynced?: () => void | Promise<void>;
+}) {
   const [accounts, setAccounts] = useState<TradeOrdoroAccount[]>([]);
+  const [overviewMap, setOverviewMap] = useState<Map<number, TradeOrdoroAutoSyncOverviewAccount>>(
+    () => new Map(),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
+  const [autoSyncUserId, setAutoSyncUserId] = useState<number | null>(null);
   const [removing, setRemoving] = useState<number | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const ov = await api.get<TradeOrdoroAutoSyncOverview>("/trade/ordoro/auto-sync/overview");
+      if (ov.code === 0 && ov.data?.accounts) {
+        setOverviewMap(new Map(ov.data.accounts.map((acc) => [acc.user_id, acc])));
+      }
+    } catch {
+      // Optional overview; keep accounts list functional even if unavailable.
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -139,16 +165,26 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
       const response = await api.get<TradeOrdoroAccount[]>("/trade/ordoro/accounts");
       if (response.code !== 0) throw new Error(response.message || "读取 Ordoro 账号失败");
       setAccounts(response.data || []);
+      void loadOverview();
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "读取 Ordoro 账号失败");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadOverview]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleSyncUpdated = () => {
+      void loadOverview();
+    };
+    window.addEventListener(ORDORO_AUTO_SYNC_UPDATED_EVENT, handleSyncUpdated);
+    return () => window.removeEventListener(ORDORO_AUTO_SYNC_UPDATED_EVENT, handleSyncUpdated);
+  }, [loadOverview]);
 
   const byUser = useMemo(() => new Map(accounts.map((account) => [account.user_id, account])), [accounts]);
   const filteredUsers = useMemo(() => {
@@ -159,11 +195,13 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
   }, [byUser, search, users]);
 
   const remove = async (userId: number) => {
+    if (readOnly) return;
     setRemoving(userId);
     setError("");
     try {
       const response = await api.delete(`/trade/ordoro/accounts/${userId}`);
       if (response.code !== 0) throw new Error(response.message || "移除失败");
+      if (autoSyncUserId === userId) setAutoSyncUserId(null);
       await load();
     } catch (removeError) {
       setError(removeError instanceof Error ? removeError.message : "移除失败");
@@ -174,8 +212,8 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
 
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-slate-200 bg-slate-50/90 px-3.5 py-2.5 text-xs leading-5 text-slate-600">
-        为员工（包含管理员本人）开通并保存各自的 Ordoro API 密钥后，即可在「外贸业务中心 → Ordoro 导入」同步订单并打印面单；
+      <div className="rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 text-xs leading-5 text-slate-600">
+        为员工（包含管理员本人）开通并保存各自的 Ordoro API 密钥后，即可在「外贸业务中心 → Ordoro 导入」手动同步、开启后台自动定时同步并打印面单；
         仓库/打包员无需单独配置密钥，打印面单时会自动复用订单负责人的 Ordoro 账号。
       </div>
       <label className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-500">
@@ -188,7 +226,7 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
         />
       </label>
       {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
-      <div className="overflow-hidden rounded-lg border border-slate-200">
+      <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
         {loading ? (
           <div className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-slate-400">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -199,12 +237,43 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
         ) : (
           filteredUsers.map((user) => {
             const account = byUser.get(user.id);
+            const syncInfo = overviewMap.get(user.id);
             const open = editing === user.id;
+            const syncOpen = autoSyncUserId === user.id;
+            const syncHasError = Boolean(
+              syncInfo &&
+                (syncInfo.status.consecutive_failures > 0 ||
+                  syncInfo.status.last_sync_status === "error"),
+            );
             return (
               <div key={user.id} className="border-t border-slate-100 px-3 py-3 first:border-t-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-slate-800">{user.username}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold text-slate-800">{user.username}</span>
+                      {account && syncInfo && (
+                        syncInfo.status.is_running ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[#2F567E]/30 bg-[#2F567E]/[0.08] px-2 py-0.5 text-[10.5px] font-medium text-[#2F567E]">
+                            <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                            同步中
+                          </span>
+                        ) : syncHasError ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10.5px] font-medium text-rose-700">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            自动同步异常
+                          </span>
+                        ) : syncInfo.config.auto_sync_enabled && account.enabled ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            自动同步 · {formatIntervalLabel(syncInfo.config.sync_interval_minutes)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10.5px] text-slate-500">
+                            自动同步未开启
+                          </span>
+                        )
+                      )}
+                    </div>
                     <div className="mt-0.5 truncate text-xs text-slate-400">
                       {account ? (
                         <>
@@ -220,16 +289,38 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setEditing(open ? null : user.id)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      {account ? <KeyRound className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                      {open ? "收起" : account ? "修改" : "开通"}
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {account && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditing(null);
+                          setAutoSyncUserId(syncOpen ? null : user.id);
+                        }}
+                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
+                          syncOpen
+                            ? "border-[#2F567E] bg-[#2F567E]/[0.08] text-[#2F567E]"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        {syncOpen ? "收起同步" : "自动同步"}
+                      </button>
+                    )}
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoSyncUserId(null);
+                          setEditing(open ? null : user.id);
+                        }}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        {account ? <KeyRound className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {open ? "收起" : account ? "修改" : "开通"}
+                      </button>
+                    )}
+                    {account && !readOnly && (
                       <button
                         type="button"
                         onClick={() => void remove(user.id)}
@@ -243,7 +334,7 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
                     )}
                   </div>
                 </div>
-                {open && (
+                {open && !readOnly && (
                   <div className="mt-3 rounded-lg bg-slate-50 p-3">
                     <OrdoroKeyForm
                       userId={user.id}
@@ -253,6 +344,19 @@ export function OrdoroAccountsPanel({ users }: { users: User[] }) {
                       onSaved={async () => {
                         setEditing(null);
                         await load();
+                      }}
+                    />
+                  </div>
+                )}
+                {syncOpen && account && (
+                  <div className="mt-3 rounded-xl border border-slate-200/80 bg-[#F8F9FB] p-3">
+                    <OrdoroAutoSyncPanel
+                      userId={user.id}
+                      readOnly={readOnly}
+                      mode="inline"
+                      onSynced={async () => {
+                        await loadOverview();
+                        await onSynced?.();
                       }}
                     />
                   </div>

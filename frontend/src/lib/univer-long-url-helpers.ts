@@ -102,6 +102,23 @@ function sameSimpleRunStyle(
   )
 }
 
+function hasOwnKeys(obj: Record<string, unknown>): boolean {
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) return true
+  }
+  return false
+}
+
+function stripTrailingLineEnd(dataStream: string): string {
+  let end = dataStream.length
+  if (end >= 2 && dataStream.charCodeAt(end - 2) === 13 && dataStream.charCodeAt(end - 1) === 10) {
+    end -= 2
+  } else if (end >= 1 && dataStream.charCodeAt(end - 1) === 13) {
+    end -= 1
+  }
+  return end === dataStream.length ? dataStream : dataStream.slice(0, end)
+}
+
 /**
  * Identifies rich-text cells whose content is a single uniform clickable
  * hyperlink (no embedded images, tables, multiple paragraphs, or mixed inline
@@ -117,51 +134,52 @@ export function extractSimpleUniformHyperlink(
   const doc = cellData?.p as RichTextDocLike | null | undefined
   if (!doc || typeof doc !== 'object') return null
   if (Array.isArray(doc.drawingsOrder) && doc.drawingsOrder.length > 0) return null
-  if (doc.drawings && typeof doc.drawings === 'object' && Object.keys(doc.drawings).length > 0) return null
+  if (doc.drawings && typeof doc.drawings === 'object' && hasOwnKeys(doc.drawings)) return null
 
   const body = doc.body
   if (!body || typeof body !== 'object') return null
-  if (typeof body.dataStream !== 'string' || !body.dataStream) return null
+  const dataStream = body.dataStream
+  if (typeof dataStream !== 'string' || !dataStream) return null
   if (Array.isArray(body.tables) && body.tables.length > 0) return null
   if (Array.isArray(body.customBlocks) && body.customBlocks.length > 0) return null
   if (Array.isArray(body.customDecorations) && body.customDecorations.length > 0) return null
   if (Array.isArray(body.lists) && body.lists.length > 0) return null
 
-  const text = body.dataStream.replace(/\r\n?$/, '')
-  if (!text || text.includes('\r') || text.includes('\n')) return null
-
-  const customRanges = Array.isArray(body.customRanges) ? body.customRanges : []
-  if (customRanges.length !== 1) return null
+  const customRanges = Array.isArray(body.customRanges) ? body.customRanges : null
+  if (!customRanges || customRanges.length !== 1) return null
   const customRange = customRanges[0]
   if (!customRange || typeof customRange !== 'object') return null
   if (customRange.rangeType !== 0 && customRange.rangeType !== 'HYPERLINK') return null
   if (typeof customRange.startIndex !== 'number' || typeof customRange.endIndex !== 'number') return null
+
+  const text = stripTrailingLineEnd(dataStream)
+  if (!text || text.indexOf('\r') !== -1 || text.indexOf('\n') !== -1) return null
   if (customRange.startIndex !== 0 || customRange.endIndex < text.length - 1) return null
 
-  const rawRuns = Array.isArray(body.textRuns) ? body.textRuns : []
-  const effectiveRuns = rawRuns.filter((run) => {
-    if (!run || typeof run !== 'object') return false
-    const st = typeof run.st === 'number' ? run.st : 0
-    const ed = typeof run.ed === 'number' ? run.ed : 0
-    return ed > st && st < text.length
-  })
-
+  const rawRuns = Array.isArray(body.textRuns) ? body.textRuns : null
   let runStyle: Record<string, unknown> | null = null
-  if (effectiveRuns.length > 0) {
+  if (rawRuns && rawRuns.length > 0) {
+    let hasEffectiveRun = false
     let coveredUpTo = 0
-    const first = effectiveRuns[0]
-    if (isUnsupportedInlineTextStyle(first.ts)) return null
-    runStyle = first.ts ?? null
-    for (let i = 0; i < effectiveRuns.length; i += 1) {
-      const run = effectiveRuns[i]
+    for (let i = 0; i < rawRuns.length; i += 1) {
+      const run = rawRuns[i]
+      if (!run || typeof run !== 'object') continue
+      const st = typeof run.st === 'number' ? run.st : 0
+      const ed = typeof run.ed === 'number' ? run.ed : 0
+      if (ed <= st || st >= text.length) continue
       if (isUnsupportedInlineTextStyle(run.ts)) return null
-      if (!sameSimpleRunStyle(runStyle, run.ts)) return null
-      const st = Math.max(0, run.st ?? 0)
-      const ed = Math.min(text.length, run.ed ?? 0)
-      if (st > coveredUpTo) return null
-      coveredUpTo = Math.max(coveredUpTo, ed)
+      if (!hasEffectiveRun) {
+        hasEffectiveRun = true
+        runStyle = run.ts ?? null
+      } else if (!sameSimpleRunStyle(runStyle, run.ts)) {
+        return null
+      }
+      const clampedSt = st > 0 ? st : 0
+      const clampedEd = ed < text.length ? ed : text.length
+      if (clampedSt > coveredUpTo) return null
+      if (clampedEd > coveredUpTo) coveredUpTo = clampedEd
     }
-    if (coveredUpTo < text.length) return null
+    if (hasEffectiveRun && coveredUpTo < text.length) return null
   }
 
   const runCl = (runStyle?.cl as { rgb?: string } | undefined)?.rgb
@@ -177,13 +195,21 @@ export function extractSimpleUniformHyperlink(
     runSt && typeof runSt.s === 'number' ? runSt.s !== 0 : styleSt?.s
   )
 
-  const mergedStyle: Record<string, unknown> = {
-    ...(style || {}),
-    ...(typeof runStyle?.ff === 'string' && runStyle.ff ? { ff: runStyle.ff } : {}),
-    ...(typeof runStyle?.fs === 'number' && runStyle.fs > 0 ? { fs: runStyle.fs } : {}),
-    ...(typeof runStyle?.bl === 'number' ? { bl: runStyle.bl } : {}),
-    ...(typeof runStyle?.it === 'number' ? { it: runStyle.it } : {}),
-  }
+  const hasRunFontOverrides =
+    (typeof runStyle?.ff === 'string' && runStyle.ff.length > 0) ||
+    (typeof runStyle?.fs === 'number' && runStyle.fs > 0) ||
+    typeof runStyle?.bl === 'number' ||
+    typeof runStyle?.it === 'number'
+
+  const mergedStyle: Record<string, unknown> = hasRunFontOverrides
+    ? {
+        ...(style || {}),
+        ...(typeof runStyle?.ff === 'string' && runStyle.ff ? { ff: runStyle.ff } : {}),
+        ...(typeof runStyle?.fs === 'number' && runStyle.fs > 0 ? { fs: runStyle.fs } : {}),
+        ...(typeof runStyle?.bl === 'number' ? { bl: runStyle.bl } : {}),
+        ...(typeof runStyle?.it === 'number' ? { it: runStyle.it } : {}),
+      }
+    : style || {}
 
   return {
     text,

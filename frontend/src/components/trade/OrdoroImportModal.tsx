@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Calculator, CheckCircle2, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, Truck, X } from "lucide-react";
+import { AlertTriangle, Calculator, CheckCircle2, Clock, CloudDownload, KeyRound, Link2, Loader2, RefreshCw, RotateCcw, Search, Truck, X } from "lucide-react";
 import api from "@/lib/api";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import { OrdoroKeyForm } from "@/components/trade/OrdoroAccountsPanel";
@@ -150,12 +150,14 @@ export function OrdoroImportModal({
   currentUserId,
   onClose,
   onImported,
+  onOpenAutoSync,
 }: {
   users: User[];
   canAssignOwner: boolean;
   currentUserId?: number;
   onClose: () => void;
   onImported: () => void | Promise<void>;
+  onOpenAutoSync?: () => void;
 }) {
   const [since, setSince] = useState("");
   const [preview, setPreview] = useState<TradeOrdoroPreview | null>(null);
@@ -484,7 +486,7 @@ export function OrdoroImportModal({
   })();
 
   return (
-    <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
+    <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
       <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[95vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
         <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
@@ -503,6 +505,19 @@ export function OrdoroImportModal({
             </button>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {onOpenAutoSync && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAutoSync();
+                }}
+                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-2.5 text-xs font-medium text-[#2F567E] hover:bg-[#2F567E]/12"
+              >
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                自动定时同步
+              </button>
+            )}
             {currentUserId && (
               <button
                 type="button"

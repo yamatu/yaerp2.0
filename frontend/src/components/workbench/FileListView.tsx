@@ -102,7 +102,7 @@ export function FileListView({
           <span
             className={`flex h-4 w-4 items-center justify-center rounded border ${
               allSelected || someSelected
-                ? "border-sky-600 bg-sky-600 text-white"
+                ? "border-[#2F567E] bg-[#2F567E] text-white"
                 : "border-slate-300 bg-white"
             }`}
           >
@@ -162,7 +162,7 @@ export function FileListView({
                   <span
                     className={`flex h-5 w-5 items-center justify-center rounded-md border transition md:h-4 md:w-4 md:rounded ${
                       selected
-                        ? "border-sky-600 bg-sky-600 text-white"
+                        ? "border-[#2F567E] bg-[#2F567E] text-white"
                         : "border-slate-300 bg-white text-transparent group-hover:border-slate-400"
                     }`}
                   >
@@ -191,7 +191,7 @@ export function FileListView({
                         onOpen(item);
                       }}
                       onDoubleClick={(event) => event.stopPropagation()}
-                      className="block max-w-full truncate text-left text-[15px] font-medium text-slate-900 hover:text-sky-700 hover:underline md:text-sm"
+                      className="block max-w-full truncate text-left text-[15px] font-medium text-slate-900 hover:text-[#2F567E] hover:underline md:text-sm"
                       title={item.name}
                     >
                       {item.name}

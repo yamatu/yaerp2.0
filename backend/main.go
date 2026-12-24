@@ -350,6 +350,9 @@ func main() {
 		}
 	}
 	tradeService.SetOrderUpdatedHook(broadcastTradeOrderUpdate)
+	ordoroScheduler := service.NewOrdoroScheduler(tradeService, tradeRepo, userRepo, automationRepo, rdb)
+	ordoroScheduler.SetNotificationHook(pushTaskNotifications)
+	go ordoroScheduler.Start(bgCtx)
 	mailService.SetSendQueueHook(func(userID int64, item *model.MailSendQueueItem) {
 		if userID <= 0 || item == nil {
 			return
@@ -439,6 +442,7 @@ func main() {
 	aiHandler.SetConversations(conversationService)
 	automationHandler := handler.NewAutomationHandler(automationService)
 	tradeHandler := handler.NewTradeHandler(tradeService)
+	ordoroSyncHandler := handler.NewOrdoroSyncHandler(ordoroScheduler)
 	mailHandler := handler.NewMailHandler(mailService)
 	proxyHandler := handler.NewProxyHandler(proxyService)
 	delegationHandler := handler.NewDelegationHandler(delegationRepo, userRepo)
@@ -575,6 +579,7 @@ func main() {
 		api.PUT("/trade/modules", tradeHandler.UpdateModules)
 		api.PUT("/trade/owner-visibility", tradeHandler.UpdateOwnerVisibility)
 		api.GET("/trade/orders", tradeHandler.ListOrders)
+		tradeHandler.RegisterProcurementRoutes(api)
 		api.POST("/trade/orders", tradeHandler.CreateOrder)
 		api.GET("/trade/orders/:id", tradeHandler.GetOrder)
 		api.PUT("/trade/orders/:id/deal", tradeHandler.UpdateOrderDeal)
@@ -591,6 +596,11 @@ func main() {
 		api.DELETE("/trade/ordoro/accounts/:userId", tradeHandler.DeleteOrdoroAccount)
 		api.GET("/trade/ordoro/import/preview", tradeHandler.PreviewOrdoroImport)
 		api.POST("/trade/ordoro/import/apply", tradeHandler.ApplyOrdoroImport)
+		api.GET("/trade/ordoro/auto-sync", ordoroSyncHandler.GetAutoSync)
+		api.PUT("/trade/ordoro/auto-sync", ordoroSyncHandler.UpdateAutoSync)
+		api.POST("/trade/ordoro/auto-sync/run", ordoroSyncHandler.TriggerManualSync)
+		api.GET("/trade/ordoro/auto-sync/runs", ordoroSyncHandler.ListSyncRuns)
+		api.GET("/trade/ordoro/auto-sync/overview", ordoroSyncHandler.GetOverview)
 		api.POST("/trade/ordoro/labels/batch", tradeHandler.OrdoroBatchLabels)
 		api.GET("/trade/orders/:id/ordoro-label", tradeHandler.OrdoroLabel)
 		api.GET("/trade/orders/:id/ordoro-info", tradeHandler.GetOrderOrdoroInfo)

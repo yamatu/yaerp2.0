@@ -4405,8 +4405,8 @@ export default function ChannelsPage() {
         )}
 
         {notificationSettingsOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setNotificationSettingsOpen(false) }}>
-            <div className="w-full max-w-md rounded-t-2xl sm:rounded-lg border border-slate-200 bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setNotificationSettingsOpen(false) }}>
+            <div className="w-full max-w-md rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">频道通知设置</div>
@@ -4468,17 +4468,17 @@ export default function ChannelsPage() {
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => void markAllChannelsRead()} disabled={totalUnreadCount === 0} className="h-10 sm:h-9 rounded-lg px-3 text-sm text-sky-700 hover:bg-sky-50 disabled:text-slate-300 disabled:hover:bg-transparent">全部标记已读</button>
-                <button type="button" onClick={() => setNotificationSettingsOpen(false)} className="h-10 sm:h-9 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700">完成</button>
+              <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                <button type="button" onClick={() => void markAllChannelsRead()} disabled={totalUnreadCount === 0} className="h-10 sm:h-9 rounded-lg px-3 text-sm font-medium text-[#2F567E] hover:bg-[#2F567E]/[0.07] disabled:text-slate-300 disabled:hover:bg-transparent">全部标记已读</button>
+                <button type="button" onClick={() => setNotificationSettingsOpen(false)} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566]">完成</button>
               </div>
             </div>
           </div>
         )}
 
         {isAssistantPickerOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsAssistantPickerOpen(false) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[78vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-lg border border-slate-200 bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsAssistantPickerOpen(false) }}>
+            <div className="flex max-h-[92dvh] sm:max-h-[78vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-xl border border-slate-200 bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="flex items-center gap-2 text-base font-semibold text-slate-900"><Bot className="h-4 w-4 text-emerald-600" />AI 机器人</div>
@@ -4518,8 +4518,8 @@ export default function ChannelsPage() {
         )}
 
         {isCreateOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsCreateOpen(false) }}>
-            <div className="w-full max-w-md rounded-t-2xl sm:rounded-lg bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsCreateOpen(false) }}>
+            <div className="w-full max-w-md rounded-t-2xl sm:rounded-xl bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">新建频道</div>
@@ -4530,16 +4530,16 @@ export default function ChannelsPage() {
               <div className="space-y-4 p-5">
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-medium text-slate-600">频道名称</span>
-                  <input autoFocus value={newChannelName} onChange={(event) => setNewChannelName(event.target.value)} placeholder="例如：销售协作" className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-300" />
+                  <input autoFocus value={newChannelName} onChange={(event) => setNewChannelName(event.target.value)} placeholder="例如：销售协作" className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
                 </label>
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-medium text-slate-600">频道说明</span>
-                  <textarea value={newChannelDescription} onChange={(event) => setNewChannelDescription(event.target.value)} placeholder="选填" className="min-h-20 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-300" />
+                  <textarea value={newChannelDescription} onChange={(event) => setNewChannelDescription(event.target.value)} placeholder="选填" className="min-h-20 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
                 </label>
               </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => setIsCreateOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void handleCreateChannel()} disabled={creatingChannel || !newChannelName.trim()} className="h-10 sm:h-9 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">创建</button>
+              <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                <button type="button" onClick={() => setIsCreateOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
+                <button type="button" onClick={() => void handleCreateChannel()} disabled={creatingChannel || !newChannelName.trim()} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">创建</button>
               </div>
             </div>
           </div>
@@ -4936,8 +4936,8 @@ export default function ChannelsPage() {
         )}
 
         {isGalleryPickerOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsGalleryPickerOpen(false) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-lg bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsGalleryPickerOpen(false) }}>
+            <div className="flex max-h-[92dvh] sm:max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">{galleryPickerMode === 'channel-avatar' ? '选择频道头像' : '从图库选择图片'}</div>
@@ -4947,13 +4947,18 @@ export default function ChannelsPage() {
               </div>
 
               <div className="border-b border-slate-100 p-3">
-                <label className="flex h-9 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:ring-1 focus-within:ring-emerald-300">
+                <label className="flex h-9 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:ring-2 focus-within:ring-[#2F567E]/15">
                   <Search className="h-4 w-4" />
                   <input value={galleryImageSearch} onChange={(event) => setGalleryImageSearch(event.target.value)} placeholder="搜索图片名称" className="min-w-0 flex-1 bg-transparent outline-none" />
+                  {galleryImageSearch && (
+                    <button type="button" onClick={() => setGalleryImageSearch('')} className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:text-slate-700" aria-label="清空搜索">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </label>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto p-4 [scrollbar-gutter:stable]">
+              <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-4 [scrollbar-gutter:stable]">
                 {loadingGalleryImages ? (
                   <div className="flex h-52 items-center justify-center text-sm text-slate-400">正在加载图库...</div>
                 ) : filteredGalleryImages.length === 0 ? (
@@ -4987,11 +4992,11 @@ export default function ChannelsPage() {
                 )}
               </div>
 
-              <div className="flex items-center justify-between border-t border-slate-200 px-5 py-4">
+              <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/60 px-5 py-3">
                 <span className="text-xs text-slate-400">{selectedGalleryImageIds.length > 0 ? `已选择 ${selectedGalleryImageIds.length} 张` : `共 ${galleryImages.length} 张已保存图片`}</span>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => setIsGalleryPickerOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                  <button type="button" onClick={() => void confirmGallerySelection()} disabled={selectedGalleryImageIds.length === 0} className="h-10 sm:h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">{galleryPickerMode === 'channel-avatar' ? '设为频道头像' : selectedGalleryImageIds.length > 1 ? `添加 ${selectedGalleryImageIds.length} 张` : '添加到消息'}</button>
+                  <button type="button" onClick={() => setIsGalleryPickerOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
+                  <button type="button" onClick={() => void confirmGallerySelection()} disabled={selectedGalleryImageIds.length === 0} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-40">{galleryPickerMode === 'channel-avatar' ? '设为频道头像' : selectedGalleryImageIds.length > 1 ? `添加 ${selectedGalleryImageIds.length} 张` : '添加到消息'}</button>
                 </div>
               </div>
             </div>
@@ -4999,8 +5004,8 @@ export default function ChannelsPage() {
         )}
 
         {renamingGalleryImage && (
-          <div data-movable-dialog className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) setRenamingGalleryImage(null) }}>
-            <div className="w-full max-w-md rounded-t-2xl sm:rounded-lg bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[95] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) setRenamingGalleryImage(null) }}>
+            <div className="w-full max-w-md rounded-t-2xl sm:rounded-xl bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">重命名图片</div>
@@ -5016,17 +5021,17 @@ export default function ChannelsPage() {
                 <div className="mt-2 text-xs text-slate-400">不填写扩展名时会保留原图片扩展名。</div>
                 {galleryRenameError && <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{galleryRenameError}</div>}
               </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => setRenamingGalleryImage(null)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void handleGalleryImageRename()} disabled={savingGalleryRename || !galleryRenameValue.trim()} className="h-10 sm:h-9 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">{savingGalleryRename ? '保存中...' : '保存名称'}</button>
+              <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                <button type="button" onClick={() => setRenamingGalleryImage(null)} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
+                <button type="button" onClick={() => void handleGalleryImageRename()} disabled={savingGalleryRename || !galleryRenameValue.trim()} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">{savingGalleryRename ? '保存中...' : '保存名称'}</button>
               </div>
             </div>
           </div>
         )}
 
         {forwardingMessage && (
-          <div data-movable-dialog className="fixed inset-0 z-[65] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setForwardingMessage(null) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[72vh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-lg bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setForwardingMessage(null) }}>
+            <div className="flex max-h-[92dvh] sm:max-h-[72vh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">转发消息</div>
@@ -5035,28 +5040,33 @@ export default function ChannelsPage() {
                 <button type="button" onClick={() => setForwardingMessage(null)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="关闭"><X className="h-4 w-4" /></button>
               </div>
               <div className="border-b border-slate-100 p-3">
-                <label className="flex h-9 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:ring-1 focus-within:ring-sky-300">
+                <label className="flex h-9 items-center gap-2 rounded-lg bg-slate-100 px-3 text-sm text-slate-500 focus-within:ring-2 focus-within:ring-[#2F567E]/15">
                   <Search className="h-4 w-4" />
                   <input autoFocus value={forwardSearch} onChange={(event) => setForwardSearch(event.target.value)} placeholder="搜索频道" className="min-w-0 flex-1 bg-transparent outline-none" />
+                  {forwardSearch && (
+                    <button type="button" onClick={() => setForwardSearch('')} className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:text-slate-700" aria-label="清空搜索">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </label>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-2">
                 {filteredForwardChannels.length === 0 ? (
                   <div className="p-6 text-center text-sm text-slate-400">没有可转发的频道</div>
                 ) : filteredForwardChannels.map((channel) => (
-                  <button key={channel.id} type="button" onClick={() => setForwardTargetChannelId(String(channel.id))} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${String(channel.id) === forwardTargetChannelId ? 'bg-sky-50' : 'hover:bg-slate-50'}`}>
-                    <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${String(channel.id) === forwardTargetChannelId ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}><Hash className="h-4 w-4" /></div>
+                  <button key={channel.id} type="button" onClick={() => setForwardTargetChannelId(String(channel.id))} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${String(channel.id) === forwardTargetChannelId ? 'bg-[#2F567E]/[0.08]' : 'hover:bg-slate-50'}`}>
+                    <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${String(channel.id) === forwardTargetChannelId ? 'bg-[#2F567E] text-white' : 'bg-slate-100 text-slate-500'}`}><Hash className="h-4 w-4" /></div>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-semibold text-slate-800">{channel.name}</div>
                       <div className="mt-0.5 truncate text-xs text-slate-400">{channel.description || '频道会话'}</div>
                     </div>
-                    {String(channel.id) === forwardTargetChannelId && <Check className="h-4 w-4 text-sky-600" />}
+                    {String(channel.id) === forwardTargetChannelId && <Check className="h-4 w-4 text-[#2F567E]" />}
                   </button>
                 ))}
               </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => setForwardingMessage(null)} className="h-10 sm:h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void handleForward()} disabled={!forwardTargetChannelId || forwarding} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"><Share2 className="h-4 w-4" />转发</button>
+              <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                <button type="button" onClick={() => setForwardingMessage(null)} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
+                <button type="button" onClick={() => void handleForward()} disabled={!forwardTargetChannelId || forwarding} className="inline-flex h-10 sm:h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50"><Share2 className="h-4 w-4" />转发</button>
               </div>
             </div>
           </div>

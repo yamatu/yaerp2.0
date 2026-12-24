@@ -114,30 +114,54 @@ export function collectSharedFormulaCells(
  * one when it calls `next()`. This one therefore runs first (higher priority than
  * the composed style interceptor) and forwards the patched cell.
  */
-export function registerSharedFormulaEditorInterceptor(univer: unknown, attempt = 0) {
-  const injector = getInjector(univer)
-  if (!injector) return
+export function registerSharedFormulaEditorInterceptor(univer: unknown): { dispose: () => void } {
+  let disposed = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let disposeInterceptor: (() => void) | null = null
+  let attempt = 0
 
-  try {
-    const service = injector.get<SheetInterceptorService | undefined>(SheetInterceptorService)
-    if (!service?.writeCellInterceptor) {
-      throw new Error('SheetInterceptorService is not available yet')
-    }
+  const tryRegister = () => {
+    timer = null
+    if (disposed) return
+    const injector = getInjector(univer)
+    if (!injector) return
 
-    const resolve = createSharedFormulaResolver(univer)
-    service.writeCellInterceptor.intercept(BEFORE_CELL_EDIT, {
-      priority: 200,
-      handler: (cell, context, next) => {
-        const patched = resolveSharedFormulaCell(cell, context, resolve)
-        return typeof next === 'function' ? next(patched) : patched
-      },
-    })
-  } catch (error) {
-    if (attempt < 40) {
-      setTimeout(() => registerSharedFormulaEditorInterceptor(univer, attempt + 1), 50)
-      return
+    try {
+      const service = injector.get<SheetInterceptorService | undefined>(SheetInterceptorService)
+      if (!service?.writeCellInterceptor) {
+        throw new Error('SheetInterceptorService is not available yet')
+      }
+
+      const resolve = createSharedFormulaResolver(univer)
+      disposeInterceptor = service.writeCellInterceptor.intercept(BEFORE_CELL_EDIT, {
+        priority: 200,
+        handler: (cell, context, next) => {
+          const patched = resolveSharedFormulaCell(cell, context, resolve)
+          return typeof next === 'function' ? next(patched) : patched
+        },
+      })
+    } catch (error) {
+      if (attempt < 40) {
+        attempt += 1
+        timer = setTimeout(tryRegister, 50)
+        return
+      }
+      console.warn('Failed to register the shared formula editor interceptor:', error)
     }
-    console.warn('Failed to register the shared formula editor interceptor:', error)
+  }
+
+  tryRegister()
+
+  return {
+    dispose: () => {
+      disposed = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      disposeInterceptor?.()
+      disposeInterceptor = null
+    },
   }
 }
 

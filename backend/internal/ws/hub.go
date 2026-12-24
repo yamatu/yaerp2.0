@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -86,7 +87,7 @@ type Hub struct {
 	slowClients       atomic.Uint64
 
 	presenceMu    sync.Mutex
-	presenceCache map[int64]string
+	presenceCache map[int64][]byte
 }
 
 type BroadcastMsg struct {
@@ -107,7 +108,7 @@ func NewHub() *Hub {
 		unregister: make(chan *Client),
 		done:       make(chan struct{}),
 
-		presenceCache: make(map[int64]string),
+		presenceCache: make(map[int64][]byte),
 	}
 }
 
@@ -415,16 +416,15 @@ func (h *Hub) publishPresence(sheetID int64) {
 		if err != nil {
 			continue
 		}
-		signature := string(data)
 		h.presenceMu.Lock()
 		if h.presenceCache == nil {
-			h.presenceCache = make(map[int64]string)
+			h.presenceCache = make(map[int64][]byte)
 		}
-		if h.presenceCache[currentSheetID] == signature {
+		if bytes.Equal(h.presenceCache[currentSheetID], data) {
 			h.presenceMu.Unlock()
 			continue
 		}
-		h.presenceCache[currentSheetID] = signature
+		h.presenceCache[currentSheetID] = data
 		h.presenceMu.Unlock()
 
 		h.mu.RLock()
@@ -501,6 +501,10 @@ func (h *Hub) BroadcastToSheetByUser(sheetID int64, excludeClientID string, payl
 	}
 	h.mu.RLock()
 	clients := h.sheets[sheetID]
+	if len(clients) == 0 {
+		h.mu.RUnlock()
+		return
+	}
 	userIDs := make(map[int64]struct{}, len(clients))
 	for client := range clients {
 		if excludeClientID == "" || client.ClientID != excludeClientID {
@@ -508,12 +512,18 @@ func (h *Hub) BroadcastToSheetByUser(sheetID int64, excludeClientID string, payl
 		}
 	}
 	h.mu.RUnlock()
+	if len(userIDs) == 0 {
+		return
+	}
 
 	payloads := make(map[int64][]byte, len(userIDs))
 	for userID := range userIDs {
 		if payload := payloadForUser(userID); len(payload) > 0 && len(payload) <= maxBroadcastBytes {
-			payloads[userID] = append([]byte(nil), payload...)
+			payloads[userID] = payload
 		}
+	}
+	if len(payloads) == 0 {
+		return
 	}
 
 	h.mu.RLock()
@@ -702,7 +712,7 @@ func (h *Hub) closeAll() {
 	h.sheets = make(map[int64]map[*Client]bool)
 	h.mu.Unlock()
 	h.presenceMu.Lock()
-	h.presenceCache = make(map[int64]string)
+	h.presenceCache = make(map[int64][]byte)
 	h.presenceMu.Unlock()
 }
 

@@ -17,11 +17,13 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
+  Sparkles,
   UserCheck,
   UserRound,
   X,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { AI_CONTEXT_DROP_EVENT, isContextDrag, readContextDrag } from '@/lib/dataEvents'
 import { dispatchWebNotification } from '@/lib/webNotifications'
 import { openFloatingChannelWindow } from '@/components/channels/FloatingChannelWrapper'
 import {
@@ -160,6 +162,8 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [badges, setBadges] = useState<ShellBadges>({ tasks: 0, mail: 0, channels: 0 })
   const [tradeAccess, setTradeAccess] = useState<TradeAccessProfile | null>(null)
+  const [aiPanelOpen, setAiPanelOpen] = useState(false)
+  const [aiDropActive, setAiDropActive] = useState(false)
 
   const impersonateRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
@@ -348,6 +352,18 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
   }, [actAs, collapsed])
 
   useEffect(() => {
+    window.dispatchEvent(new CustomEvent<ShellBadges>('yaerp:shell-badges-updated', { detail: badges }))
+  }, [badges])
+
+  useEffect(() => {
+    const syncAiOpen = () => setAiPanelOpen(document.body.classList.contains('ai-panel-open'))
+    syncAiOpen()
+    const observer = new MutationObserver(syncAiOpen)
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
     const closeOnOutside = (event: PointerEvent) => {
       const target = event.target as Node
       if (impersonateRef.current && !impersonateRef.current.contains(target)) {
@@ -357,8 +373,18 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
         setProfileOpen(false)
       }
     }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setImpersonateOpen(false)
+        setProfileOpen(false)
+      }
+    }
     document.addEventListener('pointerdown', closeOnOutside)
-    return () => document.removeEventListener('pointerdown', closeOnOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
   }, [])
 
   const admin = isRealAdmin(user)
@@ -481,7 +507,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
         {/* Brand Header */}
         <div className={`flex h-[48px] shrink-0 items-center border-b border-slate-200/80 ${collapsed ? 'justify-center px-2' : 'justify-between px-3.5'}`}>
           <Link href="/" className="group flex min-w-0 items-center gap-2.5">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2F4863] text-[11px] font-bold leading-none tracking-tight text-white shadow-2xs transition group-hover:bg-[#24394F]">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#2F567E] text-[11px] font-bold leading-none tracking-tight text-white shadow-2xs transition group-hover:bg-[#254566]">
               YA
             </span>
             {!collapsed && (
@@ -571,7 +597,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
       </aside>
 
       {/* Desktop Top Utility Bar + Impersonation Banner */}
-      <div className="fixed inset-x-0 top-0 z-30 hidden flex-col transition-[padding-left] duration-200 md:flex md:pl-[var(--app-sidebar-width)] print:hidden">
+      <div className="fixed inset-x-0 top-0 z-[45] hidden flex-col transition-[padding-left] duration-200 md:flex md:pl-[var(--app-sidebar-width)] print:hidden">
         <NotificationTickerAware>
           {(hasActiveTicker) => (
         <div className="h-[48px] border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
@@ -660,6 +686,41 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
               <TopbarNotificationBell badges={badges} />
 
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('yaerp:toggle-ai-panel'))}
+                onDragOver={(event) => {
+                  if (!isContextDrag(event.dataTransfer)) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'copy'
+                  setAiDropActive(true)
+                }}
+                onDragLeave={() => setAiDropActive(false)}
+                onDrop={(event) => {
+                  setAiDropActive(false)
+                  if (!isContextDrag(event.dataTransfer)) return
+                  event.preventDefault()
+                  const payload = readContextDrag(event.dataTransfer)
+                  if (!payload) return
+                  window.dispatchEvent(new Event('yaerp:ai-compose'))
+                  window.dispatchEvent(new CustomEvent(AI_CONTEXT_DROP_EVENT, { detail: payload }))
+                }}
+                aria-pressed={aiPanelOpen}
+                className={`relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition ${
+                  aiPanelOpen
+                    ? 'border-[#2F567E]/40 bg-[#2F567E]/10 text-[#2F567E]'
+                    : 'border-slate-200/80 bg-white text-slate-600 hover:border-[#2F567E]/40 hover:bg-slate-50 hover:text-[#2F567E]'
+                } ${aiDropActive ? 'ring-2 ring-[#2F567E]/40' : ''}`}
+                title="打开/收起 YaERP AI 助手（可直接拖入工作簿或文件夹作为上下文）"
+                aria-label="AI 助手"
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 ring-1 ring-white" />
+                </span>
+                <span className={hasActiveTicker ? 'hidden 2xl:inline' : 'hidden xl:inline'}>AI 助手</span>
+              </button>
+
               {!pathname.startsWith('/channels') && (
                 <button
                   type="button"
@@ -712,20 +773,30 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                   </button>
 
                   {impersonateOpen && (
-                    <div className="absolute right-0 top-full z-[80] mt-1.5 w-80 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
+                    <div className="absolute right-0 top-full z-[85] mt-1.5 w-80 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xl shadow-slate-900/10">
                       <div className="border-b border-slate-100 px-3 py-2.5">
                         <div className="text-xs font-semibold text-slate-900">附着业务员视角</div>
                         <div className="mt-0.5 text-[11px] text-slate-400">
                           切换后将直接以对方身份查看与编辑订单、客户、Ordoro 与邮件
                         </div>
-                        <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                          <Search className="h-3.5 w-3.5 text-slate-400" />
+                        <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 focus-within:border-[#2F567E] focus-within:bg-white">
+                          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                           <input
                             value={targetSearch}
                             onChange={(event) => setTargetSearch(event.target.value)}
                             placeholder="搜索业务员姓名或岗位..."
-                            className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none"
+                            className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
                           />
+                          {targetSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setTargetSearch('')}
+                              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                              aria-label="清空搜索"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -835,7 +906,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 top-full z-[80] mt-1.5 w-52 overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
+                  <div className="absolute right-0 top-full z-[85] mt-1.5 w-52 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-xl shadow-slate-900/10">
                     <div className="border-b border-slate-100 px-2.5 py-2">
                       <div className="truncate text-xs font-semibold text-slate-900">{realDisplayName}</div>
                       <div className="truncate text-[11px] text-slate-400">
@@ -918,7 +989,7 @@ function AppShellNavInner({ pathname }: { pathname: string }) {
 
       {/* Mobile Impersonation Banner & Quick Switcher (< md) */}
       {actAs && (
-        <div className="fixed inset-x-0 top-0 z-40 flex min-h-[42px] items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,var(--safe-top))] text-xs text-amber-950 backdrop-blur md:hidden print:hidden">
+        <div className="fixed inset-x-0 top-0 z-[55] flex min-h-[42px] items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/95 px-3 py-2 pt-[max(0.5rem,var(--safe-top))] text-xs text-amber-950 backdrop-blur md:hidden print:hidden">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
             <span className="truncate">

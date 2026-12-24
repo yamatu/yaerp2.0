@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useEffect, useState, useRef, useCallback, useMemo, type MouseEvent as ReactMouseEvent } from 'react'
 import {
   ArrowLeft,
@@ -887,18 +888,18 @@ export default function GalleryPage() {
 
   return (
     <AuthGuard>
-      <main className="min-h-screen bg-[#F8F9FB]">
+      <main className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] md:min-h-[calc(100dvh-var(--app-topbar-height))]">
         {/* Header */}
-        <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-6 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
-          <div className="sticky top-[var(--mobile-impersonation-offset)] z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,var(--safe-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-5 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
+        <div className={`mx-auto max-w-7xl px-2 sm:px-6 md:py-5 ${phoneSelecting ? 'pb-40' : 'pb-6'}`}>
+          <div className="sticky top-[var(--mobile-impersonation-offset)] z-30 -mx-2 mb-2 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2 pb-2 pt-[max(0.5rem,var(--safe-top))] backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:mb-4 md:border-0 md:bg-transparent md:p-0 md:backdrop-blur-none">
             <div className="flex min-w-0 items-center gap-2 md:gap-3">
-              <a
+              <Link
                 href="/"
                 className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-sm text-slate-500 transition hover:bg-white/80 hover:text-slate-900 md:hidden"
                 aria-label="返回首页"
               >
                 <ArrowLeft className="h-4 w-4" />
-              </a>
+              </Link>
               <div className="flex min-w-0 items-center gap-3">
                 <div className="hidden h-9 w-9 items-center justify-center rounded-xl bg-[#2F567E]/10 text-[#2F567E] md:flex">
                   <Images className="h-5 w-5" />
@@ -917,7 +918,7 @@ export default function GalleryPage() {
                 type="button"
                 onClick={() => { if (phoneSelecting) exitSelection(); else setSelectMode(true) }}
                 disabled={movablePageImageIds.length === 0 && !phoneSelecting}
-                className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium transition disabled:opacity-40 md:hidden ${phoneSelecting ? 'bg-sky-600 text-white' : 'text-slate-600 active:bg-slate-100'}`}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-medium transition disabled:opacity-40 md:hidden ${phoneSelecting ? 'bg-[#2F567E] text-white' : 'text-slate-600 active:bg-slate-100'}`}
               >
                 <CheckSquare className="h-4 w-4" />
                 {phoneSelecting ? '完成' : '选择'}
@@ -1003,51 +1004,53 @@ export default function GalleryPage() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 gap-1.5 lg:flex lg:flex-wrap lg:items-center lg:gap-2">
                 <button
                   type="button"
                   onClick={() => void handleSyncOrderSKUNames()}
                   disabled={syncingOrderSKUs}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 sm:text-sm"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 lg:h-10 lg:px-3 lg:text-sm"
                   title="自动用关联订单的产品型号 + 随机后缀命名图片，并将订单产品图同步进图库，方便按型号秒搜"
                 >
-                  {syncingOrderSKUs ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Tag className="h-4 w-4" />}
-                  {syncingOrderSKUs ? '同步命名中…' : '按订单型号命名'}
+                  {syncingOrderSKUs ? <RefreshCw className="h-3.5 w-3.5 animate-spin lg:h-4 lg:w-4" /> : <Tag className="h-3.5 w-3.5 lg:h-4 lg:w-4" />}
+                  <span className="truncate">{syncingOrderSKUs ? '同步命名中…' : '按订单型号命名'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => imageSearchInputRef.current?.click()}
                   disabled={imageSearchLoading}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-3 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 sm:text-sm"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 px-2.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50 lg:h-10 lg:px-3 lg:text-sm"
                   title="拍一张铭牌或选择产品图，自动识别型号并搜索图库匹配照片"
                 >
-                  {imageSearchLoading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ScanSearch className="h-4 w-4" />}
-                  {imageSearchLoading ? '识图搜型号中…' : '拍图搜型号'}
+                  {imageSearchLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin lg:h-4 lg:w-4" /> : <ScanSearch className="h-3.5 w-3.5 lg:h-4 lg:w-4" />}
+                  <span className="truncate">{imageSearchLoading ? '识图搜型号中…' : '拍图搜型号'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => { setOcrOnly((v) => !v); setPage(1) }}
-                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition sm:text-sm ${ocrOnly ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+                  className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition lg:h-10 lg:px-3 lg:text-sm ${ocrOnly ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
                 >
-                  <ScanText className="h-4 w-4" />
-                  仅看已识别
+                  <ScanText className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
+                  <span className="truncate">仅看已识别</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void handleBatchOCR(false)}
                   disabled={batchIndexing || Boolean(ocrStatus && ocrStatus.total === 0)}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-45 sm:text-sm"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#2F567E] px-2.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-45 lg:h-10 lg:px-3 lg:text-sm"
                   title="对当前目录未识别的图片执行后台 AI 视觉 OCR 型号提取"
                 >
                   {batchIndexing || (ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0))
                     ? <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     : <Sparkles className="h-3.5 w-3.5" />}
-                  {ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0)
-                    ? `识别队列 ${ocrStatus.processing + ocrStatus.queue_depth}`
-                    : '一键批量 OCR'}
+                  <span className="truncate">
+                    {ocrStatus && (ocrStatus.processing > 0 || ocrStatus.queue_depth > 0)
+                      ? `识别队列 ${ocrStatus.processing + ocrStatus.queue_depth}`
+                      : '一键批量 OCR'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1310,7 +1313,7 @@ export default function GalleryPage() {
                   type="button"
                   onClick={() => void handleMoveImages()}
                   disabled={selectedImageIds.length === 0 || !moveDirectoryId || movingImages}
-                  className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 md:h-9"
+                  className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:cursor-not-allowed disabled:opacity-40 md:h-9"
                 >
                   {movingImages ? <RefreshCw className="h-4 w-4 animate-spin" /> : <FolderInput className="h-4 w-4" />}
                   {movingImages ? '移动中...' : '移动图片'}
@@ -1334,15 +1337,9 @@ export default function GalleryPage() {
 
           {/* Grid */}
           {loading && images.length === 0 ? (
-            <div className="flex min-h-[400px] items-center justify-center">
-              <div className="text-center">
-                <div className="mb-2 text-sm font-semibold uppercase tracking-widest text-sky-600">
-                  Loading
-                </div>
-                <div className="text-lg font-semibold text-slate-900">
-                  正在加载图库...
-                </div>
-              </div>
+            <div className="flex min-h-[360px] flex-col items-center justify-center gap-2.5 rounded-xl border border-slate-200/80 bg-white text-sm text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <RefreshCw className="h-5 w-5 animate-spin text-[#2F567E]" />
+              <span>正在加载图库素材...</span>
             </div>
           ) : images.length === 0 ? (
             <div className="flex min-h-[50dvh] items-center justify-center md:min-h-[400px]">
@@ -1375,7 +1372,7 @@ export default function GalleryPage() {
                         type="button"
                         onClick={() => void handleBatchOCR(false)}
                         disabled={batchIndexing}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         一键批量 OCR 识别
@@ -1553,7 +1550,7 @@ export default function GalleryPage() {
 
         {accessDirectory && (
           <div data-movable-dialog className="fixed inset-0 z-[95] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccessDirectory(null) }}>
-            <div className="flex max-h-[92dvh] sm:max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-lg bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
+            <div className="flex max-h-[92dvh] sm:max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-4 sm:px-5">
                 <div className="min-w-0">
                   <div className="truncate text-base font-semibold text-slate-900">目录权限 · {accessDirectory.name}</div>
@@ -1617,9 +1614,9 @@ export default function GalleryPage() {
                 {accessError && directoryAccess && <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{accessError}</div>}
               </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-4 sm:px-5">
-                <button type="button" onClick={() => setAccessDirectory(null)} className="h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void saveDirectoryAccess()} disabled={!directoryAccess || savingAccess} className="h-9 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50">{savingAccess ? '保存中...' : '保存权限'}</button>
+              <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-4 py-3 sm:px-5">
+                <button type="button" onClick={() => setAccessDirectory(null)} className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition hover:bg-slate-50">取消</button>
+                <button type="button" onClick={() => void saveDirectoryAccess()} disabled={!directoryAccess || savingAccess} className="h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">{savingAccess ? '保存中...' : '保存权限'}</button>
               </div>
             </div>
           </div>
@@ -1730,7 +1727,7 @@ export default function GalleryPage() {
                     type="button"
                     onClick={() => void handleRecognizeSingleOCR(ocrInspect)}
                     disabled={recognizingId === ocrInspect.id}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50"
                   >
                     {recognizingId === ocrInspect.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                     {recognizingId === ocrInspect.id ? 'AI 识别中…' : 'AI 高精度重新识别'}
@@ -1876,7 +1873,7 @@ export default function GalleryPage() {
                         type="button"
                         onClick={() => void handleSaveManualOCR()}
                         disabled={savingOCR}
-                        className="h-9 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        className="h-9 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50"
                       >
                         {savingOCR ? '保存中…' : '保存并立即生效'}
                       </button>
@@ -1890,7 +1887,7 @@ export default function GalleryPage() {
 
         {renaming && (
           <div data-movable-dialog className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenaming(null) }}>
-            <div className="w-full max-w-md rounded-t-2xl sm:rounded-lg bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
+            <div className="w-full max-w-md rounded-t-2xl sm:rounded-xl bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">重命名图片</div>
@@ -1901,7 +1898,7 @@ export default function GalleryPage() {
               <div className="p-5">
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-medium text-slate-600">图片名称</span>
-                  <input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void handleRename() }} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-300" />
+                  <input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void handleRename() }} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
                 </label>
                 {mergeImageSKUs(renaming).length > 0 && (
                   <button
@@ -1919,9 +1916,9 @@ export default function GalleryPage() {
                 <div className="mt-2 text-xs text-slate-400">不填写扩展名时会保留原图片扩展名。</div>
                 {renameError && <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{renameError}</div>}
               </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-                <button type="button" onClick={() => setRenaming(null)} className="h-9 rounded-lg border border-slate-200 px-4 text-sm text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void handleRename()} disabled={savingRename || !renameValue.trim()} className="h-9 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50">{savingRename ? '保存中...' : '保存名称'}</button>
+              <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                <button type="button" onClick={() => setRenaming(null)} className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition hover:bg-slate-50">取消</button>
+                <button type="button" onClick={() => void handleRename()} disabled={savingRename || !renameValue.trim()} className="h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">{savingRename ? '保存中...' : '保存名称'}</button>
               </div>
             </div>
           </div>

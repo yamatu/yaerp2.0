@@ -1,10 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { performance } from 'node:perf_hooks'
 import {
   buildSearchMatchKeySet,
   collectVisibleSearchHits,
   filterSearchCellsChunked,
+  firstLineOfText,
   lowerBoundHitRow,
+  SpreadsheetSearchIndex,
 } from './spreadsheet-search.ts'
 
 test('lowerBoundHitRow and collectVisibleSearchHits stay accurate on 50,000 rows', () => {
@@ -54,4 +57,57 @@ test('buildSearchMatchKeySet builds O(1) lookup set', () => {
   assert.equal(set.has('0:sku'), true)
   assert.equal(set.has('12345:order_no'), true)
   assert.equal(set.has('999:sku'), false)
+})
+
+test('SpreadsheetSearchIndex incremental dirty-row updates & prefix-narrowed search stay fast on 5,000 rows with long URLs', async () => {
+  const ROWS = 5000
+  const TAOBAO_PREFIX =
+    'https://item.taobao.com/item.htm?abbucket=7&mi_id=00002dBxeIOkAUWFFLH6Vb6P0R9hJnd6JjUVrc_T42bU9D4&ns=1&priceTId=214783aa17960258400008658e10e9&spm=a21n57.1.hoverItem.3&id='
+  const initial = []
+  for (let r = 1; r <= ROWS; r += 1) {
+    const sku = `SKU-${String(r).padStart(5, '0')}`
+    const url = `${TAOBAO_PREFIX}${566115200000 + r}&skuId=${4689618300000 + r}`
+    initial.push({ row: r, column: 0, text: sku, lower: sku.toLowerCase() })
+    initial.push({ row: r, column: 1, text: `供应商商品\n备注${r}`, lower: `供应商商品\n备注${r}` })
+    initial.push({ row: r, column: 2, text: url, lower: url.toLowerCase() })
+  }
+
+  const index = new SpreadsheetSearchIndex()
+  index.setAll(initial)
+  assert.equal(index.rowCount, ROWS)
+  assert.equal(index.getRowLabel(2500), 'SKU-02500')
+  assert.equal(firstLineOfText('第一行\n第二行'), '第一行')
+
+  // Incremental 1-row edit should patch in place without full-sheet rescan.
+  const tPatch = performance.now()
+  index.applyDirtyRows([2500], (row) => [
+    { row, column: 0, text: 'SKU-HOTFIX-2500', lower: 'sku-hotfix-2500' },
+    { row, column: 2, text: `${TAOBAO_PREFIX}999999999999`, lower: `${TAOBAO_PREFIX}999999999999`.toLowerCase() },
+  ])
+  const patchedCells = index.getCells()
+  const patchMs = performance.now() - tPatch
+  assert.equal(patchedCells.length, initial.length - 1)
+  assert.equal(index.getRowLabel(2500), 'SKU-HOTFIX-2500')
+  assert.ok(patchMs < 20, `1-row incremental search update took ${patchMs.toFixed(1)}ms`)
+
+  // Verify row ordering stays monotonically non-decreasing after row insert & delete.
+  index.replaceRow(2500, [])
+  const afterDelete = index.getCells()
+  assert.equal(index.getRowLabel(2500), undefined)
+  for (let i = 1; i < afterDelete.length; i += 1) {
+    assert.ok(afterDelete[i].row >= afterDelete[i - 1].row, 'cells must remain row-sorted')
+  }
+
+  // Prefix-narrowed progressive search must match un-narrowed full scan 100%.
+  const queries = ['s', 'sk', 'sku', 'sku-0', 'sku-04', 'sku-0499']
+  let prev = null
+  const tNarrow = performance.now()
+  for (const q of queries) {
+    const narrowed = await filterSearchCellsChunked(afterDelete, q, false, () => false, 10, prev)
+    const full = await filterSearchCellsChunked(afterDelete, q, false, () => false, 10)
+    assert.deepEqual(narrowed, full, `prefix narrowing mismatch for query "${q}"`)
+    prev = { needleLower: q, exact: false, hits: narrowed }
+  }
+  const narrowMs = performance.now() - tNarrow
+  assert.ok(narrowMs < 150, `6 progressive queries took ${narrowMs.toFixed(1)}ms`)
 })

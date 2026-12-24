@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, AlertTriangle, BadgeCheck, Bot, Building2, Check, CheckSquare2, ChevronDown, ChevronUp, ClipboardCheck, Columns3, Download, Eye, EyeOff, FileOutput, FileSpreadsheet, Files, Filter, FilterX, Hash, ImagePlus, ListChecks, LocateFixed, Lock, Plus, Printer, RemoveFormatting, Rows3, Save, Search, Shield, Sigma, Sparkles, Square, Trash2, Unlock, UserRoundCheck, Users, Wrench, X } from 'lucide-react'
 import { RANGE_TYPE, CommandType, ICommandService, IUniverInstanceService, UniverInstanceType, VerticalAlign, getDisplayValueFromCell, type ICellData, type ILanguagePack, type IWorkbookData, type IWorksheetData } from '@univerjs/core'
@@ -61,7 +61,18 @@ import {
 } from '@/lib/univer-shared-formula'
 import { registerInsertFunctionRefPicking } from '@/lib/univer-insert-function-ref'
 import { registerSpreadsheetContextMenuShortcuts } from '@/lib/univer-context-menu'
-import { deepEqualSnapshotValue, diffRealtimeCellChanges, extractCellHyperlinkUrl, extractCellRichTextDisplay, getPatchCellValue, hasSharedFormulaMembers, isSamePatchCell } from '@/lib/univer-snapshot-perf'
+import {
+  applyCellChangesCopyOnWrite,
+  cloneWorksheetSnapshotFast,
+  deepEqualSnapshotValue,
+  diffRealtimeCellChanges,
+  extractCellHyperlinkUrl,
+  extractCellRichTextDisplay,
+  getPatchCellValue,
+  hasSharedFormulaMembers,
+  isSamePatchCell,
+  normalizeWorksheetSnapshotInPlace,
+} from '@/lib/univer-snapshot-perf'
 import { installLongUrlSpreadsheetPerf } from '@/lib/univer-long-url-perf'
 import { wsClient } from '@/lib/ws'
 import { createMarkLayer, watchMarkShapeWipes, type MarkLayer, type MarkShape } from '@/lib/univer-mark-layer'
@@ -80,11 +91,11 @@ import {
 import { getRealtimeClientId } from '@/lib/realtimeClient'
 import { publishActiveSelection, subscribeDataChanged, subscribePrepareDataMutation, type ActiveSelectionDetail } from '@/lib/dataEvents'
 import { columnIndexToLetter, parseSheetConfig } from '@/lib/spreadsheet'
-import { collectVisibleSearchHits } from '@/lib/spreadsheet-search'
+import { collectVisibleSearchHits, SpreadsheetSearchIndex } from '@/lib/spreadsheet-search'
 import SheetMobileControls, { mobileCellValue, type SheetSearchCell } from '@/components/spreadsheet/SheetMobileControls'
 import SheetAISelectionBar from '@/components/spreadsheet/SheetAISelectionBar'
 import ImportXlsxButton, { ExcelPasswordDialog, ensureExcelDownloadFilename, EXCEL_IMPORT_FORMATS_LABEL, isExcelPasswordError, isSupportedExcelImportFile, uploadWorkbookXlsx } from '@/components/spreadsheet/ImportXlsxButton'
-import type { AuthUser, AutomationApprovalStep, AutomationRule, CellApprovalState, CellUpdate, CellUpdateResult, ColumnDef, Department, ProtectionInfo, ProtectionSnapshot, Row, Sheet, SheetPresenceEntry, User } from '@/types'
+import type { AuthUser, AutomationApprovalStep, AutomationRule, CellApprovalState, CellUpdate, CellUpdateResult, ColumnDef, Department, PermissionMatrix, ProtectionInfo, ProtectionSnapshot, Row, Sheet, SheetPresenceEntry, User } from '@/types'
 
 interface Props {
   workbookId: string | number
@@ -93,6 +104,9 @@ interface Props {
   sheet: Sheet
   reloadToken?: string
   permissionToken?: number
+  sheetPermissions?: PermissionMatrix | null
+  sheetPermissionsLoading?: boolean
+  onRefreshPermissions?: () => void
   onExternalReload?: () => Promise<void> | void
   optimisticCanEdit?: boolean
   canImportWorkbook?: boolean
@@ -715,6 +729,25 @@ const FORMULA_SCAN_COMMAND_PATTERN = /insert|remove|delete|move|auto-fill|refill
 const STRUCTURAL_COMMAND_PATTERN = /(insert|remove)-(multi-)?(row|col)|(insert|delete)-range|move-(rows|cols|range)|reorder-range|sort-range/
 const STRUCTURE_CONFLICT_ERROR_CODE = 'sheet_structure_conflict'
 const STRUCTURE_DENIED_ERROR_CODE = 'sheet_structure_denied'
+const INCREMENTAL_CELL_PATCH_LIMIT = 2000
+const INCREMENTAL_SEARCH_DIRTY_ROW_LIMIT = 300
+const PROTECTED_GUARDED_COMMAND_IDS = new Set([
+  'sheet.command.insert-row',
+  'sheet.command.insert-col',
+  'sheet.command.move-rows',
+  'sheet.command.move-cols',
+  'sheet.command.remove-row-by-range',
+  'sheet.command.remove-col-by-range',
+  'sheet.command.delete-range-move-up',
+  'sheet.command.insert-range-move-down',
+  'sheet.command.delete-range-move-left',
+  'sheet.command.insert-range-move-right',
+  'sheet.command.move-range',
+  'sheet.command.sort-range',
+  'sheet.command.clear-selection-content',
+  'sheet.command.clear-selection-all',
+  'sheet.command.apply-format-painter',
+])
 
 function readStructureRevision(config: unknown): number {
   const revision = Number((parseSheetConfig(config) as { structureRevision?: unknown }).structureRevision)
@@ -1072,24 +1105,12 @@ function revealSearchHit(
 // number or boolean value without its type. Univer then renders it as text:
 // left aligned and ignoring number formats. Fills in the missing type.
 function inferMissingCellTypes(snapshot: Partial<IWorksheetData>): Partial<IWorksheetData> {
-  const cellData = snapshot.cellData as Record<string, Record<string, ICellData | null>> | undefined
-  if (!cellData) return snapshot
-  for (const row of Object.values(cellData)) {
-    if (!row) continue
-    for (const cell of Object.values(row)) {
-      if (!cell || cell.t != null || cell.f || cell.si) continue
-      if (typeof cell.v === 'number') cell.t = 2
-      else if (typeof cell.v === 'boolean') cell.t = 3
-    }
-  }
-  return snapshot
+  return normalizeWorksheetSnapshotInPlace(snapshot, normalizeUniverNumberFormatPattern)
 }
 
 function cloneJsonSnapshot<T>(value: T): T {
   try {
-    if (typeof structuredClone === 'function') {
-      return structuredClone(value)
-    }
+    return cloneWorksheetSnapshotFast(value)
   } catch {
     // Fall back to JSON cloning below.
   }
@@ -1107,32 +1128,20 @@ function wrapWorksheetData(
   worksheetData: Partial<IWorksheetData>,
   locale: IWorkbookData['locale'],
   savedStyles?: Record<string, unknown>,
-  cloneWorksheet = true
+  cloneWorksheet = true,
+  alreadyNormalized = false
 ): IWorkbookData {
   const worksheetSnapshot = cloneWorksheet ? cloneJsonSnapshot(worksheetData) : worksheetData
-  const snapshotCells = worksheetSnapshot.cellData as Record<string, Record<string, { f?: unknown; s?: unknown } | undefined> | undefined> | undefined
-  Object.values(snapshotCells || {}).forEach((row) => {
-    Object.values(row || {}).forEach((cell) => {
-      if (!cell) return
-      if (typeof cell.f === 'string' && cell.f.trim() && !cell.f.trim().startsWith('=')) {
-        cell.f = `=${cell.f.trim()}`
-      }
-      if (cell.s && typeof cell.s === 'object') {
-        const style = cell.s as Record<string, unknown>
-        if (style.n && typeof style.n === 'object') {
-          const numberFormat = style.n as Record<string, unknown>
-          numberFormat.pattern = normalizeUniverNumberFormatPattern(String(numberFormat.pattern || ''))
-        }
-      }
-    })
-  })
+  if (!alreadyNormalized) {
+    normalizeWorksheetSnapshotInPlace(worksheetSnapshot, normalizeUniverNumberFormatPattern)
+  }
   const sheetKey = worksheetSnapshot.id || `sheet-${sheet.id}`
   return {
     id: `workbook-${workbookId}-sheet-${sheet.id}`,
     name: sheet.name || 'Workbook',
     appVersion: '0.5.0',
     locale,
-    styles: cloneJsonSnapshot(normalizeUniverStyleMap(savedStyles) as IWorkbookData['styles']),
+    styles: normalizeUniverStyleMap(savedStyles) as IWorkbookData['styles'],
     sheetOrder: [sheetKey],
     sheets: {
       [sheetKey]: ensureWorksheetVerticalAlign({
@@ -1543,20 +1552,7 @@ function applyRealtimeCellChangesToWorksheetSnapshot(
   changes: Array<{ row: number; col: string; value: unknown }>,
   columns: ColumnDef[]
 ) {
-  const nextSheet = cloneJsonSnapshot(sheetData || {})
-  const cellData = ((nextSheet.cellData || {}) as Record<string, Record<string, unknown>>)
-  nextSheet.cellData = cellData as IWorksheetData['cellData']
-
-  changes.forEach((change) => {
-    const columnIndex = columns.findIndex((column) => column.key === change.col)
-    if (columnIndex < 0 || change.row < 0) return
-
-    const rowKey = String(change.row + 1)
-    cellData[rowKey] = cellData[rowKey] || {}
-    cellData[rowKey][String(columnIndex)] = getRealtimeCellData(change.value)
-  })
-
-  return nextSheet
+  return applyCellChangesCopyOnWrite(sheetData, changes, columns)
 }
 
 function normalizeResolvedCellStyle(style: Record<string, unknown> | null): Record<string, unknown> | null {
@@ -1868,7 +1864,20 @@ function getVisibleUniverCellEditor(root: HTMLElement | null) {
   return editor
 }
 
-export default function UniverSheetEditor({ workbookId, workbookName, workbookSheets = [], sheet, reloadToken, permissionToken = 0, onExternalReload, optimisticCanEdit = false, canImportWorkbook = false }: Props) {
+function UniverSheetEditor({
+  workbookId,
+  workbookName,
+  workbookSheets = [],
+  sheet,
+  reloadToken,
+  permissionToken = 0,
+  sheetPermissions,
+  sheetPermissionsLoading = false,
+  onRefreshPermissions,
+  onExternalReload,
+  optimisticCanEdit = false,
+  canImportWorkbook = false,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const persistInFlightRef = useRef<Promise<void> | null>(null)
@@ -1925,6 +1934,16 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const searchHighlightRef = useRef<{ hits: SheetSearchCell[]; current: number }>({ hits: [], current: -1 })
   // Bumped by every read so an outdated read stops instead of finishing.
   const searchReadGenerationRef = useRef(0)
+  // Incremental row-indexed search store: ordinary edits re-index only dirty rows.
+  const searchIndexRef = useRef<SpreadsheetSearchIndex>(new SpreadsheetSearchIndex())
+  const dirtySearchRowsRef = useRef<Set<number>>(new Set())
+  const searchIndexFullDirtyRef = useRef(true)
+  // Cached protection areas for O(1) guardProtectedCommand checks.
+  const protectionAreasCacheRef = useRef<{
+    rules: ProtectionSnapshot
+    columns: ColumnDef[]
+    areas: ReturnType<typeof protectionAreas>
+  } | null>(null)
   // Cell edits re-index the search, debounced so a typing burst reads once.
   const [searchDataVersion, setSearchDataVersion] = useState(0)
   const searchDataTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -2094,6 +2113,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     columns: new Map(protectionSnapshot.columns.map((item) => [item.column_key || item.key, item])),
     cells: new Map(protectionSnapshot.cells.map((item) => [`${item.row_index}:${item.column_key}`, item])),
   }), [protectionSnapshot])
+  const protectionIndexRef = useRef(protectionIndex)
+  protectionIndexRef.current = protectionIndex
   const [protectionLoading, setProtectionLoading] = useState(false)
   const [protectionAction, setProtectionAction] = useState('')
   const [protectionUsers, setProtectionUsers] = useState<User[]>([])
@@ -2134,11 +2155,29 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const [profile] = useState<AuthUser | null>(getStoredUser())
   const adminMode = isAdmin(profile)
   const sheetId = sheet.id
-  const { permissions, loading: permissionLoading, canEditCell, refreshPermissions } = usePermission(sheetId)
+  // Reuse WorkbookEditorShell's permission fetch when provided so opening a
+  // sheet never fires duplicate `GET /api/sheets/:id/permissions` requests.
+  const hasExternalPermissions = onRefreshPermissions !== undefined
+  const localPermissionState = usePermission(hasExternalPermissions ? 0 : sheetId)
+  const permissions = hasExternalPermissions ? (sheetPermissions ?? null) : localPermissionState.permissions
+  const permissionLoading = hasExternalPermissions ? sheetPermissionsLoading : localPermissionState.loading
+  const refreshPermissions = hasExternalPermissions ? onRefreshPermissions : localPermissionState.refreshPermissions
+  const canEditCell = useCallback(
+    (col: string, row?: number): boolean => {
+      if (!permissions || !permissions.sheet.canEdit) return false
+      return resolveCellPermission(permissions, col, row) === 'write'
+    },
+    [permissions]
+  )
   useEffect(() => {
-    if (permissionToken > 0) refreshPermissions()
-  }, [permissionToken, refreshPermissions])
-  const searchAccessToken = useMemo(() => JSON.stringify([permissions, protectionSnapshot]), [permissions, protectionSnapshot])
+    if (!hasExternalPermissions && permissionToken > 0) refreshPermissions()
+  }, [hasExternalPermissions, permissionToken, refreshPermissions])
+  const searchAccessVersionRef = useRef(0)
+  const searchAccessToken = useMemo(() => {
+    searchAccessVersionRef.current += 1
+    searchIndexFullDirtyRef.current = true
+    return String(searchAccessVersionRef.current)
+  }, [permissions, protectionSnapshot])
   const canViewSheet = permissions?.sheet.canView ?? false
   const canEditSheet = permissions?.sheet.canEdit ?? false
   const canExportSheet = permissions?.sheet.canExport ?? false
@@ -2149,7 +2188,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const canInitializeEditor = hasPermissionSnapshot || optimisticCanEdit || !permissionLoading
   const editLocked = !effectiveCanEditSheet
   latestEditableRef.current = !editLocked
-  const activeSheetConfig = parseSheetConfig(sheet.config)
+  const activeSheetConfig = useMemo(() => parseSheetConfig(sheet.config), [sheet.config])
   const importSource = activeSheetConfig.importSource
   const originalWorkbookXlsxAvailable = Boolean(importSource?.attachment_id)
   const originalWorkbookXlsxFilename = typeof importSource?.filename === 'string' ? importSource.filename : ''
@@ -3827,13 +3866,25 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
       if (!worksheet) return
 
       const persistedCellData = persistedWorksheetDataRef.current?.cellData as Record<string, Record<string, { p?: unknown } | undefined> | undefined> | undefined
+      const colIndexByKey = new Map<string, number>()
+      for (let i = 0; i < columns.length; i += 1) {
+        colIndexByKey.set(columns[i].key, i)
+      }
       runWithRemotePatch(() => {
-        changes.forEach((change) => {
-          const columnIndex = columns.findIndex((column) => column.key === change.col)
-          if (columnIndex < 0) return
+        for (let i = 0; i < changes.length; i += 1) {
+          const change = changes[i]
+          const columnIndex = colIndexByKey.get(change.col)
+          if (columnIndex === undefined) continue
 
-          const hadPreviousP = Boolean(persistedCellData?.[String(change.row + 1)]?.[String(columnIndex)]?.p)
-          const range = worksheet.getRange(change.row + 1, columnIndex, 1, 1)
+          const worksheetRow = change.row + 1
+          if (!searchIndexFullDirtyRef.current) {
+            dirtySearchRowsRef.current.add(worksheetRow)
+            if (dirtySearchRowsRef.current.size > INCREMENTAL_SEARCH_DIRTY_ROW_LIMIT) {
+              searchIndexFullDirtyRef.current = true
+            }
+          }
+          const hadPreviousP = Boolean(persistedCellData?.[String(worksheetRow)]?.[String(columnIndex)]?.p)
+          const range = worksheet.getRange(worksheetRow, columnIndex, 1, 1)
           if (typeof change.value === 'string' && change.value.startsWith('=')) {
             range.setValue((hadPreviousP ? { f: change.value, p: null } : { f: change.value }) as unknown as ICellData)
           } else if (hadPreviousP) {
@@ -3841,7 +3892,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           } else {
             range.setValue((change.value ?? '') as string | number | boolean)
           }
-        })
+        }
       })
 
       persistedWorksheetDataRef.current = applyRealtimeCellChangesToWorksheetSnapshot(
@@ -3849,6 +3900,11 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         changes,
         columns
       )
+      if (searchDataTimerRef.current) clearTimeout(searchDataTimerRef.current)
+      searchDataTimerRef.current = setTimeout(() => {
+        searchDataTimerRef.current = null
+        setSearchDataVersion((version) => version + 1)
+      }, 400)
       syncSelectionState()
     } catch (err) {
       console.error('Failed to apply incoming sheet updates:', err)
@@ -4032,6 +4088,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         persistedWorksheetDataRef.current = serverSnapshot
         dirtyCellCoordsRef.current.clear()
         fullSnapshotDirtyRef.current = localChanges.length > 0
+        searchIndexFullDirtyRef.current = true
+        dirtySearchRowsRef.current.clear()
         syncSelectionState()
         requestProtectionHighlightRefresh()
         await onExternalReload?.()
@@ -4246,24 +4304,38 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     await persistRef.current?.()
   }), [commitActiveCellEditor, editLocked])
 
-  // Warn before closing/reloading the browser tab while spreadsheet edits have not finished saving.
+  // Warn before closing/reloading the browser tab while spreadsheet edits have not finished saving,
+  // and flush pending debounced edits when the tab is hidden (e.g. switching apps on mobile).
   useEffect(() => {
     componentMountedRef.current = true
+    const hasPendingEdits = () =>
+      Boolean(saveTimerRef.current) ||
+      pendingLocalPersistRef.current ||
+      Boolean(persistInFlightRef.current) ||
+      dirtyCellCoordsRef.current.size > 0 ||
+      fullSnapshotDirtyRef.current
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      const hasUnsaved =
-        Boolean(saveTimerRef.current) ||
-        pendingLocalPersistRef.current ||
-        Boolean(persistInFlightRef.current) ||
-        dirtyCellCoordsRef.current.size > 0 ||
-        fullSnapshotDirtyRef.current
-      if (!hasUnsaved) return
+      if (!hasPendingEdits()) return
       event.preventDefault()
       event.returnValue = ''
     }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return
+      if (!latestEditableRef.current || imeComposingRef.current || sheetEditorActiveRef.current) return
+      if (!hasPendingEdits()) return
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      pendingLocalPersistRef.current = false
+      void persistRef.current?.().catch(() => undefined)
+    }
     window.addEventListener('beforeunload', handleBeforeUnload)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => {
       componentMountedRef.current = false
       window.removeEventListener('beforeunload', handleBeforeUnload)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [])
 
@@ -4480,6 +4552,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         pendingStructureOpsRef.current = []
         dirtyCellCoordsRef.current.clear()
         fullSnapshotDirtyRef.current = false
+        searchIndexRef.current.clear()
+        dirtySearchRowsRef.current.clear()
+        searchIndexFullDirtyRef.current = true
         resyncAfterPersistRef.current = false
         const localeCode = 'zh-CN' as IWorkbookData['locale']
         let workbookData: IWorkbookData
@@ -4494,7 +4569,8 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             worksheetSnapshot,
             localeCode,
             config.univerStyles as Record<string, unknown> | undefined,
-            false
+            false,
+            true
           )
         } else {
           const rowsRes = await api.get<Row[]>(`/sheets/${currentSheet.id}/data`)
@@ -4616,9 +4692,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             setPresenceRedrawToken((token) => token + 1)
           })
         })
-        registerEditorComposedStyleInterceptor(univerResult.univer)
-        installCellEditorAlignmentRecalculation(univerResult.univer)
-        registerSharedFormulaEditorInterceptor(univerResult.univer)
+        const editorComposedStyleInterceptor = registerEditorComposedStyleInterceptor(univerResult.univer)
+        const cellEditorAlignmentRecalc = installCellEditorAlignmentRecalculation(univerResult.univer)
+        const sharedFormulaEditorInterceptor = registerSharedFormulaEditorInterceptor(univerResult.univer)
         const insertFunctionRefPicking = registerInsertFunctionRefPicking(univerResult.univer)
         const editorCaretCollapse = registerEditorCaretCollapse(univerResult.univer)
         const formatPainterRowHeightGuard = registerFormatPainterRowHeightGuard(univerResult.univer)
@@ -4835,8 +4911,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           })
         }
 
-        const persistSnapshot = async () => {
-		  if (disposed) return
+        const persistSnapshot = async (options?: { allowDuringCleanup?: boolean }) => {
+          const allowDuringCleanup = Boolean(options?.allowDuringCleanup)
+          if (disposed && !allowDuringCleanup) return
           persistQueuedRef.current = true
           if (persistInFlightRef.current) {
             await persistInFlightRef.current
@@ -4844,7 +4921,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           }
 
           const runPersist = async () => {
-			while (persistQueuedRef.current && !disposed) {
+            while (persistQueuedRef.current && (!disposed || allowDuringCleanup)) {
               persistQueuedRef.current = false
               const snap = latestSheetRef.current
               const currentConfig = parseSheetConfig(snap.config)
@@ -4856,7 +4933,7 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                 !structuralChangePendingRef.current &&
                 pendingStructureOpsRef.current.length === 0 &&
                 dirtyCellCoordsRef.current.size > 0 &&
-                dirtyCellCoordsRef.current.size <= 500 &&
+                dirtyCellCoordsRef.current.size <= INCREMENTAL_CELL_PATCH_LIMIT &&
                 Boolean(existingPersisted) &&
                 Boolean(currentConfig.univerSheetData && typeof currentConfig.univerSheetData === 'object')
 
@@ -4991,12 +5068,17 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                   // Apply confirmed cell patches to the local baseline snapshot in O(K).
                   const persistedCells = (existingPersisted.cellData || {}) as Record<string, Record<string, unknown>>
                   existingPersisted.cellData = persistedCells as IWorksheetData['cellData']
+                  const colIndexByKey = new Map<string, number>()
+                  for (let i = 0; i < existingColumns.length; i += 1) {
+                    colIndexByKey.set(existingColumns[i].key, i)
+                  }
                   const revertedCoordSet = new Set<string>()
                   const revertedChanges = Array.isArray(res.data?.reverted_changes) ? res.data.reverted_changes : []
-                  revertedChanges.forEach((change) => {
-                    const colIdx = existingColumns.findIndex((column) => column.key === change.col)
-                    if (colIdx >= 0 && change.row >= 0) revertedCoordSet.add(`${change.row + 1}:${colIdx}`)
-                  })
+                  for (let i = 0; i < revertedChanges.length; i += 1) {
+                    const change = revertedChanges[i]
+                    const colIdx = colIndexByKey.get(change.col)
+                    if (colIdx !== undefined && change.row >= 0) revertedCoordSet.add(`${change.row + 1}:${colIdx}`)
+                  }
 
                   Object.entries(cellPatches).forEach(([rowKey, cols]) => {
                     Object.entries(cols).forEach(([colKey, cellVal]) => {
@@ -5015,15 +5097,16 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
                   if (revertedChanges.length > 0) {
                     runWithRemotePatch(() => {
-                      revertedChanges.forEach((change) => {
-                        const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
-                        if (columnIndex < 0 || change.row < 0) return
+                      for (let i = 0; i < revertedChanges.length; i += 1) {
+                        const change = revertedChanges[i]
+                        const columnIndex = colIndexByKey.get(change.col)
+                        if (columnIndex === undefined || change.row < 0) continue
                         workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue(
                           typeof change.value === 'string' && change.value.startsWith('=')
                             ? { f: change.value }
                             : (change.value ?? '') as string | number | boolean
                         )
-                      })
+                      }
                     })
                     const pendingStates = Array.isArray(res.data?.pending_states) ? res.data.pending_states : []
                     if (pendingStates.length > 0) {
@@ -5040,11 +5123,12 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                   const computedChanges = Array.isArray(res.data?.computed_changes) ? res.data.computed_changes : []
                   if (computedChanges.length > 0) {
                     runWithRemotePatch(() => {
-                      computedChanges.forEach((change) => {
-                        const columnIndex = existingColumns.findIndex((column) => column.key === change.col)
-                        if (columnIndex < 0 || change.row < 0) return
+                      for (let i = 0; i < computedChanges.length; i += 1) {
+                        const change = computedChanges[i]
+                        const columnIndex = colIndexByKey.get(change.col)
+                        if (columnIndex === undefined || change.row < 0) continue
                         workbookApi.getActiveSheet().getRange(change.row + 1, columnIndex, 1, 1).setValue((change.value ?? '') as string | number | boolean)
-                      })
+                      }
                     })
                     persistedWorksheetDataRef.current = applyRealtimeCellChangesToWorksheetSnapshot(
                       existingPersisted,
@@ -5274,15 +5358,34 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         }
         schedulePersistRef.current = () => schedulePersist()
 
+        const markDirtySearchRowsFromMatrix = (matrix: unknown) => {
+          if (!matrix || typeof matrix !== 'object' || searchIndexFullDirtyRef.current) return
+          const record = matrix as Record<string, unknown>
+          for (const rowKey in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, rowKey)) continue
+            const rowNum = Number(rowKey)
+            if (Number.isInteger(rowNum) && rowNum >= 1) {
+              dirtySearchRowsRef.current.add(rowNum)
+              if (dirtySearchRowsRef.current.size > INCREMENTAL_SEARCH_DIRTY_ROW_LIMIT) {
+                searchIndexFullDirtyRef.current = true
+                return
+              }
+            }
+          }
+        }
+
         const markDirtyCellMatrix = (matrix: unknown) => {
+          markDirtySearchRowsFromMatrix(matrix)
           if (!matrix || typeof matrix !== 'object' || fullSnapshotDirtyRef.current) return
           const record = matrix as Record<string, Record<string, unknown> | undefined>
           for (const rowKey in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, rowKey)) continue
             const row = record[rowKey]
             if (!row || typeof row !== 'object') continue
             for (const colKey in row) {
+              if (!Object.prototype.hasOwnProperty.call(row, colKey)) continue
               dirtyCellCoordsRef.current.add(`${rowKey}:${colKey}`)
-              if (dirtyCellCoordsRef.current.size > 500) {
+              if (dirtyCellCoordsRef.current.size > INCREMENTAL_CELL_PATCH_LIMIT) {
                 fullSnapshotDirtyRef.current = true
                 return
               }
@@ -5302,12 +5405,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             const targetUnitId = workbookApi.getId()
             formulaCalcDisposable = rawCommandService.onCommandExecuted((info) => {
               if (info?.id !== 'formula.mutation.set-formula-calculation-result') return
-              if (applyingRemotePatchRef.current || fullSnapshotDirtyRef.current) return
               const unitData = (info.params as { unitData?: Record<string, Record<string, unknown> | undefined> } | undefined)?.unitData
               const sheetsMap = unitData?.[targetUnitId]
               if (!sheetsMap) return
               const activeSubUnitId = workbookApi.getActiveSheet()?.getSheetId?.()
               if (!activeSubUnitId || !sheetsMap[activeSubUnitId]) return
+              if (applyingRemotePatchRef.current) {
+                markDirtySearchRowsFromMatrix(sheetsMap[activeSubUnitId])
+                return
+              }
               markDirtyCellMatrix(sheetsMap[activeSubUnitId])
             }) ?? null
           }
@@ -5317,25 +5423,38 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
         const disposable = workbookApi.onCommandExecuted((command) => {
           if (command.type === CommandType.MUTATION) {
-            if (!applyingRemotePatchRef.current && !fullSnapshotDirtyRef.current) {
-              if (command.id === 'sheet.mutation.set-range-values') {
-                const cellValue = (command.params as { cellValue?: unknown } | undefined)?.cellValue
-                if (cellValue && typeof cellValue === 'object') {
+            if (command.id === 'sheet.mutation.set-range-values') {
+              const cellValue = (command.params as { cellValue?: unknown } | undefined)?.cellValue
+              if (cellValue && typeof cellValue === 'object') {
+                if (applyingRemotePatchRef.current) {
+                  markDirtySearchRowsFromMatrix(cellValue)
+                } else {
                   markDirtyCellMatrix(cellValue)
-                } else {
-                  fullSnapshotDirtyRef.current = true
-                }
-              } else if (command.id === 'sheet.mutation.update-rich-hyper-link') {
-                const params = command.params as { row?: unknown; col?: unknown } | undefined
-                if (typeof params?.row === 'number' && typeof params?.col === 'number') {
-                  dirtyCellCoordsRef.current.add(`${params.row}:${params.col}`)
-                  if (dirtyCellCoordsRef.current.size > 500) fullSnapshotDirtyRef.current = true
-                } else {
-                  fullSnapshotDirtyRef.current = true
                 }
               } else {
-                fullSnapshotDirtyRef.current = true
+                searchIndexFullDirtyRef.current = true
+                if (!applyingRemotePatchRef.current) fullSnapshotDirtyRef.current = true
               }
+            } else if (command.id === 'sheet.mutation.update-rich-hyper-link') {
+              const params = command.params as { row?: unknown; col?: unknown } | undefined
+              if (typeof params?.row === 'number' && typeof params?.col === 'number') {
+                if (!searchIndexFullDirtyRef.current) {
+                  dirtySearchRowsRef.current.add(params.row)
+                  if (dirtySearchRowsRef.current.size > INCREMENTAL_SEARCH_DIRTY_ROW_LIMIT) {
+                    searchIndexFullDirtyRef.current = true
+                  }
+                }
+                if (!applyingRemotePatchRef.current && !fullSnapshotDirtyRef.current) {
+                  dirtyCellCoordsRef.current.add(`${params.row}:${params.col}`)
+                  if (dirtyCellCoordsRef.current.size > INCREMENTAL_CELL_PATCH_LIMIT) fullSnapshotDirtyRef.current = true
+                }
+              } else {
+                searchIndexFullDirtyRef.current = true
+                if (!applyingRemotePatchRef.current) fullSnapshotDirtyRef.current = true
+              }
+            } else {
+              searchIndexFullDirtyRef.current = true
+              if (!applyingRemotePatchRef.current) fullSnapshotDirtyRef.current = true
             }
             if (searchDataTimerRef.current) clearTimeout(searchDataTimerRef.current)
             searchDataTimerRef.current = setTimeout(() => {
@@ -5471,10 +5590,20 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           }
         }
         const guardProtectedCommand = (id: string, params: unknown): string => {
+          // O(1) fast-exit for the 99% of commands (selections, scrolls, typing, etc.)
+          // that cannot violate structural/range protections.
+          if (!PROTECTED_GUARDED_COMMAND_IDS.has(id)) return ''
           const rules = protectionSnapshotRef.current
           if (rules.rows.length + rules.columns.length + rules.cells.length === 0) return ''
           const columns = latestSheetRef.current.columns || []
-          const areas = protectionAreas(rules, columns)
+          let areas: ReturnType<typeof protectionAreas>
+          const cachedAreas = protectionAreasCacheRef.current
+          if (cachedAreas && cachedAreas.rules === rules && cachedAreas.columns === columns) {
+            areas = cachedAreas.areas
+          } else {
+            areas = protectionAreas(rules, columns)
+            protectionAreasCacheRef.current = { rules, columns, areas }
+          }
           const value = (params || {}) as { range?: Parameters<typeof rangeToRect>[0]; fromRange?: Parameters<typeof rangeToRect>[0]; toRange?: Parameters<typeof rangeToRect>[0] }
           const user = getStoredUser()
           const canRestructure = isAdmin(user) || areas.every((area) => area.item.owner_id === user?.id)
@@ -5544,13 +5673,19 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           const columnKey = latestSheetRef.current.columns?.[params.column]?.key
           const dataRow = params.row - 1
           if (!columnKey || dataRow < 0) return
-          const rules = protectionSnapshotRef.current
-          const cellRules = [
-            ...rules.rows.filter((rule) => rule.row_index === dataRow),
-            ...rules.columns.filter((rule) => (rule.column_key || rule.key) === columnKey),
-            ...rules.cells.filter((rule) => rule.row_index === dataRow && rule.column_key === columnKey),
-          ]
-          const blockedRule = cellRules.find((rule) => rule.masked_for_current_user || rule.formula_hidden_for_current_user || !rule.can_edit)
+          const pIdx = protectionIndexRef.current
+          const rowRule = pIdx.rows.get(dataRow)
+          const colRule = pIdx.columns.get(columnKey)
+          const cellRule = pIdx.cells.get(`${dataRow}:${columnKey}`)
+          const isBlocked = (rule: ProtectionInfo | undefined) =>
+            Boolean(rule && (rule.masked_for_current_user || rule.formula_hidden_for_current_user || !rule.can_edit))
+          const blockedRule = isBlocked(cellRule)
+            ? cellRule
+            : isBlocked(rowRule)
+              ? rowRule
+              : isBlocked(colRule)
+                ? colRule
+                : undefined
           if (blockedRule) {
             params.cancel = true
             setActionError(blockedRule.masked_for_current_user
@@ -5604,12 +5739,36 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         })
 
         cleanup = () => {
-		  disposed = true
           persistSheetViewMemory()
+          // Best-effort flush of debounced local edits BEFORE setting `disposed = true`
+          // and clearing dirtyCellCoordsRef so abrupt route transitions or reloads
+          // actually persist pending edits instead of aborting early.
+          const shouldFlushOnCleanup =
+            latestEditableRef.current &&
+            (Boolean(saveTimerRef.current) ||
+              pendingLocalPersistRef.current ||
+              dirtyCellCoordsRef.current.size > 0 ||
+              fullSnapshotDirtyRef.current)
+          if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current)
+            saveTimerRef.current = null
+          }
+          if (shouldFlushOnCleanup) {
+            pendingLocalPersistRef.current = false
+            void persistSnapshot({ allowDuringCleanup: true }).catch(() => undefined)
+          }
+          disposed = true
           disposable.dispose()
           formulaCalcDisposable?.dispose?.()
           dirtyCellCoordsRef.current.clear()
           fullSnapshotDirtyRef.current = false
+          searchIndexRef.current.clear()
+          dirtySearchRowsRef.current.clear()
+          searchIndexFullDirtyRef.current = true
+          protectionAreasCacheRef.current = null
+          editorComposedStyleInterceptor?.dispose()
+          cellEditorAlignmentRecalc?.dispose()
+          sharedFormulaEditorInterceptor?.dispose()
           cellShiftRepair?.dispose()
           insertFunctionRefPicking?.dispose()
           formulaErrorHintDisposable?.dispose()
@@ -5644,23 +5803,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
           protectionGuardDisposable.dispose()
           editStartedPresenceDisposable.dispose()
           editEndedPresenceDisposable.dispose()
-          // Best-effort flush of debounced local edits before disposing Univer so
-          // abrupt route transitions or reloads do not silently lose pending cells.
-          if (
-            saveTimerRef.current ||
-            pendingLocalPersistRef.current ||
-            dirtyCellCoordsRef.current.size > 0 ||
-            fullSnapshotDirtyRef.current
-          ) {
-            if (saveTimerRef.current) {
-              clearTimeout(saveTimerRef.current)
-              saveTimerRef.current = null
-            }
-            const flushFn = persistRef.current
-            if (flushFn) {
-              void flushFn().catch(() => undefined)
-            }
-          }
           persistRef.current = null
           schedulePersistRef.current = () => undefined
           workbookApiRef.current = null
@@ -6371,6 +6513,415 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [showApprovalPanel, showFieldControlPanel, showImagePicker, showNumberFormatPanel, showProtectionPanel, syncSelectionState])
 
+  const sheetColumnsForMemo = latestSheetRef.current.columns || sheet.columns || []
+  const columnLabelMap = useMemo(
+    () => new Map(sheetColumnsForMemo.map((column) => [column.key, column.name || column.key])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- columns only change when sheet or reloadToken updates
+    [sheet.columns, reloadToken, localReloadNonce]
+  )
+  const mobileColumnNames = useMemo(
+    () => (latestSheetRef.current.columns || []).map((column) => column.name),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheet.columns, reloadToken, localReloadNonce]
+  )
+  const protectionUserNameMap = useMemo(
+    () => (showProtectionPanel || showApprovalPanel ? new Map(protectionUsers.map((user) => [user.id, user.username])) : new Map<number, string>()),
+    [protectionUsers, showApprovalPanel, showProtectionPanel]
+  )
+  const protectionDepartmentNameMap = useMemo(
+    () => (showProtectionPanel || showApprovalPanel ? new Map(protectionDepartments.map((department) => [department.id, department.name])) : new Map<number, string>()),
+    [protectionDepartments, showApprovalPanel, showProtectionPanel]
+  )
+  const normalizedProtectionUserSearch = protectionUserSearch.trim().toLocaleLowerCase('zh-CN')
+  const filteredProtectionUsers = useMemo(
+    () =>
+      !showProtectionPanel
+        ? []
+        : normalizedProtectionUserSearch
+          ? protectionUsers.filter((user) => `${user.username} ${user.email}`.toLocaleLowerCase('zh-CN').includes(normalizedProtectionUserSearch))
+          : protectionUsers,
+    [normalizedProtectionUserSearch, protectionUsers, showProtectionPanel]
+  )
+  const normalizedWhitelistSearch = normalizedProtectionUserSearch
+  const whitelistDepartments = useMemo(
+    () =>
+      !showProtectionPanel || protectionWhitelistFilter === 'user'
+        ? []
+        : protectionDepartments.filter((department) => !normalizedWhitelistSearch || department.name.toLocaleLowerCase('zh-CN').includes(normalizedWhitelistSearch)),
+    [normalizedWhitelistSearch, protectionDepartments, protectionWhitelistFilter, showProtectionPanel]
+  )
+  const onlineCollaborators = useMemo(
+    () =>
+      Array.from(
+        sheetPresence.reduce((users, entry) => {
+          const current = users.get(entry.userId)
+          const priority = { viewing: 0, selected: 1, editing: 2 }
+          if (!current || priority[entry.state] > priority[current.state]) users.set(entry.userId, entry)
+          return users
+        }, new Map<number, SheetPresenceEntry>()).values()
+      ).sort((left, right) => {
+        if (left.userId === profile?.id) return -1
+        if (right.userId === profile?.id) return 1
+        const priority = { editing: 0, selected: 1, viewing: 2 }
+        return priority[left.state] - priority[right.state] || left.username.localeCompare(right.username, 'zh-CN')
+      }),
+    [profile?.id, sheetPresence]
+  )
+  const displayedCollaborators = useMemo(
+    () => (presenceExpanded ? onlineCollaborators : onlineCollaborators.slice(0, 4)),
+    [onlineCollaborators, presenceExpanded]
+  )
+  const otherEditingCollaborators = useMemo(
+    () => onlineCollaborators.filter((entry) => entry.state === 'editing' && entry.userId !== profile?.id),
+    [onlineCollaborators, profile?.id]
+  )
+  const selfEditingElsewhere = useMemo(
+    () => onlineCollaborators.some((entry) => entry.state === 'editing' && entry.userId === profile?.id),
+    [onlineCollaborators, profile?.id]
+  )
+  const pendingApprovalStates = useMemo(
+    () => approvalStates.filter((item) => item.status === 'pending'),
+    [approvalStates]
+  )
+  const normalizedApprovalUserSearch = approvalUserSearch.trim().toLocaleLowerCase('zh-CN')
+  const filteredApprovalUsers = useMemo(
+    () =>
+      !showApprovalPanel
+        ? []
+        : normalizedApprovalUserSearch
+          ? protectionUsers.filter((user) => `${user.username} ${user.email}`.toLocaleLowerCase('zh-CN').includes(normalizedApprovalUserSearch))
+          : protectionUsers,
+    [normalizedApprovalUserSearch, protectionUsers, showApprovalPanel]
+  )
+
+  const permissionsRef = useRef(permissions)
+  permissionsRef.current = permissions
+  const canEditCellRef = useRef(canEditCell)
+  canEditCellRef.current = canEditCell
+  const hasFilterRef = useRef(hasFilter)
+  hasFilterRef.current = hasFilter
+  const selectionGuardRef = useRef({ cannotEdit: false, masked: false })
+
+  const mobileIsCellEditing = useCallback(
+    () => Boolean(getVisibleUniverCellEditor(containerRef.current)),
+    []
+  )
+  const mobileHighlightHits = useCallback((hits: SheetSearchCell[], current: number) => {
+    searchHighlightRef.current = { hits, current }
+    searchHighlightRendererRef.current()
+  }, [])
+  const mobileReadCells = useCallback(async (commitEditor?: boolean): Promise<SheetSearchCell[] | null> => {
+    const generation = ++searchReadGenerationRef.current
+    if (commitEditor) {
+      if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
+      commitActiveCellEditor()
+    }
+    // Background index refreshes must not commit a half-typed cell.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (generation !== searchReadGenerationRef.current) return null
+    const workbook = univerApiRef.current?.univerAPI.getActiveWorkbook()
+    const fWorksheet = workbook?.getActiveSheet()
+    if (!workbook || !fWorksheet) return []
+
+    const currentPermissions = permissionsRef.current
+    if (!currentPermissions?.sheet.canView) return []
+
+    const model = fWorksheet.getSheet()
+    const matrix = model.getCellMatrix().getMatrix() as Record<string, Record<string, ICellData | null | undefined> | undefined>
+    const rules = protectionSnapshotRef.current
+    const hiddenRows = new Set(rules.rows.filter((rule) => rule.masked_for_current_user).map((rule) => rule.row_index))
+    const hiddenColumns = new Set(rules.columns.filter((rule) => rule.masked_for_current_user).map((rule) => rule.column_key))
+    const hiddenCells = new Set(rules.cells.filter((rule) => rule.masked_for_current_user).map((rule) => `${rule.row_index}:${rule.column_key}`))
+    const hasHiddenCells = hiddenCells.size > 0
+    const columns = latestSheetRef.current.columns || []
+    const sheetRowCount = typeof model.getRowCount === 'function' ? model.getRowCount() : 0
+    const maxRows = Math.max(fWorksheet.getMaxRows(), sheetRowCount)
+    const maxColumns = Math.max(fWorksheet.getMaxColumns(), columns.length)
+    const columnDefs = columns.slice(0, maxColumns)
+
+    // Precompute column-level visibility once and check whether any row/cell-level
+    // permission overrides exist so 50,000-cell scans avoid allocating 300,000+
+    // lookup keys inside resolveCellPermission.
+    const hasOwnEntries = (obj: Record<string, unknown> | undefined) => {
+      if (!obj) return false
+      for (const k in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, k)) return true
+      }
+      return false
+    }
+    const hasRowOrCellPermOverrides =
+      hasOwnEntries(currentPermissions.rows) ||
+      hasOwnEntries(currentPermissions.cells) ||
+      hasOwnEntries(currentPermissions.userOverrides?.rows) ||
+      hasOwnEntries(currentPermissions.userOverrides?.cells) ||
+      hasOwnEntries(currentPermissions.departmentOverrides?.rows) ||
+      hasOwnEntries(currentPermissions.departmentOverrides?.cells)
+
+    const columnVisible = new Uint8Array(columnDefs.length)
+    for (let col = 0; col < columnDefs.length; col += 1) {
+      const def = columnDefs[col]
+      if (!def || hiddenColumns.has(def.key)) continue
+      if (!hasRowOrCellPermOverrides && resolveCellPermission(currentPermissions, def.key) === 'none') continue
+      columnVisible[col] = 1
+    }
+
+    const workbookStyles = (
+      (univerApiRef.current?.univer as { __getInjector?: () => { get: <T>(token: unknown) => T } } | null)
+        ?.__getInjector?.()
+        ?.get<{ getUnit?: (id: string, type?: unknown) => { getStyles?: () => { get?: (id: string) => unknown } } | null } | null | undefined>(IUniverInstanceService)
+        ?.getUnit?.(workbook.getId(), UniverInstanceType.UNIVER_SHEET)
+        ?.getStyles?.()
+    )
+    const stylePatternCache = new Map<string, string>()
+    const getStylePattern = (rawStyle: unknown): string => {
+      if (!rawStyle) return ''
+      if (typeof rawStyle === 'string') {
+        const cached = stylePatternCache.get(rawStyle)
+        if (cached !== undefined) return cached
+        const resolved = workbookStyles?.get?.(rawStyle) as { n?: { pattern?: unknown } } | undefined
+        const pattern = typeof resolved?.n?.pattern === 'string' ? resolved.n.pattern.trim() : ''
+        stylePatternCache.set(rawStyle, pattern)
+        return pattern
+      }
+      const pattern = (rawStyle as { n?: { pattern?: unknown } }).n?.pattern
+      return typeof pattern === 'string' ? pattern.trim() : ''
+    }
+
+    const stripTailNewline = (str: string) => {
+      const len = str.length
+      if (len >= 2 && str.charCodeAt(len - 2) === 13 && str.charCodeAt(len - 1) === 10) return str.slice(0, len - 2)
+      if (len >= 1 && str.charCodeAt(len - 1) === 10) return str.slice(0, len - 1)
+      return str
+    }
+
+    const colScratch: number[] = []
+    const indexRow = (row: number, out: SheetSearchCell[]) => {
+      if (row < 1 || row >= maxRows || hiddenRows.has(row - 1)) return
+      const rowData = matrix[String(row)]
+      if (!rowData) return
+      colScratch.length = 0
+      let prevCol = -1
+      let unsorted = false
+      for (const colKey in rowData) {
+        if (!Object.prototype.hasOwnProperty.call(rowData, colKey)) continue
+        const col = Number(colKey)
+        if (!Number.isInteger(col) || col < 0 || col >= columnDefs.length) continue
+        if (col < prevCol) unsorted = true
+        prevCol = col
+        colScratch.push(col)
+      }
+      if (unsorted) colScratch.sort((a, b) => a - b)
+
+      for (let c = 0; c < colScratch.length; c += 1) {
+        const column = colScratch[c]
+        if (!columnVisible[column]) continue
+        const raw = rowData[String(column)]
+        if (!raw) continue
+        const definition = columnDefs[column]
+        if (hasHiddenCells && hiddenCells.has(`${row - 1}:${definition.key}`)) continue
+        if (hasRowOrCellPermOverrides && resolveCellPermission(currentPermissions, definition.key, row - 1) === 'none') continue
+
+        const richText = raw.p ? extractCellRichTextDisplay(raw) : ''
+        const linkUrl = raw.p || raw.f ? extractCellHyperlinkUrl(raw) : ''
+        const value = raw.v ?? richText ?? ''
+        if (value === '••••') continue
+        let displayed: unknown = raw.p ? (richText || raw.v) : raw.v
+        let needsFallbackEval = false
+        if (!raw.p) {
+          if (raw.v === undefined || raw.v === null) {
+            needsFallbackEval = Boolean(raw.f || raw.si)
+          } else if (typeof raw.v === 'number') {
+            const pattern = getStylePattern(raw.s)
+            if (pattern) {
+              const fastFormatted = fastFormatSearchNumber(raw.v, pattern)
+              if (fastFormatted !== null) displayed = fastFormatted
+              else needsFallbackEval = true
+            }
+          }
+        }
+        if (needsFallbackEval) {
+          displayed = getDisplayValueFromCell(model.getCell(row, column))
+        }
+        if (displayed === '••••') continue
+        const shown = displayed === null || displayed === undefined ? '' : stripTailNewline(String(displayed))
+        const stored = value === null || value === undefined ? '' : stripTailNewline(String(value))
+        let text = shown && stored && shown !== stored ? `${shown}\n${stored}` : shown || stored
+        if (linkUrl && !text.includes(linkUrl)) {
+          text = text ? `${text}\n${linkUrl}` : linkUrl
+        }
+        if (text) out.push({ row, column, text, lower: text.toLowerCase() })
+      }
+    }
+
+    // Fast incremental path: if the search index is already built and only a small
+    // set of rows changed, re-index just those dirty rows in <0.5ms instead of
+    // rescanning all 5,000–10,000 rows.
+    const indexStore = searchIndexRef.current
+    if (!searchIndexFullDirtyRef.current && indexStore.rowCount > 0 && dirtySearchRowsRef.current.size <= INCREMENTAL_SEARCH_DIRTY_ROW_LIMIT) {
+      if (dirtySearchRowsRef.current.size === 0) {
+        return indexStore.getCells()
+      }
+      const dirtyRows = Array.from(dirtySearchRowsRef.current)
+      dirtySearchRowsRef.current.clear()
+      indexStore.applyDirtyRows(dirtyRows, (row) => {
+        const bucket: SheetSearchCell[] = []
+        indexRow(row, bucket)
+        return bucket
+      })
+      return indexStore.getCells()
+    }
+
+    // Cold full scan in sorted row order with 12ms time-slicing.
+    const rowIndices: number[] = []
+    let prevRow = -1
+    let rowsUnsorted = false
+    for (const rowKey in matrix) {
+      if (!Object.prototype.hasOwnProperty.call(matrix, rowKey)) continue
+      const row = Number(rowKey)
+      if (!Number.isInteger(row) || row < 1 || row >= maxRows || hiddenRows.has(row - 1)) continue
+      if (row < prevRow) rowsUnsorted = true
+      prevRow = row
+      rowIndices.push(row)
+    }
+    if (rowsUnsorted) rowIndices.sort((a, b) => a - b)
+
+    const result: SheetSearchCell[] = []
+    let sliceStart = performance.now()
+    for (let r = 0; r < rowIndices.length; r += 1) {
+      indexRow(rowIndices[r], result)
+      if (performance.now() - sliceStart > 12) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        if (generation !== searchReadGenerationRef.current) return null
+        sliceStart = performance.now()
+      }
+    }
+    indexStore.setAll(result)
+    dirtySearchRowsRef.current.clear()
+    searchIndexFullDirtyRef.current = false
+    return result
+  }, [commitActiveCellEditor])
+
+  const mobileFocusCell = useCallback((row: number, column: number) => {
+    containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    if (!worksheet || row < 0 || column < 0 || row >= worksheet.getMaxRows() || column >= worksheet.getMaxColumns()) return
+    worksheet.getRange(row, column, 1, 1).activate()
+    revealSearchHit(worksheet, row, column)
+    syncSelectionState()
+    requestAnimationFrame(() => searchHighlightRendererRef.current())
+    window.setTimeout(() => searchHighlightRendererRef.current(), 90)
+  }, [syncSelectionState])
+
+  const mobileMoveCell = useCallback(async (rowDelta: number, columnDelta: number) => {
+    if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
+    commitActiveCellEditor()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    if (!worksheet) return
+    const range = worksheet.getActiveRange()
+    const row = Math.min(worksheet.getMaxRows() - 1, Math.max(1, (range?.getRow() ?? 1) + rowDelta))
+    const column = Math.min(worksheet.getMaxColumns() - 1, Math.max(0, (range?.getColumn() ?? 0) + columnDelta))
+    worksheet.getRange(row, column, 1, 1).activate()
+    revealCell(worksheet, row, column)
+    syncSelectionState()
+  }, [commitActiveCellEditor, syncSelectionState])
+
+  const mobileUndo = useCallback(async () => {
+    if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
+    commitActiveCellEditor()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (!await univerApiRef.current?.univerAPI.undo()) throw new Error('没有可撤销的操作（重新打开表格后可使用版本历史恢复）')
+    syncSelectionState()
+    await persistRef.current?.()
+  }, [commitActiveCellEditor, syncSelectionState])
+
+  const mobileRedo = useCallback(async () => {
+    if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
+    commitActiveCellEditor()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (!await univerApiRef.current?.univerAPI.redo()) throw new Error('没有可重做的操作')
+    syncSelectionState()
+    await persistRef.current?.()
+  }, [commitActiveCellEditor, syncSelectionState])
+
+  const mobileReadSelected = useCallback(() => {
+    const range = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getActiveRange()
+    const column = latestSheetRef.current.columns?.[range?.getColumn() ?? -1]
+    const perms = permissionsRef.current
+    if (!range || !column || range.getRow() < 1 || !perms?.sheet.canView || resolveCellPermission(perms, column.key, range.getRow() - 1) === 'none') return null
+    const row = range.getRow() - 1
+    const pIdx = protectionIndexRef.current
+    if (pIdx.rows.get(row)?.masked_for_current_user || pIdx.columns.get(column.key)?.masked_for_current_user || pIdx.cells.get(`${row}:${column.key}`)?.masked_for_current_user) return null
+    return { row: range.getRow(), column: range.getColumn(), value: String(range.getFormula() || (range.getValue() ?? '')) }
+  }, [])
+
+  const mobileWriteSelected = useCallback(async (value: string, expected: { row: number; column: number; value: string }) => {
+    const range = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getActiveRange()
+    const column = latestSheetRef.current.columns?.[range?.getColumn() ?? -1]
+    if (!range || range.getRow() !== expected.row || range.getColumn() !== expected.column) throw new Error('选区已变化，请回到原单元格或重新打开编辑')
+    if (!column || range.getRow() < 1 || !latestEditableRef.current || selectionGuardRef.current.cannotEdit || selectionGuardRef.current.masked || !canEditCellRef.current(column.key, range.getRow() - 1)) throw new Error('这个单元格不可编辑')
+    if (column.type === 'formula' && !value.trim().startsWith('=')) throw new Error('公式列不能写入普通值，请先明确取消该列公式')
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    worksheet?.getRange(range.getRow(), range.getColumn(), 1, 1).setValue(mobileCellValue(value, column.type))
+    syncSelectionState()
+    await persistRef.current?.()
+  }, [syncSelectionState])
+
+  const mobileExtendSelection = useCallback(async (rowDelta: number, columnDelta: number) => {
+    containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    const range = worksheet?.getActiveRange()
+    if (!worksheet || !range) return
+    const startRow = range.getRow()
+    const startColumn = range.getColumn()
+    const endRow = Math.min(worksheet.getMaxRows() - 1, Math.max(startRow, startRow + range.getHeight() - 1 + rowDelta))
+    const endColumn = Math.min(worksheet.getMaxColumns() - 1, Math.max(startColumn, startColumn + range.getWidth() - 1 + columnDelta))
+    worksheet.getRange(startRow, startColumn, endRow - startRow + 1, endColumn - startColumn + 1).activate()
+    revealCell(worksheet, endRow, endColumn)
+    syncSelectionState()
+  }, [syncSelectionState])
+
+  const mobileClearSelected = useCallback(async () => {
+    if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
+    commitActiveCellEditor()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    const range = worksheet?.getActiveRange()
+    if (!worksheet || !range) throw new Error('请先选择要清除的单元格')
+    if (!latestEditableRef.current || selectionGuardRef.current.cannotEdit || selectionGuardRef.current.masked) throw new Error('这个单元格不可编辑')
+    const cleared = await univerApiRef.current?.univerAPI.executeCommand(ClearSelectionContentCommand.id)
+    if (!cleared) throw new Error('清除失败，所选单元格可能受保护')
+    syncSelectionState()
+    await persistRef.current?.()
+  }, [commitActiveCellEditor, syncSelectionState])
+
+  const mobilePastePlain = useCallback(async () => {
+    if (!latestEditableRef.current) throw new Error('当前表格不可编辑')
+    commitActiveCellEditor()
+    await pastePlainRef.current?.()
+  }, [commitActiveCellEditor])
+
+  const mobileToggleFilter = useCallback(async () => {
+    if (hasFilterRef.current) await handleClearFilter()
+    else await handleEnableFilter()
+  }, [handleClearFilter, handleEnableFilter])
+
+  const bannerGetSheet = useCallback(
+    () => univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet() ?? null,
+    []
+  )
+  const bannerFocusCell = useCallback((row: number, column: number) => {
+    const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    if (!worksheet || row < 0 || column < 0 || row >= worksheet.getMaxRows() || column >= worksheet.getMaxColumns()) return
+    worksheet.getRange(row, column, 1, 1).activate()
+    worksheet.scrollToCell(row, column)
+    syncSelectionState()
+  }, [syncSelectionState])
+  const bannerOnRepaired = useCallback(() => {
+    schedulePersistRef.current?.()
+  }, [])
+
   if (error) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-center">
@@ -6388,7 +6939,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const currentCellProtection = selectionState
     ? protectionIndex.cells.get(`${selectionState.rowIndex}:${selectionState.columnKey}`) || null
     : null
-  const columnLabelMap = new Map((latestSheetRef.current.columns || []).map((column) => [column.key, column.name || column.key]))
   const getProtectionColumnLabel = (columnKey?: string | null) => {
     if (!columnKey) return '未知列'
     return columnLabelMap.get(columnKey) || columnKey
@@ -6401,12 +6951,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   const formatProtectionBadge = (item: ProtectionInfo) => `${formatProtectionTarget(item)} · ${formatProtectionMode(item)} - ${item.owner_name}`
   const canReleaseProtection = (item: ProtectionInfo | null) => Boolean(item && !editLocked && (adminMode || item.owner_id === profile?.id))
   const canUpdateProtectionEditors = (item: ProtectionInfo | null) => Boolean(item && !editLocked && (adminMode || item.owner_id === profile?.id))
-  const protectionUserNameMap = new Map(protectionUsers.map((user) => [user.id, user.username]))
-  const protectionDepartmentNameMap = new Map(protectionDepartments.map((department) => [department.id, department.name]))
-  const normalizedProtectionUserSearch = protectionUserSearch.trim().toLocaleLowerCase('zh-CN')
-  const filteredProtectionUsers = normalizedProtectionUserSearch
-    ? protectionUsers.filter((user) => `${user.username} ${user.email}`.toLocaleLowerCase('zh-CN').includes(normalizedProtectionUserSearch))
-    : protectionUsers
   const describeProtectionPrincipals = (userIds: number[] = [], departmentIds: number[] = []) => [
     ...departmentIds.map((id) => `部门：${protectionDepartmentNameMap.get(id) || `#${id}`}`),
     ...userIds.map((id) => protectionUserNameMap.get(id) || `用户 #${id}`),
@@ -6516,10 +7060,6 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
             ? `该范围由 ${activeProtection.owner_name} 设置，只有创建者或管理员可以修改`
             : ''
   const protectionReleaseBlocked = !selectionState || editLocked || !activeProtection || !canReleaseProtection(activeProtection)
-  const normalizedWhitelistSearch = protectionUserSearch.trim().toLocaleLowerCase('zh-CN')
-  const whitelistDepartments = protectionWhitelistFilter === 'user'
-    ? []
-    : protectionDepartments.filter((department) => !normalizedWhitelistSearch || department.name.toLocaleLowerCase('zh-CN').includes(normalizedWhitelistSearch))
   const whitelistUsers = protectionWhitelistFilter === 'department' ? [] : filteredProtectionUsers
   const buildFilteredProtectionRecordGroups = () => protectionOwnerGroups
     .map((group) => ({
@@ -6540,36 +7080,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
   )
   const selectedCellMasked = currentProtectionItems.some((item) => item.masked_for_current_user)
   const selectedCellFormulaHidden = currentProtectionItems.some((item) => item.formula_hidden_for_current_user)
+  selectionGuardRef.current = { cannotEdit: selectedCellCannotEdit, masked: selectedCellMasked }
   const showSelectionRestriction = selectedCellMasked || selectedCellFormulaHidden || (currentProtectionItems.length > 0 && selectedCellCannotEdit)
-  const onlineCollaborators = Array.from(sheetPresence.reduce((users, entry) => {
-    const current = users.get(entry.userId)
-    const priority = { viewing: 0, selected: 1, editing: 2 }
-    if (!current || priority[entry.state] > priority[current.state]) users.set(entry.userId, entry)
-    return users
-  }, new Map<number, SheetPresenceEntry>()).values())
-    .sort((left, right) => {
-      if (left.userId === profile?.id) return -1
-      if (right.userId === profile?.id) return 1
-      const priority = { editing: 0, selected: 1, viewing: 2 }
-      return priority[left.state] - priority[right.state] || left.username.localeCompare(right.username, 'zh-CN')
-    })
-  const displayedCollaborators = presenceExpanded ? onlineCollaborators : onlineCollaborators.slice(0, 4)
-  // Your own sessions are listed so you can spot a second window, but they never
-  // count as an edit conflict against yourself.
-  const otherEditingCollaborators = onlineCollaborators.filter((entry) => entry.state === 'editing' && entry.userId !== profile?.id)
-  const selfEditingElsewhere = onlineCollaborators.some((entry) => entry.state === 'editing' && entry.userId === profile?.id)
   const currentApprovalStates = selectionState
     ? approvalStates.filter((item) => item.row === selectionState.rowIndex && item.col === selectionState.columnKey)
     : []
-  const pendingApprovalStates = approvalStates.filter((item) => item.status === 'pending')
   const normalizedOptionPickerSearch = optionPickerSearch.trim().toLocaleLowerCase('zh-CN')
   const filteredOptionPickerOptions = optionPickerTarget
     ? optionPickerTarget.options.filter((option) => !normalizedOptionPickerSearch || option.toLocaleLowerCase('zh-CN').includes(normalizedOptionPickerSearch))
     : []
-  const normalizedApprovalUserSearch = approvalUserSearch.trim().toLocaleLowerCase('zh-CN')
-  const filteredApprovalUsers = normalizedApprovalUserSearch
-    ? protectionUsers.filter((user) => `${user.username} ${user.email}`.toLocaleLowerCase('zh-CN').includes(normalizedApprovalUserSearch))
-    : protectionUsers
   const approvalRangeLabel = (rule: AutomationRule) => {
     const target = rule.approval_ranges?.[0]
     const columnNames = (target?.columns || rule.watched_columns || []).map((key) => columnLabelMap.get(key) || key)
@@ -6598,236 +7117,27 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
 
       <SheetMobileControls
         sheetId={sheetId}
-        columnNames={latestSheetRef.current.columns?.map((column) => column.name) ?? []}
+        columnNames={mobileColumnNames}
         ready={!loading && !error && canViewSheet}
         editable={!editLocked}
         selectionEditable={Boolean(selectionState && selectionState.rowIndex >= 0 && !editLocked && !selectedCellCannotEdit && !selectedCellMasked && !selectedCellFormulaHidden)}
         selectionLabel={selectionState?.rangeLabel || ''}
         changeToken={`${searchDataVersion}:${reloadToken || ''}:${searchAccessToken}`}
-        isCellEditing={() => Boolean(getVisibleUniverCellEditor(containerRef.current))}
-        highlightHits={(hits, current) => {
-          searchHighlightRef.current = { hits, current }
-          searchHighlightRendererRef.current()
-        }}
-        readCells={async (commitEditor) => {
-          const generation = ++searchReadGenerationRef.current
-          if (commitEditor) {
-            if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
-            commitActiveCellEditor()
-          }
-          // Background index refreshes must not commit a half-typed cell.
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          if (generation !== searchReadGenerationRef.current) return null
-          const workbook = univerApiRef.current?.univerAPI.getActiveWorkbook()
-          const fWorksheet = workbook?.getActiveSheet()
-          if (!workbook || !fWorksheet) return []
-          // Read the live model directly in sorted row order so large sheets
-          // (tens of thousands of rows) stay responsive and never drop deep rows.
-          const model = fWorksheet.getSheet()
-          const matrix = model.getCellMatrix().getMatrix() as Record<string, Record<string, ICellData | null | undefined> | undefined>
-          const result: SheetSearchCell[] = []
-          const rules = protectionSnapshotRef.current
-          const hiddenRows = new Set(rules.rows.filter((rule) => rule.masked_for_current_user).map((rule) => rule.row_index))
-          const hiddenColumns = new Set(rules.columns.filter((rule) => rule.masked_for_current_user).map((rule) => rule.column_key))
-          const hiddenCells = new Set(rules.cells.filter((rule) => rule.masked_for_current_user).map((rule) => `${rule.row_index}:${rule.column_key}`))
-          const columns = latestSheetRef.current.columns || []
-          const currentPermissions = permissions
-          if (!currentPermissions?.sheet.canView) return []
-          const sheetRowCount = typeof model.getRowCount === 'function' ? model.getRowCount() : 0
-          const maxRows = Math.max(fWorksheet.getMaxRows(), sheetRowCount)
-          const maxColumns = Math.max(fWorksheet.getMaxColumns(), columns.length)
-          // Precompute numeric sorted row indices so output is already row-ordered.
-          const rowIndices = Object.keys(matrix)
-            .map(Number)
-            .filter((row) => Number.isInteger(row) && row >= 1 && row < maxRows && !hiddenRows.has(row - 1))
-            .sort((a, b) => a - b)
-          // Cache column-level view visibility and workbook styles once so styled
-          // text and hyperlink cells never invoke expensive model.getCell per cell.
-          const columnDefs = columns.slice(0, maxColumns)
-          const workbookStyles = (
-            (univerApiRef.current?.univer as { __getInjector?: () => { get: <T>(token: unknown) => T } } | null)
-              ?.__getInjector?.()
-              ?.get<{ getUnit?: (id: string, type?: unknown) => { getStyles?: () => { get?: (id: string) => unknown } } | null } | null | undefined>(IUniverInstanceService)
-              ?.getUnit?.(workbook.getId(), UniverInstanceType.UNIVER_SHEET)
-              ?.getStyles?.()
-          )
-          const stylePatternCache = new Map<string, string>()
-          const getStylePattern = (rawStyle: unknown): string => {
-            if (!rawStyle) return ''
-            if (typeof rawStyle === 'string') {
-              const cached = stylePatternCache.get(rawStyle)
-              if (cached !== undefined) return cached
-              const resolved = workbookStyles?.get?.(rawStyle) as { n?: { pattern?: unknown } } | undefined
-              const pattern = typeof resolved?.n?.pattern === 'string' ? resolved.n.pattern.trim() : ''
-              stylePatternCache.set(rawStyle, pattern)
-              return pattern
-            }
-            const pattern = (rawStyle as { n?: { pattern?: unknown } }).n?.pattern
-            return typeof pattern === 'string' ? pattern.trim() : ''
-          }
-          let sliceStart = performance.now()
-          for (let r = 0; r < rowIndices.length; r += 1) {
-            const row = rowIndices[r]
-            const rowData = matrix[String(row)]
-            if (!rowData) continue
-            const colKeys = Object.keys(rowData)
-            const colIndices = colKeys.length > 1
-              ? colKeys.map(Number).filter((col) => Number.isInteger(col) && col >= 0 && col < maxColumns).sort((a, b) => a - b)
-              : colKeys.map(Number).filter((col) => Number.isInteger(col) && col >= 0 && col < maxColumns)
-            for (let c = 0; c < colIndices.length; c += 1) {
-              const column = colIndices[c]
-              const raw = rowData[String(column)]
-              if (!raw) continue
-              const definition = columnDefs[column]
-              if (!definition || hiddenColumns.has(definition.key) || hiddenCells.has(`${row - 1}:${definition.key}`) || resolveCellPermission(currentPermissions, definition.key, row - 1) === 'none') continue
-              const richText = raw.p ? extractCellRichTextDisplay(raw) : ''
-              const linkUrl = raw.p || raw.f ? extractCellHyperlinkUrl(raw) : ''
-              const value = raw.v ?? richText ?? ''
-              if (value === '••••') continue
-              // Fast path: resolve hyperlinks, strings, cached formulas, and
-              // standard currency/percent/thousands formats in pure JS without
-              // invoking Univer's CELL_CONTENT interceptor chain per cell.
-              let displayed: unknown = raw.p ? (richText || raw.v) : raw.v
-              let needsFallbackEval = false
-              if (!raw.p) {
-                if (raw.v === undefined || raw.v === null) {
-                  needsFallbackEval = Boolean(raw.f || raw.si)
-                } else if (typeof raw.v === 'number') {
-                  const pattern = getStylePattern(raw.s)
-                  if (pattern) {
-                    const fastFormatted = fastFormatSearchNumber(raw.v, pattern)
-                    if (fastFormatted !== null) displayed = fastFormatted
-                    else needsFallbackEval = true
-                  }
-                }
-              }
-              if (needsFallbackEval) {
-                displayed = getDisplayValueFromCell(model.getCell(row, column))
-              }
-              if (displayed === '••••') continue
-              const shown = displayed === null || displayed === undefined ? '' : String(displayed).replace(/\r?\n$/, '')
-              const stored = value === null || value === undefined ? '' : String(value).replace(/\r?\n$/, '')
-              let text = shown && stored && shown !== stored ? `${shown}\n${stored}` : shown || stored
-              if (linkUrl && !text.includes(linkUrl)) {
-                text = text ? `${text}\n${linkUrl}` : linkUrl
-              }
-              if (text) result.push({ row, column, text, lower: text.toLowerCase() })
-            }
-            // Give the browser a frame every ~12ms so large sheets stay responsive.
-            if (performance.now() - sliceStart > 12) {
-              await new Promise<void>((resolve) => setTimeout(resolve, 0))
-              if (generation !== searchReadGenerationRef.current) return null
-              sliceStart = performance.now()
-            }
-          }
-          return result
-        }}
-        focusCell={(row, column) => {
-          containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          // A hit found before rows were deleted or the sheet was reloaded can
-          // point past the end of the sheet; Univer throws for such ranges.
-          if (!worksheet || row < 0 || column < 0 || row >= worksheet.getMaxRows() || column >= worksheet.getMaxColumns()) return
-          worksheet.getRange(row, column, 1, 1).activate()
-          revealSearchHit(worksheet, row, column)
-          syncSelectionState()
-          // Redraw search highlights after the deep scroll settles so surrounding
-          // matches in the new viewport appear immediately.
-          requestAnimationFrame(() => searchHighlightRendererRef.current())
-          window.setTimeout(() => searchHighlightRendererRef.current(), 90)
-        }}
-        moveCell={async (rowDelta, columnDelta) => {
-          if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
-          commitActiveCellEditor()
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          if (!worksheet) return
-          const range = worksheet.getActiveRange()
-          const row = Math.min(worksheet.getMaxRows() - 1, Math.max(1, (range?.getRow() ?? 1) + rowDelta))
-          const column = Math.min(worksheet.getMaxColumns() - 1, Math.max(0, (range?.getColumn() ?? 0) + columnDelta))
-          worksheet.getRange(row, column, 1, 1).activate()
-          revealCell(worksheet, row, column)
-          syncSelectionState()
-        }}
-        undo={async () => {
-          if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
-          commitActiveCellEditor()
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          if (!await univerApiRef.current?.univerAPI.undo()) throw new Error('没有可撤销的操作（重新打开表格后可使用版本历史恢复）')
-          syncSelectionState()
-          await persistRef.current?.()
-        }}
-        redo={async () => {
-          if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
-          commitActiveCellEditor()
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          if (!await univerApiRef.current?.univerAPI.redo()) throw new Error('没有可重做的操作')
-          syncSelectionState()
-          await persistRef.current?.()
-        }}
-        readSelected={() => {
-          const range = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getActiveRange()
-          const column = latestSheetRef.current.columns?.[range?.getColumn() ?? -1]
-          if (!range || !column || range.getRow() < 1 || !permissions?.sheet.canView || resolveCellPermission(permissions, column.key, range.getRow() - 1) === 'none') return null
-          const row = range.getRow() - 1
-          const rules = protectionSnapshotRef.current
-          if (rules.rows.some((rule) => rule.row_index === row && rule.masked_for_current_user) || rules.columns.some((rule) => rule.column_key === column.key && rule.masked_for_current_user) || rules.cells.some((rule) => rule.row_index === row && rule.column_key === column.key && rule.masked_for_current_user)) return null
-          return { row: range.getRow(), column: range.getColumn(), value: String(range.getFormula() || (range.getValue() ?? '')) }
-        }}
-        writeSelected={async (value, expected) => {
-          const range = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getActiveRange()
-          const column = latestSheetRef.current.columns?.[range?.getColumn() ?? -1]
-          if (!range || range.getRow() !== expected.row || range.getColumn() !== expected.column) throw new Error('选区已变化，请回到原单元格或重新打开编辑')
-          if (!column || range.getRow() < 1 || editLocked || selectedCellCannotEdit || selectedCellMasked || !canEditCell(column.key, range.getRow() - 1)) throw new Error('这个单元格不可编辑')
-          if (column.type === 'formula' && !value.trim().startsWith('=')) throw new Error('公式列不能写入普通值，请先明确取消该列公式')
-          // A range selection must not turn the phone's one-cell editor into a
-          // bulk overwrite. Only edit its active/top-left cell.
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          worksheet?.getRange(range.getRow(), range.getColumn(), 1, 1).setValue(mobileCellValue(value, column.type))
-          syncSelectionState()
-          await persistRef.current?.()
-        }}
-        extendSelection={async (rowDelta, columnDelta) => {
-          // Touch has no shift+arrow: grow or shrink the range from its
-          // bottom-right corner, keeping the anchor cell in place.
-          containerRef.current?.dispatchEvent(new Event('yaerp-stop-touch-pan'))
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          const range = worksheet?.getActiveRange()
-          if (!worksheet || !range) return
-          const startRow = range.getRow()
-          const startColumn = range.getColumn()
-          const endRow = Math.min(worksheet.getMaxRows() - 1, Math.max(startRow, startRow + range.getHeight() - 1 + rowDelta))
-          const endColumn = Math.min(worksheet.getMaxColumns() - 1, Math.max(startColumn, startColumn + range.getWidth() - 1 + columnDelta))
-          worksheet.getRange(startRow, startColumn, endRow - startRow + 1, endColumn - startColumn + 1).activate()
-          revealCell(worksheet, endRow, endColumn)
-          syncSelectionState()
-        }}
-        clearSelected={async () => {
-          if (imeComposingRef.current) throw new Error('请先完成正在输入的文字')
-          commitActiveCellEditor()
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          const range = worksheet?.getActiveRange()
-          if (!worksheet || !range) throw new Error('请先选择要清除的单元格')
-          if (editLocked || selectedCellCannotEdit || selectedCellMasked) throw new Error('这个单元格不可编辑')
-          // Same command as the Delete key, so permissions and undo behave alike.
-          const cleared = await univerApiRef.current?.univerAPI.executeCommand(ClearSelectionContentCommand.id)
-          if (!cleared) throw new Error('清除失败，所选单元格可能受保护')
-          syncSelectionState()
-          await persistRef.current?.()
-        }}
-        pastePlain={async () => {
-          if (editLocked) throw new Error('当前表格不可编辑')
-          commitActiveCellEditor()
-          await pastePlainRef.current?.()
-        }}
+        isCellEditing={mobileIsCellEditing}
+        highlightHits={mobileHighlightHits}
+        readCells={mobileReadCells}
+        focusCell={mobileFocusCell}
+        moveCell={mobileMoveCell}
+        undo={mobileUndo}
+        redo={mobileRedo}
+        readSelected={mobileReadSelected}
+        writeSelected={mobileWriteSelected}
+        extendSelection={mobileExtendSelection}
+        clearSelected={mobileClearSelected}
+        pastePlain={mobilePastePlain}
         onSave={handleManualSave}
         hasFilter={hasFilter}
-        onToggleFilter={async () => {
-          if (hasFilter) await handleClearFilter()
-          else await handleEnableFilter()
-        }}
+        onToggleFilter={mobileToggleFilter}
       />
 
       <FormulaErrorTooltip hint={formulaErrorHint} containerRef={containerRef} />
@@ -6835,15 +7145,9 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         scanToken={formulaScanToken}
         ready={!loading && !error && canViewSheet}
         editable={!editLocked}
-        getSheet={() => univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet() ?? null}
-        focusCell={(row, column) => {
-          const worksheet = univerApiRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet()
-          if (!worksheet || row < 0 || column < 0 || row >= worksheet.getMaxRows() || column >= worksheet.getMaxColumns()) return
-          worksheet.getRange(row, column, 1, 1).activate()
-          worksheet.scrollToCell(row, column)
-          syncSelectionState()
-        }}
-        onRepaired={() => schedulePersistRef.current?.()}
+        getSheet={bannerGetSheet}
+        focusCell={bannerFocusCell}
+        onRepaired={bannerOnRepaired}
       />
       <SheetAISelectionBar
         selection={liveActiveSelectionDetail}
@@ -6999,12 +7303,15 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
         </div>
       )}
 
-      {/* Floating toolbar — collapsible, hidden when any overlay/panel is open */}
+      {/* Floating toolbar — collapsible, hidden when any overlay/panel is open.
+          Desktop sits cleanly above the AI 助手 (+1.25rem..+3.75rem) pill;
+          mobile hides duplicate Save & Tx quick circles (Save lives in the bottom mobile dock,
+          and plain-text conversion is available inside the expanded tools menu). */}
       {showFabs && (
-        <div className={`sheet-floating-stack pointer-events-none fixed bottom-36 z-[70] flex flex-col items-end gap-2 transition-opacity duration-200 [&_button]:pointer-events-auto md:bottom-[calc(var(--sheet-tabbar-offset)+5.5rem)] ${toolbarExpanded ? 'opacity-100' : 'opacity-85 hover:opacity-100 focus-within:opacity-100'} ${univerSidebarOpen ? 'right-[22rem] md:right-[24rem]' : 'right-4'}`}>
+        <div className={`sheet-floating-stack pointer-events-none fixed bottom-36 z-[70] flex flex-col items-end gap-2 transition-opacity duration-200 [&_button]:pointer-events-auto md:bottom-[calc(var(--sheet-tabbar-offset)+4.75rem)] ${toolbarExpanded ? 'opacity-100' : 'opacity-85 hover:opacity-100 focus-within:opacity-100'} ${univerSidebarOpen ? 'right-[22rem] md:right-[24rem]' : 'right-3 md:right-5'}`}>
           {/* Expanded grouped tools panel — labeled actions instead of blind floating circles */}
           {toolbarExpanded && (
-            <div className="pointer-events-auto w-[min(17.5rem,calc(100vw-1rem))] max-h-[min(calc(100vh-14rem),28rem)] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white/98 p-2.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-bottom-2 duration-150">
+            <div className="pointer-events-auto w-[min(17.5rem,calc(100vw-1rem))] max-h-[min(calc(100vh-17rem),26rem)] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white/98 p-2.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-bottom-2 duration-150">
               <div className="mb-1.5 flex items-center justify-between px-1.5">
                 <span className="text-[11px] font-semibold tracking-wide text-slate-400">表格快捷工具</span>
                 <button
@@ -7061,6 +7368,19 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
                     >
                       <ImagePlus className="h-4 w-4 shrink-0 text-slate-500" />
                       <span>插入图片到单元格</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolbarExpanded(false)
+                        convertPlainTextSelection()
+                      }}
+                      disabled={editLocked}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-amber-700 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50 md:hidden"
+                      aria-label="转为纯文本（所选区域）"
+                    >
+                      <RemoveFormatting className="h-4 w-4 shrink-0" />
+                      <span>选区转为纯文本</span>
                     </button>
                   </div>
                 </div>
@@ -7187,43 +7507,45 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
               </div>
             </div>
           )}
-          {/* Always visible compact action bar: plain text conversion + Save + Toolbar toggle */}
+          {/* Always visible compact action bar: desktop shows Tx + Save + Tools; mobile shows only compact Tools (Save is already in the bottom mobile dock). */}
           <div className="flex items-center gap-2">
-            <FloatingToolHint label="把所选区域内的富文本、换行转为纯文本（链接会保留）">
-              <button
-                type="button"
-                data-plain-text-convert-selection="true"
-                onClick={convertPlainTextSelection}
-                disabled={editLocked}
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-white text-amber-600 shadow-lg transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
-                aria-label="转为纯文本（所选区域）"
-              >
-                <RemoveFormatting className="h-4 w-4" />
-              </button>
-            </FloatingToolHint>
-            <FloatingToolHint label={saveStatus === 'saving' ? '正在保存' : saveStatus === 'saved' ? '已保存' : '保存表格 (Ctrl+S)'}>
-              <button
-                type="button"
-                onClick={handleManualSave}
-                disabled={editLocked}
-                className={`flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
-                  saveStatus === 'saving'
-                    ? 'bg-amber-500 text-white'
-                    : saveStatus === 'saved'
-                    ? 'bg-emerald-500 text-white'
-                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                } disabled:cursor-not-allowed disabled:opacity-50`}
-                aria-label="保存表格"
-              >
-                <Save className="h-4 w-4" />
-                <span className="hidden sm:inline">{saveStatus === 'saving' ? '保存中' : saveStatus === 'saved' ? '已保存' : '保存'}</span>
-              </button>
-            </FloatingToolHint>
+            <div className="hidden items-center gap-2 md:flex">
+              <FloatingToolHint label="把所选区域内的富文本、换行转为纯文本（链接会保留）">
+                <button
+                  type="button"
+                  data-plain-text-convert-selection="true"
+                  onClick={convertPlainTextSelection}
+                  disabled={editLocked}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-amber-200 bg-white text-amber-600 shadow-lg transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-label="转为纯文本（所选区域）"
+                >
+                  <RemoveFormatting className="h-4 w-4" />
+                </button>
+              </FloatingToolHint>
+              <FloatingToolHint label={saveStatus === 'saving' ? '正在保存' : saveStatus === 'saved' ? '已保存' : '保存表格 (Ctrl+S)'}>
+                <button
+                  type="button"
+                  onClick={handleManualSave}
+                  disabled={editLocked}
+                  className={`flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
+                    saveStatus === 'saving'
+                      ? 'bg-amber-500 text-white'
+                      : saveStatus === 'saved'
+                      ? 'bg-emerald-500 text-white'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  } disabled:cursor-not-allowed disabled:opacity-50`}
+                  aria-label="保存表格"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{saveStatus === 'saving' ? '保存中' : saveStatus === 'saved' ? '已保存' : '保存'}</span>
+                </button>
+              </FloatingToolHint>
+            </div>
             <FloatingToolHint label={toolbarExpanded ? '收起表格工具' : '展开表格工具'}>
               <button
                 type="button"
                 onClick={() => setToolbarExpanded((v) => !v)}
-                className={`relative flex h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold shadow-lg transition ${
+                className={`relative flex h-9 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-semibold shadow-lg transition md:h-10 md:px-3 ${
                   toolbarExpanded
                     ? 'bg-[#244363] text-white hover:bg-[#1e3854]'
                     : 'bg-[#2F567E] text-white hover:bg-[#254566]'
@@ -8068,3 +8390,5 @@ export default function UniverSheetEditor({ workbookId, workbookName, workbookSh
     </div>
   )
 }
+
+export default memo(UniverSheetEditor)

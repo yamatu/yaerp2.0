@@ -36,25 +36,31 @@ func ApplyRawCellPatchesToConfig(
 		return nil, false, ErrSheetSnapshotMissing
 	}
 
-	var configMap map[string]json.RawMessage
-	if err := json.Unmarshal(existingConfig, &configMap); err != nil {
-		return nil, false, fmt.Errorf("parse sheet config: %w", err)
+	configMap, ok := splitJSONObjectRaw(existingConfig)
+	if !ok {
+		if err := json.Unmarshal(existingConfig, &configMap); err != nil {
+			return nil, false, fmt.Errorf("parse sheet config: %w", err)
+		}
 	}
 	sheetRaw, ok := configMap["univerSheetData"]
 	if !ok || len(bytes.TrimSpace(sheetRaw)) == 0 || bytes.Equal(bytes.TrimSpace(sheetRaw), []byte("null")) {
 		return nil, false, ErrSheetSnapshotMissing
 	}
 
-	var sheetMap map[string]json.RawMessage
-	if err := json.Unmarshal(sheetRaw, &sheetMap); err != nil {
-		return nil, false, fmt.Errorf("parse univerSheetData: %w", err)
+	sheetMap, ok := splitJSONObjectRaw(sheetRaw)
+	if !ok {
+		if err := json.Unmarshal(sheetRaw, &sheetMap); err != nil {
+			return nil, false, fmt.Errorf("parse univerSheetData: %w", err)
+		}
 	}
 
 	mutated := false
 	if len(cellPatches) > 0 {
 		rowMap := map[string]json.RawMessage{}
 		if rawCellData, exists := sheetMap["cellData"]; exists && len(bytes.TrimSpace(rawCellData)) > 0 && !bytes.Equal(bytes.TrimSpace(rawCellData), []byte("null")) {
-			if err := json.Unmarshal(rawCellData, &rowMap); err != nil {
+			if parsedRows, fastOK := splitJSONObjectRaw(rawCellData); fastOK {
+				rowMap = parsedRows
+			} else if err := json.Unmarshal(rawCellData, &rowMap); err != nil {
 				return nil, false, fmt.Errorf("parse univerSheetData.cellData: %w", err)
 			}
 		}
@@ -72,7 +78,9 @@ func ApplyRawCellPatchesToConfig(
 
 			existingRowCols := map[string]json.RawMessage{}
 			if existingRowRaw, hasRow := rowMap[rowKey]; hasRow && len(bytes.TrimSpace(existingRowRaw)) > 0 && !bytes.Equal(bytes.TrimSpace(existingRowRaw), []byte("null")) {
-				if err := json.Unmarshal(existingRowRaw, &existingRowCols); err != nil {
+				if parsedCols, fastOK := splitJSONObjectRaw(existingRowRaw); fastOK {
+					existingRowCols = parsedCols
+				} else if err := json.Unmarshal(existingRowRaw, &existingRowCols); err != nil {
 					existingRowCols = map[string]json.RawMessage{}
 				}
 			}
@@ -105,7 +113,7 @@ func ApplyRawCellPatchesToConfig(
 			if len(existingRowCols) == 0 {
 				delete(rowMap, rowKey)
 			} else {
-				encodedRow, err := json.Marshal(existingRowCols)
+				encodedRow, err := marshalRawObjectMap(existingRowCols)
 				if err != nil {
 					return nil, false, fmt.Errorf("marshal patched row %s: %w", rowKey, err)
 				}
@@ -114,7 +122,7 @@ func ApplyRawCellPatchesToConfig(
 		}
 
 		if mutated {
-			encodedCellData, err := json.Marshal(rowMap)
+			encodedCellData, err := marshalRawObjectMap(rowMap)
 			if err != nil {
 				return nil, false, fmt.Errorf("marshal patched cellData: %w", err)
 			}
@@ -139,7 +147,7 @@ func ApplyRawCellPatchesToConfig(
 				}
 			}
 
-			encodedSheet, err := json.Marshal(sheetMap)
+			encodedSheet, err := marshalRawObjectMap(sheetMap)
 			if err != nil {
 				return nil, false, fmt.Errorf("marshal patched univerSheetData: %w", err)
 			}
@@ -150,7 +158,11 @@ func ApplyRawCellPatchesToConfig(
 	if len(stylesPatch) > 0 {
 		stylesMap := map[string]json.RawMessage{}
 		if rawStyles, exists := configMap["univerStyles"]; exists && len(bytes.TrimSpace(rawStyles)) > 0 && !bytes.Equal(bytes.TrimSpace(rawStyles), []byte("null")) {
-			_ = json.Unmarshal(rawStyles, &stylesMap)
+			if parsedStyles, fastOK := splitJSONObjectRaw(rawStyles); fastOK {
+				stylesMap = parsedStyles
+			} else {
+				_ = json.Unmarshal(rawStyles, &stylesMap)
+			}
 		}
 		stylesMutated := false
 		for styleID, rawStyle := range stylesPatch {
@@ -163,7 +175,7 @@ func ApplyRawCellPatchesToConfig(
 			}
 		}
 		if stylesMutated {
-			encodedStyles, err := json.Marshal(stylesMap)
+			encodedStyles, err := marshalRawObjectMap(stylesMap)
 			if err != nil {
 				return nil, false, fmt.Errorf("marshal patched univerStyles: %w", err)
 			}
@@ -175,7 +187,7 @@ func ApplyRawCellPatchesToConfig(
 	if !mutated {
 		return existingConfig, false, nil
 	}
-	encodedConfig, err := json.Marshal(configMap)
+	encodedConfig, err := marshalRawObjectMap(configMap)
 	if err != nil {
 		return nil, false, fmt.Errorf("marshal patched sheet config: %w", err)
 	}
@@ -259,11 +271,15 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 	// overwrite hidden/masked or protected cells (including columns beyond
 	// len(columnKeys)). Also collect server-derived cell changes so the approval
 	// interceptor cannot be bypassed by omitting req.CellChanges.
+	type patchChangeKey struct {
+		row int
+		col string
+	}
 	workingPatches := make(map[string]map[string]json.RawMessage, len(req.CellPatches))
 	derivedChanges := make([]model.CellUpdate, 0, len(req.CellChanges))
-	seenChangeKey := make(map[string]bool, len(req.CellChanges))
+	seenChangeKey := make(map[patchChangeKey]bool, len(req.CellChanges))
 	for _, change := range req.CellChanges {
-		seenChangeKey[fmt.Sprintf("%d:%s", change.Row, change.Col)] = true
+		seenChangeKey[patchChangeKey{row: change.Row, col: change.Col}] = true
 		derivedChanges = append(derivedChanges, change)
 	}
 	for rowKey, cols := range req.CellPatches {
@@ -281,10 +297,8 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 			if !accessCache.isAdmin {
 				// Skip masked placeholder round-trips on hidden/masked cells.
 				if cellIsRestored(accessCache.protections, accessCache.matrix, dataRowIndex, columnKey, userID, accessCache.departmentIDs) {
-					var parsed any
-					_ = json.Unmarshal(rawCell, &parsed)
 					if protectionPreventsCellEdit(accessCache.protections, dataRowIndex, columnKey, userID, accessCache.departmentIDs) ||
-						isMaskedPlaceholderCell(parsed) {
+						isMaskedPlaceholderRawCell(rawCell) {
 						continue
 					}
 				}
@@ -304,9 +318,9 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 			}
 			workingPatches[rowKey][colKey] = rawCell
 			if dataRowIndex >= 0 {
-				changeKey := fmt.Sprintf("%d:%s", dataRowIndex, columnKey)
-				if !seenChangeKey[changeKey] {
-					seenChangeKey[changeKey] = true
+				ck := patchChangeKey{row: dataRowIndex, col: columnKey}
+				if !seenChangeKey[ck] {
+					seenChangeKey[ck] = true
 					var cellObj map[string]json.RawMessage
 					valRaw := json.RawMessage("null")
 					if json.Unmarshal(rawCell, &cellObj) == nil && cellObj != nil {
@@ -366,11 +380,16 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 		}
 	}
 
-	appliedChanges, err := s.DropHiddenFormulaChanges(userID, existing, cellResult.AppliedChanges)
-	if err != nil {
-		return nil, nil, nil, err
+	if !accessCache.isAdmin && hasHiddenFormulaProtection(accessCache.protections) && len(cellResult.AppliedChanges) > 0 {
+		kept := cellResult.AppliedChanges[:0:0]
+		for _, change := range cellResult.AppliedChanges {
+			if protectionHidesFormula(accessCache.protections, change.Row, change.Col, userID, false, accessCache.departmentIDs) {
+				continue
+			}
+			kept = append(kept, change)
+		}
+		cellResult.AppliedChanges = kept
 	}
-	cellResult.AppliedChanges = appliedChanges
 
 	patchedConfig, mutated, err := ApplyRawCellPatchesToConfig(existing.Config, workingPatches, req.StylesPatch)
 	if err != nil {
@@ -409,25 +428,26 @@ func (s *SheetService) ApplySheetCellPatchesForUser(
 	}
 
 	outcome := &SheetSaveOutcome{}
-	recomputed, err := s.recomputeHiddenFormulasForSave(userID, existing, next)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if recomputed != nil {
-		next.Config = recomputed.config
-		outcome.ComputedValues = recomputed.values
-		outcome.ComputedFormulas = recomputed.formulas
+	if !accessCache.isAdmin && hasHiddenFormulaProtection(accessCache.protections) {
+		recomputed, err := s.recomputeHiddenFormulasForSave(userID, existing, next)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if recomputed != nil {
+			next.Config = recomputed.config
+			outcome.ComputedValues = recomputed.values
+			outcome.ComputedFormulas = recomputed.formulas
+		}
 	}
 
-	history, err := s.beginHistory(userID, next.ID, "web", "sheet.update", "保存工作表快照", true)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	if err := s.sheetRepo.UpdateSheet(next); err != nil {
 		return nil, nil, nil, err
 	}
-	if s.history != nil && history != nil {
-		s.history.completeMutationLater(history)
+	if s.history != nil {
+		// Record version history & audit diff off the HTTP hot path using the
+		// in-memory before/after snapshots so the editor never waits for
+		// multi-MB DB snapshot reloads or full JSON canonicalization.
+		s.history.recordSheetTransitionAsync(userID, existing, next, "web", "sheet.update", "保存工作表快照", true)
 	}
 	return next, cellResult, outcome, nil
 }

@@ -241,7 +241,7 @@ export function OrdoroLabelModal({
   };
 
   return (
-    <div data-movable-dialog className="fixed inset-0 z-[75] flex items-end justify-center bg-slate-950/50 backdrop-blur-[1px] sm:items-center sm:p-4">
+    <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 backdrop-blur-[1px] sm:items-center sm:p-4">
       <div
         role="dialog"
         aria-label="Ordoro 装箱单"

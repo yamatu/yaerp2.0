@@ -105,9 +105,15 @@ export function normalizeUniverFormula(formula: string) {
   return `=${trimmed}`
 }
 
+const numberFormatPatternCache = new Map<string, string>()
+const MAX_NUMBER_FORMAT_CACHE = 512
+
 export function normalizeUniverNumberFormatPattern(pattern: string) {
   const source = pattern.trim()
   if (!source) return ''
+
+  const cached = numberFormatPatternCache.get(source)
+  if (cached !== undefined) return cached
 
   let normalized = ''
   let inQuote = false
@@ -134,18 +140,27 @@ export function normalizeUniverNumberFormatPattern(pattern: string) {
     normalized += current
   }
 
-  return normalized
+  const result = normalized
     .replace(/\[\$([^\]-]*)(?:-[^\]]+)?\]/g, (_token, symbol: string) => symbol.trim() ? `"${symbol.trim()}"` : '')
     .trim()
+
+  if (numberFormatPatternCache.size >= MAX_NUMBER_FORMAT_CACHE) {
+    const oldest = numberFormatPatternCache.keys().next().value
+    if (oldest !== undefined) numberFormatPatternCache.delete(oldest)
+  }
+  numberFormatPatternCache.set(source, result)
+  return result
 }
 
 export function normalizeUniverStyleMap(styles: Record<string, unknown> | undefined) {
   if (!styles) return {}
   const normalized: Record<string, unknown> = {}
-  Object.entries(styles).forEach(([key, rawStyle]) => {
+  for (const key in styles) {
+    if (!Object.prototype.hasOwnProperty.call(styles, key)) continue
+    const rawStyle = styles[key]
     if (!rawStyle || typeof rawStyle !== 'object') {
       normalized[key] = rawStyle
-      return
+      continue
     }
     const style = { ...(rawStyle as Record<string, unknown>) }
     const numberFormat = style.n
@@ -157,7 +172,7 @@ export function normalizeUniverStyleMap(styles: Record<string, unknown> | undefi
       }
     }
     normalized[key] = style
-  })
+  }
   return normalized
 }
 

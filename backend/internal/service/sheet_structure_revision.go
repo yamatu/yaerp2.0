@@ -196,6 +196,133 @@ func scanTopLevelInt64Field(data []byte, targetKey string) (int64, bool) {
 	return 0, false
 }
 
+// scanTopLevelRawFields extracts the raw JSON values of the requested top-level
+// object keys without decoding nested payloads such as univerSheetData or
+// univerStyles. Returns ok=false if data is not a well-formed top-level JSON
+// object so callers can fall back to encoding/json for strict error reporting.
+func scanTopLevelRawFields(data []byte, targets ...string) (map[string]json.RawMessage, bool) {
+	n := len(data)
+	skipWS := func(i int) int {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+			i++
+		}
+		return i
+	}
+	skipString := func(i int) (int, bool) {
+		if i >= n || data[i] != '"' {
+			return i, false
+		}
+		i++
+		for i < n {
+			c := data[i]
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				return i + 1, true
+			}
+			i++
+		}
+		return n, false
+	}
+	skipValue := func(i int) (int, bool) {
+		i = skipWS(i)
+		if i >= n {
+			return n, false
+		}
+		switch data[i] {
+		case '"':
+			return skipString(i)
+		case '{', '[':
+			depth := 0
+			for i < n {
+				switch data[i] {
+				case '"':
+					var ok bool
+					i, ok = skipString(i)
+					if !ok {
+						return n, false
+					}
+					continue
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						return i + 1, true
+					}
+				}
+				i++
+			}
+			return n, false
+		default:
+			for i < n && data[i] != ',' && data[i] != '}' && data[i] != ']' && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r' {
+				i++
+			}
+			return i, true
+		}
+	}
+
+	i := skipWS(0)
+	if i >= n || data[i] != '{' {
+		return nil, false
+	}
+	result := make(map[string]json.RawMessage, len(targets))
+	i = skipWS(i + 1)
+	if i < n && data[i] == '}' {
+		return result, true
+	}
+
+	remaining := len(targets)
+	for i < n {
+		i = skipWS(i)
+		if i >= n || data[i] != '"' {
+			return nil, false
+		}
+		keyStart := i + 1
+		keyEnd, ok := skipString(i)
+		if !ok {
+			return nil, false
+		}
+		keySlice := data[keyStart : keyEnd-1]
+		i = skipWS(keyEnd)
+		if i >= n || data[i] != ':' {
+			return nil, false
+		}
+		valStart := skipWS(i + 1)
+		valEnd, ok := skipValue(valStart)
+		if !ok {
+			return nil, false
+		}
+		for _, target := range targets {
+			if len(keySlice) == len(target) && string(keySlice) == target {
+				if _, seen := result[target]; !seen {
+					remaining--
+				}
+				result[target] = json.RawMessage(data[valStart:valEnd])
+				break
+			}
+		}
+		if remaining == 0 {
+			return result, true
+		}
+		i = skipWS(valEnd)
+		if i >= n {
+			return nil, false
+		}
+		if data[i] == ',' {
+			i++
+			continue
+		}
+		if data[i] == '}' {
+			return result, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
 // WithSheetStructureRevision stores revision in config. The client echoes the
 // config it loaded, so the server always overwrites the value with its own.
 func WithSheetStructureRevision(config json.RawMessage, revision int64) (json.RawMessage, error) {
@@ -349,17 +476,11 @@ func deriveDiffCellUpdates(sheetID int64, existingConfig, nextConfig, existingCo
 		}
 		return columnIndexToLetters(colIdx)
 	}
-	seen := make(map[string]struct{})
 	var diffs []model.CellUpdate
-	checkCell := func(rowKey, colKeyStr string, oldRaw, newRaw json.RawMessage) {
-		cellKey := rowKey + ":" + colKeyStr
-		if _, done := seen[cellKey]; done {
-			return
-		}
-		seen[cellKey] = struct{}{}
-		worksheetRow, rErr := strconv.Atoi(rowKey)
-		colIdx, cErr := strconv.Atoi(colKeyStr)
-		if rErr != nil || cErr != nil || worksheetRow < 1 || colIdx < 0 {
+	appendDiffIfChanged := func(worksheetRow, colIdx int, oldRaw, newRaw json.RawMessage) {
+		// Unchanged cells (~99.9% on large snapshots) are settled by raw byte
+		// comparison with zero JSON decoding or allocation.
+		if sameJSONText(oldRaw, newRaw) {
 			return
 		}
 		oldVal := rawCellValue(oldRaw)
@@ -379,15 +500,43 @@ func deriveDiffCellUpdates(sheetID int64, existingConfig, nextConfig, existingCo
 		})
 	}
 	for rowKey, nextRow := range nextCells {
+		worksheetRow, rErr := strconv.Atoi(rowKey)
+		if rErr != nil || worksheetRow < 1 {
+			continue
+		}
 		existingRow := existingCells[rowKey]
 		for colKeyStr, newRaw := range nextRow {
-			checkCell(rowKey, colKeyStr, existingRow[colKeyStr], newRaw)
+			var oldRaw json.RawMessage
+			if existingRow != nil {
+				oldRaw = existingRow[colKeyStr]
+			}
+			if sameJSONText(oldRaw, newRaw) {
+				continue
+			}
+			colIdx, cErr := strconv.Atoi(colKeyStr)
+			if cErr != nil || colIdx < 0 {
+				continue
+			}
+			appendDiffIfChanged(worksheetRow, colIdx, oldRaw, newRaw)
 		}
 	}
 	for rowKey, existingRow := range existingCells {
+		worksheetRow, rErr := strconv.Atoi(rowKey)
+		if rErr != nil || worksheetRow < 1 {
+			continue
+		}
 		nextRow := nextCells[rowKey]
 		for colKeyStr, oldRaw := range existingRow {
-			checkCell(rowKey, colKeyStr, oldRaw, nextRow[colKeyStr])
+			if nextRow != nil {
+				if _, exists := nextRow[colKeyStr]; exists {
+					continue
+				}
+			}
+			colIdx, cErr := strconv.Atoi(colKeyStr)
+			if cErr != nil || colIdx < 0 {
+				continue
+			}
+			appendDiffIfChanged(worksheetRow, colIdx, oldRaw, nil)
 		}
 	}
 	return diffs

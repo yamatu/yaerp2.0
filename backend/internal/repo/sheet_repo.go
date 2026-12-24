@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/lib/pq"
 	"yaerp/internal/model"
 )
 
@@ -233,6 +234,180 @@ func (r *SheetRepo) ListWorkbooks(ownerID *int64, page, size int) ([]model.Workb
 	return wbs, total, nil
 }
 
+// ListAllActiveWorkbooks lists active workbooks up to limit without running a
+// redundant COUNT(*) query when the caller computes its own filtered total.
+func (r *SheetRepo) ListAllActiveWorkbooks(limit int) ([]model.Workbook, error) {
+	if limit <= 0 {
+		limit = 10000
+	}
+	rows, err := r.db.Query(
+		`SELECT w.id, w.name, w.description, w.owner_id, u.username, w.folder_id, w.metadata, w.is_template, w.status, w.created_at, w.updated_at
+		 FROM workbooks w
+		 LEFT JOIN users u ON u.id = w.owner_id
+		 WHERE w.deleted_at IS NULL
+		 ORDER BY w.updated_at DESC, w.id DESC
+		 LIMIT $1`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active workbooks: %w", err)
+	}
+	defer rows.Close()
+
+	wbs := make([]model.Workbook, 0)
+	for rows.Next() {
+		var wb model.Workbook
+		if err := rows.Scan(&wb.ID, &wb.Name, &wb.Description, &wb.OwnerID, &wb.OwnerName, &wb.FolderID, &wb.Metadata, &wb.IsTemplate, &wb.Status, &wb.CreatedAt, &wb.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan active workbook: %w", err)
+		}
+		wbs = append(wbs, wb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active workbooks: %w", err)
+	}
+	return wbs, nil
+}
+
+// GetCandidateWorkbookIDsForUser returns in one query every active workbook ID
+// where the user, their roles, or their departments have any sheet/cell grant
+// or where a sheet carries visual protections. Callers combine this with owner,
+// public, and folder visibility checks so GET /api/workbooks skips hundreds of
+// unreachable workbooks without executing N+1 per-sheet permission queries.
+func (r *SheetRepo) GetCandidateWorkbookIDsForUser(userID int64, roleIDs, departmentIDs []int64) (map[int64]bool, error) {
+	if roleIDs == nil {
+		roleIDs = []int64{}
+	}
+	if departmentIDs == nil {
+		departmentIDs = []int64{}
+	}
+	rows, err := r.db.Query(
+		`SELECT DISTINCT s.workbook_id
+		 FROM sheets s
+		 JOIN workbooks w ON w.id = s.workbook_id AND w.deleted_at IS NULL
+		 WHERE s.id IN (
+			 SELECT sheet_id FROM user_sheet_permissions
+			 WHERE user_id = $1 AND (can_view OR can_edit OR can_delete OR can_export)
+			 UNION
+			 SELECT sheet_id FROM principal_sheet_permissions
+			 WHERE ((principal_type = 'user' AND principal_id = $1)
+				 OR (principal_type = 'department' AND principal_id = ANY($3::bigint[])))
+			   AND (can_view OR can_edit OR can_delete OR can_export)
+			 UNION
+			 SELECT sheet_id FROM principal_cell_permissions
+			 WHERE ((principal_type = 'user' AND principal_id = $1)
+				 OR (principal_type = 'department' AND principal_id = ANY($3::bigint[])))
+			   AND permission <> 'none'
+			 UNION
+			 SELECT sheet_id FROM sheet_permissions
+			 WHERE role_id = ANY($2::bigint[])
+			   AND (can_view OR can_edit OR can_delete OR can_export)
+			 UNION
+			 SELECT sheet_id FROM cell_permissions
+			 WHERE role_id = ANY($2::bigint[])
+			   AND permission <> 'none'
+		 )
+		 OR (
+			 s.config->'protections' IS NOT NULL
+			 AND s.config->'protections' <> '{}'::jsonb
+			 AND s.config->'protections' <> 'null'::jsonb
+		 )`,
+		userID, pq.Array(roleIDs), pq.Array(departmentIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list candidate workbooks for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	result := make(map[int64]bool)
+	for rows.Next() {
+		var workbookID int64
+		if err := rows.Scan(&workbookID); err != nil {
+			return nil, fmt.Errorf("scan candidate workbook id: %w", err)
+		}
+		result[workbookID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate candidate workbook ids: %w", err)
+	}
+	return result, nil
+}
+
+// HasAssignedWorkbookCopies reports via the partial metadata index whether any
+// active workbook is an assigned copy of sourceWorkbookID.
+func (r *SheetRepo) HasAssignedWorkbookCopies(sourceWorkbookID int64) (bool, error) {
+	if sourceWorkbookID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS(
+			SELECT 1 FROM workbooks
+			WHERE deleted_at IS NULL AND metadata->>'source_workbook_id' = $1
+		)`,
+		strconv.FormatInt(sourceWorkbookID, 10),
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check assigned workbook copies: %w", err)
+	}
+	return exists, nil
+}
+
+// GetSheetWorkbookID reads only the parent workbook ID of a sheet without
+// touching its TOASTed config JSONB blob.
+func (r *SheetRepo) GetSheetWorkbookID(sheetID int64) (int64, error) {
+	var workbookID int64
+	err := r.db.QueryRow(`SELECT workbook_id FROM sheets WHERE id = $1`, sheetID).Scan(&workbookID)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("sheet %d not found", sheetID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("get sheet workbook id: %w", err)
+	}
+	return workbookID, nil
+}
+
+// ListSheetNamesByWorkbook returns only the sheet names of a workbook without
+// reading any worksheet config payloads.
+func (r *SheetRepo) ListSheetNamesByWorkbook(workbookID int64) ([]string, error) {
+	rows, err := r.db.Query(
+		`SELECT name FROM sheets WHERE workbook_id = $1 ORDER BY sort_order, id`,
+		workbookID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list sheet names: %w", err)
+	}
+	defer rows.Close()
+
+	names := make([]string, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan sheet name: %w", err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sheet names: %w", err)
+	}
+	return names, nil
+}
+
+// CopyRows copies all legacy rows from sourceSheetID to targetSheetID in a
+// single SQL INSERT...SELECT without materializing rows in Go memory.
+func (r *SheetRepo) CopyRows(sourceSheetID, targetSheetID, actorID int64) error {
+	_, err := r.db.Exec(
+		`INSERT INTO rows (sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
+		 SELECT $2, row_index, data, $3, $3, NOW(), NOW()
+		 FROM rows
+		 WHERE sheet_id = $1`,
+		sourceSheetID, targetSheetID, actorID,
+	)
+	if err != nil {
+		return fmt.Errorf("copy rows from sheet %d to %d: %w", sourceSheetID, targetSheetID, err)
+	}
+	return nil
+}
+
 func (r *SheetRepo) UpdateWorkbook(wb *model.Workbook) error {
 	wb.UpdatedAt = time.Now()
 	result, err := r.db.Exec(
@@ -447,23 +622,20 @@ func (r *SheetRepo) GetNextSheetSortOrder(workbookID int64) (int, error) {
 	return nextSortOrder, nil
 }
 
-// UpdateSheetSortOrders numbers the given sheets of a workbook 0..n-1.
+// UpdateSheetSortOrders numbers the given sheets of a workbook 0..n-1 in a
+// single UNNEST update.
 func (r *SheetRepo) UpdateSheetSortOrders(workbookID int64, sheetIDs []int64) error {
-	tx, err := r.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin sheet reorder: %w", err)
+	if len(sheetIDs) == 0 {
+		return nil
 	}
-	defer tx.Rollback()
-	for index, id := range sheetIDs {
-		if _, err := tx.Exec(
-			`UPDATE sheets SET sort_order = $1 WHERE id = $2 AND workbook_id = $3 AND sort_order <> $1`,
-			index, id, workbookID,
-		); err != nil {
-			return fmt.Errorf("update sheet sort order: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit sheet reorder: %w", err)
+	if _, err := r.db.Exec(
+		`UPDATE sheets AS s
+		 SET sort_order = (u.ord - 1)::int
+		 FROM UNNEST($1::bigint[]) WITH ORDINALITY AS u(id, ord)
+		 WHERE s.id = u.id AND s.workbook_id = $2 AND s.sort_order <> (u.ord - 1)::int`,
+		pq.Array(sheetIDs), workbookID,
+	); err != nil {
+		return fmt.Errorf("update sheet sort orders: %w", err)
 	}
 	return nil
 }
@@ -556,6 +728,107 @@ func (r *SheetRepo) UpsertRow(sheetID int64, rowIndex int, data json.RawMessage,
 	return nil
 }
 
+const bulkCellUpsertChunkSize = 1000
+
+type groupedRowPatch struct {
+	SheetID  int64
+	RowIndex int
+	Patch    string
+}
+
+type sheetRowKey struct {
+	SheetID  int64
+	RowIndex int
+}
+
+// groupCellUpdatesByRow collapses a slice of cell updates into one JSONB merge
+// object per (sheet_id, row_index) sorted deterministically by (sheet_id,
+// row_index). Later updates to the same (sheet_id, row, col) win, matching the
+// semantics of sequential jsonb_set writes while avoiding repeated MVCC tuple
+// rewrites on the same row and preventing cross-transaction lock-order deadlocks.
+func groupCellUpdatesByRow(changes []model.CellUpdate) ([]groupedRowPatch, error) {
+	if len(changes) == 0 {
+		return nil, nil
+	}
+	byRow := make(map[sheetRowKey]map[string]json.RawMessage, len(changes))
+	keys := make([]sheetRowKey, 0, len(changes))
+	for _, change := range changes {
+		key := sheetRowKey{SheetID: change.SheetID, RowIndex: change.Row}
+		cells, exists := byRow[key]
+		if !exists {
+			cells = make(map[string]json.RawMessage, 4)
+			byRow[key] = cells
+			keys = append(keys, key)
+		}
+		val := change.Value
+		if len(val) == 0 {
+			val = json.RawMessage("null")
+		}
+		cells[change.Col] = val
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].SheetID != keys[j].SheetID {
+			return keys[i].SheetID < keys[j].SheetID
+		}
+		return keys[i].RowIndex < keys[j].RowIndex
+	})
+	grouped := make([]groupedRowPatch, 0, len(keys))
+	for _, key := range keys {
+		encoded, err := json.Marshal(byRow[key])
+		if err != nil {
+			return nil, fmt.Errorf("marshal cell patch for sheet %d row %d: %w", key.SheetID, key.RowIndex, err)
+		}
+		grouped = append(grouped, groupedRowPatch{
+			SheetID:  key.SheetID,
+			RowIndex: key.RowIndex,
+			Patch:    string(encoded),
+		})
+	}
+	return grouped, nil
+}
+
+func bulkUpsertCellsTx(tx *sql.Tx, changes []model.CellUpdate, userID int64) error {
+	grouped, err := groupCellUpdatesByRow(changes)
+	if err != nil {
+		return err
+	}
+	if len(grouped) == 0 {
+		return nil
+	}
+	for start := 0; start < len(grouped); start += bulkCellUpsertChunkSize {
+		end := start + bulkCellUpsertChunkSize
+		if end > len(grouped) {
+			end = len(grouped)
+		}
+		chunk := grouped[start:end]
+		sheetIDs := make([]int64, len(chunk))
+		rowIndexes := make([]int64, len(chunk))
+		patches := make([]string, len(chunk))
+		for i, item := range chunk {
+			sheetIDs[i] = item.SheetID
+			rowIndexes[i] = int64(item.RowIndex)
+			patches[i] = item.Patch
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO rows (sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
+			 SELECT u.sheet_id, u.row_index, u.patch, $4, $4, NOW(), NOW()
+			 FROM UNNEST($1::bigint[], $2::int[], $3::jsonb[]) AS u(sheet_id, row_index, patch)
+			 ON CONFLICT (sheet_id, row_index)
+			 DO UPDATE SET
+				data = CASE
+					WHEN jsonb_typeof(rows.data) = 'object' THEN rows.data || EXCLUDED.data
+					ELSE EXCLUDED.data
+				END,
+				updated_by = $4,
+				updated_at = NOW()`,
+			pq.Array(sheetIDs), pq.Array(rowIndexes), pq.Array(patches), userID,
+		); err != nil {
+			return fmt.Errorf("bulk upsert %d cell rows: %w", len(chunk), err)
+		}
+	}
+	return nil
+}
+
 func (r *SheetRepo) BatchUpdateCells(changes []model.CellUpdate, userID int64) error {
 	if len(changes) == 0 {
 		return nil
@@ -567,24 +840,8 @@ func (r *SheetRepo) BatchUpdateCells(changes []model.CellUpdate, userID int64) e
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(
-		`INSERT INTO rows (sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
-		 VALUES ($1, $2, jsonb_build_object($3::text, $4::jsonb), $5, $5, NOW(), NOW())
-		 ON CONFLICT (sheet_id, row_index)
-		 DO UPDATE SET
-			data = jsonb_set(COALESCE(rows.data, '{}'::jsonb), ARRAY[$3::text], $4::jsonb, true),
-			updated_by = $5,
-			updated_at = NOW()`,
-	)
-	if err != nil {
-		return fmt.Errorf("prepare cell update: %w", err)
-	}
-	defer stmt.Close()
-
-	for _, change := range changes {
-		if _, err := stmt.Exec(change.SheetID, change.Row, change.Col, string(change.Value), userID); err != nil {
-			return fmt.Errorf("update cell %s%d on sheet %d: %w", change.Col, change.Row+1, change.SheetID, err)
-		}
+	if err := bulkUpsertCellsTx(tx, changes, userID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -717,24 +974,8 @@ func (r *SheetRepo) BatchUpdateCellsGuarded(changes []model.CellUpdate, userID i
 		return err
 	}
 
-	stmt, err := tx.Prepare(
-		`INSERT INTO rows (sheet_id, row_index, data, created_by, updated_by, created_at, updated_at)
-		 VALUES ($1, $2, jsonb_build_object($3::text, $4::jsonb), $5, $5, NOW(), NOW())
-		 ON CONFLICT (sheet_id, row_index)
-		 DO UPDATE SET
-			data = jsonb_set(COALESCE(rows.data, '{}'::jsonb), ARRAY[$3::text], $4::jsonb, true),
-			updated_by = $5,
-			updated_at = NOW()`,
-	)
-	if err != nil {
-		return fmt.Errorf("prepare cell update: %w", err)
-	}
-	defer stmt.Close()
-
-	for _, change := range changes {
-		if _, err := stmt.Exec(change.SheetID, change.Row, change.Col, string(change.Value), userID); err != nil {
-			return fmt.Errorf("update cell %s%d on sheet %d: %w", change.Col, change.Row+1, change.SheetID, err)
-		}
+	if err := bulkUpsertCellsTx(tx, changes, userID); err != nil {
+		return err
 	}
 
 	after, err := loadSheetWriteStatsTx(tx, sheetIDs)
@@ -752,46 +993,57 @@ func (r *SheetRepo) BatchUpdateCellsGuarded(changes []model.CellUpdate, userID i
 }
 
 // loadSheetWriteStatsTx fingerprints every affected sheet inside the open
-// transaction. It uses two single-pass scans per sheet: one for the physical row
-// count and one that unnests every JSONB key to count non-empty values per
-// column. Cost is independent of the number of declared columns, and JSON null,
-// a missing key and an empty string all count as blank.
+// transaction in a single SQL round trip across all affected sheets. Cost is
+// independent of the number of declared columns, and JSON null, a missing key
+// and an empty string all count as blank.
 func loadSheetWriteStatsTx(tx *sql.Tx, sheetIDs []int64) (map[int64]SheetWriteStats, error) {
 	stats := make(map[int64]SheetWriteStats, len(sheetIDs))
 	for _, sheetID := range sheetIDs {
-		total := 0
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM rows WHERE sheet_id = $1`, sheetID).Scan(&total); err != nil {
-			return nil, fmt.Errorf("count rows for sheet %d: %w", sheetID, err)
-		}
-
-		counts := make(map[string]int)
-		rows, err := tx.Query(
-			`SELECT cell.key, COUNT(*)
-			 FROM rows r
-			 CROSS JOIN LATERAL jsonb_each_text(r.data) AS cell(key, value)
-			 WHERE r.sheet_id = $1 AND jsonb_typeof(r.data) = 'object' AND cell.value IS NOT NULL AND cell.value <> ''
-			 GROUP BY cell.key`,
-			sheetID,
+		stats[sheetID] = SheetWriteStats{Total: 0, Counts: make(map[string]int)}
+	}
+	if len(sheetIDs) == 0 {
+		return stats, nil
+	}
+	rows, err := tx.Query(
+		`WITH target_rows AS (
+			SELECT sheet_id, data FROM rows WHERE sheet_id = ANY($1::bigint[])
 		)
-		if err != nil {
-			return nil, fmt.Errorf("load column stats for sheet %d: %w", sheetID, err)
-		}
-		for rows.Next() {
-			var key string
-			var count int
-			if err := rows.Scan(&key, &count); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan column stats for sheet %d: %w", sheetID, err)
-			}
-			counts[key] = count
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("iterate column stats for sheet %d: %w", sheetID, err)
-		}
-		rows.Close()
+		SELECT sheet_id, NULL::text AS col_key, COUNT(*)::int AS cnt
+		FROM target_rows
+		GROUP BY sheet_id
+		UNION ALL
+		SELECT r.sheet_id, cell.key AS col_key, COUNT(*)::int AS cnt
+		FROM target_rows r
+		CROSS JOIN LATERAL jsonb_each_text(r.data) AS cell(key, value)
+		WHERE jsonb_typeof(r.data) = 'object' AND cell.value IS NOT NULL AND cell.value <> ''
+		GROUP BY r.sheet_id, cell.key`,
+		pq.Array(sheetIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load sheet write stats: %w", err)
+	}
+	defer rows.Close()
 
-		stats[sheetID] = SheetWriteStats{Total: total, Counts: counts}
+	for rows.Next() {
+		var sheetID int64
+		var colKey sql.NullString
+		var count int
+		if err := rows.Scan(&sheetID, &colKey, &count); err != nil {
+			return nil, fmt.Errorf("scan sheet write stats: %w", err)
+		}
+		entry := stats[sheetID]
+		if entry.Counts == nil {
+			entry.Counts = make(map[string]int)
+		}
+		if !colKey.Valid {
+			entry.Total = count
+		} else {
+			entry.Counts[colKey.String] = count
+		}
+		stats[sheetID] = entry
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sheet write stats: %w", err)
 	}
 	return stats, nil
 }

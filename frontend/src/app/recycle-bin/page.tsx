@@ -1,6 +1,6 @@
 'use client'
 
-import { ArchiveRestore, ArrowLeft, BriefcaseBusiness, Clock3, FileSpreadsheet, FileText, Folder, RefreshCw, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ArrowLeft, BriefcaseBusiness, Clock3, FileSpreadsheet, FileText, Folder, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AuthGuard } from '@/components/auth/AuthGuard'
@@ -59,6 +59,8 @@ function RecycleBinPageContent() {
   const [actionKey, setActionKey] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'orders' | 'proofs' | 'folders' | 'workbooks'>('all')
 
   const loadContents = useCallback(async () => {
     setLoading(true)
@@ -87,6 +89,44 @@ function RecycleBinPageContent() {
 
   const total = contents.folders.length + contents.workbooks.length + contents.trade_orders.length + contents.trade_payment_proofs.length
   const retentionDays = contents.retention_days || 30
+  const kw = searchQuery.trim().toLowerCase()
+  const filteredOrders = useMemo(
+    () =>
+      categoryFilter !== 'all' && categoryFilter !== 'orders'
+        ? []
+        : contents.trade_orders.filter((o) =>
+            !kw || `${o.order_no} ${o.title} ${o.customer_company || ''} ${o.customer_name || ''} ${o.owner_name || ''} ${o.deleted_by_name || ''}`.toLowerCase().includes(kw),
+          ),
+    [categoryFilter, contents.trade_orders, kw],
+  )
+  const filteredProofs = useMemo(
+    () =>
+      categoryFilter !== 'all' && categoryFilter !== 'proofs'
+        ? []
+        : contents.trade_payment_proofs.filter((p) =>
+            !kw || `${p.filename || ''} ${p.order_no || ''} ${p.order_title || ''} ${p.note || ''} ${p.deleted_by_name || ''}`.toLowerCase().includes(kw),
+          ),
+    [categoryFilter, contents.trade_payment_proofs, kw],
+  )
+  const filteredFolders = useMemo(
+    () =>
+      categoryFilter !== 'all' && categoryFilter !== 'folders'
+        ? []
+        : contents.folders.filter((f) =>
+            !kw || `${f.name} ${f.deleted_by_name || ''}`.toLowerCase().includes(kw),
+          ),
+    [categoryFilter, contents.folders, kw],
+  )
+  const filteredWorkbooks = useMemo(
+    () =>
+      categoryFilter !== 'all' && categoryFilter !== 'workbooks'
+        ? []
+        : contents.workbooks.filter((w) =>
+            !kw || `${w.name} ${w.owner_name || ''} ${w.deleted_by_name || ''}`.toLowerCase().includes(kw),
+          ),
+    [categoryFilter, contents.workbooks, kw],
+  )
+  const visibleTotal = filteredOrders.length + filteredProofs.length + filteredFolders.length + filteredWorkbooks.length
   const oldestRemaining = useMemo(() => {
     const days = [
       ...contents.folders.map((folder) => remainingDays(folder.deleted_at, retentionDays)),
@@ -243,19 +283,79 @@ function RecycleBinPageContent() {
             <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:px-4 sm:py-4"><div className="text-xs text-slate-500">最近到期</div><div className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">{total > 0 ? `${oldestRemaining} 天` : '-'}</div></div>
           </section>
 
-          {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
-          {message && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div>}
+          {error && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700">
+              <span className="min-w-0 break-words">{error}</span>
+              <button type="button" onClick={() => setError('')} className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-rose-500 hover:bg-rose-100" aria-label="关闭错误提示"><X className="h-3.5 w-3.5" /></button>
+            </div>
+          )}
+          {message && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700">
+              <span className="min-w-0 break-words">{message}</span>
+              <button type="button" onClick={() => setMessage('')} className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-emerald-600 hover:bg-emerald-100" aria-label="关闭成功提示"><X className="h-3.5 w-3.5" /></button>
+            </div>
+          )}
+
+          {!loading && total > 0 && (
+            <div className="flex flex-col gap-2 rounded-xl border border-slate-200/80 bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex h-9 w-full items-center rounded-lg border border-slate-200 bg-slate-50/70 transition focus-within:border-[#2F567E] focus-within:bg-white sm:max-w-xs">
+                <Search className="ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索单号、名称、删除人..."
+                  className="h-full min-w-0 flex-1 bg-transparent px-2 text-xs text-slate-800 outline-none placeholder:text-slate-400"
+                />
+                {searchQuery && (
+                  <button type="button" onClick={() => setSearchQuery('')} className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label="清空搜索">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {([
+                  ['all', `全部 (${total})`],
+                  ['orders', `订单 (${contents.trade_orders.length})`],
+                  ['proofs', `凭证 (${contents.trade_payment_proofs.length})`],
+                  ['workbooks', `工作簿 (${contents.workbooks.length})`],
+                  ['folders', `文件夹 (${contents.folders.length})`],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCategoryFilter(key)}
+                    className={`h-8 shrink-0 rounded-lg border px-2.5 text-xs font-medium transition ${
+                      categoryFilter === key
+                        ? 'border-[#2F567E] bg-[#2F567E] text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {loading ? (
-            <div className="flex h-56 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-sm text-slate-500"><RefreshCw className="mr-2 h-4 w-4 animate-spin" />正在加载回收站</div>
+            <div className="flex h-56 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-sm text-slate-500"><RefreshCw className="mr-2 h-4 w-4 animate-spin text-[#2F567E]" />正在加载回收站</div>
           ) : total === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-slate-200/80 bg-white text-center shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><Trash2 className="h-8 w-8 text-slate-300" /><div className="mt-3 text-sm font-semibold text-slate-700">回收站为空</div><div className="mt-1 text-xs text-slate-400">删除的业务订单、付款凭证、工作簿和文件夹会出现在这里</div></div>
+          ) : visibleTotal === 0 ? (
+            <div className="flex h-52 flex-col items-center justify-center rounded-xl border border-slate-200/80 bg-white text-center shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <Search className="h-7 w-7 text-slate-300" />
+              <div className="mt-2.5 text-sm font-semibold text-slate-700">没有匹配的已删除项目</div>
+              <button type="button" onClick={() => { setSearchQuery(''); setCategoryFilter('all') }} className="mt-3 inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                <X className="h-3.5 w-3.5" />
+                清除筛选
+              </button>
+            </div>
           ) : (
             <div className="space-y-3">
-              {contents.trade_orders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除业务订单</div><div className="mt-0.5 text-xs text-slate-500">还原时会一并恢复产品、报价、流程记录和关联工作簿</div></div><span className="text-xs text-slate-500">{contents.trade_orders.length} 个</span></div>{contents.trade_orders.map(renderTradeOrder)}</section>}
-              {contents.trade_payment_proofs.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除付款凭证</div><div className="mt-0.5 text-xs text-slate-500">仅管理员可恢复或永久删除，恢复后会回到原报价轮次</div></div><span className="text-xs text-slate-500">{contents.trade_payment_proofs.length} 个</span></div>{contents.trade_payment_proofs.map(renderPaymentProof)}</section>}
-              {contents.folders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除文件夹</span><span className="text-xs text-slate-500">{contents.folders.length} 个</span></div>{contents.folders.map(renderFolder)}</section>}
-              {contents.workbooks.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除工作簿</span><span className="text-xs text-slate-500">{contents.workbooks.length} 个</span></div>{contents.workbooks.map(renderWorkbook)}</section>}
+              {filteredOrders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除业务订单</div><div className="mt-0.5 text-xs text-slate-500">还原时会一并恢复产品、报价、流程记录和关联工作簿</div></div><span className="text-xs text-slate-500">{filteredOrders.length} 个</span></div>{filteredOrders.map(renderTradeOrder)}</section>}
+              {filteredProofs.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><div><div className="text-sm font-semibold text-slate-800">已删除付款凭证</div><div className="mt-0.5 text-xs text-slate-500">仅管理员可恢复或永久删除，恢复后会回到原报价轮次</div></div><span className="text-xs text-slate-500">{filteredProofs.length} 个</span></div>{filteredProofs.map(renderPaymentProof)}</section>}
+              {filteredFolders.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除文件夹</span><span className="text-xs text-slate-500">{filteredFolders.length} 个</span></div>{filteredFolders.map(renderFolder)}</section>}
+              {filteredWorkbooks.length > 0 && <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"><div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 px-4 py-3"><span className="text-sm font-semibold text-slate-800">已删除工作簿</span><span className="text-xs text-slate-500">{filteredWorkbooks.length} 个</span></div>{filteredWorkbooks.map(renderWorkbook)}</section>}
             </div>
           )}
           </div>
@@ -268,7 +368,7 @@ function ResourceActions({ days, busy, onRestore, onDelete }: { days: number; bu
   return (
     <div className="flex shrink-0 items-center gap-2 sm:flex-wrap sm:justify-end">
       <span className={`mr-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium sm:mr-0 ${days <= 3 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'}`}><Clock3 className="h-3.5 w-3.5" />剩余 {days} 天</span>
-      <button type="button" onClick={onRestore} disabled={busy} className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-sky-200 px-4 text-sm font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-50 sm:h-8 sm:px-2.5 sm:text-xs"><ArchiveRestore className="h-3.5 w-3.5" />还原</button>
+      <button type="button" onClick={onRestore} disabled={busy} className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/[0.05] px-4 text-sm font-medium text-[#2F567E] transition hover:bg-[#2F567E]/[0.12] disabled:opacity-50 sm:h-8 sm:px-2.5 sm:text-xs"><ArchiveRestore className="h-3.5 w-3.5" />还原</button>
       <button type="button" onClick={onDelete} disabled={busy} className="ui-tooltip inline-flex h-10 w-10 items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50 sm:h-8 sm:w-8" title="永久删除" aria-label="永久删除" data-tooltip="永久删除"><Trash2 className="h-3.5 w-3.5" /></button>
     </div>
   )

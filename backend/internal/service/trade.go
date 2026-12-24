@@ -523,6 +523,7 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 			}
 		}
 	}
+	filter.CanSearchSupplier = access.profile.CanViewSuppliers || access.profile.CanViewSupplierPricing
 	orders, err := s.repo.ListOrdersScoped(userID, access.profile.CanViewAllOrders, tradeOrderScopeStages(access), filter)
 	if err != nil {
 		return nil, err
@@ -1215,11 +1216,22 @@ func applyTradeStageItemUpdate(stage string, item *model.TradeOrderItem, input *
 		}
 		item.PurchaseCurrency = currency
 		item.PurchasePrice = nonNegativeTradeValue(input.PurchasePrice)
-		copyTradeWorkflowFields(item.WorkflowData, input.WorkflowData, "purchase_status", "cost_exchange_rate")
-		status := normalizeTradePurchaseStatus(tradeWorkflowString(item, "purchase_status"))
-		setTradeWorkflowValue(item, "purchase_status", status)
-		item.Status = status
-		setTradeItemNotBought(item, status == tradePurchaseNotBought)
+		copyTradeWorkflowFields(
+			item.WorkflowData,
+			input.WorkflowData,
+			"purchase_status",
+			"cost_exchange_rate",
+			"purchased_qty",
+			"supplier_carrier",
+			"supplier_tracking_no",
+			"purchase_order_no",
+			"purchase_date",
+			"expected_arrival_date",
+			"purchase_note",
+			"shortage_alert",
+			"shortage_note",
+		)
+		reconcileTradePurchaseItemStatus(item, input.WorkflowData)
 	case model.TradeStageReceiving:
 		item.ReceivedQuantity = nonNegativeTradeValue(input.ReceivedQuantity)
 		copyTradeWorkflowFields(item.WorkflowData, input.WorkflowData, "warehouse_location", "received_date", "receipt_status")
@@ -3411,9 +3423,18 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 			blockers = append(blockers, "尚未有客户接受的对客报价；如客户砍价，请记录反馈并创建下一轮报价")
 		}
 	case model.TradeStagePurchase:
+		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
+			return tradeItemPurchaseStatus(&item) == tradePurchasePartial
+		}); labels != "" {
+			blockers = append(blockers, "部分采购尚未采齐："+labels)
+		}
 		if modules.Quotation && !tradeDirectImport(order) && !tradeOrderHasPaidContract(order) {
 			if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
-				return strings.TrimSpace(item.SupplierName) == "" || item.PurchasePrice <= 0 || !tradePurchaseStatusReady(item.Status)
+				status := tradeItemPurchaseStatus(&item)
+				if status == tradePurchasePartial {
+					return false
+				}
+				return strings.TrimSpace(item.SupplierName) == "" || item.PurchasePrice <= 0 || !tradePurchaseStatusReady(status)
 			}); labels != "" {
 				blockers = append(blockers, "请补齐供应商、采购单价并标记已采购："+labels)
 			}
@@ -3422,7 +3443,11 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		// Without quoting only the purchase status matters; "没买到" lines
 		// are already left out of the order.
 		if labels := tradeMissingItemLabels(items, func(item model.TradeOrderItem) bool {
-			return !tradePurchaseStatusReady(item.Status)
+			status := tradeItemPurchaseStatus(&item)
+			if status == tradePurchasePartial {
+				return false
+			}
+			return !tradePurchaseStatusReady(status)
 		}); labels != "" {
 			blockers = append(blockers, "请填写采购单价或确认已采购："+labels)
 		}
@@ -3518,16 +3543,19 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 
 const (
 	tradePurchasePending   = "待采购"
+	tradePurchasePartial   = "部分采购"
 	tradePurchaseBought    = "已采购"
 	tradePurchaseNotBought = "没买到"
 )
 
 // normalizeTradePurchaseStatus maps every purchase status, including the
-// older 已下单/生产中/已完成, onto 待采购 / 已采购 / 没买到.
+// older 已下单/生产中/已完成, onto 待采购 / 部分采购 / 已采购 / 没买到.
 func normalizeTradePurchaseStatus(status string) string {
 	switch strings.TrimSpace(status) {
 	case tradePurchaseBought, "已下单", "生产中", "已完成":
 		return tradePurchaseBought
+	case tradePurchasePartial:
+		return tradePurchasePartial
 	case tradePurchaseNotBought:
 		return tradePurchaseNotBought
 	default:

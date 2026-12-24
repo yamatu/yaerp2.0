@@ -57,6 +57,54 @@ type SheetService struct {
 	cellChangeHook          func(userID int64, changes []model.CellUpdate, source string)
 	cellApprovalInterceptor func(userID int64, changes []model.CellUpdate, source string) (*model.CellUpdateResult, error)
 	sheetWriteLocks         [64]sync.Mutex
+	readFlightMu            sync.Mutex
+	readFlights             map[int64]*sheetReadFlight
+}
+
+type sheetReadFlight struct {
+	done  chan struct{}
+	sheet *model.Sheet
+	err   error
+}
+
+// getSheetCoalesced coalesces concurrent read-only GetSheet calls for the same
+// sheetID so 200 employees opening a shared 10 MB sheet simultaneously issue
+// only one PostgreSQL TOAST read instead of 200. Zero staleness: the flight
+// entry is removed as soon as the single query completes.
+func (s *SheetService) getSheetCoalesced(sheetID int64) (*model.Sheet, error) {
+	s.readFlightMu.Lock()
+	if s.readFlights == nil {
+		s.readFlights = make(map[int64]*sheetReadFlight)
+	}
+	if flight, exists := s.readFlights[sheetID]; exists {
+		s.readFlightMu.Unlock()
+		<-flight.done
+		if flight.err != nil || flight.sheet == nil {
+			return nil, flight.err
+		}
+		cp := *flight.sheet
+		return &cp, nil
+	}
+	flight := &sheetReadFlight{done: make(chan struct{})}
+	s.readFlights[sheetID] = flight
+	s.readFlightMu.Unlock()
+
+	defer func() {
+		s.readFlightMu.Lock()
+		delete(s.readFlights, sheetID)
+		s.readFlightMu.Unlock()
+		close(flight.done)
+	}()
+
+	sheet, err := s.GetSheet(sheetID)
+	flight.sheet = sheet
+	flight.err = err
+
+	if err != nil || sheet == nil {
+		return nil, err
+	}
+	cp := *sheet
+	return &cp, nil
 }
 
 func (s *SheetService) lockSheetWrite(sheetID int64) func() {
@@ -460,25 +508,60 @@ func (s *SheetService) ListWorkbooks(userID int64, page, size int) ([]model.Work
 		return workbooks, total, nil
 	}
 
-	allWorkbooks, _, err := s.sheetRepo.ListWorkbooks(nil, 1, 10000)
+	allWorkbooks, err := s.sheetRepo.ListAllActiveWorkbooks(10000)
 	if err != nil {
-		return nil, 0, err
-	}
-	if err := applyWorkbookLifecycleStates(allWorkbooks); err != nil {
 		return nil, 0, err
 	}
 
 	// One access scope for the whole page: role, folder visibility and ancestor
 	// path lookups are shared instead of repeated for every workbook.
 	scope := s.permService.NewAccessScope()
+
+	// Pre-filter candidate workbooks with a single indexed query when no custom
+	// override hooks are registered, eliminating thousands of N+1 per-workbook
+	// and per-sheet permission queries for non-admin users.
+	var candidateWorkbooks map[int64]bool
+	if s.permService.workbookOverride == nil && s.permService.sheetOverride == nil {
+		if _, roleIDs, roleErr := s.permService.getUserRolesCached(userID, &scope.cache); roleErr == nil {
+			if deptIDs, deptErr := scope.DepartmentIDs(userID); deptErr == nil {
+				if candidates, candErr := s.sheetRepo.GetCandidateWorkbookIDsForUser(userID, roleIDs, deptIDs); candErr == nil {
+					candidateWorkbooks = candidates
+				}
+			}
+		}
+	}
+
 	accessible := make([]model.Workbook, 0, len(allWorkbooks))
-	for _, workbook := range allWorkbooks {
-		canView, err := scope.CanViewWorkbook(&workbook, userID)
+	for i := range allWorkbooks {
+		workbook := &allWorkbooks[i]
+		if err := applyWorkbookLifecycleState(workbook); err != nil {
+			return nil, 0, err
+		}
+		if candidateWorkbooks != nil {
+			if workbook.IsHidden {
+				continue
+			}
+			if workbook.OwnerID != userID && !workbook.IsPublic && !candidateWorkbooks[workbook.ID] {
+				if workbook.FolderID == nil {
+					continue
+				}
+				hasFolder, err := scope.HasFolderViewAccess(*workbook.FolderID, userID)
+				if err != nil {
+					return nil, 0, err
+				}
+				if !hasFolder {
+					continue
+				}
+				accessible = append(accessible, *workbook)
+				continue
+			}
+		}
+		canView, err := scope.CanViewWorkbook(workbook, userID)
 		if err != nil {
 			return nil, 0, err
 		}
 		if canView {
-			accessible = append(accessible, workbook)
+			accessible = append(accessible, *workbook)
 		}
 	}
 
@@ -570,7 +653,7 @@ func (s *SheetService) DeleteWorkbookForUser(userID, id int64) error {
 			return fmt.Errorf("%w: 任务工作簿仅管理员可以删除", ErrWorkbookDeletionDenied)
 		}
 
-		sheets, err := s.sheetRepo.GetSheetsByWorkbook(workbook.ID)
+		sheets, err := s.sheetRepo.GetSearchSheets(workbook.ID)
 		if err != nil {
 			return err
 		}
@@ -771,7 +854,7 @@ func (s *SheetService) ensureCanAddSheet(userID int64, workbook *model.Workbook)
 }
 
 func (s *SheetService) DuplicateSheetForUser(userID, sheetID int64) (*model.Sheet, error) {
-	source, err := s.sheetRepo.GetSheet(sheetID)
+	source, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return nil, err
 	}
@@ -795,13 +878,9 @@ func (s *SheetService) DuplicateSheetForUser(userID, sheetID int64) (*model.Shee
 		}
 	}
 
-	sheets, err := s.sheetRepo.GetSheetsByWorkbook(source.WorkbookID)
+	existingNames, err := s.sheetRepo.ListSheetNamesByWorkbook(source.WorkbookID)
 	if err != nil {
 		return nil, err
-	}
-	existingNames := make([]string, 0, len(sheets))
-	for _, item := range sheets {
-		existingNames = append(existingNames, item.Name)
 	}
 	nextSortOrder, err := s.sheetRepo.GetNextSheetSortOrder(source.WorkbookID)
 	if err != nil {
@@ -939,6 +1018,15 @@ func (s *SheetService) updateSheetForUserWithSourceLocked(userID int64, existing
 		outcome.ComputedValues = recomputed.values
 		outcome.ComputedFormulas = recomputed.formulas
 	}
+	if source == "web" && s.history != nil {
+		if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
+			return nil, err
+		}
+		// Record version history & audit diff off the HTTP hot path using the
+		// in-memory before/after snapshots already held here.
+		s.history.recordSheetTransitionAsync(userID, existing, sheet, source, action, summary, true)
+		return outcome, nil
+	}
 	history, err := s.beginHistory(userID, sheet.ID, source, action, summary, true)
 	if err != nil {
 		return nil, err
@@ -946,12 +1034,6 @@ func (s *SheetService) updateSheetForUserWithSourceLocked(userID int64, existing
 
 	if err := s.sheetRepo.UpdateSheet(sheet); err != nil {
 		return nil, err
-	}
-	if source == "web" && s.history != nil && history != nil {
-		// The editor saves every few seconds and needs no history details in
-		// its answer: record the version after replying.
-		s.history.completeMutationLater(history)
-		return outcome, nil
 	}
 	return outcome, s.finishHistory(history)
 }
@@ -1318,13 +1400,67 @@ func (s *SheetService) GetSheet(id int64) (*model.Sheet, error) {
 	return sheet, nil
 }
 
+// EnsureSheetAccessibleForWS verifies that sheetID exists, belongs to an active
+// non-deleted workbook, and is viewable by userID without loading or masking
+// the multi-megabyte worksheet cell/style snapshot.
+func (s *SheetService) EnsureSheetAccessibleForWS(sheetID, userID int64) error {
+	if sheetID <= 0 {
+		return fmt.Errorf("invalid sheet id")
+	}
+	scope := s.permService.NewAccessScope()
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
+	if err != nil {
+		return err
+	}
+	if err := applySheetLifecycleState(sheet); err != nil {
+		return err
+	}
+	wb, err := scope.Workbook(sheet.WorkbookID)
+	if err != nil {
+		return err
+	}
+	if err := applyWorkbookLifecycleState(wb); err != nil {
+		return err
+	}
+	matrix, err := scope.PermissionMatrix(sheetID, userID)
+	if err != nil {
+		return err
+	}
+	if matrix == nil || !matrix.Sheet.CanView {
+		return ErrSheetPermissionDenied
+	}
+	return nil
+}
+
 func (s *SheetService) SyncAssignedSheetGroup(userID, sheetID int64) ([]int64, error) {
-	sourceSheet, err := s.sheetRepo.GetSheet(sheetID)
+	return s.SyncAssignedSheetGroupForSheet(userID, sheetID, nil)
+}
+
+// SyncAssignedSheetGroupForSheet propagates changes from a master workbook's
+// sheet to its assigned copies. When the workbook has no assigned copies (the
+// vast majority of workbooks), a single indexed EXISTS probe returns
+// immediately without reloading the multi-megabyte sheet config.
+func (s *SheetService) SyncAssignedSheetGroupForSheet(userID, sheetID int64, preloadedSheet *model.Sheet) ([]int64, error) {
+	var workbookID int64
+	if preloadedSheet != nil && preloadedSheet.WorkbookID > 0 {
+		workbookID = preloadedSheet.WorkbookID
+	} else {
+		var err error
+		workbookID, err = s.sheetRepo.GetSheetWorkbookID(sheetID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	hasCopies, err := s.sheetRepo.HasAssignedWorkbookCopies(workbookID)
 	if err != nil {
 		return nil, err
 	}
+	if !hasCopies {
+		return nil, nil
+	}
 
-	sourceWorkbook, err := s.sheetRepo.GetWorkbook(sourceSheet.WorkbookID)
+	sourceWorkbook, err := s.sheetRepo.GetWorkbook(workbookID)
 	if err != nil {
 		return nil, err
 	}
@@ -1348,13 +1484,21 @@ func (s *SheetService) SyncAssignedSheetGroup(userID, sheetID int64) ([]int64, e
 		return nil, nil
 	}
 
+	sourceSheet := preloadedSheet
+	if sourceSheet == nil {
+		sourceSheet, err = s.sheetRepo.GetSheet(sheetID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	affectedSheetIDs := make([]int64, 0, len(workbooks)-1)
 	for _, workbook := range workbooks {
 		if workbook.ID == sourceSheet.WorkbookID {
 			continue
 		}
 
-		sheets, err := s.sheetRepo.GetSheetsByWorkbook(workbook.ID)
+		sheets, err := s.sheetRepo.GetSheetSummariesByWorkbook(workbook.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -1468,7 +1612,7 @@ func findAssignedGroupSheet(sourceSheet *model.Sheet, candidates []model.Sheet) 
 }
 
 func (s *SheetService) DeleteSheetForUser(userID, id int64) error {
-	sheet, err := s.sheetRepo.GetSheet(id)
+	sheet, err := s.sheetRepo.GetSearchSheet(id)
 	if err != nil {
 		return err
 	}
@@ -1512,15 +1656,6 @@ func (s *SheetService) AssignWorkbookToUsers(workbookID, adminUserID int64, user
 		return err
 	}
 
-	rowMap := make(map[int64][]model.Row, len(sheets))
-	for _, sheet := range sheets {
-		rows, err := s.sheetRepo.GetRows(sheet.ID)
-		if err != nil {
-			return fmt.Errorf("load rows for sheet %d: %w", sheet.ID, err)
-		}
-		rowMap[sheet.ID] = rows
-	}
-
 	for _, userID := range userIDs {
 		clone := &model.Workbook{
 			Name:        template.Name,
@@ -1551,10 +1686,8 @@ func (s *SheetService) AssignWorkbookToUsers(workbookID, adminUserID int64, user
 				return fmt.Errorf("create assigned sheet %s for user %d: %w", sheet.Name, userID, err)
 			}
 
-			for _, row := range rowMap[sheet.ID] {
-				if err := s.sheetRepo.UpsertRow(clonedSheet.ID, row.RowIndex, row.Data, adminUserID); err != nil {
-					return fmt.Errorf("copy row %d for user %d: %w", row.RowIndex, userID, err)
-				}
+			if err := s.sheetRepo.CopyRows(sheet.ID, clonedSheet.ID, adminUserID); err != nil {
+				return fmt.Errorf("copy rows for user %d: %w", userID, err)
 			}
 			if _, err := s.CaptureCurrentVersion(adminUserID, clonedSheet.ID, "sync", "发放任务工作表初始版本", false); err != nil {
 				return err
@@ -1585,7 +1718,7 @@ func (s *SheetService) ValidateCellChangesForUser(userID, sheetID int64, changes
 	if len(changes) == 0 {
 		return nil
 	}
-	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return err
 	}
@@ -1830,23 +1963,31 @@ func patchSnapshotCells(config, columns json.RawMessage, changes []model.CellUpd
 	if len(config) == 0 {
 		return config, false, nil
 	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(config, &payload); err != nil {
-		return config, false, nil
+	payload, fastOK := splitJSONObjectRaw(config)
+	if !fastOK {
+		if err := json.Unmarshal(config, &payload); err != nil {
+			return config, false, nil
+		}
 	}
 	sheetRaw, ok := payload["univerSheetData"]
 	if !ok || len(sheetRaw) == 0 || bytes.Equal(bytes.TrimSpace(sheetRaw), []byte("null")) {
 		return config, false, nil
 	}
-	var sheetData map[string]json.RawMessage
-	if err := json.Unmarshal(sheetRaw, &sheetData); err != nil || sheetData == nil {
-		return config, false, nil
+	sheetData, sheetOK := splitJSONObjectRaw(sheetRaw)
+	if !sheetOK {
+		if err := json.Unmarshal(sheetRaw, &sheetData); err != nil || sheetData == nil {
+			return config, false, nil
+		}
 	}
 	cellData := map[string]json.RawMessage{}
 	if raw := sheetData["cellData"]; len(raw) > 0 {
-		_ = json.Unmarshal(raw, &cellData)
-		if cellData == nil {
-			cellData = map[string]json.RawMessage{}
+		if parsed, cOK := splitJSONObjectRaw(raw); cOK {
+			cellData = parsed
+		} else {
+			_ = json.Unmarshal(raw, &cellData)
+			if cellData == nil {
+				cellData = map[string]json.RawMessage{}
+			}
 		}
 	}
 	columnKeys, err := parseColumnKeys(columns)
@@ -1870,7 +2011,9 @@ func patchSnapshotCells(config, columns json.RawMessage, changes []model.CellUpd
 		if !loaded {
 			row = map[string]json.RawMessage{}
 			if raw := cellData[rowKey]; len(raw) > 0 {
-				if json.Unmarshal(raw, &row) != nil || row == nil {
+				if parsed, rOK := splitJSONObjectRaw(raw); rOK {
+					row = parsed
+				} else if json.Unmarshal(raw, &row) != nil || row == nil {
 					row = map[string]json.RawMessage{}
 				}
 			}
@@ -1878,7 +2021,9 @@ func patchSnapshotCells(config, columns json.RawMessage, changes []model.CellUpd
 		}
 		cell := map[string]json.RawMessage{}
 		if raw := row[columnKey]; len(raw) > 0 {
-			if json.Unmarshal(raw, &cell) != nil || cell == nil {
+			if parsed, cOK := splitJSONObjectRaw(raw); cOK {
+				cell = parsed
+			} else if json.Unmarshal(raw, &cell) != nil || cell == nil {
 				cell = map[string]json.RawMessage{}
 			}
 		}
@@ -1906,30 +2051,30 @@ func patchSnapshotCells(config, columns json.RawMessage, changes []model.CellUpd
 				delete(cell, "t")
 			}
 		}
-		encodedCell, err := json.Marshal(cell)
+		encodedCell, err := marshalRawObjectMap(cell)
 		if err != nil {
 			return nil, false, err
 		}
 		row[columnKey] = encodedCell
 	}
 	for rowKey, row := range rows {
-		encodedRow, err := json.Marshal(row)
+		encodedRow, err := marshalRawObjectMap(row)
 		if err != nil {
 			return nil, false, err
 		}
 		cellData[rowKey] = encodedRow
 	}
-	encodedCells, err := json.Marshal(cellData)
+	encodedCells, err := marshalRawObjectMap(cellData)
 	if err != nil {
 		return nil, false, err
 	}
 	sheetData["cellData"] = encodedCells
-	encodedSheet, err := json.Marshal(sheetData)
+	encodedSheet, err := marshalRawObjectMap(sheetData)
 	if err != nil {
 		return nil, false, err
 	}
 	payload["univerSheetData"] = encodedSheet
-	encoded, err := json.Marshal(payload)
+	encoded, err := marshalRawObjectMap(payload)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2000,21 +2145,39 @@ func mergeConcurrentCellValues(existingConfig, nextConfig, columns json.RawMessa
 	if existingCells == nil {
 		return nextConfig, nil
 	}
-	var nextPayload map[string]json.RawMessage
-	if err := json.Unmarshal(nextConfig, &nextPayload); err != nil {
-		return nil, fmt.Errorf("parse next sheet config: %w", err)
+	nextPayload, pOK := splitJSONObjectRaw(nextConfig)
+	if !pOK {
+		if err := json.Unmarshal(nextConfig, &nextPayload); err != nil {
+			return nil, fmt.Errorf("parse next sheet config: %w", err)
+		}
 	}
 	nextSheetRaw, hasSheet := nextPayload["univerSheetData"]
 	if !hasSheet || len(nextSheetRaw) == 0 {
 		return nextConfig, nil
 	}
-	var nextSheet map[string]json.RawMessage
-	if err := json.Unmarshal(nextSheetRaw, &nextSheet); err != nil {
-		return nextConfig, nil
+	nextSheet, sOK := splitJSONObjectRaw(nextSheetRaw)
+	if !sOK {
+		if err := json.Unmarshal(nextSheetRaw, &nextSheet); err != nil {
+			return nextConfig, nil
+		}
 	}
+	nextRawRows := map[string]json.RawMessage{}
 	nextCells := map[string]map[string]json.RawMessage{}
 	if rawCells, ok := nextSheet["cellData"]; ok && len(rawCells) > 0 {
-		if err := json.Unmarshal(rawCells, &nextCells); err != nil {
+		if parsedRows, rOK := splitJSONObjectRaw(rawCells); rOK {
+			nextRawRows = parsedRows
+			nextCells = make(map[string]map[string]json.RawMessage, len(parsedRows))
+			for rk, rv := range parsedRows {
+				if rm, mOK := splitJSONObjectRaw(rv); mOK {
+					nextCells[rk] = rm
+				} else {
+					var fallback map[string]json.RawMessage
+					if json.Unmarshal(rv, &fallback) == nil {
+						nextCells[rk] = fallback
+					}
+				}
+			}
+		} else if err := json.Unmarshal(rawCells, &nextCells); err != nil {
 			return nextConfig, nil
 		}
 	}
@@ -2027,21 +2190,31 @@ func mergeConcurrentCellValues(existingConfig, nextConfig, columns json.RawMessa
 	for index, key := range columnKeys {
 		columnIndexes[key] = index
 	}
-	localChanges := make(map[string]struct{}, len(changes))
+	localChanges := make(map[string]map[string]struct{})
 	for _, change := range changes {
 		columnIndex, exists := columnIndexes[change.Col]
 		if !exists || change.Row < 0 {
 			continue
 		}
-		localChanges[strconv.Itoa(change.Row+1)+":"+strconv.Itoa(columnIndex)] = struct{}{}
+		rKey := strconv.Itoa(change.Row + 1)
+		cKey := strconv.Itoa(columnIndex)
+		rowSet := localChanges[rKey]
+		if rowSet == nil {
+			rowSet = make(map[string]struct{}, 4)
+			localChanges[rKey] = rowSet
+		}
+		rowSet[cKey] = struct{}{}
 	}
 
-	mutated := false
+	mutatedRows := make(map[string]bool)
 	for rowKey, existingRow := range existingCells {
 		nextRow := nextCells[rowKey]
+		localRow := localChanges[rowKey]
 		for columnKey, existingCellRaw := range existingRow {
-			if _, changed := localChanges[rowKey+":"+columnKey]; changed {
-				continue
+			if localRow != nil {
+				if _, changed := localRow[columnKey]; changed {
+					continue
+				}
 			}
 			nextCellRaw, hasNextCell := nextRow[columnKey]
 			// Nearly every cell comes back unchanged; settle those without
@@ -2061,7 +2234,7 @@ func mergeConcurrentCellValues(existingConfig, nextConfig, columns json.RawMessa
 					nextCells[rowKey] = nextRow
 				}
 				nextRow[columnKey] = existingCellRaw
-				mutated = true
+				mutatedRows[rowKey] = true
 				continue
 			}
 			nextFields, ok := decodeCellValueFields(nextCellRaw)
@@ -2081,24 +2254,42 @@ func mergeConcurrentCellValues(existingConfig, nextConfig, columns json.RawMessa
 				nextCells[rowKey] = nextRow
 			}
 			nextRow[columnKey] = mergedCell
-			mutated = true
+			mutatedRows[rowKey] = true
 		}
 	}
-	if !mutated {
+	if len(mutatedRows) == 0 {
 		return nextConfig, nil
 	}
 
-	encodedCells, err := json.Marshal(nextCells)
+	if len(nextRawRows) == 0 && len(nextCells) > 0 {
+		nextRawRows = make(map[string]json.RawMessage, len(nextCells))
+		for rk, rm := range nextCells {
+			encodedRow, err := marshalRawObjectMap(rm)
+			if err != nil {
+				return nil, fmt.Errorf("marshal merged cell row: %w", err)
+			}
+			nextRawRows[rk] = encodedRow
+		}
+	} else {
+		for rk := range mutatedRows {
+			encodedRow, err := marshalRawObjectMap(nextCells[rk])
+			if err != nil {
+				return nil, fmt.Errorf("marshal merged cell row: %w", err)
+			}
+			nextRawRows[rk] = encodedRow
+		}
+	}
+	encodedCells, err := marshalRawObjectMap(nextRawRows)
 	if err != nil {
 		return nil, fmt.Errorf("marshal merged cell data: %w", err)
 	}
 	nextSheet["cellData"] = encodedCells
-	encodedSheet, err := json.Marshal(nextSheet)
+	encodedSheet, err := marshalRawObjectMap(nextSheet)
 	if err != nil {
 		return nil, fmt.Errorf("marshal merged worksheet: %w", err)
 	}
 	nextPayload["univerSheetData"] = encodedSheet
-	encodedConfig, err := json.Marshal(nextPayload)
+	encodedConfig, err := marshalRawObjectMap(nextPayload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal merged sheet config: %w", err)
 	}
@@ -2112,10 +2303,12 @@ type rawCellValueFields struct {
 }
 
 // decodeRawCellData extracts the worksheet cell map while keeping every cell as
-// raw JSON. Cell payloads are never materialised into Go values, which makes
-// this an order of magnitude cheaper than decoding the whole config into
-// map[string]interface{}.
+// raw JSON. Uses single-pass zero-copy raw object splitting to avoid repeated
+// encoding/json scans on multi-megabyte snapshots.
 func decodeRawCellData(config json.RawMessage) (map[string]map[string]json.RawMessage, error) {
+	if cells, ok := decodeRawCellDataFast(config); ok {
+		return cells, nil
+	}
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(config, &payload); err != nil {
 		return nil, err
@@ -2376,7 +2569,7 @@ func (s *SheetService) DeleteRowWithSource(userID, sheetID int64, rowIndex int, 
 }
 
 func (s *SheetService) GetProtectionSnapshot(sheetID, userID int64) (*model.ProtectionSnapshot, error) {
-	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return nil, err
 	}
@@ -2384,7 +2577,7 @@ func (s *SheetService) GetProtectionSnapshot(sheetID, userID int64) (*model.Prot
 		return nil, err
 	}
 
-	_, protections, _, err := parseSheetConfigProtection(sheet.Config)
+	protections, _, err := readSheetProtections(sheet.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -2460,19 +2653,16 @@ func (s *SheetService) UpdateProtection(sheetID, userID int64, username string, 
 		return nil, nil, err
 	}
 
-	updatedSheet, err := s.sheetRepo.GetSheet(sheetID)
-	if err != nil {
+	updatedSheet := *sheet
+	if err := applySheetLifecycleState(&updatedSheet); err != nil {
 		return nil, nil, err
 	}
-	if err := applySheetLifecycleState(updatedSheet); err != nil {
-		return nil, nil, err
-	}
-	updatedSheet, err = s.maskSheetForUser(updatedSheet, userID)
+	maskedSheet, err := s.maskSheetForUser(&updatedSheet, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return updatedSheet, snapshot, nil
+	return maskedSheet, snapshot, nil
 }
 
 // Every cell protection is stored and evaluated individually; past this size a
@@ -2576,19 +2766,16 @@ func (s *SheetService) UpdateProtectionBatch(sheetID, userID int64, username str
 		return nil, nil, err
 	}
 
-	updatedSheet, err := s.sheetRepo.GetSheet(sheetID)
-	if err != nil {
+	updatedSheet := *sheet
+	if err := applySheetLifecycleState(&updatedSheet); err != nil {
 		return nil, nil, err
 	}
-	if err := applySheetLifecycleState(updatedSheet); err != nil {
-		return nil, nil, err
-	}
-	updatedSheet, err = s.maskSheetForUser(updatedSheet, userID)
+	maskedSheet, err := s.maskSheetForUser(&updatedSheet, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return updatedSheet, snapshot, nil
+	return maskedSheet, snapshot, nil
 }
 
 func (s *SheetService) UpdateSheetState(sheetID, userID int64, username, action string) (*model.Sheet, error) {
@@ -2655,15 +2842,12 @@ func (s *SheetService) UpdateSheetState(sheetID, userID int64, username, action 
 		return nil, err
 	}
 
-	updatedSheet, err := s.sheetRepo.GetSheet(sheetID)
-	if err != nil {
-		return nil, err
-	}
-	if err := applySheetLifecycleState(updatedSheet); err != nil {
+	updatedSheet := *sheet
+	if err := applySheetLifecycleState(&updatedSheet); err != nil {
 		return nil, err
 	}
 
-	return updatedSheet, nil
+	return &updatedSheet, nil
 }
 
 func protectionActionSummary(action string) string {
@@ -2699,30 +2883,33 @@ func (s *SheetService) CheckProtection(sheetID int64, rowIndex int, colKey strin
 	}
 	departmentSet := int64Set(departmentIDs)
 
-	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return false, "", err
 	}
 
-	_, protections, legacyLocks, err := parseSheetConfigProtection(sheet.Config)
+	protections, legacyLocks, err := readSheetProtections(sheet.Config)
 	if err != nil {
 		return false, "", err
 	}
 
-	checks := []struct {
-		scope string
-		info  protectionOwner
-	}{
-		{scope: "cell", info: protections.Cells[fmt.Sprintf("%d:%s", rowIndex, colKey)]},
-		{scope: "row", info: protections.Rows[fmt.Sprintf("%d", rowIndex)]},
-		{scope: "column", info: protections.Columns[colKey]},
-	}
-
-	for _, check := range checks {
-		if !protectionLocksEditing(check.info) || check.info.OwnerID == userID || protectionAllowsUser(check.info, userID, departmentSet) {
-			continue
+	if len(protections.Cells) > 0 {
+		if info, ok := protections.Cells[strconv.Itoa(rowIndex)+":"+colKey]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentSet) {
+			return true, buildProtectionMessage("cell", info.OwnerName, rowIndex, colKey), nil
 		}
-		return true, buildProtectionMessage(check.scope, check.info.OwnerName, rowIndex, colKey), nil
+	}
+	if len(protections.Rows) > 0 {
+		if info, ok := protections.Rows[strconv.Itoa(rowIndex)]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentSet) {
+			return true, buildProtectionMessage("row", info.OwnerName, rowIndex, colKey), nil
+		}
+	}
+	if len(protections.Columns) > 0 {
+		if info, ok := protections.Columns[colKey]; ok &&
+			protectionLocksEditing(info) && info.OwnerID != userID && !protectionAllowsUser(info, userID, departmentSet) {
+			return true, buildProtectionMessage("column", info.OwnerName, rowIndex, colKey), nil
+		}
 	}
 	if strings.TrimSpace(colKey) == "" {
 		for protectedColumn, info := range protections.Columns {
@@ -2731,7 +2918,7 @@ func (s *SheetService) CheckProtection(sheetID int64, rowIndex int, colKey strin
 			}
 			return true, buildProtectionMessage("column", info.OwnerName, rowIndex, protectedColumn), nil
 		}
-		rowPrefix := fmt.Sprintf("%d:", rowIndex)
+		rowPrefix := strconv.Itoa(rowIndex) + ":"
 		for key, info := range protections.Cells {
 			if !strings.HasPrefix(key, rowPrefix) || !protectionLocksEditing(info) || info.OwnerID == userID || protectionAllowsUser(info, userID, departmentSet) {
 				continue
@@ -2746,8 +2933,7 @@ func (s *SheetService) CheckProtection(sheetID int64, rowIndex int, colKey strin
 		}
 	}
 
-	legacyKey := fmt.Sprintf("%d:%s", rowIndex, colKey)
-	if legacyLocks[legacyKey] {
+	if len(legacyLocks) > 0 && legacyLocks[strconv.Itoa(rowIndex)+":"+colKey] {
 		return true, fmt.Sprintf("单元格 %s%d 已被保护", colKey, rowIndex+2), nil
 	}
 
@@ -3222,7 +3408,7 @@ func hasAnyProtection(protections protectionMaps) bool {
 }
 
 func ensureProtectionOwnership(config json.RawMessage, userID int64, action string) error {
-	_, protections, legacyLocks, err := parseSheetConfigProtection(config)
+	protections, legacyLocks, err := readSheetProtections(config)
 	if err != nil {
 		return err
 	}
@@ -3357,7 +3543,7 @@ func (s *SheetService) ensureRowInsertionAllowed(userID int64, sheet *model.Shee
 }
 
 func (s *SheetService) EnsureRowInsertionAllowed(userID, sheetID int64, afterRow int) error {
-	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return err
 	}
@@ -3371,7 +3557,7 @@ func (s *SheetService) EnsureRowInsertionAllowed(userID, sheetID int64, afterRow
 }
 
 func (s *SheetService) EnsureRowDeletionAllowed(userID, sheetID int64, rowIndex int) error {
-	sheet, err := s.sheetRepo.GetSheet(sheetID)
+	sheet, err := s.sheetRepo.GetSearchSheet(sheetID)
 	if err != nil {
 		return err
 	}
@@ -3748,39 +3934,39 @@ func changedUniverCells(currentConfig, nextConfig json.RawMessage) (map[string]s
 	}
 	currentChanged := map[string]string{}
 	nextChanged := map[string]string{}
-	visit := func(rowKey, columnKey string) {
-		key := rowKey + ":" + columnKey
-		if _, done := currentChanged[key]; done {
-			return
-		}
-		if _, done := nextChanged[key]; done {
-			return
-		}
-		currentRaw, inCurrent := current[rowKey][columnKey]
-		nextRaw, inNext := next[rowKey][columnKey]
-		if inCurrent && inNext && sameJSONText(currentRaw, nextRaw) {
-			return
-		}
-		currentValue, nextValue := "", ""
-		if inCurrent {
-			currentValue = canonical(currentRaw)
-		}
-		if inNext {
-			nextValue = canonical(nextRaw)
-		}
-		if currentValue != nextValue {
-			currentChanged[key] = currentValue
-			nextChanged[key] = nextValue
-		}
-	}
 	for rowKey, row := range current {
-		for columnKey := range row {
-			visit(rowKey, columnKey)
+		nextRow := next[rowKey]
+		for columnKey, currentRaw := range row {
+			nextRaw, inNext := nextRow[columnKey]
+			if inNext && sameJSONText(currentRaw, nextRaw) {
+				continue
+			}
+			currentValue := canonical(currentRaw)
+			nextValue := ""
+			if inNext {
+				nextValue = canonical(nextRaw)
+			}
+			if currentValue != nextValue {
+				key := rowKey + ":" + columnKey
+				currentChanged[key] = currentValue
+				nextChanged[key] = nextValue
+			}
 		}
 	}
 	for rowKey, row := range next {
-		for columnKey := range row {
-			visit(rowKey, columnKey)
+		currentRow := current[rowKey]
+		for columnKey, nextRaw := range row {
+			if currentRow != nil {
+				if _, inCurrent := currentRow[columnKey]; inCurrent {
+					continue
+				}
+			}
+			nextValue := canonical(nextRaw)
+			if nextValue != "" {
+				key := rowKey + ":" + columnKey
+				currentChanged[key] = ""
+				nextChanged[key] = nextValue
+			}
 		}
 	}
 	return currentChanged, nextChanged
@@ -3791,6 +3977,9 @@ func changedUniverCells(currentConfig, nextConfig json.RawMessage) (map[string]s
 func rawUniverCells(config json.RawMessage) (map[string]map[string]json.RawMessage, bool) {
 	if len(config) == 0 {
 		return nil, true
+	}
+	if cells, ok := decodeRawCellDataFast(config); ok {
+		return cells, true
 	}
 	var payload struct {
 		Sheet *struct {
@@ -3943,18 +4132,31 @@ func removeColumnProtectionState(config json.RawMessage, removedColumns map[stri
 }
 
 // configHasProtectionFields reports whether a sheet config carries any cell or
-// row protection state. It only scans the two relevant top level fields, which
+// row protection state. It only scans the relevant top level fields, which
 // is dramatically cheaper than decoding the whole worksheet snapshot.
 func configHasProtectionFields(config json.RawMessage) bool {
-	if len(config) == 0 {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 {
 		return false
+	}
+	if len(trimmed) > 2048 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		if !bytes.Contains(trimmed, []byte(`"protections"`)) &&
+			!bytes.Contains(trimmed, []byte(`"lockedCells"`)) &&
+			!bytes.Contains(trimmed, []byte(`"sheetState"`)) {
+			return false
+		}
+		if fields, ok := scanTopLevelRawFields(trimmed, "protections", "lockedCells", "sheetState"); ok {
+			return hasRawJSONContent(fields["protections"]) ||
+				hasRawJSONContent(fields["lockedCells"]) ||
+				hasRawJSONContent(fields["sheetState"])
+		}
 	}
 	var meta struct {
 		Protections json.RawMessage `json:"protections"`
 		LockedCells json.RawMessage `json:"lockedCells"`
 		SheetState  json.RawMessage `json:"sheetState"`
 	}
-	if err := json.Unmarshal(config, &meta); err != nil {
+	if err := json.Unmarshal(trimmed, &meta); err != nil {
 		return true
 	}
 	return hasRawJSONContent(meta.Protections) || hasRawJSONContent(meta.LockedCells) || hasRawJSONContent(meta.SheetState)

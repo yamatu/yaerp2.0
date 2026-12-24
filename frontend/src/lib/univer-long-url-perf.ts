@@ -62,9 +62,36 @@ interface FontCacheItemLike {
   textFitsCurrentCell?: boolean
   shrinkScale?: number
   __fastHyperlink?: FastHyperlinkMeta
+  __fastDataStream?: string
+  __fastRangeRef?: unknown
   __singleLineSliceCache?: Map<number, { text: string; width: number }>
   __wrappedLayoutCache?: { key: string; layout: FastWrappedLayout }
+  __hoverRectCache?: { key: string; rect: { top: number; bottom: number; left: number; right: number } }
   __fullTextWidth?: number
+}
+
+const fontStyleStringCache = new Map<string, string>()
+const MAX_FONT_STYLE_STRING_CACHE = 256
+
+function getCachedFontStyleString(style: IStyleData | null | undefined): string {
+  if (!style) {
+    let cached = fontStyleStringCache.get('__default__')
+    if (cached === undefined) {
+      cached = getFontStyleString(undefined).fontCache
+      fontStyleStringCache.set('__default__', cached)
+    }
+    return cached
+  }
+  const key = `${style.ff ?? ''}|${style.fs ?? ''}|${style.bl ?? ''}|${style.it ?? ''}`
+  let cached = fontStyleStringCache.get(key)
+  if (cached !== undefined) return cached
+  cached = getFontStyleString(style).fontCache
+  if (fontStyleStringCache.size >= MAX_FONT_STYLE_STRING_CACHE) {
+    const oldest = fontStyleStringCache.keys().next().value
+    if (oldest !== undefined) fontStyleStringCache.delete(oldest)
+  }
+  fontStyleStringCache.set(key, cached)
+  return cached
 }
 
 function drawSimpleLineDecoration(
@@ -139,6 +166,7 @@ interface HoverActiveCellResult {
 
 const savedOriginals: SavedOriginals = {}
 const lastDocSkeletonPageWidth = new WeakMap<object, number>()
+const activePruneTimers = new Set<() => void>()
 
 function patchPrototypesIfNeeded() {
   if (activeInstallCount > 0) {
@@ -171,21 +199,38 @@ function patchPrototypesIfNeeded() {
           const isShrinkToFit = style?.stf === BooleanNumber.TRUE
 
           if (!hasRotation && !isFullWidthAlign && !isShrinkToFit) {
+            const wrapStrategy = style?.tb ?? WrapStrategy.OVERFLOW
+            const verticalAlign = style?.vt ?? VerticalAlign.UNSPECIFIED
+            const horizontalAlign = ht
+            const stylesCache = this._stylesCache as {
+              fontMatrix: {
+                getValue: (r: number, c: number) => FontCacheItemLike | undefined
+                setValue: (r: number, c: number, v: FontCacheItemLike) => void
+              }
+            }
+            const existing = stylesCache?.fontMatrix?.getValue?.(row, col)
+            const body = (cellData.p as { body?: { dataStream?: string; customRanges?: unknown[] } } | null | undefined)?.body
+            if (
+              existing &&
+              existing.__fastHyperlink &&
+              existing.cellData === cellData &&
+              existing.style === (style ?? undefined) &&
+              existing.wrapStrategy === wrapStrategy &&
+              existing.verticalAlign === verticalAlign &&
+              existing.horizontalAlign === horizontalAlign &&
+              existing.__fastDataStream === body?.dataStream &&
+              existing.__fastRangeRef === body?.customRanges?.[0]
+            ) {
+              const emptyFontCache = this._emptyFontCache as { realDeleteValue: (r: number, c: number) => void }
+              emptyFontCache?.realDeleteValue?.(row, col)
+              return
+            }
+
             const fast = extractSimpleUniformHyperlink(cellData, style as Record<string, unknown> | null | undefined)
             if (fast) {
               const emptyFontCache = this._emptyFontCache as { realDeleteValue: (r: number, c: number) => void }
-              const stylesCache = this._stylesCache as {
-                fontMatrix: {
-                  getValue: (r: number, c: number) => FontCacheItemLike | undefined
-                  setValue: (r: number, c: number, v: FontCacheItemLike) => void
-                }
-              }
               emptyFontCache?.realDeleteValue?.(row, col)
 
-              const wrapStrategy = style?.tb ?? WrapStrategy.OVERFLOW
-              const verticalAlign = style?.vt ?? VerticalAlign.UNSPECIFIED
-              const horizontalAlign = ht
-              const existing = stylesCache?.fontMatrix?.getValue?.(row, col)
               if (
                 existing &&
                 existing.__fastHyperlink &&
@@ -197,12 +242,15 @@ function patchPrototypesIfNeeded() {
                 existing.horizontalAlign === horizontalAlign
               ) {
                 existing.cellData = cellData
+                existing.style = style ?? undefined
                 existing.displayText = fast.text
                 existing.__fastHyperlink = fast
+                existing.__fastDataStream = body?.dataStream
+                existing.__fastRangeRef = body?.customRanges?.[0]
                 return
               }
 
-              const fontString = getFontStyleString(fast.mergedStyle as IStyleData).fontCache
+              const fontString = getCachedFontStyleString(fast.mergedStyle as IStyleData)
               const fontCacheItem: FontCacheItemLike = {
                 documentSkeleton: undefined,
                 vertexAngle: 0,
@@ -216,6 +264,8 @@ function patchPrototypesIfNeeded() {
                 style: style ?? undefined,
                 displayText: fast.text,
                 __fastHyperlink: fast,
+                __fastDataStream: body?.dataStream,
+                __fastRangeRef: body?.customRanges?.[0],
               }
 
               if (wrapStrategy === WrapStrategy.OVERFLOW || wrapStrategy === WrapStrategy.UNSPECIFIED) {
@@ -343,7 +393,7 @@ function patchPrototypesIfNeeded() {
   if (skelProto && typeof skelProto._clearCacheOutOfVisibleRange === 'function') {
     const origClear = skelProto._clearCacheOutOfVisibleRange
     savedOriginals.clearCacheOutOfVisibleRange = origClear
-    const idlePruneHandles = new WeakMap<object, number>()
+    const cancelPruneBySkeleton = new WeakMap<object, () => void>()
     skelProto._clearCacheOutOfVisibleRange = function patchedClearCache(
       this: Record<string, unknown>,
       visibleStartRow: number,
@@ -356,14 +406,25 @@ function patchPrototypesIfNeeded() {
         forValue?: (cb: (r: number, c: number) => void) => void
         realDeleteValue?: (r: number, c: number) => void
       } | undefined
+      const fontMatrix = (this._stylesCache as {
+        fontMatrix?: {
+          forValue?: (cb: (r: number, c: number, v: FontCacheItemLike) => void) => void
+        }
+      } | undefined)?.fontMatrix
       if (!overflowCache?.forValue || !overflowCache?.realDeleteValue) return
 
-      const prevHandle = idlePruneHandles.get(this)
-      if (prevHandle !== undefined && typeof cancelIdleCallback === 'function') {
-        cancelIdleCallback(prevHandle)
+      const prevCancel = cancelPruneBySkeleton.get(this)
+      if (prevCancel) {
+        prevCancel()
+        activePruneTimers.delete(prevCancel)
       }
+
       const runPrune = () => {
-        idlePruneHandles.delete(this)
+        const activeCancel = cancelPruneBySkeleton.get(this)
+        if (activeCancel) {
+          cancelPruneBySkeleton.delete(this)
+          activePruneTimers.delete(activeCancel)
+        }
         const freezeY = ((this._worksheetData as { freeze?: { ySplit?: number } } | undefined)?.freeze?.ySplit) ?? 0
         const minRow = visibleStartRow - OVERFLOW_CACHE_KEEP_MARGIN
         const maxRow = visibleEndRow + OVERFLOW_CACHE_KEEP_MARGIN
@@ -377,12 +438,33 @@ function patchPrototypesIfNeeded() {
         for (let i = 0; i < toDelete.length; i += 1) {
           overflowCache.realDeleteValue?.(toDelete[i][0], toDelete[i][1])
         }
+        // Release per-cell derived caches for far-offscreen rows so memory stays flat across long scrolls.
+        if (fontMatrix?.forValue) {
+          const farMin = visibleStartRow - OVERFLOW_CACHE_KEEP_MARGIN * 3
+          const farMax = visibleEndRow + OVERFLOW_CACHE_KEEP_MARGIN * 3
+          fontMatrix.forValue((r, _c, item) => {
+            if (r < freezeY || !item) return
+            if (r < farMin || r > farMax) {
+              if (item.__singleLineSliceCache) item.__singleLineSliceCache = undefined
+              if (item.__wrappedLayoutCache) item.__wrappedLayoutCache = undefined
+              if (item.__hoverRectCache) item.__hoverRectCache = undefined
+            }
+          })
+        }
       }
+
+      let cancel: () => void
       if (typeof requestIdleCallback === 'function') {
-        idlePruneHandles.set(this, requestIdleCallback(runPrune))
+        const handle = requestIdleCallback(runPrune)
+        cancel = () => {
+          if (typeof cancelIdleCallback === 'function') cancelIdleCallback(handle)
+        }
       } else {
-        setTimeout(runPrune, 50)
+        const handle = setTimeout(runPrune, 50)
+        cancel = () => clearTimeout(handle)
       }
+      cancelPruneBySkeleton.set(this, cancel)
+      activePruneTimers.add(cancel)
     }
   }
 
@@ -432,7 +514,7 @@ function patchPrototypesIfNeeded() {
                 const ext = (cell as { fontRenderExtension?: { leftOffset?: number; rightOffset?: number } }).fontRenderExtension
                 colWidth -= (ext?.leftOffset ?? 0) + (ext?.rightOffset ?? 0)
                 const padding = resolvePadding(style)
-                const fontString = getFontStyleString((fast ? fast.mergedStyle : style) as IStyleData | undefined).fontCache
+                const fontString = getCachedFontStyleString((fast ? fast.mergedStyle : style) as IStyleData | undefined)
                 const wrapStrategy = style?.tb ?? WrapStrategy.OVERFLOW
 
                 if (wrapStrategy === WrapStrategy.WRAP) {
@@ -507,7 +589,7 @@ function patchPrototypesIfNeeded() {
           const { startX, startY, endX, endY, overflowRectangle, viewBound, spreadsheetSkeleton } = renderFontCtx
           const cellWidth = endX - startX - padding.l - padding.r
           const cellHeight = endY - startY - padding.t - padding.b
-          const fontString = fontCache.fontString || getFontStyleString(style ?? undefined).fontCache
+          const fontString = fontCache.fontString || getCachedFontStyleString(style ?? undefined)
           const color = fastLink
             ? fastLink.color
             : (style?.cl as { rgb?: string } | undefined)?.rgb || 'rgb(0,0,0)'
@@ -744,20 +826,28 @@ function patchPrototypesIfNeeded() {
           overflowWidth = Math.max(cellWidth, ovEnd - ovStart)
         }
 
-        const fontString = font.fontString || getFontStyleString(fast.mergedStyle as IStyleData).fontCache
-        const linkRect = computeFastHyperlinkHoverRect({
-          text: fast.text,
-          fontString,
-          wrapStrategy: font.wrapStrategy ?? WrapStrategy.OVERFLOW,
-          horizontalAlign: font.horizontalAlign ?? HorizontalAlign.UNSPECIFIED,
-          verticalAlign: font.verticalAlign ?? VerticalAlign.UNSPECIFIED,
-          cellWidth,
-          cellHeight,
-          overflowWidth,
-          padding: resolvePadding(font.style),
-          cachedWrapped: font.__wrappedLayoutCache?.layout,
-          measureText: defaultMeasureText,
-        })
+        const fontString = font.fontString || getCachedFontStyleString(fast.mergedStyle as IStyleData)
+        const wrapStrategy = font.wrapStrategy ?? WrapStrategy.OVERFLOW
+        const horizontalAlign = font.horizontalAlign ?? HorizontalAlign.UNSPECIFIED
+        const verticalAlign = font.verticalAlign ?? VerticalAlign.UNSPECIFIED
+        const hoverKey = `${Math.round(cellWidth)}:${Math.round(cellHeight)}:${Math.round(overflowWidth)}:${wrapStrategy}:${horizontalAlign}:${verticalAlign}`
+        let linkRect = font.__hoverRectCache?.key === hoverKey ? font.__hoverRectCache.rect : undefined
+        if (!linkRect) {
+          linkRect = computeFastHyperlinkHoverRect({
+            text: fast.text,
+            fontString,
+            wrapStrategy,
+            horizontalAlign,
+            verticalAlign,
+            cellWidth,
+            cellHeight,
+            overflowWidth,
+            padding: resolvePadding(font.style),
+            cachedWrapped: font.__wrappedLayoutCache?.layout,
+            measureText: defaultMeasureText,
+          })
+          font.__hoverRectCache = { key: hoverKey, rect: linkRect }
+        }
 
         const posWidth = Math.max(1, activeResult.position.endX - activeResult.position.startX)
         const posHeight = Math.max(1, activeResult.position.endY - activeResult.position.startY)
@@ -805,6 +895,15 @@ function uninstallPrototypesIfUnused() {
   if (activeInstallCount <= 0) return
   activeInstallCount -= 1
   if (activeInstallCount > 0) return
+
+  activePruneTimers.forEach((cancel) => {
+    try {
+      cancel()
+    } catch {
+      // ignore
+    }
+  })
+  activePruneTimers.clear()
 
   const skelProto = SpreadsheetSkeleton?.prototype as unknown as Record<string, unknown> | undefined
   const fontProto = Font?.prototype as unknown as Record<string, unknown> | undefined

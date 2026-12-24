@@ -997,7 +997,10 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 		           SELECT 1
 		           FROM trade_order_items search_item
 		           WHERE search_item.order_id = o.id
-		             AND CONCAT_WS(' ', search_item.sku, search_item.product_name, search_item.description, search_item.specification) ILIKE '%' || $6 || '%'
+		             AND (
+		                 CONCAT_WS(' ', search_item.sku, search_item.product_name, search_item.description, search_item.specification) ILIKE '%' || $6 || '%'
+		                 OR ($9 AND CONCAT_WS(' ', COALESCE(search_item.supplier_name, ''), COALESCE(search_item.workflow_data->>'supplier_tracking_no', ''), COALESCE(search_item.workflow_data->>'purchase_order_no', '')) ILIKE '%' || $6 || '%')
+		             )
 		       )
 		       OR EXISTS (
 		           SELECT 1 FROM trade_order_parcels search_parcel
@@ -1017,7 +1020,7 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 	rows, err := r.db.Query(
 		query, canViewAll, userID, pq.Array(stages), strings.TrimSpace(filter.Stage),
 		filter.CustomerID, strings.TrimSpace(filter.Search), strings.TrimSpace(filter.SettlementMonth),
-		strings.ToLower(strings.TrimSpace(filter.Kind)),
+		strings.ToLower(strings.TrimSpace(filter.Kind)), filter.CanSearchSupplier,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list trade orders: %w", err)
@@ -1735,6 +1738,29 @@ func (r *TradeRepo) ListSupplierQuotes(orderID int64) ([]model.TradeSupplierQuot
 			return nil, err
 		}
 		result = append(result, *quote)
+	}
+	return result, rows.Err()
+}
+
+func (r *TradeRepo) ListSupplierQuotesByOrderIDs(orderIDs []int64) (map[int64][]model.TradeSupplierQuote, error) {
+	result := make(map[int64][]model.TradeSupplierQuote, len(orderIDs))
+	if len(orderIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(
+		tradeSupplierQuoteSelect+` WHERE q.order_id = ANY($1) ORDER BY q.order_id ASC, item.line_no ASC, q.round_no DESC, q.sheet_row_index DESC, q.id DESC`,
+		pq.Array(orderIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list supplier quotes by order ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		quote, err := scanTradeSupplierQuote(rows)
+		if err != nil {
+			return nil, err
+		}
+		result[quote.OrderID] = append(result[quote.OrderID], *quote)
 	}
 	return result, rows.Err()
 }
@@ -3409,7 +3435,11 @@ func (r *TradeRepo) MarkOrderForRepurchase(orderID, actorID int64, expectedStage
 		return err
 	}
 	if _, err := tx.Exec(
-		`UPDATE trade_order_items SET status='采购错误，待重新采购',updated_at=NOW() WHERE order_id=$1`, orderID,
+		`UPDATE trade_order_items
+		 SET status='采购错误，待重新采购',
+		     workflow_data = COALESCE(workflow_data, '{}'::jsonb) || '{"purchase_status":"待采购"}'::jsonb,
+		     updated_at=NOW()
+		 WHERE order_id=$1 AND `+tradeActiveItemSQL+` AND (quantity <= 0 OR cancelled_quantity < quantity)`, orderID,
 	); err != nil {
 		return err
 	}

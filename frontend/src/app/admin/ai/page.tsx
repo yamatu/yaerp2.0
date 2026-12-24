@@ -368,7 +368,7 @@ export default function AdminAIPage() {
       <TranslationEngineCard />
 
       <div className="grid gap-3 lg:grid-cols-[300px_minmax(0,1fr)]">
-        <SectionCard title="助手列表" description="★ 为默认助手；灰点表示已停用" icon={Bot} flush className="lg:sticky lg:top-[84px] lg:self-start">
+        <SectionCard title="助手列表" description="★ 为默认助手；灰点表示已停用" icon={Bot} flush className="lg:sticky lg:top-[calc(var(--app-topbar-height)+104px)] lg:self-start">
           {loading && assistants.length === 0 ? (
             <LoadingState compact />
           ) : assistants.length === 0 ? (

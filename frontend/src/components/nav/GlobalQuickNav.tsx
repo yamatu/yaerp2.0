@@ -22,7 +22,6 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { useFloatingDrag, type FloatingDragPosition } from '@/hooks/useFloatingDrag'
 import { getStoredUser, isAuthenticated, isRealAdmin } from '@/lib/auth'
 import { acquirePageScrollLock } from '@/lib/scrollLock'
 import api from '@/lib/api'
@@ -30,17 +29,17 @@ import type { Workbook } from '@/types'
 import {
   ADMIN_MODULES,
   BUSINESS_MODULES,
+  ENTERPRISE_NAV_GROUPS,
+  URL_QUERY_CHANGED_EVENT,
   findModuleById,
   type AppModule,
 } from './appModules'
-import { isMobileTabBarHidden } from './MobileTabBar'
 
 const OPEN_EVENT = 'yaerp:open-command-palette'
 const CREATE_EVENT = 'yaerp:create-sheet-item'
 const PENDING_CREATE_KEY = 'yaerp:pending-create-sheet-item'
 const TRADE_ORDER_EVENT = 'yaerp:create-trade-order'
 const PENDING_TRADE_ORDER_KEY = 'yaerp:pending-create-trade-order'
-const LAUNCHER_POSITION_KEY = 'yaerp:command-launcher-position'
 const RECENT_KEY = 'yaerp:command-recent'
 const MAX_RECENT = 6
 const MAX_WORKBOOKS = 12
@@ -71,20 +70,6 @@ interface PaletteItem {
 type PaletteRow =
   | { type: 'header'; title: string }
   | { type: 'item'; item: PaletteItem; index: number }
-
-function readLauncherPosition(): FloatingDragPosition | null {
-  try {
-    const raw = window.localStorage.getItem(LAUNCHER_POSITION_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<FloatingDragPosition>
-    if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
-      return { x: parsed.x, y: parsed.y }
-    }
-  } catch {
-    // Ignore malformed storage.
-  }
-  return null
-}
 
 function readRecent(): RecentEntry[] {
   try {
@@ -193,10 +178,6 @@ export default function GlobalQuickNav() {
 function QuickNavWidget({ admin }: { admin: boolean }) {
   const router = useRouter()
   const pathname = usePathname()
-  // On phones the bottom tab bar already covers navigation, so the floating
-  // pill only stays for full-screen tools without a tab bar (sheet editor...).
-  // The palette itself is still reachable via the OPEN_EVENT (see /settings).
-  const hideLauncherOnPhone = !isMobileTabBarHidden(pathname || '/')
 
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -210,33 +191,9 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
       /Mac|iPhone|iPad|iPod/.test(navigator.userAgent),
     [],
   )
-  const shortcutLabel = isMac ? '⌘K' : 'Ctrl K'
 
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const launcherRef = useRef<HTMLButtonElement>(null)
-
-  const drag = useFloatingDrag({
-    elementRef: launcherRef,
-    ignoreInteractive: false,
-    initialPosition: useMemo(readLauncherPosition, []),
-  })
-
-  // Persist the launcher position (debounced) so it stays where the user put it.
-  useEffect(() => {
-    if (!drag.position) return
-    const timeout = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(
-          LAUNCHER_POSITION_KEY,
-          JSON.stringify(drag.position),
-        )
-      } catch {
-        // Storage may be unavailable; dragging still works for this session.
-      }
-    }, 200)
-    return () => window.clearTimeout(timeout)
-  }, [drag.position])
 
   const loadWorkbooks = useCallback(async () => {
     setLoadingWorkbooks(true)
@@ -345,7 +302,15 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
         return
       }
       if (item.recent) recordRecent(item.recent)
-      if (item.href && item.href !== pathname) router.push(item.href)
+      if (item.href) {
+        const [targetPath, targetQuery] = item.href.split('?')
+        if (pathname === targetPath && targetQuery) {
+          window.history.replaceState({}, '', item.href)
+          window.dispatchEvent(new Event(URL_QUERY_CHANGED_EVENT))
+        } else if (item.href !== pathname) {
+          router.push(item.href)
+        }
+      }
     },
     [pathname, recordRecent, router],
   )
@@ -408,6 +373,30 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
       result.push({ title: '最近访问', items: recentItems })
     }
 
+    const matchedActions = q
+      ? quickActions.filter((action) =>
+          matchesQuery(q, [action.label, action.description, ...(action.keywords || [])]),
+        )
+      : []
+    if (matchedActions.length > 0) {
+      result.push({ title: '快捷操作', items: matchedActions })
+    }
+
+    const tradeSubViews = (ENTERPRISE_NAV_GROUPS.find((g) => g.id === 'trade')?.items || [])
+      .filter((sub) =>
+        matchesQuery(q, [sub.label, sub.shortLabel, sub.href, '外贸', 'erp', 'trade']),
+      )
+      .map<PaletteItem>((sub) => ({
+        key: `trade-sub:${sub.id}`,
+        label: sub.label,
+        description: '外贸供应链 ERP',
+        href: sub.href,
+        icon: sub.icon,
+      }))
+    if (q && tradeSubViews.length > 0) {
+      result.push({ title: '外贸 ERP 模块', items: tradeSubViews })
+    }
+
     const businessItems = BUSINESS_MODULES.filter((module) =>
       matchesQuery(q, [module.label, module.description, ...module.keywords]),
     ).map(moduleToItem)
@@ -435,7 +424,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
     }
 
     return result
-  }, [admin, query, recent, workbooks])
+  }, [admin, query, quickActions, recent, workbooks])
 
   const flatItems = useMemo(
     () => groups.flatMap((group) => group.items),
@@ -499,7 +488,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
           command palette remains accessible via AppShellNav topbar search and Ctrl/⌘ + K. */}
       {open && (
         <div
-          className="fixed inset-0 z-[80] bg-slate-900/40 backdrop-blur-sm"
+          className="fixed inset-0 z-[95] bg-slate-950/40 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           aria-label="快捷导航"
@@ -572,14 +561,14 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
                       onClick={() => select(row.item)}
                       className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition md:min-h-0 ${
                         row.index === activeIndex
-                          ? 'bg-sky-50 text-sky-900'
+                          ? 'bg-[#2F567E]/[0.08] text-[#224264]'
                           : 'text-slate-700 hover:bg-slate-50'
                       }`}
                     >
                       <span
                         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                           row.index === activeIndex
-                            ? 'bg-white text-sky-700'
+                            ? 'bg-white text-[#2F567E] shadow-2xs ring-1 ring-[#2F567E]/15'
                             : 'bg-slate-100 text-slate-500'
                         }`}
                       >
@@ -601,7 +590,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
                         </span>
                       )}
                       {row.index === activeIndex && (
-                        <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                        <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />
                       )}
                     </button>
                   ),
@@ -618,7 +607,7 @@ function QuickNavWidget({ admin }: { admin: boolean }) {
                   key={action.key}
                   type="button"
                   onClick={() => select(action)}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-sky-200 hover:text-sky-700 md:h-auto md:px-2.5 md:py-1"
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-[#2F567E]/40 hover:bg-[#2F567E]/[0.05] hover:text-[#2F567E] md:h-auto md:px-2.5 md:py-1"
                 >
                   <action.icon className="h-3.5 w-3.5" />
                   {action.label}

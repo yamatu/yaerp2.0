@@ -79,7 +79,7 @@ function summarizeSheets(sheets: SheetPermissionEntry[] | undefined) {
   return { total: list.length, editable, viewable, restricted }
 }
 
-export default function MyPermissionsCard() {
+export default function MyPermissionsCard({ embedded = false }: { embedded?: boolean }) {
   const [snapshot, setSnapshot] = useState<PermissionSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -121,12 +121,23 @@ export default function MyPermissionsCard() {
   }, [snapshot])
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+    <div className={embedded ? 'p-4 sm:p-5' : 'rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-6'}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-gray-900">
-          <ShieldCheck className="h-5 w-5 text-sky-600" />
-          我的权限
-        </h2>
+        {embedded ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span className="text-slate-400">角色</span>
+            {snapshot?.role_names.length
+              ? snapshot.role_names.map((name, index) => (
+                <span key={`${name}-${index}`} className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700">{name}</span>
+              ))
+              : <span className="text-slate-400">{loading ? '加载中…' : '未分配角色'}</span>}
+          </div>
+        ) : (
+          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+            <ShieldCheck className="h-5 w-5 text-[#2F567E]" />
+            我的权限
+          </h2>
+        )}
         <div className="flex items-center gap-2">
           {snapshot && (
             <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium ${snapshot.is_admin ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -149,14 +160,16 @@ export default function MyPermissionsCard() {
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
       ) : snapshot ? (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-            <span className="text-slate-400">角色</span>
-            {snapshot.role_names.length > 0
-              ? snapshot.role_names.map((name, index) => (
-                <span key={`${name}-${index}`} className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">{name}</span>
-              ))
-              : <span className="text-slate-400">未分配角色</span>}
-          </div>
+          {!embedded && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span className="text-slate-400">角色</span>
+              {snapshot.role_names.length > 0
+                ? snapshot.role_names.map((name, index) => (
+                  <span key={`${name}-${index}`} className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">{name}</span>
+                ))
+                : <span className="text-slate-400">未分配角色</span>}
+            </div>
+          )}
 
           <div>
             <h3 className="mb-2 text-sm font-semibold text-slate-800">可使用的功能</h3>

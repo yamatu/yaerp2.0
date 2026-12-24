@@ -3541,8 +3541,8 @@ export default function MailPage() {
   if (account === undefined)
     return (
       <AuthGuard>
-        <div className="flex min-h-[calc(100dvh-var(--mobile-tabbar-offset))] items-center justify-center bg-[#F8F9FB] text-sm text-slate-500 md:min-h-[calc(100dvh-var(--app-topbar-height))]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        <div className="flex min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] items-center justify-center bg-[#F8F9FB] text-sm text-slate-500 md:min-h-[calc(100dvh-var(--app-topbar-height))]">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#2F567E]" />
           正在载入邮件客户端
         </div>
       </AuthGuard>
@@ -3551,7 +3551,7 @@ export default function MailPage() {
   if (!account) {
     return (
       <AuthGuard>
-        <main className="min-h-[calc(100dvh-var(--mobile-tabbar-offset))] bg-white pb-20 sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8 sm:pb-24">
+        <main className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-white pb-20 sm:min-h-[calc(100dvh-var(--app-topbar-height))] sm:bg-[#F8F9FB] sm:p-8 sm:pb-24">
           <div className="mx-auto max-w-3xl overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-slate-200/80 sm:shadow-sm">
             <div className="flex items-center gap-3 border-b border-slate-200/80 px-4 pb-4 pt-[calc(var(--safe-top)+1rem)] sm:px-6 sm:pt-5">
               <button
@@ -3562,7 +3562,7 @@ export default function MailPage() {
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#2F567E] text-white">
                 <Mail className="h-5 w-5" />
               </div>
               <div>
@@ -3600,7 +3600,7 @@ export default function MailPage() {
                   type="button"
                   onClick={() => void saveAccount()}
                   disabled={savingAccount}
-                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-10"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50 sm:h-10"
                 >
                   <Save className="h-4 w-4" />
                   {savingAccount ? "验证中..." : "验证并保存"}
@@ -3626,7 +3626,7 @@ export default function MailPage() {
         </header>
 
         {(error || notice) && (
-          <div className="fixed left-1/2 top-[calc(var(--safe-top)+3.75rem)] z-[80] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[60px]">
+          <div className="fixed left-1/2 top-[calc(var(--mobile-impersonation-offset)+var(--safe-top)+3.75rem)] z-[85] w-[calc(100%-24px)] max-w-xl -translate-x-1/2 md:top-[calc(var(--app-topbar-height)+12px)]">
             <StatusMessage
               error={error}
               notice={notice}
@@ -4453,7 +4453,7 @@ export default function MailPage() {
                           <button
                             type="button"
                             onClick={() => setFilterMenuOpen(false)}
-                            className="h-10 rounded-lg bg-slate-900 px-4 text-xs font-medium text-white md:h-8 md:px-3"
+                            className="h-10 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white transition hover:bg-[#254566] md:h-8 md:px-3"
                           >
                             完成
                           </button>
@@ -4519,7 +4519,7 @@ export default function MailPage() {
                   </select>
                   <button
                     type="submit"
-                    className="h-10 shrink-0 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white md:h-9"
+                    className="h-10 shrink-0 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white transition hover:bg-[#254566] md:h-9"
                   >
                     搜索
                   </button>
@@ -4532,7 +4532,7 @@ export default function MailPage() {
                     onClick={toggleAllVisible}
                     className={`hidden h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition md:inline-flex ${
                       allVisibleSelected
-                        ? "border-slate-900 bg-slate-900 text-white"
+                        ? "border-[#2F567E] bg-[#2F567E] text-white"
                         : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                     }`}
                     title="全选/取消全选本页"
@@ -4555,7 +4555,7 @@ export default function MailPage() {
                       onClick={() => setFilterMode(value)}
                       className={`h-7 shrink-0 rounded-md px-2.5 text-[11px] font-medium transition ${
                         filterMode === value
-                          ? "bg-slate-900 text-white"
+                          ? "bg-[#2F567E] text-white"
                           : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
                       }`}
                     >
@@ -4867,10 +4867,10 @@ export default function MailPage() {
               <button
                 type="button"
                 onClick={() => startNewCompose()}
-                className="fixed bottom-[calc(var(--mobile-fab-bottom)+4.25rem)] right-3 z-[55] flex h-14 items-center gap-2 rounded-2xl bg-sky-600 px-4 text-sm font-semibold text-white shadow-xl shadow-sky-900/20 transition active:scale-95 md:hidden"
+                className="fixed bottom-[calc(var(--mobile-fab-bottom)+0.75rem)] right-3 z-[55] flex h-12 items-center gap-2 rounded-2xl bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-lg shadow-[#2F567E]/25 transition hover:bg-[#254566] active:scale-95 md:hidden"
                 aria-label="写邮件"
               >
-                <Pencil className="h-5 w-5" />
+                <Pencil className="h-4 w-4" />
                 写邮件
               </button>
             )}
@@ -5827,7 +5827,7 @@ export default function MailPage() {
                 type="button"
                 onClick={() => void saveAccount()}
                 disabled={savingAccount}
-                className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-50 sm:h-9"
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50 sm:h-9"
               >
                 <Save className="h-4 w-4" />
                 {editingAccountID ? "保存" : "验证并添加"}
@@ -5859,7 +5859,7 @@ export default function MailPage() {
                   type="button"
                   onClick={resetSignatureEditor}
                   disabled={signatures.length >= 10}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 text-xs font-semibold text-white disabled:opacity-40"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-2.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   新建
@@ -6538,7 +6538,7 @@ export default function MailPage() {
                     type="button"
                     onClick={() => void saveContact()}
                     disabled={savingContact}
-                    className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-sm font-semibold text-white disabled:opacity-50"
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50"
                   >
                     {savingContact ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -7400,7 +7400,7 @@ export default function MailPage() {
                 type="button"
                 onClick={() => void sendMessage()}
                 disabled={sending}
-                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50 sm:h-9"
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50 sm:h-9"
               >
                 {sending ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

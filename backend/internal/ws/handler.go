@@ -142,19 +142,22 @@ func (h *WSHandler) readPump(conn *websocket.Conn, client *Client) {
 		switch msg.Type {
 		case "join_sheet":
 			if h.SheetService != nil {
-				if _, sErr := h.SheetService.GetSheetForUser(msg.SheetID, client.UserID); sErr != nil {
+				// Lightweight metadata & permission check — never loads or
+				// masks multi-megabyte worksheet cellData on WS join.
+				if sErr := h.SheetService.EnsureSheetAccessibleForWS(msg.SheetID, client.UserID); sErr != nil {
 					log.Printf("blocked websocket join for user %d on inaccessible/deleted sheet %d: %v", client.UserID, msg.SheetID, sErr)
 					continue
 				}
-			}
-			matrix, err := h.PermService.GetPermissionMatrix(msg.SheetID, client.UserID)
-			if err != nil {
-				log.Printf("failed to check sheet permission for user %d: %v", client.UserID, err)
-				continue
-			}
-			if !matrix.Sheet.CanView {
-				log.Printf("blocked websocket join for user %d on sheet %d", client.UserID, msg.SheetID)
-				continue
+			} else {
+				matrix, err := h.PermService.GetPermissionMatrix(msg.SheetID, client.UserID)
+				if err != nil {
+					log.Printf("failed to check sheet permission for user %d: %v", client.UserID, err)
+					continue
+				}
+				if !matrix.Sheet.CanView {
+					log.Printf("blocked websocket join for user %d on sheet %d", client.UserID, msg.SheetID)
+					continue
+				}
 			}
 			h.Hub.JoinSheet(client, msg.SheetID)
 
@@ -190,13 +193,14 @@ func (h *WSHandler) readPump(conn *websocket.Conn, client *Client) {
 				log.Printf("blocked read-only impersonation websocket mutation for user %d on sheet %d", client.UserID, h.Hub.CurrentSheetID(client))
 				continue
 			}
-			if err := h.validateMutationMessage(client, &msg); err != nil {
+			parsedChanges, err := h.validateMutationMessage(client, &msg)
+			if err != nil {
 				log.Printf("blocked websocket mutation for user %d on sheet %d: %v", client.UserID, h.Hub.CurrentSheetID(client), err)
 				continue
 			}
 
 			if msg.Type == "cell_update" || msg.Type == "batch_update" {
-				h.broadcastCellMutation(client, &msg)
+				h.broadcastCellMutation(client, &msg, parsedChanges)
 				continue
 			}
 
@@ -209,36 +213,45 @@ func (h *WSHandler) readPump(conn *websocket.Conn, client *Client) {
 	}
 }
 
-func (h *WSHandler) broadcastCellMutation(client *Client, msg *Message) {
+func (h *WSHandler) broadcastCellMutation(client *Client, msg *Message, changes []model.CellUpdate) {
 	sheetID := h.Hub.CurrentSheetID(client)
-	if sheetID <= 0 {
+	if sheetID <= 0 || len(changes) == 0 {
 		return
 	}
-	changes := make([]model.CellUpdate, 0, 1)
-	switch msg.Type {
-	case "cell_update":
-		changes = append(changes, model.CellUpdate{
-			SheetID: sheetID,
-			Row:     msg.Row,
-			Col:     msg.Col,
-			Value:   msg.Value,
-		})
-	case "batch_update":
-		if err := json.Unmarshal(msg.Changes, &changes); err != nil {
-			log.Printf("failed to decode websocket cell changes for sheet %d: %v", sheetID, err)
-			return
-		}
-	}
 
-	filterForUser := h.SheetService.RealtimeCellFilter(sheetID, changes)
+	filterForUser := h.SheetService.RealtimeCellFilterWithResult(sheetID, nil, changes)
+	var sharedPayload []byte
+	var sharedReady bool
 	h.Hub.BroadcastToSheetByUser(sheetID, client.ClientID, func(recipientUserID int64) []byte {
-		filteredChanges, err := filterForUser(recipientUserID)
+		filteredChanges, unmodified, err := filterForUser(recipientUserID)
 		if err != nil {
 			log.Printf("failed to build websocket cell changes for sheet %d user %d: %v", sheetID, recipientUserID, err)
 			return nil
 		}
 		if len(filteredChanges) == 0 {
 			return nil
+		}
+		if unmodified {
+			if !sharedReady {
+				sharedReady = true
+				rawChanges, err := json.Marshal(filteredChanges)
+				if err != nil {
+					return nil
+				}
+				payload, err := json.Marshal(Message{
+					Type:     "batch_update",
+					SheetID:  sheetID,
+					Changes:  rawChanges,
+					UserID:   client.UserID,
+					Username: client.Username,
+					ClientID: client.ClientID,
+				})
+				if err != nil {
+					return nil
+				}
+				sharedPayload = payload
+			}
+			return sharedPayload
 		}
 		rawChanges, err := json.Marshal(filteredChanges)
 		if err != nil {
@@ -259,51 +272,62 @@ func (h *WSHandler) broadcastCellMutation(client *Client, msg *Message) {
 	})
 }
 
-func (h *WSHandler) validateMutationMessage(client *Client, msg *Message) error {
+func (h *WSHandler) validateMutationMessage(client *Client, msg *Message) ([]model.CellUpdate, error) {
 	sheetID := h.Hub.CurrentSheetID(client)
 	if sheetID == 0 || sheetID != msg.SheetID {
-		return fmt.Errorf("client is not joined to target sheet")
+		return nil, fmt.Errorf("client is not joined to target sheet")
 	}
 
 	matrix, err := h.PermService.GetPermissionMatrix(sheetID, client.UserID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !matrix.Sheet.CanEdit {
-		return fmt.Errorf("sheet edit permission denied")
+		return nil, fmt.Errorf("sheet edit permission denied")
 	}
 
 	switch msg.Type {
 	case "cell_update":
-		return h.validateCellChange(client, msg.Row, msg.Col)
+		if err := h.validateCellChange(client, msg.Row, msg.Col); err != nil {
+			return nil, err
+		}
+		return []model.CellUpdate{{
+			SheetID: sheetID,
+			Row:     msg.Row,
+			Col:     msg.Col,
+			Value:   msg.Value,
+		}}, nil
 	case "batch_update":
 		var changes []model.CellUpdate
 		if err := json.Unmarshal(msg.Changes, &changes); err != nil {
-			return fmt.Errorf("invalid batch payload: %w", err)
+			return nil, fmt.Errorf("invalid batch payload: %w", err)
 		}
 		for _, change := range changes {
 			if change.SheetID != sheetID {
-				return fmt.Errorf("batch contains mismatched sheet id")
+				return nil, fmt.Errorf("batch contains mismatched sheet id")
 			}
 		}
 		if len(changes) > 0 {
 			// Build permission + protection cache once for the entire batch
 			// instead of reloading and unmarshaling sheet.Config per cell.
-			return h.SheetService.ValidateCellChangesForUser(client.UserID, sheetID, changes)
+			if err := h.SheetService.ValidateCellChangesForUser(client.UserID, sheetID, changes); err != nil {
+				return nil, err
+			}
 		}
+		return changes, nil
 	case "row_insert":
 		if err := h.validateRowMutation(client, msg.AfterRow); err != nil {
-			return err
+			return nil, err
 		}
-		return h.SheetService.EnsureRowInsertionAllowed(client.UserID, sheetID, msg.AfterRow)
+		return nil, h.SheetService.EnsureRowInsertionAllowed(client.UserID, sheetID, msg.AfterRow)
 	case "row_delete":
 		if err := h.validateRowMutation(client, msg.Row); err != nil {
-			return err
+			return nil, err
 		}
-		return h.SheetService.EnsureRowDeletionAllowed(client.UserID, sheetID, msg.Row)
+		return nil, h.SheetService.EnsureRowDeletionAllowed(client.UserID, sheetID, msg.Row)
 	}
 
-	return nil
+	return nil, nil
 }
 
 func (h *WSHandler) validateCellChange(client *Client, row int, col string) error {

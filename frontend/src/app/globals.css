@@ -1,9 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --color-background: #ffffff;
-  --color-foreground: #0a0a0a;
-  --color-primary: #2563eb;
+  --color-background: #f8f9fb;
+  --color-foreground: #0f172a;
+  --color-primary: #2f567e;
+  --color-primary-hover: #254566;
   --color-primary-foreground: #ffffff;
   --color-secondary: #f1f5f9;
   --color-secondary-foreground: #0f172a;
@@ -11,13 +12,13 @@
   --color-muted-foreground: #64748b;
   --color-accent: #f1f5f9;
   --color-accent-foreground: #0f172a;
-  --color-destructive: #ef4444;
+  --color-destructive: #dc2626;
   --color-destructive-foreground: #ffffff;
   --color-border: #e2e8f0;
   --color-input: #e2e8f0;
-  --color-ring: #2563eb;
+  --color-ring: #2f567e;
   --color-card: #ffffff;
-  --color-card-foreground: #0a0a0a;
+  --color-card-foreground: #0f172a;
   --radius: 0.5rem;
 }
 
@@ -99,7 +100,7 @@
 }
 
 .ai-markdown a {
-  color: #0369a1;
+  color: #2f567e;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -125,9 +126,6 @@
 
 .ai-markdown pre code {
   border: 0;
-}
-
-.ai-markdown pre code {
   background: transparent;
   padding: 0;
   color: inherit;
@@ -186,13 +184,41 @@
   border-top: 1px solid #cbd5e1;
 }
 
-/* Univer CSS �?imported AFTER tailwind so Univer's own styles win */
+/* Univer CSS — imported AFTER tailwind so Univer's own styles win */
 @import "@univerjs/preset-sheets-core/lib/index.css";
 @import "@univerjs/preset-sheets-sort/lib/index.css";
 @import "@univerjs/preset-sheets-hyper-link/lib/index.css";
 @import "@univerjs/preset-sheets-data-validation/lib/index.css";
 @import "@univerjs/preset-sheets-conditional-formatting/lib/index.css";
 
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --mobile-tabbar-offset: 0px;
+  --mobile-impersonation-offset: 0px;
+  --app-topbar-height: 0px;
+  --app-sidebar-width: 0px;
+  /*
+   * Visible viewport, kept in sync by components/nav/ViewportMetrics. Full
+   * screen sheets use these instead of 100vh so the on-screen keyboard never
+   * covers their input (iOS shrinks only the visual viewport).
+   */
+  --vv-top: 0px;
+  --vv-height: 100dvh;
+  --keyboard-inset: 0px;
+}
+
+html,
+body {
+  height: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
+/*
+ * Bottom edge for floating buttons: above the tab bar, or above the home
+ * indicator. Declared on body (not :root) so it resolves against the body's own
+ * --mobile-tabbar-offset, which `has-mobile-tabbar` sets on the same element.
+ */
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
   background-color: #f8f9fb;
@@ -200,12 +226,8 @@ body {
   margin: 0;
   padding: 0;
   min-width: 320px;
-  overflow-x: clip;
-}
-
-html, body {
-  height: 100%;
-  -webkit-text-size-adjust: 100%;
+  --sheet-tabbar-offset: 0px;
+  --mobile-fab-bottom: calc(max(var(--mobile-tabbar-offset), env(safe-area-inset-bottom)) + var(--sheet-tabbar-offset));
 }
 
 img,
@@ -278,8 +300,8 @@ video {
  * container div. Tailwind's preflight resets (border-box, margin: 0, etc.)
  * don't cause problems, but two things CAN break rendering:
  *
- *  a) The container having 0 height �?Univer reads offsetHeight at mount.
- *  b) An ancestor with `overflow: hidden` + `border-radius` �?this clips
+ *  a) The container having 0 height — Univer reads offsetHeight at mount.
+ *  b) An ancestor with `overflow: hidden` + `border-radius` — this clips
  *     Univer's dropdowns and context-menu which are portalled INTO the
  *     container, not into document.body.
  *
@@ -372,38 +394,6 @@ body.ai-panel-open .sheet-floating-stack {
   }
 }
 
-/* Mobile app shell: reserve room for the bottom tab bar (components/nav/MobileTabBar). */
-:root {
-  --safe-top: env(safe-area-inset-top, 0px);
-  --mobile-tabbar-offset: 0px;
-  --mobile-impersonation-offset: 0px;
-  --app-topbar-height: 0px;
-  --app-sidebar-width: 0px;
-  /*
-   * Visible viewport, kept in sync by components/nav/ViewportMetrics. Full
-   * screen sheets use these instead of 100vh so the on-screen keyboard never
-   * covers their input (iOS shrinks only the visual viewport).
-   */
-  --vv-top: 0px;
-  --vv-height: 100dvh;
-  --keyboard-inset: 0px;
-}
-
-/*
- * Bottom edge for floating buttons: above the tab bar, or above the home
- * indicator. Declared on body (not :root) so it resolves against the body's own
- * --mobile-tabbar-offset, which `has-mobile-tabbar` sets on the same element.
- */
-html,
-body {
-  overflow-x: clip;
-}
-
-body {
-  --sheet-tabbar-offset: 0px;
-  --mobile-fab-bottom: calc(max(var(--mobile-tabbar-offset), env(safe-area-inset-bottom)) + var(--sheet-tabbar-offset));
-}
-
 /* The workbook editor's bottom sheet-tab bar; floating buttons sit above it. */
 body.has-sheet-tabbar {
   --sheet-tabbar-offset: 40px;
@@ -423,6 +413,7 @@ body.has-sheet-tabbar {
   body.has-app-topbar > .app-shell-main {
     padding-left: var(--app-sidebar-width);
     padding-top: var(--app-topbar-height);
+    transition: padding-left 200ms cubic-bezier(0.4, 0, 0.2, 1);
   }
 }
 
@@ -451,7 +442,7 @@ body.has-sheet-tabbar {
   }
 
   body.has-impersonation-banner {
-    --mobile-impersonation-offset: 42px;
+    --mobile-impersonation-offset: calc(42px + var(--safe-top));
   }
 
   body.has-app-topbar.has-impersonation-banner > .app-shell-main {
@@ -464,8 +455,6 @@ body.has-sheet-tabbar {
    */
   body.has-mobile-tabbar.mobile-tabbar-suppressed {
     --mobile-tabbar-offset: 0px;
-  --app-topbar-height: 0px;
-  --app-sidebar-width: 0px;
   }
 
   body.mobile-tabbar-suppressed .mobile-tabbar,
@@ -552,7 +541,7 @@ body.dialog-moving * {
 }
 
 /* Unified minimalist business styling for remaining native <select> controls outside Univer */
-select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *) {
+select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.univer-theme *) {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
@@ -564,24 +553,29 @@ select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *) {
   cursor: pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
-select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):hover:not(:disabled) {
+select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.univer-theme *):hover:not(:disabled) {
   border-color: #cbd5e1;
 }
-select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):focus {
+select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.univer-theme *):focus {
   border-color: #2f567e;
   box-shadow: 0 0 0 2px rgba(47, 86, 126, 0.12);
   outline: none;
 }
-select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *):disabled {
+select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.univer-theme *):disabled {
   cursor: not-allowed;
 }
-select:not(.ui-select):not([data-u-comp] *):not(.univer-theme *)::picker-icon {
+select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.univer-theme *)::picker-icon {
   display: none;
 }
 
-/* Global typography & vertical alignment polish outside Univer canvas internals */
+/* Global typography, focus & vertical alignment polish outside Univer canvas internals */
 :where(button, a.inline-flex):not([data-u-comp] *):not(.univer-theme *) {
   vertical-align: middle;
+}
+
+:where(button, a, [tabindex]):not([data-u-comp] *):not(.univer-theme *):focus-visible {
+  outline: 2px solid rgba(47, 86, 126, 0.45);
+  outline-offset: 2px;
 }
 
 /* Subtle WhatsApp Web wallpaper pattern */

@@ -1985,6 +1985,7 @@ export interface TradeOrderAccess {
   can_view_customer_pricing: boolean;
   can_view_supplier: boolean;
   can_view_supplier_pricing: boolean;
+  can_view_incoming_tracking?: boolean;
   can_view_receiving: boolean;
   can_view_inspection: boolean;
   can_view_packing: boolean;
@@ -2005,6 +2006,76 @@ export interface TradeOrderAccess {
   can_supplement_profit?: boolean;
   can_manage_followups?: boolean;
   can_edit_supplier_quotes?: boolean;
+  can_edit_procurement?: boolean;
+}
+
+export type TradePurchaseStatus = "待采购" | "部分采购" | "已采购" | "没买到";
+
+export interface TradeProcurementItemUpdate {
+  order_item_id: number;
+  supplier_name?: string;
+  supplier_link?: string;
+  purchase_currency?: string;
+  purchase_price?: number;
+  purchased_qty?: number;
+  purchase_status?: TradePurchaseStatus;
+  cost_exchange_rate?: number;
+  weight_kg?: number;
+  supplier_carrier?: string;
+  supplier_tracking_no?: string;
+  purchase_order_no?: string;
+  purchase_date?: string;
+  expected_arrival_date?: string;
+  purchase_note?: string;
+  shortage_alert?: boolean;
+  shortage_note?: string;
+  auto_create_supplier?: boolean;
+}
+
+export interface BatchTradeProcurementItemRef {
+  order_id: number;
+  order_item_id: number;
+  supplier_name?: string;
+  supplier_link?: string;
+  purchase_currency?: string;
+  purchase_price?: number;
+  purchased_qty?: number;
+  purchase_status?: TradePurchaseStatus;
+  weight_kg?: number;
+  supplier_carrier?: string;
+  supplier_tracking_no?: string;
+  purchase_order_no?: string;
+  purchase_date?: string;
+  expected_arrival_date?: string;
+  purchase_note?: string;
+}
+
+export interface BatchTradeProcurementResult {
+  updated_items: number;
+  updated_orders: number;
+  advanced_orders: number;
+  created_suppliers?: TradeSupplier[];
+  skipped?: string[];
+}
+
+export interface TradeProcurementQueueSummary {
+  total_orders: number;
+  pending_sourcing_orders: number;
+  pending_sourcing_items: number;
+  pending_purchase_orders: number;
+  pending_purchase_items: number;
+  partial_purchase_items: number;
+  rework_orders: number;
+  arrival_shortage_orders: number;
+  arrival_shortage_items: number;
+  missing_cost_orders: number;
+  missing_cost_items: number;
+  shortage_alert_items: number;
+}
+
+export interface TradeProcurementQueueResponse {
+  summary: TradeProcurementQueueSummary;
+  orders: TradeOrder[];
 }
 
 export interface TradeOrderMissingField {

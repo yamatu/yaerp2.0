@@ -107,7 +107,7 @@ export function ResponsiveDialog({
         ref={panelRef}
         tabIndex={-1}
         style={dragOffset ? { transform: `translateY(${dragOffset}px)` } : undefined}
-        className={`relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none md:max-h-[85vh] md:rounded-lg md:border md:border-slate-200 md:pb-0 ${SIZE_CLASS[size]}`}
+        className={`relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none md:max-h-[85vh] md:rounded-xl md:border md:border-slate-200/90 md:pb-0 ${SIZE_CLASS[size]}`}
       >
         <div
           className="flex touch-none justify-center pb-1 pt-2 md:hidden"
@@ -156,7 +156,7 @@ export function ResponsiveDialog({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${flush ? "" : "px-4 py-4"}`}>
+        <div className={`app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain ${flush ? "" : "px-4 py-4"}`}>
           {children}
         </div>
         {footer && (
@@ -177,4 +177,4 @@ export const dialogSecondaryButton =
 export const dialogDangerButton =
   "inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50";
 export const dialogInput =
-  "h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-800 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100 md:h-10 md:text-sm";
+  "h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-800 outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 md:h-10 md:text-sm";

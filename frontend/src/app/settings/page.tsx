@@ -4,13 +4,12 @@ import {
   ArrowLeftRight,
   Camera,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   KeyRound,
   Loader2,
   LogOut,
-  Search,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   UserRound,
   X,
@@ -34,9 +33,6 @@ import {
   switchActAsUser,
 } from '@/lib/auth'
 import type { AuthUser, ImpersonationTarget } from '@/types'
-
-/** Same event GlobalQuickNav listens to. */
-const OPEN_COMMAND_PALETTE_EVENT = 'yaerp:open-command-palette'
 
 /** Modules already reachable from the phone tab bar. */
 const TAB_BAR_MODULE_IDS = new Set(['workbench', 'trade', 'mail', 'channels', 'settings'])
@@ -237,20 +233,25 @@ export default function SettingsPage() {
     }
   }
 
-  const openSearch = () => {
-    window.dispatchEvent(new CustomEvent(OPEN_COMMAND_PALETTE_EVENT))
-  }
-
   const roleNames = profile?.roles?.map((role) => role.name).filter(Boolean) ?? []
 
   return (
     <AuthGuard>
       <div className="min-h-[calc(100dvh-var(--mobile-tabbar-offset)-var(--mobile-impersonation-offset))] bg-[#F8F9FB] md:min-h-[calc(100dvh-var(--app-topbar-height))]">
         <header className="sticky top-[var(--mobile-impersonation-offset)] z-20 border-b border-slate-200/80 bg-white/95 pt-[var(--safe-top)] backdrop-blur md:hidden">
-          <div className="mx-auto flex h-13 max-w-5xl items-center gap-3 px-3">
+          <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-3 px-3">
             <div className="min-w-0 flex-1">
               <h1 className="text-base font-semibold text-slate-950">我的</h1>
             </div>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event('yaerp:toggle-ai-panel'))}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 active:bg-slate-50"
+              aria-label="打开 AI 助手"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+              AI 助手
+            </button>
           </div>
         </header>
 
@@ -368,14 +369,14 @@ export default function SettingsPage() {
                             type="button"
                             disabled={switchingTargetId !== null}
                             onClick={() => void handleSwitchActAs(null)}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[#2F567E] px-2.5 text-xs font-semibold text-white transition hover:bg-[#254566] disabled:opacity-50"
                           >
                             {switchingTargetId === 'self' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
                             退出附着
                           </button>
                         </div>
                       )}
-                      <div className="max-h-52 space-y-1.5 overflow-y-auto">
+                      <div className="app-scroll max-h-52 space-y-1.5 overflow-y-auto">
                         {impersonationTargets.map((target) => {
                           const active = actAs?.id === target.id
                           return (
@@ -386,7 +387,7 @@ export default function SettingsPage() {
                               onClick={() => void handleSwitchActAs(active ? null : target)}
                               className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition ${
                                 active
-                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  ? 'border-[#2F567E] bg-[#2F567E] text-white'
                                   : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:border-slate-300 hover:bg-white'
                               }`}
                             >
@@ -461,18 +462,6 @@ export default function SettingsPage() {
                   <InfoRow label="用户名" value={profile.username} />
                   <InfoRow label="邮箱" value={profile.email || '未设置'} />
                   <InfoRow label="角色" value={roleNames.join('、') || '无'} />
-                  {!actAs && (
-                    <button
-                      type="button"
-                      onClick={() => avatarInputRef.current?.click()}
-                      disabled={uploadingAvatar}
-                      className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50 disabled:opacity-60"
-                    >
-                      <Camera className="h-5 w-5 shrink-0 text-slate-400" />
-                      <span className="min-w-0 flex-1">{uploadingAvatar ? '正在上传头像…' : '更换头像'}</span>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
-                    </button>
-                  )}
                 </Section>
 
                 {!actAs && (
@@ -481,9 +470,9 @@ export default function SettingsPage() {
                       type="button"
                       onClick={() => setPasswordOpen((current) => !current)}
                       aria-expanded={passwordOpen}
-                      className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50"
+                      className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 transition hover:bg-slate-50/70 active:bg-slate-50"
                     >
-                      <KeyRound className="h-5 w-5 shrink-0 text-sky-600" />
+                      <KeyRound className="h-5 w-5 shrink-0 text-[#2F567E]" />
                       <span className="min-w-0 flex-1 font-medium">修改登录密码</span>
                       <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${passwordOpen ? 'rotate-180' : ''}`} />
                     </button>
@@ -516,14 +505,18 @@ export default function SettingsPage() {
                     type="button"
                     onClick={() => setPermissionsOpen((current) => !current)}
                     aria-expanded={permissionsOpen}
-                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 active:bg-slate-50"
+                    className="flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] text-slate-700 transition hover:bg-slate-50/70 active:bg-slate-50"
                   >
-                    <ShieldCheck className="h-5 w-5 shrink-0 text-sky-600" />
+                    <ShieldCheck className="h-5 w-5 shrink-0 text-[#2F567E]" />
                     <span className="min-w-0 flex-1 font-medium">我的权限</span>
                     <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${permissionsOpen ? 'rotate-180' : ''}`} />
                   </button>
+                  {permissionsOpen && (
+                    <div className="border-t border-slate-100">
+                      <MyPermissionsCard embedded />
+                    </div>
+                  )}
                 </Section>
-                {permissionsOpen && <MyPermissionsCard />}
 
                 <button
                   type="button"
@@ -548,7 +541,7 @@ function Section({ title, children }: { title?: string; children: ReactNode }) {
   return (
     <section>
       {title && <h2 className="px-1 pb-1.5 text-xs font-semibold text-slate-500">{title}</h2>}
-      <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         {children}
       </div>
     </section>
@@ -632,7 +625,7 @@ function PasswordField({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         autoComplete={autoComplete}
-        className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm outline-none transition focus:border-sky-300 focus:bg-white focus:ring-2 focus:ring-sky-100"
+        className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm outline-none transition focus:border-[#2F567E] focus:bg-white focus:ring-2 focus:ring-[#2F567E]/12"
       />
     </label>
   )

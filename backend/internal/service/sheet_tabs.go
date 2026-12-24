@@ -26,7 +26,7 @@ func (s *SheetService) UpdateSheetTabsForUser(userID, workbookID int64, req *mod
 	if err := s.ensureCanAddSheet(userID, workbook); err != nil {
 		return err
 	}
-	sheets, err := s.sheetRepo.GetSheetsByWorkbook(workbookID)
+	sheets, err := s.sheetRepo.GetSheetSummariesByWorkbook(workbookID)
 	if err != nil {
 		return err
 	}

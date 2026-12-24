@@ -49,13 +49,33 @@ func parseSheetLifecycleState(config json.RawMessage) (map[string]interface{}, s
 // readSheetLifecycleState decodes only the sheetState field. The config also
 // holds the whole worksheet, which this skips instead of building it in memory.
 func readSheetLifecycleState(config json.RawMessage) (sheetLifecycleState, error) {
+	trimmed := bytes.TrimSpace(config)
+	if len(trimmed) == 0 {
+		return sheetLifecycleState{}, nil
+	}
+	// Fast path for large multi-MB configs: skip encoding/json tokenization
+	// entirely when "sheetState" is absent, or extract only the top-level field.
+	if len(trimmed) > 2048 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+		if !bytes.Contains(trimmed, []byte(`"sheetState"`)) {
+			return sheetLifecycleState{}, nil
+		}
+		if fields, ok := scanTopLevelRawFields(trimmed, "sheetState"); ok {
+			rawState := bytes.TrimSpace(fields["sheetState"])
+			if len(rawState) == 0 || bytes.Equal(rawState, []byte("null")) {
+				return sheetLifecycleState{}, nil
+			}
+			var state sheetLifecycleState
+			if err := json.Unmarshal(rawState, &state); err != nil {
+				return sheetLifecycleState{}, fmt.Errorf("parse sheet lifecycle state: %w", err)
+			}
+			return state, nil
+		}
+	}
 	var payload struct {
 		State json.RawMessage `json:"sheetState"`
 	}
-	if len(config) > 0 {
-		if err := json.Unmarshal(config, &payload); err != nil {
-			return sheetLifecycleState{}, fmt.Errorf("parse sheet state config: %w", err)
-		}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return sheetLifecycleState{}, fmt.Errorf("parse sheet state config: %w", err)
 	}
 	state := sheetLifecycleState{}
 	if len(payload.State) > 0 && !bytes.Equal(bytes.TrimSpace(payload.State), []byte("null")) {

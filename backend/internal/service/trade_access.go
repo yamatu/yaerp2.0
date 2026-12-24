@@ -238,12 +238,17 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	if !full && access.hasExplicitPaymentPerm && normalizeTradePaymentRecordAccess(access.profile.PaymentRecordAccess) == model.TradePaymentRecordAccessNone {
 		canViewPayments, canViewAllPayments, canUploadPaymentProofs, canManagePaymentStatus = false, false, false, false
 	}
+	// Incoming domestic supplier tracking & ETA are visible ONLY to full/admin/manager
+	// or dedicated non-sales/non-quotation operational roles (sourcing, purchasing,
+	// warehouse, quality) — NEVER to salespersons even when visibility.Receiving is on.
+	canViewIncomingTracking := full || (!codes["sales"] && !codes["quotation"] && (codes["sourcing"] || codes["purchasing"] || codes["warehouse"] || codes["quality"]))
 	result := &model.TradeOrderAccess{
 		CanViewCustomer:          canViewCustomer,
 		CanViewCustomerContact:   canViewCustomerContact,
 		CanViewCustomerPricing:   canViewCustomerPricing,
 		CanViewSupplier:          canViewSupplier,
 		CanViewSupplierPricing:   canViewSupplierPricing,
+		CanViewIncomingTracking:  canViewIncomingTracking,
 		CanViewReceiving:         full || codes["purchasing"] || codes["warehouse"] || codes["quality"] || (owner && visibility.Receiving),
 		CanViewInspection:        full || codes["purchasing"] || codes["quality"] || codes["packing"] || (owner && visibility.Inspection),
 		CanViewPacking:           full || codes["packing"] || codes["forwarder"] || codes["logistics"] || (owner && visibility.Packing),
@@ -292,6 +297,7 @@ func (s *TradeService) orderAccessForUser(userID int64, order *model.TradeOrder,
 	result.CanSupplementProfit = order.Stage != model.TradeStageCancelled && (full || codes["forwarder"] || codes["logistics"] || (owner && canViewCustomerPricing))
 	result.CanManageFollowups = order.Stage != model.TradeStageCancelled && (full || (owner && canViewCustomer) || (canViewCustomer && codes["quotation"]))
 	result.CanEditSupplierQuotes = earlyStage && (full || (canViewSupplierPricing && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]))
+	result.CanEditProcurement = order.Stage != model.TradeStageCancelled && (full || (canViewSupplierPricing && (codes["sourcing"] || codes["purchasing"]) && !codes["sales"] && !codes["quotation"]))
 	if !full && (result.CanViewInspection || result.CanViewPacking) {
 		lookup := access.stageLookup
 		if lookup == nil {
@@ -607,7 +613,9 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 			quote.ProfitTotalCNY = 0
 			quote.Notes = ""
 		}
-	} else if !orderAccess.CanViewProfit && !isTradeQuoteStage(order.Stage) {
+	} else if !orderAccess.CanViewProfit {
+		// Strictly hide selling markup %, customer quoted unit price, and CNY
+		// profit figures from procurement-only roles in ALL stages (including quote stages).
 		for index := range order.SupplierQuotes {
 			quote := &order.SupplierQuotes[index]
 			quote.MarkupPercent = 0
@@ -777,7 +785,25 @@ func redactTradeWorkflowData(item *model.TradeOrderItem, access *model.TradeOrde
 		}
 	}
 	if !access.CanViewSupplierPricing {
-		remove("purchase_status", "cost_exchange_rate")
+		remove(
+			"purchase_status",
+			"cost_exchange_rate",
+			"purchased_qty",
+			"purchase_note",
+			"purchase_date",
+			"purchase_order_no",
+			"shortage_alert",
+			"shortage_note",
+			"shortage_alert_at",
+			"shortage_alert_by",
+		)
+	}
+	// Warehouse receiving & quality need incoming domestic express tracking & ETA
+	// to match arriving packages without seeing supplier names or purchase costs;
+	// salespersons & quotation desk must NEVER see supplier delivery tracking even
+	// when owner receiving visibility is enabled.
+	if !access.CanViewIncomingTracking {
+		remove("supplier_carrier", "supplier_tracking_no", "expected_arrival_date")
 	}
 	if !access.CanViewReceiving {
 		remove("warehouse_location", "received_date", "receipt_status")
