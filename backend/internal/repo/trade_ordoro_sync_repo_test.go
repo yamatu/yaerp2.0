@@ -131,7 +131,7 @@ func TestOrdoroAutoSyncRepoQueries(t *testing.T) {
 
 	// 7. ListDueOrdoroAutoSyncAccounts
 	mock.ExpectQuery(`SELECT a\.user_id`).
-		WithArgs(now, 20).
+		WithArgs(now, now.Add(-10*time.Minute), 20).
 		WillReturnRows(sqlmock.NewRows(cols).AddRow(
 			int64(2), "alice", "PLC Direct LLC", true,
 			true, 15, true, true, 14, true,

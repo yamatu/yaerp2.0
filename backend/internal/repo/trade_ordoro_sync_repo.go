@@ -88,15 +88,16 @@ func (r *TradeRepo) ListDueOrdoroAutoSyncAccounts(now time.Time, limit int) ([]m
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	staleBefore := now.Add(-10 * time.Minute)
 	rows, err := r.db.Query(
 		tradeOrdoroAutoSyncAccountSelect+`
 		WHERE a.enabled = TRUE
 		  AND a.auto_sync_enabled = TRUE
-		  AND (a.last_sync_status <> 'running' OR a.updated_at <= $1 - INTERVAL '10 minutes')
+		  AND (a.last_sync_status <> 'running' OR a.updated_at <= $2)
 		  AND (a.next_sync_at IS NULL OR a.next_sync_at <= $1)
 		ORDER BY COALESCE(a.next_sync_at, TO_TIMESTAMP(0)) ASC, a.user_id ASC
-		LIMIT $2`,
-		now, limit,
+		LIMIT $3`,
+		now, staleBefore, limit,
 	)
 	if err != nil {
 		return nil, err
