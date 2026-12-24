@@ -36,6 +36,12 @@ import {
 } from '@/components/admin/ui'
 import api, { resolveApiPath } from '@/lib/api'
 import { getActAsUser } from '@/lib/auth'
+import {
+  REQUIRED_ERROR_RING_CLASS,
+  REQUIRED_MISSING_RING_CLASS,
+  focusFirstInvalidAfterRender,
+  requiredFieldDataAttrs,
+} from '@/lib/formValidation'
 import type { HelpContent } from '@/components/admin/HelpPanel'
 
 interface AppRelease {
@@ -131,6 +137,8 @@ export default function AdminAppReleasesPage() {
   const [uploadStage, setUploadStage] = useState('')
   const [uploadPercent, setUploadPercent] = useState(0)
   const [publishError, setPublishError] = useState('')
+  const [publishFieldErrors, setPublishFieldErrors] = useState<{ file?: string; versionCode?: string }>({})
+  const publishFormRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const activeUploadIdRef = useRef<string | null>(null)
   const publishLockRef = useRef(false)
@@ -217,6 +225,7 @@ export default function AdminAppReleasesPage() {
     setUploadPercent(0)
     setUploadStage('')
     setPublishError('')
+    setPublishFieldErrors({})
     setPublishOpen(true)
   }
 
@@ -236,6 +245,7 @@ export default function AdminAppReleasesPage() {
       return
     }
     setPublishError('')
+    setPublishFieldErrors((prev) => ({ ...prev, file: undefined }))
     setSelectedFile(file)
     const parsed = parseVersionFromFilename(file.name)
     if (parsed) {
@@ -274,18 +284,25 @@ export default function AdminAppReleasesPage() {
 
   const handlePublish = async () => {
     if (publishLockRef.current || uploading) return
+    const nextFieldErrors: { file?: string; versionCode?: string } = {}
     if (!selectedFile) {
-      setPublishError('请先选择编译好的 .zip 压缩包或 .apk 安装包文件')
-      return
+      nextFieldErrors.file = '请先选择编译好的 .zip 压缩包或 .apk 安装包文件'
     }
     const cleanVersion = versionName.trim()
     const codeRaw = versionCode.trim()
     const codeNum = codeRaw ? Number.parseInt(codeRaw, 10) : 0
     const minCodeNum = Number.parseInt(minVersionCode.trim() || '0', 10) || 0
     if (codeRaw && (!Number.isFinite(codeNum) || codeNum <= 0)) {
-      setPublishError('内部版本码必须为正整数，或直接留空由服务端从 APK 清单自动识别')
+      nextFieldErrors.versionCode = '内部版本码必须为正整数，或留空自动识别'
+    }
+    if (nextFieldErrors.file || nextFieldErrors.versionCode) {
+      setPublishFieldErrors(nextFieldErrors)
+      setPublishError(nextFieldErrors.file || nextFieldErrors.versionCode || '请检查标红字段')
+      focusFirstInvalidAfterRender(() => publishFormRef.current)
       return
     }
+    if (!selectedFile) return
+    setPublishFieldErrors({})
 
     const totalChunks = Math.max(1, Math.ceil(selectedFile.size / CHUNK_SIZE_BYTES))
     const controller = new AbortController()
@@ -789,26 +806,46 @@ export default function AdminAppReleasesPage() {
           </>
         }
       >
-        <div className="space-y-4">
+        <div ref={publishFormRef} className="space-y-4">
           {publishError && <Notice tone="danger">{publishError}</Notice>}
 
           {/* APK Dropzone */}
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault()
-              if (uploading) return
-              handleFilePicked(e.dataTransfer.files?.[0] || null)
-            }}
-            onClick={() => {
-              if (!uploading) fileInputRef.current?.click()
-            }}
-            className={`cursor-pointer rounded-xl border-2 border-dashed p-5 text-center transition ${
-              selectedFile
-                ? 'border-emerald-300 bg-emerald-50/40'
-                : 'border-slate-300 bg-slate-50/60 hover:border-[#2F567E] hover:bg-sky-50/30'
-            }`}
-          >
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+              <span>
+                安装包文件 (.zip / .apk)<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+              </span>
+              {!selectedFile && !publishFieldErrors.file && (
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待选</span>
+              )}
+            </div>
+            <div
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && !uploading) {
+                  e.preventDefault()
+                  fileInputRef.current?.click()
+                }
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                if (uploading) return
+                handleFilePicked(e.dataTransfer.files?.[0] || null)
+              }}
+              onClick={() => {
+                if (!uploading) fileInputRef.current?.click()
+              }}
+              {...requiredFieldDataAttrs(Boolean(publishFieldErrors.file), !selectedFile)}
+              className={`cursor-pointer rounded-xl border-2 border-dashed p-5 text-center outline-none transition ${
+                selectedFile
+                  ? 'border-emerald-300 bg-emerald-50/40'
+                  : publishFieldErrors.file
+                    ? REQUIRED_ERROR_RING_CLASS
+                    : REQUIRED_MISSING_RING_CLASS
+              }`}
+            >
             <input
               ref={fileInputRef}
               type="file"
@@ -858,6 +895,12 @@ export default function AdminAppReleasesPage() {
                 <div className="text-xs text-slate-400">支持上传 .zip（上传体积减半，服务端自动解压校验为直装 .apk）或 .apk 安装包（最大 300 MB）</div>
               </div>
             )}
+            </div>
+            {publishFieldErrors.file && (
+              <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                {publishFieldErrors.file}
+              </span>
+            )}
           </div>
 
           {uploading && (
@@ -885,13 +928,17 @@ export default function AdminAppReleasesPage() {
                 className="font-mono"
               />
             </Field>
-            <Field label="版本码 (versionCode)" hint="留空自动从 APK 清单读取（防强更循环）">
+            <Field label="版本码 (versionCode)" error={publishFieldErrors.versionCode} hint="留空自动从 APK 清单读取（防强更循环）">
               <TextInput
                 type="number"
                 min={1}
                 value={versionCode}
                 disabled={uploading}
-                onChange={(e) => setVersionCode(e.target.value)}
+                invalid={Boolean(publishFieldErrors.versionCode)}
+                onChange={(e) => {
+                  setVersionCode(e.target.value)
+                  if (publishFieldErrors.versionCode) setPublishFieldErrors((prev) => ({ ...prev, versionCode: undefined }))
+                }}
                 placeholder="自动识别"
                 className="font-mono"
               />

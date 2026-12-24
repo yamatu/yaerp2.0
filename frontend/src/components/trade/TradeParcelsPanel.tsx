@@ -1,8 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Boxes, CloudDownload, Home, Loader2, MapPin, PackagePlus, Save, Trash2, Truck } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeOrder, TradePackingGroup, TradeParcel } from "@/types";
 import { FORWARDER_HUB_PRESETS, getForwarderBadgeInfo } from "./TradeForwarderPanel";
@@ -100,6 +106,8 @@ export function TradeParcelsPanel({
   const [syncNotice, setSyncNotice] = useState("");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
   const hasOrdoroOrder = Boolean(
     order.ordoro_order_number?.trim() || order.import_key?.startsWith("ordoro:"),
   );
@@ -143,6 +151,20 @@ export function TradeParcelsPanel({
   };
 
   const save = async () => {
+    setSubmitted(true);
+    const badFreightIdx = showFreight
+      ? drafts.findIndex(
+          (d) =>
+            d.actual_freight_currency.toUpperCase() !== "CNY" &&
+            amountValue(d.actual_freight_amount) > 0 &&
+            amountValue(d.actual_freight_to_cny_rate) <= 0,
+        )
+      : -1;
+    if (badFreightIdx >= 0) {
+      setError(`包裹 ${badFreightIdx + 1} 实际运费为外币，请填写兑人民币汇率`);
+      focusFirstInvalidAfterRender(() => panelRef.current);
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -167,10 +189,12 @@ export function TradeParcelsPanel({
       if (response.code !== 0 || !response.data) throw new Error(response.message || "保存发货包裹失败");
       setDirty(false);
       setSaved(true);
+      setSubmitted(false);
       setDrafts((response.data.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
       await onSaved(response.data);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存发货包裹失败");
+      focusFirstInvalidAfterRender(() => panelRef.current);
     } finally {
       setSaving(false);
     }
@@ -206,7 +230,7 @@ export function TradeParcelsPanel({
   };
 
   return (
-    <section className="mt-4 rounded-lg border border-blue-200 bg-blue-50/40 p-3" data-parcels-panel>
+    <section ref={panelRef} className="mt-4 rounded-lg border border-blue-200 bg-blue-50/40 p-3" data-parcels-panel>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-blue-900">
@@ -247,7 +271,12 @@ export function TradeParcelsPanel({
             <button
               type="button"
               onClick={addParcel}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50"
+              {...(!drafts.length && order.stage === "shipment" ? requiredFieldDataAttrs(false, true) : {})}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold transition ${
+                !drafts.length && order.stage === "shipment"
+                  ? "border-rose-400 bg-rose-50/50 text-rose-700 hover:bg-rose-50"
+                  : "border-blue-200 bg-white text-blue-700 hover:bg-blue-50"
+              }`}
             >
               <PackagePlus className="h-4 w-4" />
               添加包裹
@@ -309,8 +338,14 @@ export function TradeParcelsPanel({
         ))}
       </datalist>
       {!drafts.length && (
-        <div className="mt-3 rounded-lg border border-dashed border-blue-200 bg-white py-6 text-center text-sm text-slate-400">
-          {editable ? "点「添加包裹」开始登记发货；第一个包裹默认装入全部箱子。" : "还没有登记发货包裹"}
+        <div
+          className={`mt-3 rounded-lg border border-dashed py-6 text-center text-sm ${
+            editable && order.stage === "shipment"
+              ? "border-rose-400 bg-rose-50/30 text-rose-700"
+              : "border-blue-200 bg-white text-slate-400"
+          }`}
+        >
+          {editable ? "必填：点「添加包裹」登记国际物流公司和运单号；第一个包裹默认装入全部箱子。" : "还没有登记发货包裹"}
         </div>
       )}
       <datalist id="trade-parcel-carriers">
@@ -346,8 +381,20 @@ export function TradeParcelsPanel({
               )}
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(() => {
+                const carrierMissing = editable && isBlank(draft.carrier);
+                const trackingMissing = editable && isBlank(draft.tracking_no);
+                const statusPending = editable && order.stage === "shipment" && draft.shipping_status !== "已发货";
+                const freightRateMissing =
+                  editable &&
+                  showFreight &&
+                  draft.actual_freight_currency.toUpperCase() !== "CNY" &&
+                  amountValue(draft.actual_freight_amount) > 0 &&
+                  amountValue(draft.actual_freight_to_cny_rate) <= 0;
+                return (
+                  <>
               <label className="block text-xs text-slate-500">
-                物流公司 *
+                物流公司 <span className="text-rose-500">*</span>
                 <input
                   required value={draft.carrier}
                   list="trade-parcel-carriers"
@@ -355,27 +402,45 @@ export function TradeParcelsPanel({
                   onChange={(event) => change(draft.key, { carrier: event.target.value })}
                   placeholder="DHL / FedEx"
                   aria-label={`包裹 ${index + 1} 物流公司`}
-                  className={`mt-0.5 ${inputClass}`}
+                  {...requiredFieldDataAttrs(submitted && carrierMissing, carrierMissing)}
+                  className={`mt-0.5 ${inputClass} transition ${requiredFieldClass({
+                    missing: carrierMissing,
+                    error: submitted && carrierMissing,
+                    disabled: !editable,
+                    normalClass: "",
+                  })}`}
                 />
               </label>
               <label className="block text-xs text-slate-500 sm:col-span-2">
-                物流单号 *
+                物流单号 <span className="text-rose-500">*</span>
                 <input
                   required value={draft.tracking_no}
                   disabled={!editable}
                   onChange={(event) => change(draft.key, { tracking_no: event.target.value })}
                   aria-label={`包裹 ${index + 1} 物流单号`}
-                  className={`mt-0.5 ${inputClass}`}
+                  placeholder="必填国际物流单号"
+                  {...requiredFieldDataAttrs(submitted && trackingMissing, trackingMissing)}
+                  className={`mt-0.5 ${inputClass} transition ${requiredFieldClass({
+                    missing: trackingMissing,
+                    error: submitted && trackingMissing,
+                    disabled: !editable,
+                    normalClass: "",
+                  })}`}
                 />
               </label>
               <label className="block text-xs text-slate-500">
-                状态 *（完成前选已发货）
+                状态 <span className="text-rose-500">*</span>（完成前选已发货）
                 <select
                   value={draft.shipping_status}
                   disabled={!editable}
                   onChange={(event) => change(draft.key, { shipping_status: event.target.value })}
                   aria-label={`包裹 ${index + 1} 状态`}
-                  className={`mt-0.5 ${inputClass}`}
+                  {...requiredFieldDataAttrs(false, statusPending)}
+                  className={`mt-0.5 ${inputClass} transition ${requiredFieldClass({
+                    missing: statusPending,
+                    disabled: !editable,
+                    normalClass: "",
+                  })}`}
                 >
                   {STATUSES.map((status) => (
                     <option key={status}>{status}</option>
@@ -435,7 +500,7 @@ export function TradeParcelsPanel({
                   </label>
                   {draft.actual_freight_currency !== "CNY" && (
                     <label className="block text-xs text-slate-500">
-                      兑人民币汇率
+                      兑人民币汇率 <span className="text-rose-500">*</span>
                       <input
                         value={draft.actual_freight_to_cny_rate}
                         inputMode="decimal"
@@ -443,8 +508,17 @@ export function TradeParcelsPanel({
                         onChange={(event) => numberChange(draft, "actual_freight_to_cny_rate", event.target.value)}
                         placeholder="例如 7.1"
                         aria-label={`包裹 ${index + 1} 运费汇率`}
-                        className={`mt-0.5 ${inputClass}`}
+                        {...requiredFieldDataAttrs(submitted && freightRateMissing, freightRateMissing)}
+                        className={`mt-0.5 ${inputClass} transition ${requiredFieldClass({
+                          missing: freightRateMissing,
+                          error: submitted && freightRateMissing,
+                          disabled: !editable,
+                          normalClass: "",
+                        })}`}
                       />
+                      {submitted && freightRateMissing && (
+                        <span className="mt-0.5 block text-[11px] font-medium text-rose-600">必填汇率</span>
+                      )}
                     </label>
                   )}
                 </>
@@ -459,6 +533,9 @@ export function TradeParcelsPanel({
                   className={`mt-0.5 ${inputClass}`}
                 />
               </label>
+                  </>
+                );
+              })()}
             </div>
             {groups.length > 0 && (
               <div className="mt-3">

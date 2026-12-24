@@ -24,6 +24,12 @@ import MyPermissionsCard from '@/components/settings/MyPermissionsCard'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
 import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from '@/lib/formValidation'
+import {
   clearTokens,
   fetchCurrentUser,
   getActAsUser,
@@ -62,7 +68,9 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordErrors, setPasswordErrors] = useState<{ current?: string; next?: string; confirm?: string }>({})
   const [submitting, setSubmitting] = useState(false)
+  const passwordFormRef = useRef<HTMLFormElement | null>(null)
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
@@ -132,18 +140,19 @@ export default function SettingsPage() {
 
   const handleChangePassword = async () => {
     setMessage(null)
-    if (!currentPassword || !newPassword) {
-      setMessage({ type: 'error', text: '请填写当前密码和新密码。' })
+    const nextErrors: { current?: string; next?: string; confirm?: string } = {}
+    if (!currentPassword) nextErrors.current = '请输入当前密码'
+    if (!newPassword) nextErrors.next = '请输入新密码'
+    else if (newPassword.length < 6) nextErrors.next = '新密码至少 6 位'
+    if (!confirmPassword) nextErrors.confirm = '请再次输入新密码以确认'
+    else if (newPassword && newPassword !== confirmPassword) nextErrors.confirm = '两次输入的新密码不一致'
+
+    if (nextErrors.current || nextErrors.next || nextErrors.confirm) {
+      setPasswordErrors(nextErrors)
+      focusFirstInvalidAfterRender(() => passwordFormRef.current)
       return
     }
-    if (newPassword.length < 6) {
-      setMessage({ type: 'error', text: '新密码至少 6 位。' })
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setMessage({ type: 'error', text: '两次输入的新密码不一致。' })
-      return
-    }
+    setPasswordErrors({})
 
     setSubmitting(true)
     try {
@@ -158,6 +167,7 @@ export default function SettingsPage() {
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
+      setPasswordErrors({})
       setMessage({ type: 'success', text: '密码修改成功。' })
     } catch (err) {
       console.error('Failed to change password:', err)
@@ -479,6 +489,8 @@ export default function SettingsPage() {
                     </button>
                     {passwordOpen && (
                       <form
+                        ref={passwordFormRef}
+                        noValidate
                         className="space-y-3 border-t border-slate-100 px-4 pb-4 pt-3"
                         onSubmit={(event) => {
                           event.preventDefault()
@@ -486,9 +498,47 @@ export default function SettingsPage() {
                         }}
                       >
                         <input type="text" autoComplete="username" value={profile.username} readOnly hidden />
-                        <PasswordField label="当前密码" value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" />
-                        <PasswordField label="新密码" value={newPassword} onChange={setNewPassword} autoComplete="new-password" />
-                        <PasswordField label="确认新密码" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" />
+                        <PasswordField
+                          label="当前密码"
+                          required
+                          value={currentPassword}
+                          missing={!currentPassword}
+                          error={passwordErrors.current}
+                          onChange={(val) => {
+                            setCurrentPassword(val)
+                            if (passwordErrors.current && val) setPasswordErrors((prev) => ({ ...prev, current: undefined }))
+                          }}
+                          autoComplete="current-password"
+                        />
+                        <PasswordField
+                          label="新密码"
+                          required
+                          value={newPassword}
+                          missing={!newPassword}
+                          error={passwordErrors.next}
+                          onChange={(val) => {
+                            setNewPassword(val)
+                            if (passwordErrors.next && val.length >= 6) setPasswordErrors((prev) => ({ ...prev, next: undefined }))
+                            if (passwordErrors.confirm && confirmPassword && val === confirmPassword) {
+                              setPasswordErrors((prev) => ({ ...prev, confirm: undefined }))
+                            }
+                          }}
+                          autoComplete="new-password"
+                        />
+                        <PasswordField
+                          label="确认新密码"
+                          required
+                          value={confirmPassword}
+                          missing={!confirmPassword}
+                          error={passwordErrors.confirm}
+                          onChange={(val) => {
+                            setConfirmPassword(val)
+                            if (passwordErrors.confirm && val && val === newPassword) {
+                              setPasswordErrors((prev) => ({ ...prev, confirm: undefined }))
+                            }
+                          }}
+                          autoComplete="new-password"
+                        />
                         <button
                           type="submit"
                           disabled={submitting}
@@ -612,22 +662,48 @@ function PasswordField({
   value,
   onChange,
   autoComplete,
+  required = false,
+  missing = false,
+  error,
 }: {
   label: string
   value: string
   onChange: (value: string) => void
   autoComplete: string
+  required?: boolean
+  missing?: boolean
+  error?: string
 }) {
+  const isMissing = required && (missing || isBlank(value))
+  const hasError = Boolean(error)
   return (
     <label className="block">
-      <span className="mb-1.5 block text-sm font-medium text-slate-700">{label}</span>
+      <span className="mb-1.5 flex items-center justify-between gap-2 text-sm font-medium text-slate-700">
+        <span>
+          {label}
+          {required && <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>}
+        </span>
+        {isMissing && !hasError && (
+          <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+        )}
+      </span>
       <input
         type="password"
         value={value}
         onChange={(event) => onChange(event.target.value)}
         autoComplete={autoComplete}
-        className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm outline-none transition focus:border-[#2F567E] focus:bg-white focus:ring-2 focus:ring-[#2F567E]/12"
+        {...requiredFieldDataAttrs(hasError, isMissing)}
+        className={`h-11 w-full rounded-xl border px-4 text-sm outline-none transition ${requiredFieldClass({
+          error: hasError,
+          missing: isMissing,
+          normalClass: 'border-slate-200 bg-slate-50 focus:border-[#2F567E] focus:bg-white focus:ring-2 focus:ring-[#2F567E]/12',
+        })}`}
       />
+      {error && (
+        <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+          {error}
+        </span>
+      )}
     </label>
   )
 }

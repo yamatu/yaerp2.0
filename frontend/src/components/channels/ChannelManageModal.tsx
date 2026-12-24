@@ -24,6 +24,12 @@ import {
 } from 'lucide-react'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from '@/lib/formValidation'
 import type {
   AIAssistant,
   AuthUser,
@@ -148,6 +154,8 @@ export function ChannelManageModal({
   const [existingMemberSearch, setExistingMemberSearch] = useState('')
   const [confirmDeleteText, setConfirmDeleteText] = useState('')
   const [deletingChannel, setDeletingChannel] = useState(false)
+  const [nameError, setNameError] = useState('')
+  const generalFormRef = useRef<HTMLDivElement>(null)
   const avatarInputRef = useRef<HTMLInputElement>(null)
 
   const memberCount = Math.max(members.length, channel?.member_count || 0, 1)
@@ -401,15 +409,36 @@ export function ChannelManageModal({
                 </div>
 
                 {/* Name & Description Form */}
-                <div className="space-y-3.5">
+                <div ref={generalFormRef} className="space-y-3.5">
                   <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700">频道名称</label>
+                    <label className="mb-1.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-700">
+                      <span>
+                        频道名称<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                      </span>
+                      {isBlank(name) && !nameError && (
+                        <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+                      )}
+                    </label>
                     <input
                       value={name}
-                      onChange={(e) => onNameChange(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value
+                        onNameChange(next)
+                        if (nameError && !isBlank(next)) setNameError('')
+                      }}
                       placeholder="例如：博睿凯订单协作群"
-                      className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/15"
+                      {...requiredFieldDataAttrs(Boolean(nameError), isBlank(name))}
+                      className={`h-10 w-full rounded-lg border px-3 text-sm text-slate-900 outline-none transition ${requiredFieldClass({
+                        error: Boolean(nameError),
+                        missing: isBlank(name),
+                        normalClass: 'border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/15',
+                      })}`}
                     />
+                    {nameError && (
+                      <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                        {nameError}
+                      </span>
+                    )}
                   </div>
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold text-slate-700">频道说明</label>
@@ -433,8 +462,16 @@ export function ChannelManageModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => void onSaveChannel()}
-                    disabled={savingChannel || !name.trim() || !generalDirty}
+                    onClick={() => {
+                      if (isBlank(name)) {
+                        setNameError('请输入频道名称')
+                        focusFirstInvalidAfterRender(() => generalFormRef.current)
+                        return
+                      }
+                      setNameError('')
+                      void onSaveChannel()
+                    }}
+                    disabled={savingChannel || !generalDirty}
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2F567E] px-4 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#244668] disabled:opacity-45"
                   >
                     {savingChannel ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}

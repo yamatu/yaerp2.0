@@ -2,7 +2,7 @@
 
 import { Lock, PencilLine, Plus, RefreshCw, Shield, ShieldCheck, Tags, Trash2, Users } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { rolesHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
@@ -24,6 +24,7 @@ import {
 } from '@/components/admin/ui'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import type { AuthUser, PageData, Role } from '@/types'
 
 const BUILTIN_CODES = new Set(['admin', 'editor', 'viewer'])
@@ -51,6 +52,8 @@ export default function RolesManagementPage() {
   const [editing, setEditing] = useState<Role | null>(null)
   const [form, setForm] = useState({ name: '', code: '', description: '' })
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; code?: string }>({})
+  const formRef = useRef<HTMLFormElement | null>(null)
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
@@ -86,6 +89,7 @@ export default function RolesManagementPage() {
     setEditing(null)
     setForm({ name: '', code: '', description: '' })
     setFormError('')
+    setFieldErrors({})
     setFormOpen(true)
   }
 
@@ -93,20 +97,28 @@ export default function RolesManagementPage() {
     setEditing(role)
     setForm({ name: role.name, code: role.code, description: role.description || '' })
     setFormError('')
+    setFieldErrors({})
     setFormOpen(true)
   }
 
   const submit = async () => {
     const name = form.name.trim()
     const codeValue = form.code.trim()
-    if (!name) {
-      setFormError('请填写角色名称')
+    const nextErrors: { name?: string; code?: string } = {}
+    if (!name) nextErrors.name = '请填写角色名称'
+    if (!editing) {
+      if (!codeValue) nextErrors.code = '请填写角色代码'
+      else if (!CODE_PATTERN.test(codeValue)) {
+        nextErrors.code = '需以小写字母开头，仅含小写字母、数字、_ 或 -，长度 2–32'
+      }
+    }
+    if (nextErrors.name || nextErrors.code) {
+      setFieldErrors(nextErrors)
+      setFormError('请补充或修正标红必填项')
+      focusFirstInvalidAfterRender(() => formRef.current)
       return
     }
-    if (!editing && !CODE_PATTERN.test(codeValue)) {
-      setFormError('角色代码需以小写字母开头，只能包含小写字母、数字、下划线或短横线，长度 2–32')
-      return
-    }
+    setFieldErrors({})
     setSaving(true)
     setFormError('')
     try {
@@ -282,6 +294,8 @@ export default function RolesManagementPage() {
         }
       >
         <form
+          ref={formRef}
+          noValidate
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault()
@@ -289,14 +303,45 @@ export default function RolesManagementPage() {
           }}
         >
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Field label="角色名称" required hint="显示名称，不能与其他角色重复。">
-            <TextInput value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="例如：销售专员" maxLength={64} />
+          <Field
+            label="角色名称"
+            required
+            missing={isBlank(form.name)}
+            error={fieldErrors.name}
+            hint="显示名称，不能与其他角色重复。"
+          >
+            <TextInput
+              value={form.name}
+              missing={isBlank(form.name)}
+              invalid={Boolean(fieldErrors.name)}
+              onChange={(event) => {
+                const val = event.target.value
+                setForm((current) => ({ ...current, name: val }))
+                if (fieldErrors.name && !isBlank(val)) setFieldErrors((prev) => ({ ...prev, name: undefined }))
+              }}
+              placeholder="例如：销售专员"
+              maxLength={64}
+            />
           </Field>
-          <Field label="角色代码" required={!editing} hint={editing ? '代码是系统内部标识，创建后不可修改。' : '小写英文开头，可含数字、_、-，例如 sales、finance_mgr。创建后不可修改。'}>
+          <Field
+            label="角色代码"
+            required={!editing}
+            missing={!editing && isBlank(form.code)}
+            error={fieldErrors.code}
+            hint={editing ? '代码是系统内部标识，创建后不可修改。' : '小写英文开头，可含数字、_、-，例如 sales、finance_mgr。创建后不可修改。'}
+          >
             <TextInput
               value={form.code}
               disabled={Boolean(editing)}
-              onChange={(event) => setForm((current) => ({ ...current, code: event.target.value.toLowerCase() }))}
+              missing={!editing && isBlank(form.code)}
+              invalid={Boolean(fieldErrors.code)}
+              onChange={(event) => {
+                const val = event.target.value.toLowerCase()
+                setForm((current) => ({ ...current, code: val }))
+                if (fieldErrors.code && CODE_PATTERN.test(val.trim())) {
+                  setFieldErrors((prev) => ({ ...prev, code: undefined }))
+                }
+              }}
               placeholder="例如：sales"
               className="font-mono"
               maxLength={32}

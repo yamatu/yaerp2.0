@@ -71,6 +71,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { labelPartNumber } from "@/lib/trade/parts";
+import {
+  collectMissingCount,
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+  scrollAndFocusFirstInvalid,
+} from "@/lib/formValidation";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { openFloatingChannelWindow } from "@/components/channels/FloatingChannelWrapper";
 import { buildRoleAwareOrdersCsv } from "@/lib/trade/format";
@@ -1428,6 +1436,8 @@ function TradeWorkspacePageContent() {
   const [whatsAppLoading, setWhatsAppLoading] = useState(false);
 
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [orderModalSubmitted, setOrderModalSubmitted] = useState(false);
+  const orderModalRef = useRef<HTMLDivElement>(null);
   const [quotes, setQuotes] = useState<TradeOrder[]>([]);
   const [followupModalOrder, setFollowupModalOrder] = useState<TradeOrder | null>(null);
   const [convertModalOrder, setConvertModalOrder] = useState<TradeOrder | null>(null);
@@ -1457,12 +1467,17 @@ function TradeWorkspacePageContent() {
   const [parsingAIImport, setParsingAIImport] = useState(false);
   const [applyingAIImport, setApplyingAIImport] = useState(false);
   const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [itemModalSubmitted, setItemModalSubmitted] = useState(false);
+  const itemModalRef = useRef<HTMLDivElement>(null);
   const [additionalItems, setAdditionalItems] = useState<OrderItemDraft[]>([
     newOrderItem(),
   ]);
   const [savingItems, setSavingItems] = useState(false);
 
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
+  const [supplierModalSubmitted, setSupplierModalSubmitted] = useState(false);
+  const supplierModalRef = useRef<HTMLDivElement>(null);
+  const [stageErrorHighlight, setStageErrorHighlight] = useState(false);
   const [supplierDraft, setSupplierDraft] = useState<SupplierDraft>(() =>
     newSupplierDraft(),
   );
@@ -2868,6 +2883,7 @@ function TradeWorkspacePageContent() {
     const selectedID = customerID || orderDraft.customer_id || customers[0].id;
     setOrderDraft(newOrderDraft(selectedID, settings.payment_methods[0], profile?.id || 0));
     setOrderItems([newOrderItem()]);
+    setOrderModalSubmitted(false);
     setOrderModalOpen(true);
     setError("");
   };
@@ -3098,15 +3114,18 @@ function TradeWorkspacePageContent() {
       return;
     }
     setAdditionalItems([newOrderItem()]);
+    setItemModalSubmitted(false);
     setItemModalOpen(true);
     setError("");
   };
 
   const saveAdditionalItems = async () => {
     if (!detailOrder) return;
+    setItemModalSubmitted(true);
     const validItems = additionalItems.filter(isFilledOrderItem);
     if (validItems.length === 0) {
       setError("请至少填写一行有效的 SKU 和数量。");
+      focusFirstInvalidAfterRender(() => itemModalRef.current);
       return;
     }
     setSavingItems(true);
@@ -3350,7 +3369,7 @@ function TradeWorkspacePageContent() {
       editableStageFields.some((candidate) => candidate.key === field.key) &&
       !(tradeItemExcluded(item) && detailOrder?.stage !== "purchase") && (item.cancelled_quantity||0)<item.quantity;
     const missing = editable && stageFieldMissing(item,field.key);
-    const display = missing && !Number(value) ? <span className="font-medium text-amber-700">请填写</span> :
+    const display = missing && !Number(value) ? <span className="font-semibold text-rose-600">待填</span> :
       field.key === "purchase_price"
         ? item.purchase_price > 0
           ? formatMoney(item.purchase_currency || "CNY", item.purchase_price)
@@ -3365,6 +3384,8 @@ function TradeWorkspacePageContent() {
         value={value}
         display={display}
         disabled={!editable}
+        missing={missing}
+        error={stageErrorHighlight && missing}
         onSave={(next) => saveStageCell(item, field.key, next)}
       />
     );
@@ -3415,9 +3436,13 @@ function TradeWorkspacePageContent() {
   };
 
   const saveOrder = async (submitToSourcing = true) => {
+    setOrderModalSubmitted(true);
     const validItems = orderItems.filter(isFilledOrderItem);
-    if (!orderDraft.customer_id || validItems.length === 0)
-      return setError("请选择客户，并至少录入一行报价产品。");
+    if (!orderDraft.customer_id || validItems.length === 0) {
+      setError("请选择客户，并至少录入一行报价产品。");
+      focusFirstInvalidAfterRender(() => orderModalRef.current);
+      return;
+    }
     setSavingOrder(true);
     setError("");
     try {
@@ -3451,7 +3476,12 @@ function TradeWorkspacePageContent() {
   };
 
   const saveSupplier = async () => {
-    if (!supplierDraft.name.trim()) return setError("请输入供应商名称。");
+    setSupplierModalSubmitted(true);
+    if (!supplierDraft.name.trim()) {
+      setError("请输入供应商名称。");
+      focusFirstInvalidAfterRender(() => supplierModalRef.current);
+      return;
+    }
     setSavingSupplier(true);
     setError("");
     try {
@@ -3494,6 +3524,7 @@ function TradeWorkspacePageContent() {
   const openNewSupplierModal = (paymentMethod = paymentOptions[0]) => {
     setEditingSupplierID(null);
     setSupplierDraft(newSupplierDraft(paymentMethod));
+    setSupplierModalSubmitted(false);
     setSupplierModalOpen(true);
   };
 
@@ -3511,6 +3542,7 @@ function TradeWorkspacePageContent() {
       payment_method: supplier.payment_method || paymentOptions[0] || "",
       notes: supplier.notes || "",
     });
+    setSupplierModalSubmitted(false);
     setSupplierModalOpen(true);
   };
 
@@ -5282,28 +5314,47 @@ function TradeWorkspacePageContent() {
     : forwarderDirty
       ? [isDomesticOrder(detailOrder) ? "请先保存国内发货资料" : "请先保存发往货代资料"]
       : detailOrder?.advance_blockers || [];
+  useEffect(() => {
+    setStageErrorHighlight(false);
+  }, [detailOrder?.id, detailViewStage]);
+
   const goToTask = (msg: string) => {
     if (!detailOrder) return;
     const proof = msg.includes("付款凭证");
+    const packingGroupBlocker =
+      detailOrder.stage === "packing" &&
+      (msg.includes("装箱组合") || msg.includes("箱组") || (detailOrder.packing_groups || []).length === 0);
     const id = proof
       ? "quotation"
       : msg.includes("照片")
         ? "photos"
         : msg.includes("导入")
           ? "import"
-          : detailOrder.stage === "forwarder"
-            ? "forwarder"
-            : detailOrder.stage === "shipment"
-              ? "shipment"
-              : detailOrder.stage === "supplier_quote"
-                ? "quotes"
-                : detailOrder.stage === "quotation"
-                  ? "quotation"
-                  : "items";
+          : packingGroupBlocker
+            ? "packing"
+            : detailOrder.stage === "forwarder"
+              ? "forwarder"
+              : detailOrder.stage === "shipment"
+                ? "shipment"
+                : detailOrder.stage === "supplier_quote"
+                  ? "quotes"
+                  : detailOrder.stage === "quotation"
+                    ? "quotation"
+                    : "items";
+    setStageErrorHighlight(true);
     setDetailViewStage(proof ? "quotation" : safeDetailViewStage(detailOrder.stage));
-    requestAnimationFrame(() =>
-      document.getElementById("trade-drawer-" + id)?.scrollIntoView({ block: "start", behavior: "smooth" }),
-    );
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const sectionEl = document.getElementById("trade-drawer-" + id);
+        const focused = scrollAndFocusFirstInvalid(
+          sectionEl || detailDrawerScrollRef.current,
+          { preferMissing: true },
+        );
+        if (!focused) {
+          sectionEl?.scrollIntoView({ block: "start", behavior: "smooth" });
+        }
+      });
+    });
   };
 
   const stageColumns = detailOrder
@@ -9735,7 +9786,7 @@ function TradeWorkspacePageContent() {
                 setOrderModalOpen(false);
             }}
           >
-            <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+            <div ref={orderModalRef} className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="font-semibold">新建客户报价单</h2>
@@ -9805,12 +9856,16 @@ function TradeWorkspacePageContent() {
                             <CustomerCombobox
                               customers={customers}
                               value={orderDraft.customer_id}
-                              onChange={(customerID) =>
+                              missing={!orderDraft.customer_id}
+                              invalid={orderModalSubmitted && !orderDraft.customer_id}
+                              errorMessage="请选择客户"
+                              onChange={(customerID) => {
                                 setOrderDraft((current) => ({
                                   ...current,
                                   customer_id: customerID,
-                                }))
-                              }
+                                }));
+                                if (error) setError("");
+                              }}
                               isRecentlyCreated={isNewlyCreatedCustomer}
                               canDeleteCustomer={canDirectDeleteCustomer}
                               onDeleteCustomer={openCustomerDelete}
@@ -10005,10 +10060,25 @@ function TradeWorkspacePageContent() {
                     items={orderItems}
                     onChange={setOrderItems}
                     onError={setError}
+                    showRequiredErrors={orderModalSubmitted}
                   />
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-3">
+                {(() => {
+                  const missingOrderFields = collectMissingCount([
+                    !orderDraft.customer_id,
+                    orderItems.filter(isFilledOrderItem).length === 0,
+                  ]);
+                  return missingOrderFields > 0 ? (
+                    <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+                      红框为必填项 · 还差 {missingOrderFields} 项
+                    </span>
+                  ) : (
+                    <span className="text-xs text-emerald-700">必填项已填写完整</span>
+                  );
+                })()}
+                <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setOrderModalOpen(false)}
@@ -10033,6 +10103,7 @@ function TradeWorkspacePageContent() {
                   {savingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
                   保存并提交采购报价
                 </button>
+                </div>
               </div>
             </div>
           </div>
@@ -10046,7 +10117,7 @@ function TradeWorkspacePageContent() {
                 closeSupplierModal();
             }}
           >
-            <div className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+            <div ref={supplierModalRef} className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="font-semibold">
@@ -10067,19 +10138,38 @@ function TradeWorkspacePageContent() {
                 </button>
               </div>
               <div className="max-h-[75vh] overflow-y-auto p-4">
+                {error && (
+                  <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {error}
+                  </div>
+                )}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="text-sm font-medium">
-                    供应商简称 *
+                    供应商简称<span className="ml-0.5 text-rose-500">*</span>
                     <input
                       value={supplierDraft.name}
-                      onChange={(event) =>
+                      onChange={(event) => {
                         setSupplierDraft((current) => ({
                           ...current,
                           name: event.target.value,
-                        }))
-                      }
-                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 outline-none"
+                        }));
+                        if (error) setError("");
+                      }}
+                      placeholder="必填，例如：华强电子"
+                      {...requiredFieldDataAttrs(
+                        supplierModalSubmitted && isBlank(supplierDraft.name),
+                        isBlank(supplierDraft.name),
+                      )}
+                      className={`mt-1.5 h-10 w-full rounded-lg border px-3 outline-none transition ${requiredFieldClass({
+                        missing: isBlank(supplierDraft.name),
+                        error: supplierModalSubmitted && isBlank(supplierDraft.name),
+                      })}`}
                     />
+                    {supplierModalSubmitted && isBlank(supplierDraft.name) && (
+                      <span className="mt-1 block text-xs font-medium text-rose-600">
+                        请输入供应商简称
+                      </span>
+                    )}
                   </label>
                   <label className="text-sm font-medium">
                     公司全称
@@ -10674,7 +10764,7 @@ function TradeWorkspacePageContent() {
 
         {itemModalOpen && detailOrder && (
           <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4">
-            <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+            <div ref={itemModalRef} className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
               <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                 <div>
                   <h2 className="font-semibold">向业务单添加产品</h2>
@@ -10694,10 +10784,16 @@ function TradeWorkspacePageContent() {
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {error && (
+                  <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    {error}
+                  </div>
+                )}
                 <OrderItemsEditor
                   items={additionalItems}
                   onChange={setAdditionalItems}
                   onError={setError}
+                  showRequiredErrors={itemModalSubmitted}
                   maxHeightClass="max-h-[60vh]"
                 />
               </div>
@@ -11911,9 +12007,11 @@ function TradeWorkspacePageContent() {
                       </div>
                     )}
                     {detailOrder.can_operate_stage && detailViewStage===detailOrder.stage && nextStage(detailOrder) && blockers.length>0 &&
-                      <section className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-                        <strong>推进前还需完成 {blockers.length} 项</strong>
-                        {blockers.map(msg=><button type="button" key={msg} className="flex min-h-9 w-full items-center justify-between gap-2 text-left text-xs" onClick={()=>goToTask(msg)}>{msg}<ChevronRight className="h-4 w-4 shrink-0"/></button>)}
+                      <section className="border-b border-rose-200 bg-rose-50/80 px-4 py-2 text-sm text-rose-900">
+                        <div className="flex items-center justify-between gap-2">
+                          <strong>推进前还需完成 {blockers.length} 项（红框为待填项）</strong>
+                        </div>
+                        {blockers.map(msg=><button type="button" key={msg} className="flex min-h-9 w-full items-center justify-between gap-2 rounded px-1 text-left text-xs text-rose-800 transition hover:bg-rose-100/70" onClick={()=>goToTask(msg)}><span>· {msg}</span><span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-rose-600">去补充<ChevronRight className="h-3.5 w-3.5"/></span></button>)}
                       </section>}
                     {/* Stage navigation */}
                     <div className="border-b border-slate-200 bg-slate-50/70 px-3 py-2.5 md:hidden">
@@ -13141,7 +13239,7 @@ function TradeWorkspacePageContent() {
                                 <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg bg-slate-50 px-2.5 py-2 text-sm">
                                   {stageColumns.map((field) => (
                                     <div key={field.key} className="min-w-0">
-                                      <dt className="text-xs text-slate-600">{field.label}{editableStageFields.length>0 && stageFieldMissing(item,field.key) && <span className="ml-1 text-amber-700">{field.key==="purchase_price"?"待补成本":"* 必填"}</span>}</dt>
+                                      <dt className="text-xs text-slate-600">{field.label}{editableStageFields.length>0 && stageFieldMissing(item,field.key) && <span className="ml-1 font-semibold text-rose-600">{field.key==="purchase_price"?"待补成本":"* 必填"}</span>}</dt>
                                       <dd className="min-w-0">
                                         <div className="truncate">{renderStageFieldCell(item, field, true)}</div>
                                         {field.key === "purchase_price" && canSyncInlineQuotes && (
@@ -14491,7 +14589,7 @@ function TradeWorkspacePageContent() {
                       )}
                       {detailViewStage === "packing" &&
                         detailOrder.access?.can_view_packing && (
-                          <section className="mt-6">
+                          <section id="trade-drawer-packing" className="mt-6 scroll-mt-14">
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <div>
                                 <h3 className="text-sm font-semibold">
@@ -14526,17 +14624,34 @@ function TradeWorkspacePageContent() {
                                     <button
                                       type="button"
                                       onClick={() => setPackingGroupsOpen(true)}
-                                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668]"
+                                      {...((detailOrder.packing_groups || []).length === 0
+                                        ? requiredFieldDataAttrs(stageErrorHighlight, true)
+                                        : {})}
+                                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold shadow-2xs transition ${
+                                        (detailOrder.packing_groups || []).length === 0
+                                          ? "border border-rose-500 bg-rose-600 text-white hover:bg-rose-700"
+                                          : "bg-[#2F567E] text-white hover:bg-[#254668]"
+                                      }`}
                                     >
                                       <Boxes className="h-3.5 w-3.5" />
-                                      编辑装箱组合
+                                      {(detailOrder.packing_groups || []).length === 0
+                                        ? "必填：配置装箱组合"
+                                        : "编辑装箱组合"}
                                     </button>
                                   )}
                               </div>
                             </div>
                             {(detailOrder.packing_groups || []).length === 0 ? (
-                              <div className="mt-3 rounded-lg border border-dashed border-slate-200 py-10 text-center text-sm text-slate-400">
-                                尚未配置装箱组合
+                              <div
+                                className={`mt-3 rounded-lg border border-dashed py-10 text-center text-sm ${
+                                  detailOrder.can_operate_stage && detailOrder.stage === "packing"
+                                    ? "border-rose-400 bg-rose-50/30 text-rose-700"
+                                    : "border-slate-200 text-slate-400"
+                                }`}
+                              >
+                                {detailOrder.can_operate_stage && detailOrder.stage === "packing"
+                                  ? "尚未配置装箱组合（必填），请点击上方「配置装箱组合」录入箱规、实重与装入产品"
+                                  : "尚未配置装箱组合"}
                               </div>
                             ) : (
                               <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -14668,6 +14783,7 @@ function TradeWorkspacePageContent() {
                                 ?.label
                             }
                             blockers={blockers}
+                            onJumpToBlocker={goToTask}
                             note={advanceNote}
                             flowing={flowing || stagePending}
                             returnLabel={

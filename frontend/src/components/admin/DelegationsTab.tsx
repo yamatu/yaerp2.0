@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowRightLeft, RefreshCw, Save, Trash2, UserCheck, Users } from 'lucide-react'
 import api from '@/lib/api'
 import { switchActAsUser } from '@/lib/auth'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender } from '@/lib/formValidation'
 import type { ImpersonationTarget, User, UserDelegation } from '@/types'
 import {
   Button,
@@ -35,6 +36,8 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
   const [notice, setNotice] = useState('')
 
   const [operatorId, setOperatorId] = useState<number | null>(null)
+  const [operatorError, setOperatorError] = useState('')
+  const assignFormRef = useRef<HTMLDivElement | null>(null)
   const [selectedTargetIds, setSelectedTargetIds] = useState<number[]>([])
   const [canEdit, setCanEdit] = useState(true)
   const [note, setNote] = useState('')
@@ -130,9 +133,12 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
   const saveForOperator = async () => {
     const opNum = operatorId ?? 0
     if (!opNum) {
+      setOperatorError('请先选择要授权的操作人')
       setError('请先选择要授权的操作人')
+      focusFirstInvalidAfterRender(() => assignFormRef.current)
       return
     }
+    setOperatorError('')
     setSaving(true)
     setError('')
     setNotice('')
@@ -269,16 +275,33 @@ export function DelegationsTab({ users }: DelegationsTabProps) {
             </Button>
           }
         >
-          <div className="space-y-3">
+          <div ref={assignFormRef} className="space-y-3">
             <div>
-              <div className="mb-1 text-xs font-medium text-slate-600">1. 选择操作人（接管方）</div>
+              <div className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                <span>
+                  1. 选择操作人（接管方）<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                </span>
+                {!operatorId && !operatorError && (
+                  <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+                )}
+              </div>
               <SearchSelect
                 value={operatorId}
-                onChange={setOperatorId}
+                onChange={(id) => {
+                  setOperatorId(id)
+                  if (operatorError) setOperatorError('')
+                }}
+                invalid={Boolean(operatorError)}
+                missing={!operatorId}
                 options={operatorOptions}
                 placeholder="选择操作人…"
                 searchPlaceholder="搜索操作人"
               />
+              {operatorError && (
+                <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                  {operatorError}
+                </span>
+              )}
             </div>
 
             <SwitchField

@@ -1,8 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, KeyRound, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import type { TradeOrdoroAccount, User } from "@/types";
 import type { TradeOrdoroAutoSyncOverview, TradeOrdoroAutoSyncOverviewAccount } from "@/types/ordoroSync";
@@ -47,15 +53,23 @@ export function OrdoroKeyForm({
       : trimmed;
   };
 
+  const [submitted, setSubmitted] = useState(false);
+  const formRef = useRef<HTMLDivElement>(null);
+  const keyMissing = !configured && isBlank(apiKey);
+  const secretMissing = (!configured && isBlank(apiSecret)) || (!isBlank(apiKey) && isBlank(apiSecret));
+
   const save = async () => {
+    setSubmitted(true);
     const cleanedKey = cleanOrdoroInput(apiKey);
     const cleanedSecret = cleanOrdoroInput(apiSecret);
     if (!configured && (!cleanedKey || !cleanedSecret)) {
       setError("请填写 API Key 和密钥");
+      focusFirstInvalidAfterRender(() => formRef.current);
       return;
     }
     if (cleanedKey && !cleanedSecret) {
       setError("更换 API Key 时请同时填写密钥");
+      focusFirstInvalidAfterRender(() => formRef.current);
       return;
     }
     setSaving(true);
@@ -78,28 +92,36 @@ export function OrdoroKeyForm({
   };
 
   return (
-    <div className="space-y-2">
+    <div ref={formRef} className="space-y-2">
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="block text-xs font-medium text-slate-500">
-          API Key（客户端 ID）
+          API Key（客户端 ID）{!configured && <span className="text-rose-500"> *</span>}
           <input
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
             placeholder={configured ? "留空保持不变" : "Ordoro → Settings → API Keys"}
             autoComplete="off"
-            className={`mt-1 ${inputClass}`}
+            {...requiredFieldDataAttrs(submitted && keyMissing, keyMissing)}
+            className={`mt-1 ${inputClass} ${requiredFieldClass({ missing: keyMissing, error: submitted && keyMissing })}`}
           />
+          {submitted && keyMissing && (
+            <span className="mt-1 block text-[11px] font-normal text-rose-600">请填写 API Key</span>
+          )}
         </label>
         <label className="block text-xs font-medium text-slate-500">
-          密钥（客户端密钥）
+          密钥（客户端密钥）{(!configured || !isBlank(apiKey)) && <span className="text-rose-500"> *</span>}
           <input
             value={apiSecret}
             onChange={(event) => setApiSecret(event.target.value)}
             placeholder={configured ? "留空保持不变" : ""}
             type="password"
             autoComplete="new-password"
-            className={`mt-1 ${inputClass}`}
+            {...requiredFieldDataAttrs(submitted && secretMissing, secretMissing)}
+            className={`mt-1 ${inputClass} ${requiredFieldClass({ missing: secretMissing, error: submitted && secretMissing })}`}
           />
+          {submitted && secretMissing && (
+            <span className="mt-1 block text-[11px] font-normal text-rose-600">请填写 API 密钥</span>
+          )}
         </label>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">

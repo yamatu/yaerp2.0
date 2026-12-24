@@ -5,6 +5,12 @@ import { labelPartNumber, matchSupplierCosts } from "@/lib/trade/parts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Calculator, FileSpreadsheet, Globe2, Home, Link2, Loader2, Plus, Save, Search, Sparkles, Trash2, UserPlus, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  collectMissingCount,
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
@@ -337,6 +343,7 @@ function PricingGrid({
   showCost,
   pricingMode,
   canManageQuoteSheets = false,
+  showRequiredErrors = false,
 }: {
   lines: PricingLine[];
   onChange: (lines: PricingLine[]) => void;
@@ -344,6 +351,7 @@ function PricingGrid({
   showCost: boolean;
   pricingMode: TradePricingMode;
   canManageQuoteSheets?: boolean;
+  showRequiredErrors?: boolean;
 }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState("");
@@ -661,6 +669,7 @@ function PricingGrid({
     : lines
         .map((line, index) => (lineUsed(line) && effectiveQtyOf(line) > 0 && amountValue(line.sales_price) <= 0 ? index + 1 : 0))
         .filter(Boolean);
+  const anyLineUsed = lines.some(lineUsed);
 
   return (
     <div>
@@ -770,6 +779,9 @@ function PricingGrid({
               {columns.map((column) => (
                 <th key={column.key} className={`${column.width} border-b border-r border-slate-200 px-2 py-2 font-semibold`}>
                   {column.label}
+                  {(column.key === "sku" || column.key === "quantity") && (
+                    <span className="ml-0.5 text-rose-500">*</span>
+                  )}
                 </th>
               ))}
               <th className="w-40 border-b border-r border-slate-200 px-2 py-2 text-right font-semibold">
@@ -804,12 +816,24 @@ function PricingGrid({
                         : ""
                       : line[column.key];
                     const flagged = rejected === `${row}:${column.key}`;
+                    const usedRow = lineUsed(line);
+                    const skuMissing = (!anyLineUsed && row === 0) || (usedRow && !line.sku.trim());
+                    const qtyMissing = usedRow && amountValue(line.quantity) <= 0;
                     const priceMissing =
                       !isOrdoroBundled &&
                       column.key === "sales_price" &&
-                      lineUsed(line) &&
+                      usedRow &&
                       effQty > 0 &&
                       amountValue(line.sales_price) <= 0;
+                    const cellMissing =
+                      (column.key === "sku" && skuMissing) ||
+                      (column.key === "quantity" && qtyMissing) ||
+                      priceMissing;
+                    const cellError =
+                      flagged ||
+                      (showRequiredErrors &&
+                        ((column.key === "sku" && skuMissing) ||
+                          (column.key === "quantity" && qtyMissing)));
                     const applyNumericCell = (clean: string) => {
                       if (!isLineTotalCell) {
                         setCell(row, column.key, clean);
@@ -827,7 +851,7 @@ function PricingGrid({
                       <td
                         key={column.key}
                         className={`border-b border-r border-slate-200 p-0 align-top ${
-                          flagged ? "bg-rose-100" : priceMissing ? "bg-amber-50/80" : ""
+                          flagged ? "bg-rose-100" : cellError ? "bg-rose-50/75" : cellMissing ? "bg-rose-50/35" : ""
                         }`}
                       >
                         <input
@@ -836,7 +860,7 @@ function PricingGrid({
                           inputMode={column.numeric ? "decimal" : undefined}
                           list={column.key === "supplier_name" ? "trade-pricing-suppliers" : undefined}
                           aria-label={`第 ${row + 1} 行${column.label.replace(/（.*）/, "")}`}
-                          aria-invalid={flagged || undefined}
+                          {...requiredFieldDataAttrs(cellError, !cellError && cellMissing)}
                           onChange={(event) => {
                             if (!column.numeric) {
                               setCell(row, column.key, event.target.value);
@@ -862,13 +886,25 @@ function PricingGrid({
                           onKeyDown={(event) => onKeyDown(event, row, columnIndex)}
                           placeholder={
                             row === 0 && column.key === "sku"
-                              ? "可直接粘贴 Excel 多行多列"
-                              : isOrdoroBundled && (column.key === "sales_price" || column.key === "freight_amount")
-                                ? "选填"
-                                : undefined
+                              ? "必填，可直接粘贴 Excel 多行"
+                              : column.key === "sku" && skuMissing
+                                ? "必填 SKU"
+                                : column.key === "quantity" && qtyMissing
+                                  ? "必填数量"
+                                  : priceMissing
+                                    ? "待填报价"
+                                    : isOrdoroBundled && (column.key === "sales_price" || column.key === "freight_amount")
+                                      ? "选填"
+                                      : undefined
                           }
-                          className={`h-9 w-full min-w-0 bg-transparent px-2 outline-none focus:bg-sky-50/60 focus:ring-2 focus:ring-inset focus:ring-[#2F567E]/40 ${
+                          className={`h-9 w-full min-w-0 bg-transparent px-2 outline-none transition focus:bg-sky-50/60 focus:ring-2 focus:ring-inset focus:ring-[#2F567E]/40 ${
                             column.numeric ? "text-right tabular-nums" : ""
+                          } ${
+                            cellError
+                              ? "ring-2 ring-inset ring-rose-500"
+                              : cellMissing
+                                ? "ring-1 ring-inset ring-rose-400"
+                                : ""
                           } ${isFullyCancelled ? "text-slate-400 line-through" : "text-slate-900"}`}
                         />
                         {isLineTotalCell && amountValue(line.sales_price) > 0 && (
@@ -1249,6 +1285,10 @@ function NumberField({
   placeholder,
   disabled,
   allowPercent,
+  required = false,
+  missing = false,
+  invalid = false,
+  errorMessage,
 }: {
   label: string;
   value: string;
@@ -1256,6 +1296,10 @@ function NumberField({
   placeholder?: string;
   disabled?: boolean;
   allowPercent?: boolean;
+  required?: boolean;
+  missing?: boolean;
+  invalid?: boolean;
+  errorMessage?: string;
 }) {
   const [error, setError] = useState(false);
   const accept = (raw: string, pasted: boolean) => {
@@ -1269,23 +1313,36 @@ function NumberField({
     }
     onChange(percent ? `${clean}%` : clean);
   };
+  const isErr = Boolean(invalid) || error;
+  const isMissing = !isErr && Boolean(missing);
   return (
     <label className="block text-sm">
-      <span className="mb-1 block text-xs font-medium text-slate-600">{label}</span>
+      <span className="mb-1 block text-xs font-medium text-slate-600">
+        {label}
+        {required && <span className="ml-0.5 text-rose-500">*</span>}
+      </span>
       <input
         value={value}
         disabled={disabled}
         inputMode="decimal"
         aria-label={label}
-        aria-invalid={error || undefined}
+        {...requiredFieldDataAttrs(isErr, isMissing)}
         onChange={(event) => accept(event.target.value, false)}
         onPaste={(event) => {
           event.preventDefault();
           accept(event.clipboardData.getData("text"), true);
         }}
         placeholder={placeholder}
-        className={`${fieldClass} disabled:bg-slate-50 disabled:text-slate-400 ${error ? "border-rose-400 bg-rose-50" : ""}`}
+        className={`${fieldClass} transition disabled:bg-slate-50 disabled:text-slate-400 ${requiredFieldClass({
+          missing: isMissing,
+          error: isErr,
+          disabled,
+          normalClass: "",
+        })}`}
       />
+      {invalid && errorMessage && (
+        <span className="mt-1 block text-[11px] font-medium text-rose-600">{errorMessage}</span>
+      )}
     </label>
   );
 }
@@ -1295,6 +1352,7 @@ function OrdoroBundledHeaderFields({
   rate,
   ordoroGross,
   fee,
+  submitted = false,
   onCurrencyChange,
   onRateChange,
   onOrdoroGrossChange,
@@ -1304,6 +1362,7 @@ function OrdoroBundledHeaderFields({
   rate: string;
   ordoroGross: string;
   fee: string;
+  submitted?: boolean;
   onCurrencyChange: (value: string) => void;
   onRateChange: (value: string) => void;
   onOrdoroGrossChange: (value: string) => void;
@@ -1334,6 +1393,10 @@ function OrdoroBundledHeaderFields({
       <div>
         <NumberField
           label={`Ordoro 导入总金额（${currency}）`}
+          required
+          missing={grossNum <= 0}
+          invalid={submitted && grossNum <= 0}
+          errorMessage="请填写 Ordoro 导入总金额"
           value={ordoroGross}
           onChange={onOrdoroGrossChange}
           placeholder="如 667.80（含运费与 PayPal 费）"
@@ -1741,6 +1804,7 @@ export function ConfirmedOrderModal({
   const [dealDate, setDealDate] = useState(() => todayInputDate());
   const [shippingAddress, setShippingAddress] = useState("");
   const [lines, setLines] = useState<PricingLine[]>(() => [newPricingLine(), newPricingLine(), newPricingLine()]);
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const submitLockRef = useRef(false);
   const [error, setError] = useState("");
@@ -1779,23 +1843,35 @@ export function ConfirmedOrderModal({
   const grossPayment = pricingMode === "ordoro_bundled" ? grossNum : base + computedFee;
   const { loading: creditLoading, availableForOrder } = useCustomerCreditBalance(customerID, currency, 0);
 
+  const missingRequiredCount = collectMissingCount([
+    !customerID,
+    !dealDate,
+    pricingMode === "ordoro_bundled" && grossNum <= 0,
+    Boolean(validateLines(lines)),
+  ]);
+
   const submit = async () => {
     if (submitLockRef.current) return;
+    setSubmitted(true);
     if (!customerID) {
       setError("请选择客户");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     if (!dealDate) {
       setError("请填写成交日期");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     if (pricingMode === "ordoro_bundled" && grossNum <= 0) {
       setError("Ordoro 整单模式下请填写 Ordoro 导入总金额");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     const message = validateLines(lines);
     if (message) {
       setError(message);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     submitLockRef.current = true;
@@ -1856,7 +1932,20 @@ export function ConfirmedOrderModal({
       dialogRef={dialogRef}
       onClose={close}
       zIndex="z-[61]"
-      footer={<SaveButtons saving={saving} label="保存成交订单" onCancel={close} onSave={() => void submit()} />}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          {missingRequiredCount > 0 ? (
+            <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+              红框为必填项 · 还差 {missingRequiredCount} 项
+            </span>
+          ) : (
+            <span className="text-xs text-emerald-700">必填项已填写完整</span>
+          )}
+          <div className="flex items-center gap-2">
+            <SaveButtons saving={saving} label="保存成交订单" onCancel={close} onSave={() => void submit()} />
+          </div>
+        </div>
+      }
     >
       <SupplierOptions suppliers={suppliers} />
       <PricingModeSwitcher mode={pricingMode} onChange={handleModeChange} />
@@ -1899,7 +1988,9 @@ export function ConfirmedOrderModal({
       <div className={`grid gap-3 sm:grid-cols-2 ${canAssignOwner && (activeUsers.length > 0 || currentUserId) ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
         <div className="block text-sm lg:col-span-2">
           <span className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600">
-            客户
+            <span>
+              客户<span className="ml-0.5 text-rose-500">*</span>
+            </span>
             {onCreateCustomer && (
               <button type="button" onClick={onCreateCustomer} className="inline-flex items-center gap-1 text-[#2F567E] hover:underline">
                 <UserPlus className="h-3 w-3" />
@@ -1910,7 +2001,13 @@ export function ConfirmedOrderModal({
           <CustomerCombobox
             customers={customers}
             value={customerID}
-            onChange={(id) => setCustomerID(id)}
+            missing={!customerID}
+            invalid={submitted && !customerID}
+            errorMessage="请选择客户"
+            onChange={(id) => {
+              setCustomerID(id);
+              if (error) setError("");
+            }}
             isRecentlyCreated={isRecentlyCreatedCustomer}
             canDeleteCustomer={canDeleteCustomer}
             onDeleteCustomer={onDeleteCustomer}
@@ -1951,6 +2048,7 @@ export function ConfirmedOrderModal({
           rate={rate}
           ordoroGross={ordoroGross}
           fee={fee}
+          submitted={submitted}
           onCurrencyChange={(value) => {
             const next = value.trim().toUpperCase() || "USD";
             setCurrency(next);
@@ -1987,6 +2085,7 @@ export function ConfirmedOrderModal({
         showCost={showCost}
         pricingMode={pricingMode}
         canManageQuoteSheets={canManageQuoteSheets}
+        showRequiredErrors={submitted}
       />
 
       <CostAndCreditSection
@@ -2024,9 +2123,28 @@ export function ConfirmedOrderModal({
 
       <div className="grid gap-3 sm:grid-cols-[180px_1fr_1fr]">
         <label className="block text-sm">
-          <span className="mb-1 block text-xs font-medium text-slate-600">成交日期（合同日期）</span>
-          <input type="date" value={dealDate} onChange={(event) => setDealDate(event.target.value)} className={fieldClass} />
-          <span className="mt-0.5 block text-[11px] text-slate-400">按这个日期计入月度账期</span>
+          <span className="mb-1 block text-xs font-medium text-slate-600">
+            成交日期（合同日期）<span className="ml-0.5 text-rose-500">*</span>
+          </span>
+          <input
+            type="date"
+            value={dealDate}
+            onChange={(event) => {
+              setDealDate(event.target.value);
+              if (error) setError("");
+            }}
+            {...requiredFieldDataAttrs(submitted && !dealDate, !dealDate)}
+            className={`${fieldClass} transition ${requiredFieldClass({
+              missing: !dealDate,
+              error: submitted && !dealDate,
+              normalClass: "",
+            })}`}
+          />
+          {submitted && !dealDate ? (
+            <span className="mt-0.5 block text-[11px] font-medium text-rose-600">请填写成交日期</span>
+          ) : (
+            <span className="mt-0.5 block text-[11px] text-slate-400">按这个日期计入月度账期</span>
+          )}
         </label>
         <label className="block text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600">收货地址（选填）</span>
@@ -2177,6 +2295,7 @@ export function OrderPricingModal({
       )
     : [];
 
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const submitLockRef = useRef(false);
   const [error, setError] = useState("");
@@ -2194,16 +2313,23 @@ export function OrderPricingModal({
     order.credit_applied_amount || 0,
   );
   const title = convert ? "转为成交订单" : "订单收支与利润核算";
+  const missingRequiredCount = collectMissingCount([
+    pricingMode === "ordoro_bundled" && grossNum <= 0,
+    Boolean(validateLines(lines)),
+  ]);
 
   const submit = async () => {
     if (submitLockRef.current) return;
+    setSubmitted(true);
     if (pricingMode === "ordoro_bundled" && grossNum <= 0) {
       setError("Ordoro 整单核算模式下，请填写 Ordoro 导入总金额");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     const message = validateLines(lines);
     if (message) {
       setError(message);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     submitLockRef.current = true;
@@ -2258,7 +2384,20 @@ export function OrderPricingModal({
       dialogRef={dialogRef}
       onClose={close}
       zIndex="z-[80]"
-      footer={<SaveButtons saving={saving} label={convert ? "保存并转为成交" : "保存核算"} onCancel={close} onSave={() => void submit()} />}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          {missingRequiredCount > 0 ? (
+            <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+              红框为必填项 · 还差 {missingRequiredCount} 项
+            </span>
+          ) : (
+            <span className="text-xs text-emerald-700">必填项已填写完整</span>
+          )}
+          <div className="flex items-center gap-2">
+            <SaveButtons saving={saving} label={convert ? "保存并转为成交" : "保存核算"} onCancel={close} onSave={() => void submit()} />
+          </div>
+        </div>
+      }
     >
       <SupplierOptions suppliers={suppliers} />
       <PricingModeSwitcher mode={pricingMode} onChange={handleModeSwitch} />
@@ -2269,6 +2408,7 @@ export function OrderPricingModal({
           rate={rate}
           ordoroGross={ordoroGross}
           fee={fee}
+          submitted={submitted}
           onCurrencyChange={(value) => {
             const next = value.trim().toUpperCase() || "USD";
             setCurrency(next);
@@ -2318,6 +2458,7 @@ export function OrderPricingModal({
         showCost={showCost}
         pricingMode={pricingMode}
         canManageQuoteSheets={canManageQuoteSheets}
+        showRequiredErrors={submitted}
       />
 
       <CostAndCreditSection

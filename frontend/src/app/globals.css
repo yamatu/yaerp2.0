@@ -672,3 +672,22 @@ select:not(.ui-select):not([multiple]):not([size]):not([data-u-comp] *):not(.uni
 .group\/ticker:hover .animate-wa-countdown {
   animation-play-state: paused;
 }
+
+@keyframes yaerp-field-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.42);
+  }
+  35% {
+    box-shadow: 0 0 0 5px rgba(225, 29, 72, 0.24);
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.14);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+  }
+}
+
+.yaerp-field-flash {
+  animation: yaerp-field-flash 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}

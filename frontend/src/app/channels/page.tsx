@@ -81,6 +81,12 @@ import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPrefer
 import api from '@/lib/api'
 import { getStoredUser, isAdmin } from '@/lib/auth'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from '@/lib/formValidation'
 import { notifyDataChanged } from '@/lib/dataEvents'
 import { consumeReturnTarget } from '@/lib/returnNavigation'
 import { imageThumbnailUrl, imageTransformLabel, transformRemoteImage, type ImageTransform } from '@/lib/imageTransform'
@@ -388,6 +394,8 @@ export default function ChannelsPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [newChannelName, setNewChannelName] = useState('')
   const [newChannelDescription, setNewChannelDescription] = useState('')
+  const [createChannelError, setCreateChannelError] = useState('')
+  const createChannelFormRef = useRef<HTMLFormElement>(null)
 
   const [messageText, setMessageText] = useState('')
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
@@ -1662,7 +1670,13 @@ export default function ChannelsPage() {
   }, [previewImageMessage])
 
   const handleCreateChannel = async () => {
-    if (!newChannelName.trim() || creatingChannel) return
+    if (creatingChannel) return
+    if (isBlank(newChannelName)) {
+      setCreateChannelError('请输入频道名称')
+      focusFirstInvalidAfterRender(() => createChannelFormRef.current)
+      return
+    }
+    setCreateChannelError('')
     setCreatingChannel(true)
     setError('')
     try {
@@ -1671,15 +1685,18 @@ export default function ChannelsPage() {
         description: newChannelDescription.trim() || undefined,
       })
       if (res.code !== 0 || !res.data) {
+        setCreateChannelError(res.message || '创建频道失败')
         setError(res.message || '创建频道失败')
         return
       }
       setNewChannelName('')
       setNewChannelDescription('')
+      setCreateChannelError('')
       setIsCreateOpen(false)
       await loadChannels(true)
       openChannel(res.data.id)
     } catch {
+      setCreateChannelError('创建频道失败')
       setError('创建频道失败')
     } finally {
       setCreatingChannel(false)
@@ -4519,29 +4536,65 @@ export default function ChannelsPage() {
         )}
 
         {isCreateOpen && (
-          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsCreateOpen(false) }}>
+          <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) { setCreateChannelError(''); setIsCreateOpen(false) } }}>
             <div className="w-full max-w-md rounded-t-2xl sm:rounded-xl bg-white shadow-2xl max-h-[92dvh] overflow-y-auto sm:max-h-none sm:overflow-visible pb-[env(safe-area-inset-bottom)] sm:pb-0">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
                 <div>
                   <div className="text-base font-semibold text-slate-900">新建频道</div>
                   <div className="mt-1 text-xs text-slate-400">频道创建后即可发送消息和表格</div>
                 </div>
-                <button type="button" onClick={() => setIsCreateOpen(false)} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="关闭"><X className="h-4 w-4" /></button>
+                <button type="button" onClick={() => { setCreateChannelError(''); setIsCreateOpen(false) }} className="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="关闭"><X className="h-4 w-4" /></button>
               </div>
-              <div className="space-y-4 p-5">
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-slate-600">频道名称</span>
-                  <input autoFocus value={newChannelName} onChange={(event) => setNewChannelName(event.target.value)} placeholder="例如：销售协作" className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
-                </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-slate-600">频道说明</span>
-                  <textarea value={newChannelDescription} onChange={(event) => setNewChannelDescription(event.target.value)} placeholder="选填" className="min-h-20 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
-                </label>
-              </div>
-              <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
-                <button type="button" onClick={() => setIsCreateOpen(false)} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
-                <button type="button" onClick={() => void handleCreateChannel()} disabled={creatingChannel || !newChannelName.trim()} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">创建</button>
-              </div>
+              <form
+                ref={createChannelFormRef}
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void handleCreateChannel()
+                }}
+              >
+                <div className="space-y-4 p-5">
+                  <label className="block">
+                    <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                      <span>
+                        频道名称<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                      </span>
+                      {isBlank(newChannelName) && !createChannelError && (
+                        <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+                      )}
+                    </span>
+                    <input
+                      autoFocus
+                      value={newChannelName}
+                      onChange={(event) => {
+                        const next = event.target.value
+                        setNewChannelName(next)
+                        if (createChannelError && !isBlank(next)) setCreateChannelError('')
+                      }}
+                      placeholder="例如：销售协作"
+                      {...requiredFieldDataAttrs(Boolean(createChannelError), isBlank(newChannelName))}
+                      className={`h-10 w-full rounded-lg border px-3 text-sm outline-none transition ${requiredFieldClass({
+                        error: Boolean(createChannelError),
+                        missing: isBlank(newChannelName),
+                        normalClass: 'border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12',
+                      })}`}
+                    />
+                    {createChannelError && (
+                      <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                        {createChannelError}
+                      </span>
+                    )}
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-xs font-medium text-slate-600">频道说明</span>
+                    <textarea value={newChannelDescription} onChange={(event) => setNewChannelDescription(event.target.value)} placeholder="选填" className="min-h-20 w-full resize-none rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12" />
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/60 px-5 py-3">
+                  <button type="button" onClick={() => { setCreateChannelError(''); setIsCreateOpen(false) }} className="h-10 sm:h-9 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 hover:bg-slate-50">取消</button>
+                  <button type="submit" disabled={creatingChannel} className="h-10 sm:h-9 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-2xs transition hover:bg-[#254566] disabled:opacity-50">{creatingChannel ? '创建中...' : '创建'}</button>
+                </div>
+              </form>
             </div>
           </div>
         )}

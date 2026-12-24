@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { SupplierInlineSelect } from "@/components/trade/SupplierInlineSelect";
@@ -1070,13 +1071,17 @@ export function TradePurchaseWorkbench({
                               step="any"
                               defaultValue={row.item.purchase_price > 0 ? String(row.item.purchase_price) : ""}
                               key={`${row.key}-mp-${row.item.purchase_price}`}
-                              placeholder="采购单价"
+                              placeholder={row.missingCost ? "必填采购价" : "采购单价"}
+                              {...requiredFieldDataAttrs(false, row.missingCost)}
                               onBlur={(e) => {
                                 const val = e.target.value.trim() === "" ? 0 : Number(e.target.value);
                                 if (!Number.isFinite(val) || val < 0 || val === (row.item.purchase_price || 0)) return;
                                 void patchSingleItem(row, { order_item_id: row.item.id, purchase_price: val });
                               }}
-                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 px-2 text-right font-mono text-sm font-semibold"
+                              className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-sm font-semibold outline-none transition ${requiredFieldClass({
+                                missing: row.missingCost,
+                                normalClass: "border-slate-200 bg-white focus:border-[#2F567E]",
+                              })}`}
                             />
                             <select
                               value={row.meta.status}
@@ -1368,7 +1373,8 @@ export function TradePurchaseWorkbench({
                                   step="any"
                                   defaultValue={row.item.purchase_price > 0 ? String(row.item.purchase_price) : ""}
                                   key={`${row.key}-dp-${row.item.purchase_price}`}
-                                  placeholder="底价"
+                                  placeholder={row.missingCost ? "必填底价" : "底价"}
+                                  {...requiredFieldDataAttrs(false, row.missingCost)}
                                   onBlur={(e) => {
                                     const raw = e.target.value.trim();
                                     const val = raw === "" ? 0 : Number(raw);
@@ -1381,11 +1387,10 @@ export function TradePurchaseWorkbench({
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                                   }}
-                                  className={`h-8 w-24 rounded-md border px-2 text-right font-mono text-xs font-semibold outline-none focus:border-[#2F567E] ${
-                                    !(row.item.purchase_price > 0)
-                                      ? "border-amber-300 bg-amber-50/40"
-                                      : "border-slate-200 bg-white"
-                                  }`}
+                                  className={`h-8 w-24 rounded-md border px-2 text-right font-mono text-xs font-semibold outline-none transition focus:border-[#2F567E] ${requiredFieldClass({
+                                    missing: row.missingCost,
+                                    normalClass: "border-slate-200 bg-white",
+                                  })}`}
                                 />
                               </div>
                               <InlineQuotePriceTrigger

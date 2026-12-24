@@ -24,6 +24,7 @@ import {
   Warehouse,
 } from "lucide-react";
 import api from "@/lib/api";
+import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
 import { InlineQuotePriceTrigger } from "@/components/trade/InlineQuotePriceTrigger";
 import { SupplierInlineSelect } from "@/components/trade/SupplierInlineSelect";
 import {
@@ -756,6 +757,10 @@ export function TradePurchaseOrderPanel({
                           aria-label={`第 ${item.line_no} 行采购状态`}
                           value={meta.status}
                           disabled={isSaving}
+                          {...requiredFieldDataAttrs(
+                            false,
+                            order.stage === "purchase" && meta.status !== "已采购" && meta.status !== "没买到",
+                          )}
                           onChange={(e) => {
                             const nextStatus = e.target.value as TradePurchaseStatus;
                             const nextQty =
@@ -774,7 +779,11 @@ export function TradePurchaseOrderPanel({
                               },
                             ]);
                           }}
-                          className={`h-8 rounded-lg border px-2 text-xs font-semibold outline-none ${purchaseStatusBadgeClass(meta.status)}`}
+                          className={`h-8 rounded-lg border px-2 text-xs font-semibold outline-none transition ${purchaseStatusBadgeClass(meta.status)} ${
+                            order.stage === "purchase" && meta.status !== "已采购" && meta.status !== "没买到"
+                              ? "border-rose-400! ring-1 ring-rose-300/60"
+                              : ""
+                          }`}
                         >
                           {PURCHASE_STATUS_OPTIONS.filter(
                             (st) =>
@@ -1001,7 +1010,14 @@ export function TradePurchaseOrderPanel({
                     {/* Currency + Purchase Unit Price + Quote Sheet Trigger */}
                     <div className="space-y-1 lg:col-span-4">
                       <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                        <span>采购单价 / 币种</span>
+                        <span className="inline-flex items-center gap-1">
+                          采购单价 / 币种
+                          {canEditLine && !isNotBought && !(item.purchase_price > 0) && (
+                            <span className="rounded bg-rose-50 px-1 py-0.5 text-[10px] font-semibold text-rose-600">
+                              待填
+                            </span>
+                          )}
+                        </span>
                         {item.purchase_price > 0 && (
                           <span className="font-mono font-semibold text-slate-700">
                             小计 {formatPurchaseMoney(item.purchase_currency, subtotal)}
@@ -1033,7 +1049,8 @@ export function TradePurchaseOrderPanel({
                           disabled={!canEditLine || isSaving}
                           defaultValue={item.purchase_price > 0 ? String(item.purchase_price) : ""}
                           key={`${item.id}-price-${item.purchase_price}`}
-                          placeholder="输入底价..."
+                          placeholder={canEditLine && !isNotBought ? "必填底价..." : "输入底价..."}
+                          {...requiredFieldDataAttrs(false, canEditLine && !isNotBought && !(item.purchase_price > 0))}
                           onBlur={(e) => {
                             const raw = e.target.value.trim();
                             const parsed = raw === "" ? 0 : Number(raw);
@@ -1046,9 +1063,12 @@ export function TradePurchaseOrderPanel({
                           onKeyDown={(e) => {
                             if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
                           }}
-                          className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-sm font-semibold outline-none focus:border-[#2F567E] disabled:bg-slate-50 ${
-                            !(item.purchase_price > 0)
-                              ? "border-amber-300 bg-amber-50/40 text-amber-900 placeholder:text-amber-600/70"
+                          className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-sm font-semibold outline-none transition focus:border-[#2F567E] disabled:bg-slate-50 ${
+                            canEditLine && !isNotBought && !(item.purchase_price > 0)
+                              ? requiredFieldClass({
+                                  missing: true,
+                                  normalClass: "border-slate-200 bg-white text-slate-900",
+                                }) + " text-rose-900 placeholder:text-rose-400"
                               : "border-slate-200 bg-white text-slate-900"
                           }`}
                         />

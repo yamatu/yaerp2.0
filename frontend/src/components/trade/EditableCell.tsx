@@ -2,6 +2,10 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
+import {
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { parseAmountText, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 
 type CellType = "text" | "number" | "select" | "date";
@@ -16,6 +20,8 @@ export function EditableCell({
   label,
   align,
   disabled,
+  missing = false,
+  error = false,
   onSave,
 }: {
   value: string;
@@ -25,6 +31,8 @@ export function EditableCell({
   label: string;
   align?: "right";
   disabled?: boolean;
+  missing?: boolean;
+  error?: boolean;
   onSave: (value: string) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -83,7 +91,12 @@ export function EditableCell({
         disabled={saving}
         title={`点击修改${label}`}
         aria-label={`修改${label}`}
-        className={`group/cell -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-1 rounded-md px-1.5 py-1 text-left hover:bg-sky-50 hover:ring-1 hover:ring-sky-200 ${align === "right" ? "justify-end text-right" : ""}`}
+        {...requiredFieldDataAttrs(error, missing)}
+        className={`group/cell -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-1 rounded-md px-1.5 py-1 text-left transition ${
+          error || missing
+            ? `border ${requiredFieldClass({ missing, error })}`
+            : "hover:bg-sky-50 hover:ring-1 hover:ring-sky-200"
+        } ${align === "right" ? "justify-end text-right" : ""}`}
       >
         {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" /> : shown}
       </button>

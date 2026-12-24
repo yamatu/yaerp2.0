@@ -1,8 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Globe2, Home, Loader2, MapPin, Truck, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import type { TradeDeliveryScope } from "@/types";
 import {
   DOMESTIC_CARRIER_PRESETS,
@@ -43,10 +49,13 @@ export function TradeBatchForwarderModal({
   const [sentAt, setSentAt] = useState(todayStr);
   const [notes, setNotes] = useState("");
   const [advanceToShipment, setAdvanceToShipment] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const domestic = deliveryScope === "domestic";
+  const hubMissing = !domestic && status !== "待发货代" && isBlank(hub);
 
   const switchScope = (next: TradeDeliveryScope) => {
     setDeliveryScope(next);
@@ -70,8 +79,10 @@ export function TradeBatchForwarderModal({
   if (!open) return null;
 
   const submit = async () => {
+    setSubmitted(true);
     if (!domestic && status !== "待发货代" && !hub.trim()) {
       setError("请选择发往的货代网点（如上海货代、宁波货代）");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     setSubmitting(true);
@@ -125,7 +136,7 @@ export function TradeBatchForwarderModal({
       aria-modal="true"
       aria-label="批量登记发往货代"
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div ref={dialogRef} className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
@@ -182,7 +193,7 @@ export function TradeBatchForwarderModal({
           <div>
             <div className="flex items-center gap-1 text-xs font-semibold text-slate-700">
               <MapPin className={`h-3.5 w-3.5 ${domestic ? "text-emerald-600" : "text-indigo-500"}`} />
-              {domestic ? "国内交付方式" : "目标货代网点 *"}
+              {domestic ? "国内交付方式" : <>目标货代网点 <span className="text-rose-500">*</span></>}
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {(domestic ? DOMESTIC_DELIVERY_PRESETS : FORWARDER_HUB_PRESETS).map((preset) => {
@@ -207,12 +218,25 @@ export function TradeBatchForwarderModal({
               })}
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2">
-              <input
-                value={hub}
-                onChange={(e) => setHub(e.target.value)}
-                placeholder={domestic ? "交付方式或城市" : "货代网点名称"}
-                className="h-9 rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-indigo-400"
-              />
+              <div>
+                <input
+                  value={hub}
+                  onChange={(e) => {
+                    setHub(e.target.value);
+                    if (error) setError("");
+                  }}
+                  placeholder={domestic ? "交付方式或城市" : "货代网点名称（必填）"}
+                  {...requiredFieldDataAttrs(submitted && hubMissing, hubMissing)}
+                  className={`h-9 w-full rounded-lg border px-2.5 text-sm outline-none transition ${requiredFieldClass({
+                    missing: hubMissing,
+                    error: submitted && hubMissing,
+                    normalClass: "border-slate-200 bg-white focus:border-indigo-400",
+                  })}`}
+                />
+                {submitted && hubMissing && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-600">请选择或填写货代网点</p>
+                )}
+              </div>
               <input
                 value={forwarderName}
                 onChange={(e) => setForwarderName(e.target.value)}

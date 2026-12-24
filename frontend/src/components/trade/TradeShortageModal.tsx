@@ -1,8 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeOrder, TradeOrderItem, TradeShortageSettlement } from "@/types";
 
@@ -39,8 +44,10 @@ export function TradeShortageModal({
     return item.freight_amount ? String(item.freight_amount) : "0";
   });
   const [reason, setReason] = useState(item.cancel_reason || "");
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -79,8 +86,10 @@ export function TradeShortageModal({
 
   const submit = async (targetSettlement: TradeShortageSettlement) => {
     const isRestore = targetSettlement === "";
+    if (!isRestore) setSubmitted(true);
     if (!isRestore && parsedCancelQty <= 0) {
       setError("缺货取消数量必须大于 0");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     if (!isRestore && targetSettlement === "credit" && !order.customer_id) {
@@ -111,6 +120,7 @@ export function TradeShortageModal({
   return (
     <div className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-label="缺货退款与挂账处理"
         className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl"
@@ -196,7 +206,9 @@ export function TradeShortageModal({
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-600">
-                <span>缺货取消数量（最多 {item.quantity}）</span>
+                <span>
+                  缺货取消数量（最多 {item.quantity}）<span className="text-rose-500"> *</span>
+                </span>
                 <button
                   type="button"
                   onClick={() => handleQtyChange(String(item.quantity || 1))}
@@ -208,9 +220,19 @@ export function TradeShortageModal({
               <input
                 value={cancelledQty}
                 inputMode="decimal"
-                onChange={(e) => handleQtyChange(e.target.value)}
-                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm tabular-nums outline-none focus:border-[#2F567E]"
+                onChange={(e) => {
+                  handleQtyChange(e.target.value);
+                  if (error) setError("");
+                }}
+                {...requiredFieldDataAttrs(submitted && parsedCancelQty <= 0, parsedCancelQty <= 0)}
+                className={`h-9 w-full rounded-lg border px-3 text-sm tabular-nums outline-none transition ${requiredFieldClass({
+                  missing: parsedCancelQty <= 0,
+                  error: submitted && parsedCancelQty <= 0,
+                })}`}
               />
+              {submitted && parsedCancelQty <= 0 && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600">缺货取消数量必须大于 0</p>
+              )}
               <div className="mt-1 text-[11px] text-slate-500">
                 剩余有效履约数量：<strong className="text-slate-800">{effectiveQty} {item.unit || "件"}</strong>
               </div>

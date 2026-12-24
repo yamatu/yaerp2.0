@@ -29,6 +29,7 @@ import { AdminShell } from '@/components/admin/AdminShell'
 import { DelegationsTab } from '@/components/admin/DelegationsTab'
 import { TradePermissionsTab } from '@/components/admin/TradePermissionsTab'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import { URL_QUERY_CHANGED_EVENT } from '@/components/nav/appModules'
 import { permissionsHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
@@ -199,6 +200,8 @@ export default function PermissionsPage() {
   // Department editor
   const [deptDraft, setDeptDraft] = useState<DepartmentDraft | null>(null)
   const [deptError, setDeptError] = useState('')
+  const [deptNameError, setDeptNameError] = useState('')
+  const deptFormRef = useRef<HTMLDivElement | null>(null)
   const [memberSearch, setMemberSearch] = useState('')
   const [deptSaving, setDeptSaving] = useState(false)
 
@@ -473,9 +476,12 @@ export default function PermissionsPage() {
     if (!deptDraft) return
     const name = deptDraft.name.trim()
     if (!name) {
+      setDeptNameError('请填写部门名称')
       setDeptError('请填写部门名称')
+      focusFirstInvalidAfterRender(() => deptFormRef.current)
       return
     }
+    setDeptNameError('')
     // The API rejects disabled members; drop them instead of failing the save.
     const memberIds = deptDraft.memberIds.filter((id) => activeUserIds.has(id))
     const dropped = deptDraft.memberIds.length - memberIds.length
@@ -1209,7 +1215,10 @@ export default function PermissionsPage() {
       {/* Department editor */}
       <Modal
         open={Boolean(deptDraft)}
-        onClose={() => setDeptDraft(null)}
+        onClose={() => {
+          setDeptDraft(null)
+          setDeptNameError('')
+        }}
         busy={deptSaving}
         variant="drawer"
         title={deptDraft?.id ? `编辑部门：${deptDraft.name || ''}` : '新建部门'}
@@ -1239,10 +1248,24 @@ export default function PermissionsPage() {
         }
       >
         {deptDraft && (
-          <div className="space-y-4">
+          <div ref={deptFormRef} className="space-y-4">
             {deptError && <Notice tone="danger">{deptError}</Notice>}
-            <Field label="部门名称" required>
-              <TextInput value={deptDraft.name} onChange={(event) => setDeptDraft((current) => current && { ...current, name: event.target.value })} placeholder="例如：销售部" maxLength={120} />
+            <Field label="部门名称" required missing={isBlank(deptDraft.name)} error={deptNameError}>
+              <TextInput
+                value={deptDraft.name}
+                missing={isBlank(deptDraft.name)}
+                invalid={Boolean(deptNameError)}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setDeptDraft((current) => current && { ...current, name: val })
+                  if (deptNameError && !isBlank(val)) {
+                    setDeptNameError('')
+                    setDeptError('')
+                  }
+                }}
+                placeholder="例如：销售部"
+                maxLength={120}
+              />
             </Field>
             <Field label="说明">
               <TextArea rows={2} value={deptDraft.description} onChange={(event) => setDeptDraft((current) => current && { ...current, description: event.target.value })} placeholder="可选" />

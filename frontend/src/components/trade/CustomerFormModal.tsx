@@ -1,9 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, MessageCircle, Search, X } from "lucide-react";
 import { WhatsAppAvatarImage } from "@/components/whatsapp/WhatsAppAvatarImage";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
 import { matchesWhatsAppChat } from "@/lib/whatsappSearch";
 import type { TradeCustomer, WhatsAppAccount, WhatsAppChat } from "@/types";
@@ -107,10 +113,24 @@ export function CustomerFormModal({
   const [draft, setDraft] = useState<CustomerDraft>(() =>
     draftFor(editingCustomer),
   );
+  const [submitted, setSubmitted] = useState(false);
+  const dialogBodyRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState(editingCustomer ? "manual" : initialMode);
   const [chatSearch, setChatSearch] = useState("");
   const set = <K extends keyof CustomerDraft>(key: K, value: CustomerDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }));
+
+  const nameMissing = isBlank(draft.name);
+  const nameInvalid = submitted && nameMissing;
+
+  const handleSave = () => {
+    setSubmitted(true);
+    if (nameMissing) {
+      focusFirstInvalidAfterRender(() => dialogBodyRef.current);
+      return;
+    }
+    onSubmit(draft);
+  };
 
   const chatCount = whatsAppChats.length;
   useEffect(() => {
@@ -146,18 +166,32 @@ export function CustomerFormModal({
     key: "name" | "company_name" | "contact_name" | "phone" | "email" | "country" | "region",
     required = false,
     placeholder?: string,
-  ) => (
-    <label className="text-sm font-medium text-slate-700">
-      {label}
-      {required && <span className="text-rose-500"> *</span>}
-      <input
-        value={draft[key]}
-        onChange={(event) => set(key, event.target.value)}
-        placeholder={placeholder}
-        className={INPUT_CLASS}
-      />
-    </label>
-  );
+  ) => {
+    const missing = required && isBlank(draft[key]);
+    const invalid = required && submitted && missing;
+    return (
+      <label className="text-sm font-medium text-slate-700">
+        {label}
+        {required && <span className="text-rose-500"> *</span>}
+        <input
+          value={draft[key]}
+          onChange={(event) => set(key, event.target.value)}
+          placeholder={placeholder}
+          {...requiredFieldDataAttrs(invalid, missing)}
+          className={`${INPUT_CLASS} transition ${requiredFieldClass({
+            missing,
+            error: invalid,
+            normalClass: "border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12",
+          })}`}
+        />
+        {invalid && (
+          <span className="mt-1 block text-xs font-normal text-rose-600">
+            请填写{label}
+          </span>
+        )}
+      </label>
+    );
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -197,7 +231,7 @@ export function CustomerFormModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div ref={dialogBodyRef} className="min-h-0 flex-1 overflow-y-auto p-4">
           {error && (
             <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
               {error}
@@ -379,12 +413,12 @@ export function CustomerFormModal({
           </button>
           <button
             type="button"
-            onClick={() => onSubmit(draft)}
-            disabled={saving || !draft.name.trim()}
-            className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
+            onClick={handleSave}
+            disabled={saving}
+            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#2F567E] px-4 text-sm font-semibold text-white hover:bg-[#254566] disabled:opacity-40"
           >
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {editingCustomer ? "保存修改" : "保存客户"}
+            {editingCustomer ? "保存修改" : nameInvalid ? "请先填写必填项" : "保存客户"}
           </button>
         </div>
       </div>

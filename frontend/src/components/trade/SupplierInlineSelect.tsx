@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, Plus, X } from "lucide-react";
 import api from "@/lib/api";
+import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
 import { cleanDisplayText, formatSupplierSubtitle } from "@/lib/trade/customerDisplay";
 import type { TradeSupplier } from "@/types";
 
@@ -11,6 +12,9 @@ interface SupplierInlineSelectProps {
   value: number;
   /** A supplier typed by name that does not exist yet; created on save. */
   pendingName?: string;
+  invalid?: boolean;
+  missing?: boolean;
+  errorMessage?: string;
   onChange: (supplierID: number, supplier?: TradeSupplier) => void;
   onUseName: (name: string) => void;
 }
@@ -30,7 +34,16 @@ function matches(supplier: TradeSupplier, keyword: string) {
  * supplier. The list is positioned `fixed` so the table's scroll container
  * never clips it.
  */
-export function SupplierInlineSelect({ suppliers, value, pendingName = "", onChange, onUseName }: SupplierInlineSelectProps) {
+export function SupplierInlineSelect({
+  suppliers,
+  value,
+  pendingName = "",
+  invalid = false,
+  missing = false,
+  errorMessage,
+  onChange,
+  onUseName,
+}: SupplierInlineSelectProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -153,11 +166,24 @@ export function SupplierInlineSelect({ suppliers, value, pendingName = "", onCha
 
   return (
     <div ref={rootRef} className="relative w-full">
-      <div className={`flex h-8 items-center rounded-md border bg-white focus-within:border-sky-400 ${!value && pendingName ? "border-amber-300" : "border-slate-200"}`}>
+      <div
+        className={`flex h-8 items-center rounded-md border bg-white focus-within:border-sky-400 ${
+          invalid || missing
+            ? requiredFieldClass({
+                error: invalid,
+                missing: !invalid && missing,
+                normalClass: "border-slate-200",
+              })
+            : !value && pendingName
+              ? "border-amber-300"
+              : "border-slate-200"
+        }`}
+      >
         <input
           ref={inputRef}
           value={open ? query : display}
           placeholder="输入供应商名称"
+          {...requiredFieldDataAttrs(invalid, !invalid && missing)}
           className="min-w-0 flex-1 bg-transparent px-2 text-sm text-slate-800 outline-none placeholder:text-slate-400"
           onFocus={() => {
             setQuery(display);
@@ -205,6 +231,9 @@ export function SupplierInlineSelect({ suppliers, value, pendingName = "", onCha
           </button>
         )}
       </div>
+      {invalid && errorMessage && (
+        <p className="mt-0.5 text-[11px] font-medium text-rose-600">{errorMessage}</p>
+      )}
 
       {open && position && (
         <div

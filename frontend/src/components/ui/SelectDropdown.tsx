@@ -12,6 +12,11 @@ import {
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import { acquirePageScrollLock } from "@/lib/scrollLock";
+import {
+  REQUIRED_ERROR_RING_CLASS,
+  REQUIRED_MISSING_RING_CLASS,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 
 export interface SelectDropdownOption {
   value: string;
@@ -37,6 +42,8 @@ interface SelectDropdownProps {
   variant?: "default" | "embedded";
   size?: "sm" | "md";
   activeHighlight?: boolean;
+  invalid?: boolean;
+  missing?: boolean;
   className?: string;
   menuClassName?: string;
   emptyText?: string;
@@ -57,6 +64,8 @@ export function SelectDropdown({
   variant = "default",
   size = "md",
   activeHighlight = false,
+  invalid = false,
+  missing = false,
   className = "",
   menuClassName = "",
   emptyText = "没有匹配的选项",
@@ -235,11 +244,15 @@ export function SelectDropdown({
     variant === "embedded"
       ? `inline-flex items-center gap-1.5 bg-transparent px-2 font-medium text-slate-700 outline-none transition hover:text-slate-900 disabled:opacity-50 ${heightCls} ${className}`
       : `inline-flex items-center justify-between gap-2 rounded-lg border px-2.5 font-medium outline-none transition disabled:cursor-not-allowed disabled:opacity-50 ${heightCls} ${
-          open
-            ? "border-[#2F567E] bg-white text-slate-900 ring-2 ring-[#2F567E]/12"
-            : activeHighlight
-              ? "border-[#2F567E]/50 bg-[#2F567E]/[0.05] text-[#224264] hover:border-[#2F567E]/70"
-              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70"
+          !disabled && invalid
+            ? `${REQUIRED_ERROR_RING_CLASS} text-slate-900`
+            : !disabled && missing && !open
+              ? `${REQUIRED_MISSING_RING_CLASS} text-slate-700`
+              : open
+                ? "border-[#2F567E] bg-white text-slate-900 ring-2 ring-[#2F567E]/12"
+                : activeHighlight
+                  ? "border-[#2F567E]/50 bg-[#2F567E]/[0.05] text-[#224264] hover:border-[#2F567E]/70"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70"
         } ${className}`;
 
   const renderOptionsList = (mobile: boolean) => (
@@ -402,6 +415,7 @@ export function SelectDropdown({
         aria-expanded={open}
         aria-label={ariaLabel}
         title={title}
+        {...requiredFieldDataAttrs(!disabled && invalid, !disabled && missing)}
         onClick={() => setOpen((prev) => !prev)}
         className={triggerClasses}
       >

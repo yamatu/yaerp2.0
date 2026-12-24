@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, AlertTriangle, Bot, CheckCircle2, KeyRound, Plus, RefreshCw, Save, Server, Star, Trash2, Wrench, XCircle } from 'lucide-react'
 import api from '@/lib/api'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { aiHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText } from '@/components/admin/adminApi'
@@ -123,6 +124,12 @@ export default function AdminAIPage() {
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<AssistantTestResult | null>(null)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: string
+    model?: string
+    endpoint?: string
+    api_key?: string
+  }>({})
   const editorRef = useRef<HTMLDivElement>(null)
 
   const selectedAssistant = useMemo(() => assistants.find((assistant) => assistant.id === selectedId) || null, [assistants, selectedId])
@@ -177,6 +184,7 @@ export default function AdminAIPage() {
     setSavedFingerprint(fingerprintOf(nextForm))
     setTestResult(null)
     setFormError('')
+    setFieldErrors({})
     scrollToEditor()
   }
 
@@ -187,11 +195,13 @@ export default function AdminAIPage() {
     setSavedFingerprint('')
     setTestResult(null)
     setFormError('')
+    setFieldErrors({})
     scrollToEditor()
   }
 
   const updateField = <K extends keyof AssistantForm>(key: K, value: AssistantForm[K]) => {
     setForm((current) => ({ ...current, [key]: value }))
+    setFieldErrors((prev) => (key in prev ? { ...prev, [key]: undefined } : prev))
     setTestResult(null)
   }
 
@@ -231,14 +241,18 @@ export default function AdminAIPage() {
               : '本地或内网端点可以不填密钥。'
 
   const saveAssistant = async () => {
-    if (!form.name.trim() || !form.endpoint.trim() || !form.model.trim()) {
-      setFormError('请填写助手名称、API 端点和模型名称')
+    const nextErrors: { name?: string; model?: string; endpoint?: string; api_key?: string } = {}
+    if (isBlank(form.name)) nextErrors.name = '请填写助手名称'
+    if (isBlank(form.model)) nextErrors.model = '请填写模型名称'
+    if (isBlank(form.endpoint)) nextErrors.endpoint = '请填写 API 端点'
+    if (requiresNewOpenAIKey && isBlank(form.api_key)) nextErrors.api_key = 'OpenAI 官方接口必须填写 API 密钥'
+    if (Object.values(nextErrors).some(Boolean)) {
+      setFieldErrors(nextErrors)
+      setFormError('请补充标红的必填项后再保存')
+      focusFirstInvalidAfterRender(() => editorRef.current)
       return
     }
-    if (requiresNewOpenAIKey && !form.api_key.trim()) {
-      setFormError('OpenAI 官方接口必须填写 API 密钥')
-      return
-    }
+    setFieldErrors({})
     if (form.is_default && !form.enabled) {
       setFormError('默认助手不能停用，请先把其他助手设为默认')
       return
@@ -467,11 +481,11 @@ export default function AdminAIPage() {
               </Field>
 
               <div className="grid gap-4 md:grid-cols-2">
-                <Field label="助手名称" required hint="员工在助手选择列表中看到的名字。">
-                  <TextInput value={form.name} onChange={(event) => updateField('name', event.target.value)} placeholder="例如：财务分析助手" />
+                <Field label="助手名称" required missing={isBlank(form.name)} error={fieldErrors.name} hint="员工在助手选择列表中看到的名字。">
+                  <TextInput value={form.name} missing={isBlank(form.name)} invalid={Boolean(fieldErrors.name)} onChange={(event) => updateField('name', event.target.value)} placeholder="例如：财务分析助手" />
                 </Field>
-                <Field label="模型名称" required hint="与服务商文档中的模型 ID 完全一致。">
-                  <TextInput value={form.model} onChange={(event) => updateField('model', event.target.value)} placeholder="例如：gpt-5 / deepseek-chat / qwen-max" className="font-mono" />
+                <Field label="模型名称" required missing={isBlank(form.model)} error={fieldErrors.model} hint="与服务商文档中的模型 ID 完全一致。">
+                  <TextInput value={form.model} missing={isBlank(form.model)} invalid={Boolean(fieldErrors.model)} onChange={(event) => updateField('model', event.target.value)} placeholder="例如：gpt-5 / deepseek-chat / qwen-max" className="font-mono" />
                 </Field>
               </div>
 
@@ -496,9 +510,11 @@ export default function AdminAIPage() {
                   </span>
                 }
                 required
+                missing={isBlank(form.endpoint)}
+                error={fieldErrors.endpoint}
                 hint={form.provider === 'openai' ? '官方接口地址由系统固定。' : '填写 API 根地址（通常以 /v1 结尾），系统会按协议补全请求路径。'}
               >
-                <TextInput value={form.endpoint} readOnly={form.provider === 'openai'} onChange={(event) => updateField('endpoint', event.target.value)} placeholder="https://your-provider.example/v1" className={`font-mono ${form.provider === 'openai' ? 'bg-slate-50 text-slate-500' : ''}`} />
+                <TextInput value={form.endpoint} missing={isBlank(form.endpoint)} invalid={Boolean(fieldErrors.endpoint)} readOnly={form.provider === 'openai'} onChange={(event) => updateField('endpoint', event.target.value)} placeholder="https://your-provider.example/v1" className={`font-mono ${form.provider === 'openai' ? 'bg-slate-50 text-slate-500' : ''}`} />
               </Field>
 
               <Field
@@ -509,6 +525,8 @@ export default function AdminAIPage() {
                   </span>
                 }
                 required={requiresNewOpenAIKey}
+                missing={requiresNewOpenAIKey && isBlank(form.api_key)}
+                error={fieldErrors.api_key}
                 hint={keyHint}
                 aside={
                   selectedId !== 'new' && selectedAssistant?.has_api_key && form.provider === 'openai_compatible' && !credentialBoundaryChanged ? (
@@ -529,10 +547,13 @@ export default function AdminAIPage() {
                   type="password"
                   value={form.api_key}
                   disabled={form.clear_api_key}
+                  missing={requiresNewOpenAIKey && isBlank(form.api_key)}
+                  invalid={Boolean(fieldErrors.api_key)}
                   autoComplete="new-password"
                   onChange={(event) => {
                     const value = event.target.value
                     setForm((current) => ({ ...current, api_key: value, clear_api_key: value.trim() ? false : current.clear_api_key }))
+                    if (fieldErrors.api_key && !isBlank(value)) setFieldErrors((prev) => ({ ...prev, api_key: undefined }))
                     setTestResult(null)
                   }}
                   placeholder={form.clear_api_key ? '保存后将清除密钥' : requiresNewOpenAIKey ? 'sk-…（必填）' : selectedAssistant?.has_api_key && !credentialBoundaryChanged ? '已保存，留空保持不变' : '可留空'}

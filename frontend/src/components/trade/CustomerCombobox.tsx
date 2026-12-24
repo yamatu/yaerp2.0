@@ -10,12 +10,19 @@ import {
   formatCustomerSubtitle,
   normalizeDisplayKey,
 } from "@/lib/trade/customerDisplay";
+import {
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import type { TradeCustomer } from "@/types";
 
 interface CustomerComboboxProps {
   customers: TradeCustomer[];
   value: number;
   onChange: (customerID: number, customer: TradeCustomer) => void;
+  invalid?: boolean;
+  missing?: boolean;
+  errorMessage?: string;
   isRecentlyCreated?: (customer: TradeCustomer) => boolean;
   canDeleteCustomer?: (customer: TradeCustomer) => boolean;
   onDeleteCustomer?: (customer: TradeCustomer) => void;
@@ -25,6 +32,9 @@ export function CustomerCombobox({
   customers,
   value,
   onChange,
+  invalid = false,
+  missing = false,
+  errorMessage,
   isRecentlyCreated,
   canDeleteCustomer,
   onDeleteCustomer,
@@ -139,12 +149,17 @@ export function CustomerCombobox({
           setQuery("");
           setOpen((current) => !current);
         }}
-        className="flex h-10 w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-left text-sm outline-none hover:border-slate-300"
+        {...requiredFieldDataAttrs(invalid, missing && !selected)}
+        className={`flex h-10 w-full items-center gap-2 rounded-lg border px-3 text-left text-sm outline-none transition ${requiredFieldClass({
+          missing: missing && !selected,
+          error: invalid,
+          normalClass: "border-slate-200 bg-white hover:border-slate-300",
+        })}`}
         aria-expanded={open}
       >
-        <Search className="h-4 w-4 shrink-0 text-slate-400" />
+        <Search className={`h-4 w-4 shrink-0 ${invalid || (missing && !selected) ? "text-rose-400" : "text-slate-400"}`} />
         <span
-          className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : "text-slate-400"}`}
+          className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : invalid || missing ? "text-rose-500/80" : "text-slate-400"}`}
           title={selectedLabel || undefined}
         >
           {selectedLabel || "搜索并选择客户"}
@@ -153,6 +168,9 @@ export function CustomerCombobox({
           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
         />
       </button>
+      {invalid && errorMessage && (
+        <p className="mt-1 text-xs text-rose-600">{errorMessage}</p>
+      )}
 
       {open && (
         <div className="absolute z-[140] mt-1 w-full min-w-80 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">

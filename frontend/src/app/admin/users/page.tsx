@@ -2,7 +2,7 @@
 
 import { ArrowRightLeft, KeyRound, PencilLine, RefreshCw, ShieldCheck, Trash2, UserCheck, UserRound, UserRoundPlus, UserX, Users, Wand2 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { usersHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText, formatDateTime } from '@/components/admin/adminApi'
@@ -28,6 +28,7 @@ import {
 } from '@/components/admin/ui'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import { getStoredUser, switchActAsUser } from '@/lib/auth'
 import type { AuthUser, PageData, Role } from '@/types'
 
@@ -74,6 +75,8 @@ export default function UsersManagementPage() {
   const [createForm, setCreateForm] = useState<CreateUserForm>(emptyCreateForm)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
+  const [createFieldErrors, setCreateFieldErrors] = useState<{ username?: string; email?: string; password?: string }>({})
+  const createFormRef = useRef<HTMLFormElement | null>(null)
 
   const [editingUser, setEditingUser] = useState<AuthUser | null>(null)
   const [editUsername, setEditUsername] = useState('')
@@ -84,6 +87,8 @@ export default function UsersManagementPage() {
   const [saving, setSaving] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [editError, setEditError] = useState('')
+  const [editFieldErrors, setEditFieldErrors] = useState<{ username?: string; email?: string }>({})
+  const editFormRef = useRef<HTMLDivElement | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
   useEffect(() => {
@@ -145,23 +150,32 @@ export default function UsersManagementPage() {
     const defaultRole = roles.find((role) => role.code === 'viewer')
     setCreateForm({ ...emptyCreateForm, roleIds: defaultRole ? [defaultRole.id] : [] })
     setCreateError('')
+    setCreateFieldErrors({})
     setCreateOpen(true)
   }
 
   const validateCreate = () => {
+    const next: { username?: string; email?: string; password?: string } = {}
     const uname = createForm.username.trim()
-    if (uname.length < 2 || uname.length > 64) return '账号名称需为 2～64 个字符'
-    if (!/^\S+@\S+\.\S+$/.test(createForm.email.trim())) return '请填写有效的邮箱地址'
-    if (createForm.password.length < 6) return '初始密码至少 6 位'
-    return ''
+    if (!uname) next.username = '请输入账号名称（用户名）'
+    else if (uname.length < 2 || uname.length > 64) next.username = '账号名称需为 2～64 个字符'
+    const email = createForm.email.trim()
+    if (!email) next.email = '请输入邮箱地址'
+    else if (!/^\S+@\S+\.\S+$/.test(email)) next.email = '请填写有效的邮箱地址'
+    if (!createForm.password) next.password = '请输入初始密码'
+    else if (createForm.password.length < 6) next.password = '初始密码至少 6 位'
+    return next
   }
 
   const handleCreate = async () => {
-    const validation = validateCreate()
-    if (validation) {
-      setCreateError(validation)
+    const nextErrors = validateCreate()
+    if (nextErrors.username || nextErrors.email || nextErrors.password) {
+      setCreateFieldErrors(nextErrors)
+      setCreateError('请补充标红的必填项后再创建')
+      focusFirstInvalidAfterRender(() => createFormRef.current)
       return
     }
+    setCreateFieldErrors({})
     setCreating(true)
     setCreateError('')
     try {
@@ -192,6 +206,7 @@ export default function UsersManagementPage() {
     setEditRoles(user.roles.map((role) => role.id))
     setNewPassword('')
     setEditError('')
+    setEditFieldErrors({})
   }
 
   const isSelf = (user: AuthUser | null) => Boolean(user && currentUserId !== null && user.id === currentUserId)
@@ -202,15 +217,21 @@ export default function UsersManagementPage() {
   const handleSave = async () => {
     if (!editingUser) return
     const username = editUsername.trim()
-    if (!isDefaultAdmin(editingUser) && (username.length < 2 || username.length > 64)) {
-      setEditError('账号名称长度需为 2～64 个字符')
-      return
-    }
     const email = editEmail.trim()
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
-      setEditError('请填写有效的邮箱地址')
+    const nextErrors: { username?: string; email?: string } = {}
+    if (!isDefaultAdmin(editingUser)) {
+      if (!username) nextErrors.username = '请输入账号名称'
+      else if (username.length < 2 || username.length > 64) nextErrors.username = '账号名称长度需为 2～64 个字符'
+    }
+    if (!email) nextErrors.email = '请输入邮箱地址'
+    else if (!/^\S+@\S+\.\S+$/.test(email)) nextErrors.email = '请填写有效的邮箱地址'
+    if (nextErrors.username || nextErrors.email) {
+      setEditFieldErrors(nextErrors)
+      setEditError('请补充或修正标红字段后再保存')
+      focusFirstInvalidAfterRender(() => editFormRef.current)
       return
     }
+    setEditFieldErrors({})
     const wasActive = editingUser.status === 1
     if (wasActive && !editActive) {
       const ok = await confirm({
@@ -530,6 +551,8 @@ export default function UsersManagementPage() {
         }
       >
         <form
+          ref={createFormRef}
+          noValidate
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault()
@@ -538,24 +561,89 @@ export default function UsersManagementPage() {
         >
           {createError && <Notice tone="danger">{createError}</Notice>}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="账号名称（用户名）" required hint="用于登录和系统显示，2～64 个字符，后续可在编辑中修改。">
-              <TextInput value={createForm.username} onChange={(event) => setCreateForm((current) => ({ ...current, username: event.target.value }))} placeholder="例如 zhangsan 或 张三" autoComplete="off" maxLength={64} />
+            <Field
+              label="账号名称（用户名）"
+              required
+              missing={isBlank(createForm.username)}
+              error={createFieldErrors.username}
+              hint="用于登录和系统显示，2～64 个字符，后续可在编辑中修改。"
+            >
+              <TextInput
+                value={createForm.username}
+                missing={isBlank(createForm.username)}
+                invalid={Boolean(createFieldErrors.username)}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setCreateForm((current) => ({ ...current, username: val }))
+                  if (createFieldErrors.username && val.trim().length >= 2) {
+                    setCreateFieldErrors((prev) => ({ ...prev, username: undefined }))
+                  }
+                }}
+                placeholder="例如 zhangsan 或 张三"
+                autoComplete="off"
+                maxLength={64}
+              />
             </Field>
-            <Field label="邮箱" required hint="必须唯一，用于显示和通知。">
-              <TextInput type="email" value={createForm.email} onChange={(event) => setCreateForm((current) => ({ ...current, email: event.target.value }))} placeholder="name@company.com" autoComplete="off" />
+            <Field
+              label="邮箱"
+              required
+              missing={isBlank(createForm.email)}
+              error={createFieldErrors.email}
+              hint="必须唯一，用于显示和通知。"
+            >
+              <TextInput
+                type="email"
+                value={createForm.email}
+                missing={isBlank(createForm.email)}
+                invalid={Boolean(createFieldErrors.email)}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setCreateForm((current) => ({ ...current, email: val }))
+                  if (createFieldErrors.email && /^\S+@\S+\.\S+$/.test(val.trim())) {
+                    setCreateFieldErrors((prev) => ({ ...prev, email: undefined }))
+                  }
+                }}
+                placeholder="name@company.com"
+                autoComplete="off"
+              />
             </Field>
           </div>
           <Field
             label="初始密码"
             required
+            missing={isBlank(createForm.password)}
+            error={createFieldErrors.password}
             hint="至少 6 位。员工首次登录后应在「个人设置」中修改。"
             aside={
-              <button type="button" onClick={(event) => { event.preventDefault(); setCreateForm((current) => ({ ...current, password: generatePassword() })) }} className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-sky-700 hover:bg-sky-50">
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.preventDefault()
+                  const pwd = generatePassword()
+                  setCreateForm((current) => ({ ...current, password: pwd }))
+                  setCreateFieldErrors((prev) => ({ ...prev, password: undefined }))
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-sky-700 hover:bg-sky-50"
+              >
                 <Wand2 className="h-3.5 w-3.5" />随机生成
               </button>
             }
           >
-            <TextInput value={createForm.password} onChange={(event) => setCreateForm((current) => ({ ...current, password: event.target.value }))} placeholder="不少于 6 位" autoComplete="new-password" className="font-mono" />
+            <TextInput
+              value={createForm.password}
+              missing={isBlank(createForm.password)}
+              invalid={Boolean(createFieldErrors.password)}
+              onChange={(event) => {
+                const val = event.target.value
+                setCreateForm((current) => ({ ...current, password: val }))
+                if (createFieldErrors.password && val.length >= 6) {
+                  setCreateFieldErrors((prev) => ({ ...prev, password: undefined }))
+                }
+              }}
+              placeholder="不少于 6 位"
+              autoComplete="new-password"
+              className="font-mono"
+            />
           </Field>
           <Field label="角色" group hint="可多选，也可以不分配。员工能看到哪些表格由「部门与表格权限」决定。">
             <div className="flex flex-wrap gap-2">
@@ -599,7 +687,7 @@ export default function UsersManagementPage() {
         }
       >
         {editingUser && (
-          <div className="space-y-5">
+          <div ref={editFormRef} className="space-y-5">
             {editError && <Notice tone="danger">{editError}</Notice>}
             {(isDefaultAdmin(editingUser) || isSelf(editingUser)) && (
               <Notice tone="info">
@@ -608,7 +696,9 @@ export default function UsersManagementPage() {
             )}
             <Field
               label="账号名称（用户名）"
-              required
+              required={!isDefaultAdmin(editingUser)}
+              missing={!isDefaultAdmin(editingUser) && isBlank(editUsername)}
+              error={editFieldErrors.username}
               hint={
                 isDefaultAdmin(editingUser)
                   ? '默认系统管理员 admin 受保护，不可修改账号名。'
@@ -618,14 +708,34 @@ export default function UsersManagementPage() {
               <TextInput
                 value={editUsername}
                 disabled={isDefaultAdmin(editingUser)}
-                onChange={(event) => setEditUsername(event.target.value)}
+                missing={!isDefaultAdmin(editingUser) && isBlank(editUsername)}
+                invalid={Boolean(editFieldErrors.username)}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setEditUsername(val)
+                  if (editFieldErrors.username && val.trim().length >= 2) {
+                    setEditFieldErrors((prev) => ({ ...prev, username: undefined }))
+                  }
+                }}
                 placeholder="输入 2～64 位新账号名称"
                 autoComplete="off"
                 maxLength={64}
               />
             </Field>
-            <Field label="邮箱" required>
-              <TextInput type="email" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} />
+            <Field label="邮箱" required missing={isBlank(editEmail)} error={editFieldErrors.email}>
+              <TextInput
+                type="email"
+                value={editEmail}
+                missing={isBlank(editEmail)}
+                invalid={Boolean(editFieldErrors.email)}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setEditEmail(val)
+                  if (editFieldErrors.email && /^\S+@\S+\.\S+$/.test(val.trim())) {
+                    setEditFieldErrors((prev) => ({ ...prev, email: undefined }))
+                  }
+                }}
+              />
             </Field>
             <SwitchField
               label="允许登录"

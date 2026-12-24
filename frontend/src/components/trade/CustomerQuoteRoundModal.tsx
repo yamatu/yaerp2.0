@@ -2,6 +2,12 @@
 
 import { useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Calculator, ClipboardPaste, Loader2, RotateCcw, Scale, Send, ShieldCheck, X } from "lucide-react";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { tradeItemUnavailable } from "@/lib/tradeItems";
 import {
   CUSTOMER_QUOTE_IMPORT_COLUMNS,
@@ -190,6 +196,7 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
   const [showMissing, setShowMissing] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableSectionElement>(null);
   const itemByID = useMemo(() => new Map((order.items || []).map((item) => [item.id, item])), [order.items]);
   const quotedFreight = draft.freight_mode === "quoted";
@@ -331,14 +338,28 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
     if (canPrice && draft.lines.some((line) => num(line.margin) < 0 || num(line.margin) > 1000)) return onError("加价率需要在 0 到 1000 之间。");
     const rate = num(draft.exchange_rate_cny);
     if (status === "sent") {
+      if (isBlank(draft.currency)) {
+        setShowMissing(true);
+        focusFirstInvalidAfterRender(() => dialogRef.current);
+        return onError("请填写报价币种。");
+      }
       if (missing.length > 0) {
         setShowMissing(true);
         filterMissing(true);
+        focusFirstInvalidAfterRender(() => dialogRef.current);
         const names = missing.slice(0, 6).map((line) => line.sku || line.product_name || `第 ${line.line_no} 行`);
         return onError(`还有 ${missing.length} 项没填对客单价：${names.join("、")}${missing.length > 6 ? " 等" : ""}。可以先「保存草稿」，填完再发给客户。`);
       }
-      if (draft.currency.toUpperCase() !== "CNY" && rate <= 0) return onError(`请填写 1 ${draft.currency} 兑人民币的报价汇率，或先保存草稿。`);
-      if (quotedFreight && totals.freight <= 0) return onError("选择我方报价运费后，请为产品填写运费，或先保存草稿。");
+      if (draft.currency.toUpperCase() !== "CNY" && rate <= 0) {
+        setShowMissing(true);
+        focusFirstInvalidAfterRender(() => dialogRef.current);
+        return onError(`请填写 1 ${draft.currency} 兑人民币的报价汇率，或先保存草稿。`);
+      }
+      if (quotedFreight && totals.freight <= 0) {
+        setShowMissing(true);
+        focusFirstInvalidAfterRender(() => dialogRef.current);
+        return onError("选择我方报价运费后，请为产品填写运费，或先保存草稿。");
+      }
     }
     onSave({
       currency: draft.currency.trim().toUpperCase(),
@@ -362,7 +383,15 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
 
   const inputClass = "h-8 w-full rounded-md border border-slate-200 px-2 text-right tabular-nums outline-none focus:border-sky-400 disabled:bg-slate-50";
   const footerSpan = 3 + fields.length + (canPrice ? 1 : 0) - 1;
-  const cellInput = (line: LineDraft, rowIndex: number, field: ValueField, extra: string, placeholder: string, label: string) => (
+  const cellInput = (
+    line: LineDraft,
+    rowIndex: number,
+    field: ValueField,
+    extra: string,
+    placeholder: string,
+    label: string,
+    fieldState?: { missing?: boolean; error?: boolean },
+  ) => (
     <input
       type="text"
       inputMode="decimal"
@@ -372,15 +401,20 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
       onPaste={(event) => pasteCells(event, rowIndex, field)}
       onKeyDown={(event) => moveFocus(event, rowIndex, field)}
       onFocus={(event) => event.target.select()}
+      {...(fieldState ? requiredFieldDataAttrs(Boolean(fieldState.error), Boolean(fieldState.missing)) : {})}
       className={`${inputClass} ${extra}`}
       placeholder={placeholder}
       aria-label={`${label} ${line.sku || line.product_name}`}
     />
   );
 
+  const currencyMissing = isBlank(draft.currency);
+  const rateMissing = draft.currency.toUpperCase() !== "CNY" && !(num(draft.exchange_rate_cny) > 0);
+  const freightAllZero = quotedFreight && totals.freight <= 0;
+
   return (
     <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4" data-customer-quote-modal>
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div ref={dialogRef} className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
             <h2 className="font-semibold">
@@ -398,7 +432,7 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className={`grid gap-3 sm:grid-cols-2 ${canPrice ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
             <label className="text-sm font-medium">
-              报价币种
+              报价币种<span className="text-rose-500"> *</span>
               <input
                 list="trade-currency-options"
                 value={draft.currency}
@@ -414,11 +448,15 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
                     return canPrice ? repriceAll(next) : next;
                   });
                 }}
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 uppercase outline-none"
+                {...requiredFieldDataAttrs(showMissing && currencyMissing, currencyMissing)}
+                className={`mt-1.5 h-10 w-full rounded-lg border px-3 uppercase outline-none transition ${requiredFieldClass({
+                  missing: currencyMissing,
+                  error: showMissing && currencyMissing,
+                })}`}
               />
             </label>
             <label className="text-sm font-medium">
-              兑人民币汇率
+              兑人民币汇率{draft.currency.toUpperCase() !== "CNY" && <span className="text-rose-500"> *</span>}
               <input
                 type="text"
                 inputMode="decimal"
@@ -428,7 +466,12 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
                   const next = { ...draft, exchange_rate_cny: event.target.value.replace(/[^\d.]/g, "") };
                   setDraft(canPrice ? repriceAll(next) : next);
                 }}
-                className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 outline-none disabled:bg-slate-100"
+                {...requiredFieldDataAttrs(showMissing && rateMissing, rateMissing)}
+                className={`mt-1.5 h-10 w-full rounded-lg border px-3 outline-none transition disabled:bg-slate-100 ${requiredFieldClass({
+                  missing: rateMissing,
+                  error: showMissing && rateMissing,
+                  disabled: draft.currency === "CNY",
+                })}`}
                 placeholder={`1 ${draft.currency} = ? CNY（草稿可不填）`}
               />
             </label>
@@ -672,10 +715,30 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
                         </td>
                       )}
                       <td className="px-2 py-1.5">
-                        {cellInput(line, rowIndex, "unit_price", showMissing && !priced ? "border-rose-300 bg-white" : "", "未填", "对客单价")}
+                        {cellInput(
+                          line,
+                          rowIndex,
+                          "unit_price",
+                          requiredFieldClass({ missing: !priced, error: showMissing && !priced }),
+                          "必填",
+                          "对客单价",
+                          { missing: !priced, error: showMissing && !priced },
+                        )}
                       </td>
                       <td className="px-2 py-1.5">{cellInput(line, rowIndex, "weight", "", "选填", "单重")}</td>
-                      {quotedFreight && <td className="px-2 py-1.5">{cellInput(line, rowIndex, "freight", "", "0", "运费")}</td>}
+                      {quotedFreight && (
+                        <td className="px-2 py-1.5">
+                          {cellInput(
+                            line,
+                            rowIndex,
+                            "freight",
+                            requiredFieldClass({ missing: freightAllZero, error: showMissing && freightAllZero }),
+                            "0",
+                            "运费",
+                            { missing: freightAllZero, error: showMissing && freightAllZero },
+                          )}
+                        </td>
+                      )}
                       <td className="px-3 py-1.5 text-right font-semibold tabular-nums text-slate-700">{amount > 0 ? money(draft.currency, amount) : "-"}</td>
                     </tr>
                   );

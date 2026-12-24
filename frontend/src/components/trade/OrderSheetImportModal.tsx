@@ -3,6 +3,11 @@
 import { useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, Image as ImageIcon, Loader2, Upload, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
@@ -70,6 +75,8 @@ export function OrderSheetImportModal({
   const [sharedCustomerId, setSharedCustomerId] = useState(0);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const dialogBodyRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<TradeOrderSheetImportResult | null>(null);
   const busy = loading || applying;
@@ -124,16 +131,20 @@ export function OrderSheetImportModal({
 
   const apply = async () => {
     if (!file || !preview) return;
+    setSubmitted(true);
     if (!month) {
       setError("请选择账期月份");
+      focusFirstInvalidAfterRender(() => dialogBodyRef.current);
       return;
     }
     if (rateValue <= 0) {
       setError(`请填写结汇汇率：1 ${currency} 兑多少人民币`);
+      focusFirstInvalidAfterRender(() => dialogBodyRef.current);
       return;
     }
     if (sharedCustomer && !sharedCustomerId) {
       setError("请选择要归入的客户");
+      focusFirstInvalidAfterRender(() => dialogBodyRef.current);
       return;
     }
     if (selectedRows.length === 0) {
@@ -146,6 +157,7 @@ export function OrderSheetImportModal({
     });
     if (invalid) {
       setError(`第 ${invalid.row_number} 行缺少合同日期或订单金额`);
+      focusFirstInvalidAfterRender(() => dialogBodyRef.current);
       return;
     }
     setApplying(true);
@@ -210,7 +222,7 @@ export function OrderSheetImportModal({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+        <div ref={dialogBodyRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           <input
             ref={fileInputRef}
             type="file"
@@ -241,8 +253,16 @@ export function OrderSheetImportModal({
             <>
               <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-5">
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium text-slate-500">账期月份</span>
-                  <input type="month" value={month} onChange={(event) => setMonth(event.target.value)} className={inputClass} />
+                  <span className="mb-1 block text-xs font-medium text-slate-500">
+                    账期月份<span className="text-rose-500"> *</span>
+                  </span>
+                  <input
+                    type="month"
+                    value={month}
+                    onChange={(event) => setMonth(event.target.value)}
+                    {...requiredFieldDataAttrs(submitted && !month, !month)}
+                    className={`${inputClass} ${requiredFieldClass({ missing: !month, error: submitted && !month })}`}
+                  />
                   <span className="mt-0.5 block text-[11px] text-slate-400">
                     {preview.settlement_month_source === "filename" ? "按文件名识别" : "按合同日期推算"}，这些订单都计入 {month ? formatSettlementMonth(month) : "该月"}
                   </span>
@@ -256,7 +276,9 @@ export function OrderSheetImportModal({
                   />
                 </label>
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium text-slate-500">结汇汇率（1 {currency} = ? CNY）</span>
+                  <span className="mb-1 block text-xs font-medium text-slate-500">
+                    结汇汇率（1 {currency} = ? CNY）{currency !== "CNY" && <span className="text-rose-500"> *</span>}
+                  </span>
                   <input
                     value={currency === "CNY" ? "1" : rate}
                     disabled={currency === "CNY"}
@@ -266,9 +288,14 @@ export function OrderSheetImportModal({
                     }}
                     placeholder="例如 6.6"
                     inputMode="decimal"
-                    className={`${inputClass} ${rateValue <= 0 ? "border-amber-400 bg-amber-50" : ""}`}
+                    {...requiredFieldDataAttrs(submitted && rateValue <= 0, currency !== "CNY" && rateValue <= 0)}
+                    className={`${inputClass} ${requiredFieldClass({
+                      missing: currency !== "CNY" && rateValue <= 0,
+                      error: submitted && rateValue <= 0,
+                      disabled: currency === "CNY",
+                    })}`}
                   />
-                  <span className={`mt-0.5 block text-[11px] ${preview.exchange_rate > 0 ? "text-slate-400" : "font-medium text-amber-700"}`}>
+                  <span className={`mt-0.5 block text-[11px] ${preview.exchange_rate > 0 ? "text-slate-400" : "font-medium text-rose-600"}`}>
                     {preview.exchange_rate > 0 ? `表格中的汇率 ${preview.exchange_rate}` : "表格里没有汇率，请手动填写"}
                   </span>
                 </label>
@@ -316,7 +343,17 @@ export function OrderSheetImportModal({
                   </div>
                   {sharedCustomer && (
                     <div className="mt-2 max-w-md">
-                      <CustomerCombobox customers={customers} value={sharedCustomerId} onChange={(id) => setSharedCustomerId(id)} />
+                      <CustomerCombobox
+                        customers={customers}
+                        value={sharedCustomerId}
+                        missing={!sharedCustomerId}
+                        invalid={submitted && !sharedCustomerId}
+                        errorMessage="请选择要归入的客户"
+                        onChange={(id) => {
+                          setSharedCustomerId(id);
+                          if (error) setError("");
+                        }}
+                      />
                       <span className="mt-0.5 block text-[11px] text-slate-400">表格里的客户名称会保留在订单标题里，作为收货人</span>
                     </div>
                   )}
@@ -408,9 +445,30 @@ export function OrderSheetImportModal({
                             )}
                           </td>
                           <td className="px-2 py-2">
-                            <input type="date" value={edit.deal_date} disabled={locked} onChange={(event) => updateRow(row.row_number, { deal_date: event.target.value })} className={inputClass} />
+                            <input
+                              type="date"
+                              value={edit.deal_date}
+                              disabled={locked}
+                              onChange={(event) => updateRow(row.row_number, { deal_date: event.target.value })}
+                              {...requiredFieldDataAttrs(
+                                submitted && edit.import && !locked && !edit.deal_date,
+                                edit.import && !locked && !edit.deal_date,
+                              )}
+                              className={`${inputClass} ${requiredFieldClass({
+                                missing: edit.import && !locked && !edit.deal_date,
+                                error: submitted && edit.import && !locked && !edit.deal_date,
+                                disabled: locked,
+                                normalClass: "",
+                              })}`}
+                            />
                           </td>
-                          {(["goods_amount", "payment_fee", "freight_amount", "actual_freight_cny"] as const).map((key) => (
+                          {(["goods_amount", "payment_fee", "freight_amount", "actual_freight_cny"] as const).map((key) => {
+                            const amountMissing =
+                              key === "goods_amount" &&
+                              edit.import &&
+                              !locked &&
+                              amountValue(edit.goods_amount) <= 0;
+                            return (
                             <td key={key} className="px-2 py-2">
                               <input
                                 value={edit[key]}
@@ -420,7 +478,19 @@ export function OrderSheetImportModal({
                                   const next = sanitizeTypedNumber(event.target.value);
                                   if (next !== null) updateRow(row.row_number, { [key]: next });
                                 }}
-                                className={inputClass}
+                                {...(key === "goods_amount"
+                                  ? requiredFieldDataAttrs(submitted && amountMissing, amountMissing)
+                                  : {})}
+                                className={`${inputClass} ${
+                                  key === "goods_amount"
+                                    ? requiredFieldClass({
+                                        missing: amountMissing,
+                                        error: submitted && amountMissing,
+                                        disabled: locked,
+                                        normalClass: "",
+                                      })
+                                    : ""
+                                }`}
                               />
                               {key === "actual_freight_cny" && row.actual_freight_note && (
                                 <div className="mt-0.5 text-[11px] text-amber-700" title="表格里写的是文字，没有金额">
@@ -428,7 +498,8 @@ export function OrderSheetImportModal({
                                 </div>
                               )}
                             </td>
-                          ))}
+                            );
+                          })}
                           <td className="px-2 py-2 text-xs">
                             {row.tracking_numbers.length > 0 ? (
                               row.tracking_numbers.map((number) => (
@@ -568,12 +639,17 @@ export function MonthExchangeRateModal({
   const [rate, setRate] = useState("");
   const [onlyMissing, setOnlyMissing] = useState(missingCount > 0);
   const [saving, setSaving] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
+  const rateMissing = amountValue(rate) <= 0;
 
   const save = async () => {
+    setSubmitted(true);
     const value = amountValue(rate);
     if (value <= 0) {
       setError("请输入大于零的汇率");
+      focusFirstInvalidAfterRender(() => modalRef.current);
       return;
     }
     setSaving(true);
@@ -595,7 +671,7 @@ export function MonthExchangeRateModal({
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
-      <div role="dialog" aria-label="设置本月结汇汇率" className="w-full max-w-md overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div ref={modalRef} role="dialog" aria-label="设置本月结汇汇率" className="w-full max-w-md overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
             <h2 className="font-semibold">设置 {formatSettlementMonth(month)} 结汇汇率</h2>
@@ -618,7 +694,9 @@ export function MonthExchangeRateModal({
               </select>
             </label>
             <label className="block text-sm">
-              <span className="mb-1 block text-xs font-medium text-slate-500">1 {currency} = ? CNY</span>
+              <span className="mb-1 block text-xs font-medium text-slate-500">
+                1 {currency} = ? CNY<span className="text-rose-500"> *</span>
+              </span>
               <input
                 value={rate}
                 onChange={(event) => {
@@ -627,9 +705,13 @@ export function MonthExchangeRateModal({
                 }}
                 inputMode="decimal"
                 placeholder="例如 6.6"
-                className={inputClass}
+                {...requiredFieldDataAttrs(submitted && rateMissing, rateMissing)}
+                className={`${inputClass} ${requiredFieldClass({ missing: rateMissing, error: submitted && rateMissing })}`}
                 autoFocus
               />
+              {submitted && rateMissing && (
+                <span className="mt-1 block text-xs text-rose-600">请输入大于零的汇率</span>
+              )}
             </label>
           </div>
           <label className="flex items-center gap-2 text-sm">

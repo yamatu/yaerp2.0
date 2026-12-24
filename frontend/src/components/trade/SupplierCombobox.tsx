@@ -8,18 +8,28 @@ import {
   formatSupplierSelectedLabel,
   formatSupplierSubtitle,
 } from "@/lib/trade/customerDisplay";
+import {
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import type { TradeSupplier } from "@/types";
 
 interface SupplierComboboxProps {
   suppliers: TradeSupplier[];
   value: number;
   onChange: (supplierID: number, supplier: TradeSupplier) => void;
+  invalid?: boolean;
+  missing?: boolean;
+  errorMessage?: string;
 }
 
 export function SupplierCombobox({
   suppliers,
   value,
   onChange,
+  invalid = false,
+  missing = false,
+  errorMessage,
 }: SupplierComboboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -109,12 +119,17 @@ export function SupplierCombobox({
           setQuery("");
           setOpen((current) => !current);
         }}
-        className="flex h-10 w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-left text-sm outline-none hover:border-slate-300"
+        {...requiredFieldDataAttrs(invalid, missing && !selected)}
+        className={`flex h-10 w-full items-center gap-2 rounded-lg border px-3 text-left text-sm outline-none transition ${requiredFieldClass({
+          missing: missing && !selected,
+          error: invalid,
+          normalClass: "border-slate-200 bg-white hover:border-slate-300",
+        })}`}
         aria-expanded={open}
       >
-        <Search className="h-4 w-4 shrink-0 text-slate-400" />
+        <Search className={`h-4 w-4 shrink-0 ${invalid || (missing && !selected) ? "text-rose-400" : "text-slate-400"}`} />
         <span
-          className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : "text-slate-400"}`}
+          className={`min-w-0 flex-1 truncate ${selected ? "text-slate-800" : invalid || missing ? "text-rose-500/80" : "text-slate-400"}`}
         >
           {selected
             ? formatSupplierSelectedLabel(selected)
@@ -124,6 +139,9 @@ export function SupplierCombobox({
           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
         />
       </button>
+      {invalid && errorMessage && (
+        <p className="mt-1 text-xs text-rose-600">{errorMessage}</p>
+      )}
 
       {open && (
         <div className="absolute z-[130] mt-1 w-full min-w-72 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">

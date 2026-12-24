@@ -105,6 +105,12 @@ import {
 import api from "@/lib/api";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
+import {
   clearTokens,
   fetchCurrentUser,
   getRefreshToken,
@@ -436,6 +442,10 @@ export default function HomePage() {
     id: number;
     name: string;
   } | null>(null);
+  const [renameWorkbookError, setRenameWorkbookError] = useState("");
+  const createFormRef = useRef<HTMLFormElement | null>(null);
+  const renameWorkbookFormRef = useRef<HTMLFormElement | null>(null);
+  const renameFolderFormRef = useRef<HTMLFormElement | null>(null);
   const [editWorkbookName, setEditWorkbookName] = useState("");
   const workbookImportInputRef = useRef<HTMLInputElement | null>(null);
   const workbookFolderImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -1141,7 +1151,11 @@ export default function HomePage() {
 
   const handleCreateWorkbook = async () => {
     if (!canWriteCurrentFolder || createSaving) return;
-    if (!newName.trim()) return;
+    if (isBlank(newName)) {
+      setCreateError("请输入工作簿名称");
+      focusFirstInvalidAfterRender(() => createFormRef.current);
+      return;
+    }
 
     setCreateSaving(true);
     setCreateError("");
@@ -1170,7 +1184,11 @@ export default function HomePage() {
   const handleCreateFolder = async () => {
     if (!canWriteCurrentFolder || createSaving) return;
     const name = newFolderName.trim();
-    if (!name) return;
+    if (!name) {
+      setCreateError("请输入文件夹名称");
+      focusFirstInvalidAfterRender(() => createFormRef.current);
+      return;
+    }
     setCreateSaving(true);
     setCreateError("");
     try {
@@ -1703,15 +1721,25 @@ export default function HomePage() {
   };
 
   const handleRenameWorkbook = async () => {
-    if (!editingWorkbook || !editWorkbookName.trim()) return;
+    if (!editingWorkbook) return;
+    if (isBlank(editWorkbookName)) {
+      setRenameWorkbookError("请输入工作簿名称");
+      focusFirstInvalidAfterRender(() => renameWorkbookFormRef.current);
+      return;
+    }
+    setRenameWorkbookError("");
     try {
       await api.put(`/workbooks/${editingWorkbook.id}`, {
         name: editWorkbookName.trim(),
       });
       setEditingWorkbook(null);
+      setRenameWorkbookError("");
       await refreshAll();
     } catch (err) {
       console.error("Failed to rename workbook:", err);
+      setRenameWorkbookError(
+        err instanceof Error ? err.message : "重命名工作簿失败，请稍后重试。",
+      );
     }
   };
 
@@ -2048,10 +2076,12 @@ export default function HomePage() {
     const name = folderRenameName.trim();
     if (!name) {
       setFolderRenameError("请输入文件夹名称。");
+      focusFirstInvalidAfterRender(() => renameFolderFormRef.current);
       return;
     }
     if ([...name].length > 256) {
       setFolderRenameError("文件夹名称不能超过 256 个字符。");
+      focusFirstInvalidAfterRender(() => renameFolderFormRef.current);
       return;
     }
     if (name === folderBeingRenamed.name) {
@@ -3814,7 +3844,7 @@ export default function HomePage() {
             <button
               type="submit"
               form="workbench-create-form"
-              disabled={createSaving || !(creatingFolder ? newFolderName : newName).trim()}
+              disabled={createSaving}
               className={dialogPrimaryButton}
             >
               {createSaving ? "创建中..." : "创建"}
@@ -3823,15 +3853,23 @@ export default function HomePage() {
         }
       >
         <form
+          ref={createFormRef}
           id="workbench-create-form"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             if (creatingFolder) void handleCreateFolder();
             else void handleCreateWorkbook();
           }}
         >
-          <label className="mb-1.5 block text-sm font-medium text-slate-700" htmlFor="workbench-create-name">
-            {creatingFolder ? "文件夹名称" : "工作簿名称"}
+          <label className="mb-1.5 flex items-center justify-between gap-2 text-sm font-medium text-slate-700" htmlFor="workbench-create-name">
+            <span>
+              {creatingFolder ? "文件夹名称" : "工作簿名称"}
+              <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+            </span>
+            {isBlank(creatingFolder ? newFolderName : newName) && !createError && (
+              <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+            )}
           </label>
           <input
             id="workbench-create-name"
@@ -3844,28 +3882,45 @@ export default function HomePage() {
             }}
             maxLength={256}
             placeholder={creatingFolder ? "例如：采购管理" : "例如：2026 年客户台账"}
-            className={dialogInput}
+            {...requiredFieldDataAttrs(
+              Boolean(createError),
+              isBlank(creatingFolder ? newFolderName : newName),
+            )}
+            className={`${dialogInput} ${requiredFieldClass({
+              error: Boolean(createError),
+              missing: isBlank(creatingFolder ? newFolderName : newName),
+              normalClass: "",
+            })}`}
             autoFocus
           />
-          {createError && <div className="mt-2 text-xs font-medium text-rose-600">{createError}</div>}
+          {createError && <div role="alert" className="mt-2 text-xs font-medium text-rose-600">{createError}</div>}
         </form>
       </ResponsiveDialog>
 
       <ResponsiveDialog
         open={Boolean(editingWorkbook)}
-        onClose={() => setEditingWorkbook(null)}
+        onClose={() => {
+          setEditingWorkbook(null);
+          setRenameWorkbookError("");
+        }}
         size="sm"
         title="重命名工作簿"
         icon={<PencilLine className="h-5 w-5" />}
         footer={
           <>
-            <button type="button" onClick={() => setEditingWorkbook(null)} className={dialogSecondaryButton}>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingWorkbook(null);
+                setRenameWorkbookError("");
+              }}
+              className={dialogSecondaryButton}
+            >
               取消
             </button>
             <button
               type="submit"
               form="workbench-rename-workbook"
-              disabled={!editWorkbookName.trim()}
               className={dialogPrimaryButton}
             >
               保存
@@ -3874,24 +3929,42 @@ export default function HomePage() {
         }
       >
         <form
+          ref={renameWorkbookFormRef}
           id="workbench-rename-workbook"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             void handleRenameWorkbook();
           }}
         >
-          <label className="mb-1.5 block text-sm font-medium text-slate-700" htmlFor="workbench-rename-workbook-name">
-            工作簿名称
+          <label className="mb-1.5 flex items-center justify-between gap-2 text-sm font-medium text-slate-700" htmlFor="workbench-rename-workbook-name">
+            <span>
+              工作簿名称<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+            </span>
+            {isBlank(editWorkbookName) && !renameWorkbookError && (
+              <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+            )}
           </label>
           <input
             id="workbench-rename-workbook-name"
             type="text"
             value={editWorkbookName}
-            onChange={(event) => setEditWorkbookName(event.target.value)}
+            onChange={(event) => {
+              setEditWorkbookName(event.target.value);
+              if (renameWorkbookError && !isBlank(event.target.value)) setRenameWorkbookError("");
+            }}
             onFocus={(event) => event.currentTarget.select()}
-            className={dialogInput}
+            {...requiredFieldDataAttrs(Boolean(renameWorkbookError), isBlank(editWorkbookName))}
+            className={`${dialogInput} ${requiredFieldClass({
+              error: Boolean(renameWorkbookError),
+              missing: isBlank(editWorkbookName),
+              normalClass: "",
+            })}`}
             autoFocus
           />
+          {renameWorkbookError && (
+            <div role="alert" className="mt-2 text-xs font-medium text-rose-600">{renameWorkbookError}</div>
+          )}
         </form>
       </ResponsiveDialog>
 
@@ -3911,7 +3984,7 @@ export default function HomePage() {
             <button
               type="submit"
               form="workbench-rename-folder"
-              disabled={folderRenameSaving || !folderRenameName.trim()}
+              disabled={folderRenameSaving}
               className={dialogPrimaryButton}
             >
               {folderRenameSaving ? "保存中..." : "保存名称"}
@@ -3920,14 +3993,21 @@ export default function HomePage() {
         }
       >
         <form
+          ref={renameFolderFormRef}
           id="workbench-rename-folder"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             void handleRenameFolder();
           }}
         >
-          <label htmlFor="folder-rename-name" className="mb-1.5 block text-sm font-medium text-slate-700">
-            文件夹名称
+          <label htmlFor="folder-rename-name" className="mb-1.5 flex items-center justify-between gap-2 text-sm font-medium text-slate-700">
+            <span>
+              文件夹名称<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+            </span>
+            {isBlank(folderRenameName) && !folderRenameError && (
+              <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+            )}
           </label>
           <input
             id="folder-rename-name"
@@ -3940,11 +4020,17 @@ export default function HomePage() {
             onFocus={(event) => event.currentTarget.select()}
             maxLength={256}
             disabled={folderRenameSaving}
-            className={dialogInput}
+            {...requiredFieldDataAttrs(Boolean(folderRenameError), isBlank(folderRenameName))}
+            className={`${dialogInput} ${requiredFieldClass({
+              error: Boolean(folderRenameError),
+              missing: isBlank(folderRenameName),
+              disabled: folderRenameSaving,
+              normalClass: "",
+            })}`}
             autoFocus
           />
           <div className="mt-2 flex min-h-5 items-start justify-between gap-3 text-xs">
-            <span className="text-rose-600">{folderRenameError}</span>
+            <span role={folderRenameError ? "alert" : undefined} className="font-medium text-rose-600">{folderRenameError}</span>
             <span className="shrink-0 text-slate-400">{[...folderRenameName].length}/256</span>
           </div>
         </form>

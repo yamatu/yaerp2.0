@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Boxes,
   Check,
@@ -12,6 +12,11 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { tradeActiveItems } from "@/lib/tradeItems";
 import type { TradeOrder, TradeOrderItem, TradePackingGroup } from "@/types";
 
@@ -85,7 +90,9 @@ export function PackingGroupsModal({
       ? order.packing_groups.map(draftFromGroup)
       : [emptyGroup(order, true)],
   );
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const packedTotals = useMemo(() => {
     const totals: Record<number, number> = {};
@@ -109,6 +116,7 @@ export function PackingGroupsModal({
   };
 
   const save = async () => {
+    setSubmitted(true);
     let payload;
     try {
       payload = groups.map((group, index) => {
@@ -143,6 +151,7 @@ export function PackingGroupsModal({
       });
     } catch (error) {
       onError(error instanceof Error ? error.message : "装箱数据不完整");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
 
@@ -171,7 +180,10 @@ export function PackingGroupsModal({
         if (event.target === event.currentTarget && !saving) onClose();
       }}
     >
-      <div className="flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div
+        ref={dialogRef}
+        className="flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg"
+      >
         <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -244,31 +256,68 @@ export function PackingGroupsModal({
                         ["height_cm", "高 / cm"],
                         ["weight_kg", "实重 / kg"],
                         ["copies", "相同箱数"],
-                      ].map(([key, label]) => (
-                        <label key={key} className="block">
-                          <span className="mb-1.5 block text-xs font-medium text-slate-600">
-                            {label}
-                          </span>
-                          <input
-                            type="number"
-                            min={key === "copies" ? 1 : 0}
-                            step={key === "copies" ? 1 : "any"}
-                            value={group[key as keyof PackingGroupDraft] as string}
-                            onChange={(event) =>
-                              updateGroup(group.key, (current) => ({
-                                ...current,
-                                [key]: event.target.value,
-                              }))
-                            }
-                            className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-orange-300 focus:ring-2 focus:ring-orange-100"
-                          />
-                        </label>
-                      ))}
+                      ].map(([key, label]) => {
+                        const rawVal = group[key as keyof PackingGroupDraft] as string;
+                        const fieldMissing = !(Number(rawVal) > 0);
+                        const fieldError = submitted && fieldMissing;
+                        return (
+                          <label key={key} className="block">
+                            <span className="mb-1.5 block text-xs font-medium text-slate-600">
+                              {label}
+                              <span className="ml-0.5 text-rose-500">*</span>
+                            </span>
+                            <input
+                              type="number"
+                              min={key === "copies" ? 1 : 0}
+                              step={key === "copies" ? 1 : "any"}
+                              value={rawVal}
+                              onChange={(event) =>
+                                updateGroup(group.key, (current) => ({
+                                  ...current,
+                                  [key]: event.target.value,
+                                }))
+                              }
+                              {...requiredFieldDataAttrs(fieldError, fieldMissing)}
+                              className={`h-10 w-full rounded-lg border px-3 text-sm outline-none transition ${requiredFieldClass({
+                                missing: fieldMissing,
+                                error: fieldError,
+                                normalClass:
+                                  "border-slate-200 bg-white focus:border-orange-300 focus:ring-2 focus:ring-orange-100",
+                              })}`}
+                            />
+                            {fieldError && (
+                              <span className="mt-1 block text-[11px] font-medium text-rose-600">
+                                必填（&gt;0）
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
                     </div>
 
-                    <div className="mt-4 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                    {(() => {
+                      const hasSelectedItems = Object.values(group.items).some((q) => Number(q) > 0);
+                      const itemsError = submitted && !hasSelectedItems;
+                      return (
+                    <div
+                      {...requiredFieldDataAttrs(itemsError, !hasSelectedItems)}
+                      className={`mt-4 overflow-hidden rounded-lg border bg-white transition ${requiredFieldClass({
+                        missing: !hasSelectedItems,
+                        error: itemsError,
+                        normalClass: "border-slate-200",
+                      })}`}
+                    >
                       <div className="grid grid-cols-[minmax(0,1fr)_110px_110px] border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
-                        <span>同箱产品</span>
+                        <span className="flex items-center gap-1.5">
+                          <span>
+                            同箱产品<span className="ml-0.5 text-rose-500">*</span>
+                          </span>
+                          {!hasSelectedItems && (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              至少勾选 1 个产品
+                            </span>
+                          )}
+                        </span>
                         <span className="text-right">每箱数量</span>
                         <span className="text-right">累计装箱</span>
                       </div>
@@ -336,6 +385,8 @@ export function PackingGroupsModal({
                         );
                       })}
                     </div>
+                      );
+                    })()}
 
                     <label className="mt-3 block">
                       <span className="mb-1.5 block text-xs font-medium text-slate-600">

@@ -1,7 +1,7 @@
 'use client'
 
 import { AlertCircle, Inbox, Mail, MailCheck, Network, RefreshCw, Save, Send, Server, ShieldCheck, Users, Wand2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AdminShell } from '@/components/admin/AdminShell'
 import { mailHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText, formatDateTime } from '@/components/admin/adminApi'
@@ -26,6 +26,7 @@ import {
 } from '@/components/admin/ui'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 
 interface MailServerSettings {
   enabled: boolean
@@ -99,6 +100,16 @@ export default function AdminMailPage() {
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{
+    imap_host?: string
+    imap_port?: string
+    smtp_host?: string
+    smtp_port?: string
+    max_attachment_mb?: string
+    proxy_host?: string
+    proxy_port?: string
+  }>({})
+  const formRef = useRef<HTMLDivElement | null>(null)
   const [search, setSearch] = useState('')
 
   const load = useCallback(async () => {
@@ -122,24 +133,56 @@ export default function AdminMailPage() {
     void load()
   }, [load])
 
-  const set = <K extends keyof MailServerSettings>(key: K, value: MailServerSettings[K]) => setSettings((current) => ({ ...current, [key]: value }))
+  const set = <K extends keyof MailServerSettings>(key: K, value: MailServerSettings[K]) => {
+    setSettings((current) => ({ ...current, [key]: value }))
+    setFieldErrors((prev) => {
+      if (key === 'proxy_type' && value === 'none') {
+        return { ...prev, proxy_host: undefined, proxy_port: undefined }
+      }
+      return key in prev ? { ...prev, [key]: undefined } : prev
+    })
+  }
   const dirty = fingerprintOf(settings) !== savedFingerprint
 
-  const validate = () => {
-    if (!settings.imap_host.trim() || !settings.smtp_host.trim()) return 'IMAP 和 SMTP 服务器地址不能为空（只用阿里邮箱时可填 imap.qiye.aliyun.com / smtp.qiye.aliyun.com）'
-    const ports = [settings.imap_port, settings.smtp_port]
-    if (ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) return '端口必须在 1–65535 之间'
-    if (settings.max_attachment_mb < 1 || settings.max_attachment_mb > 50) return '附件上限必须在 1–50 MB 之间'
-    if (settings.proxy_type === 'socks5' && (!settings.proxy_host.trim() || settings.proxy_port < 1 || settings.proxy_port > 65535)) return '请填写 SOCKS5 代理主机和有效端口'
-    return ''
+  const validateFields = () => {
+    const next: {
+      imap_host?: string
+      imap_port?: string
+      smtp_host?: string
+      smtp_port?: string
+      max_attachment_mb?: string
+      proxy_host?: string
+      proxy_port?: string
+    } = {}
+    if (isBlank(settings.imap_host)) next.imap_host = '请填写 IMAP 服务器主机'
+    if (!Number.isInteger(settings.imap_port) || settings.imap_port < 1 || settings.imap_port > 65535) {
+      next.imap_port = '端口须为 1–65535'
+    }
+    if (isBlank(settings.smtp_host)) next.smtp_host = '请填写 SMTP 服务器主机'
+    if (!Number.isInteger(settings.smtp_port) || settings.smtp_port < 1 || settings.smtp_port > 65535) {
+      next.smtp_port = '端口须为 1–65535'
+    }
+    if (settings.max_attachment_mb < 1 || settings.max_attachment_mb > 50) {
+      next.max_attachment_mb = '附件上限须在 1–50 MB 之间'
+    }
+    if (settings.proxy_type === 'socks5') {
+      if (isBlank(settings.proxy_host)) next.proxy_host = '请填写代理主机'
+      if (!Number.isInteger(settings.proxy_port) || settings.proxy_port < 1 || settings.proxy_port > 65535) {
+        next.proxy_port = '端口须为 1–65535'
+      }
+    }
+    return next
   }
 
   const save = async () => {
-    const validation = validate()
-    if (validation) {
-      setFormError(validation)
+    const nextErrors = validateFields()
+    if (Object.values(nextErrors).some(Boolean)) {
+      setFieldErrors(nextErrors)
+      setFormError('请补充或修正标红的必填配置项')
+      focusFirstInvalidAfterRender(() => formRef.current)
       return
     }
+    setFieldErrors({})
     setSaving(true)
     setFormError('')
     try {
@@ -252,7 +295,7 @@ export default function AdminMailPage() {
           <LoadingState label="正在读取邮件配置…" />
         </SectionCard>
       ) : (
-        <>
+        <div ref={formRef} className="space-y-4">
           <SectionCard title="服务开关" icon={MailCheck} iconTone="emerald">
             <SwitchField
               label="启用邮件服务"
@@ -282,11 +325,11 @@ export default function AdminMailPage() {
                   <Inbox className="h-4 w-4 text-slate-400" />
                   收件（IMAP）
                 </div>
-                <Field label="主机" required>
-                  <TextInput value={settings.imap_host} onChange={(event) => set('imap_host', event.target.value)} placeholder="mail.example.com" className="font-mono" />
+                <Field label="主机" required missing={isBlank(settings.imap_host)} error={fieldErrors.imap_host}>
+                  <TextInput value={settings.imap_host} missing={isBlank(settings.imap_host)} invalid={Boolean(fieldErrors.imap_host)} onChange={(event) => set('imap_host', event.target.value)} placeholder="mail.example.com" className="font-mono" />
                 </Field>
-                <Field label="端口" hint="TLS 993 / STARTTLS 143">
-                  <TextInput type="number" min={1} max={65535} value={settings.imap_port || ''} onChange={(event) => set('imap_port', Number(event.target.value) || 0)} placeholder="993" />
+                <Field label="端口" required missing={!settings.imap_port} error={fieldErrors.imap_port} hint="TLS 993 / STARTTLS 143">
+                  <TextInput type="number" min={1} max={65535} value={settings.imap_port || ''} missing={!settings.imap_port} invalid={Boolean(fieldErrors.imap_port)} onChange={(event) => set('imap_port', Number(event.target.value) || 0)} placeholder="993" />
                 </Field>
                 <Field label="加密">
                   <SelectInput value={settings.imap_security} onChange={(event) => set('imap_security', event.target.value as MailServerSettings['imap_security'])}>
@@ -300,11 +343,11 @@ export default function AdminMailPage() {
                   <Send className="h-4 w-4 text-slate-400" />
                   发件（SMTP）
                 </div>
-                <Field label="主机" required>
-                  <TextInput value={settings.smtp_host} onChange={(event) => set('smtp_host', event.target.value)} placeholder="mail.example.com" className="font-mono" />
+                <Field label="主机" required missing={isBlank(settings.smtp_host)} error={fieldErrors.smtp_host}>
+                  <TextInput value={settings.smtp_host} missing={isBlank(settings.smtp_host)} invalid={Boolean(fieldErrors.smtp_host)} onChange={(event) => set('smtp_host', event.target.value)} placeholder="mail.example.com" className="font-mono" />
                 </Field>
-                <Field label="端口" hint="TLS 465 / STARTTLS 587">
-                  <TextInput type="number" min={1} max={65535} value={settings.smtp_port || ''} onChange={(event) => set('smtp_port', Number(event.target.value) || 0)} placeholder="465" />
+                <Field label="端口" required missing={!settings.smtp_port} error={fieldErrors.smtp_port} hint="TLS 465 / STARTTLS 587">
+                  <TextInput type="number" min={1} max={65535} value={settings.smtp_port || ''} missing={!settings.smtp_port} invalid={Boolean(fieldErrors.smtp_port)} onChange={(event) => set('smtp_port', Number(event.target.value) || 0)} placeholder="465" />
                 </Field>
                 <Field label="加密">
                   <SelectInput value={settings.smtp_security} onChange={(event) => set('smtp_security', event.target.value as MailServerSettings['smtp_security'])}>
@@ -314,8 +357,8 @@ export default function AdminMailPage() {
                 </Field>
               </div>
               <div className="grid gap-3 md:grid-cols-[200px_minmax(0,1fr)] md:items-start">
-                <Field label="单封附件上限（MB）" hint="1–50 MB">
-                  <TextInput type="number" min={1} max={50} value={settings.max_attachment_mb || ''} onChange={(event) => set('max_attachment_mb', Number(event.target.value) || 0)} />
+                <Field label="单封附件上限（MB）" error={fieldErrors.max_attachment_mb} hint="1–50 MB">
+                  <TextInput type="number" min={1} max={50} invalid={Boolean(fieldErrors.max_attachment_mb)} value={settings.max_attachment_mb || ''} onChange={(event) => set('max_attachment_mb', Number(event.target.value) || 0)} />
                 </Field>
                 <div className="md:pt-5">
                   <SwitchField
@@ -338,11 +381,11 @@ export default function AdminMailPage() {
                   <option value="socks5">SOCKS5</option>
                 </SelectInput>
               </Field>
-              <Field label="代理主机" required={!proxyDisabled}>
-                <TextInput disabled={proxyDisabled} value={settings.proxy_host} onChange={(event) => set('proxy_host', event.target.value)} placeholder="127.0.0.1" />
+              <Field label="代理主机" required={!proxyDisabled} missing={!proxyDisabled && isBlank(settings.proxy_host)} error={fieldErrors.proxy_host}>
+                <TextInput disabled={proxyDisabled} missing={!proxyDisabled && isBlank(settings.proxy_host)} invalid={Boolean(fieldErrors.proxy_host)} value={settings.proxy_host} onChange={(event) => set('proxy_host', event.target.value)} placeholder="127.0.0.1" />
               </Field>
-              <Field label="代理端口" required={!proxyDisabled}>
-                <TextInput type="number" min={1} max={65535} disabled={proxyDisabled} value={settings.proxy_port || ''} onChange={(event) => set('proxy_port', Number(event.target.value) || 0)} placeholder="1080" />
+              <Field label="代理端口" required={!proxyDisabled} missing={!proxyDisabled && !settings.proxy_port} error={fieldErrors.proxy_port}>
+                <TextInput type="number" min={1} max={65535} disabled={proxyDisabled} missing={!proxyDisabled && !settings.proxy_port} invalid={Boolean(fieldErrors.proxy_port)} value={settings.proxy_port || ''} onChange={(event) => set('proxy_port', Number(event.target.value) || 0)} placeholder="1080" />
               </Field>
               <Field label="代理账号">
                 <TextInput disabled={proxyDisabled} value={settings.proxy_username} onChange={(event) => set('proxy_username', event.target.value)} placeholder="可留空" />
@@ -377,7 +420,7 @@ export default function AdminMailPage() {
               保存配置
             </Button>
           </StickyActions>
-        </>
+        </div>
       )}
 
       <SectionCard title="员工邮箱绑定" description="员工在「邮件」页面自行绑定。管理员只能查看连接状态，看不到密码和邮件内容。" icon={ShieldCheck} flush>

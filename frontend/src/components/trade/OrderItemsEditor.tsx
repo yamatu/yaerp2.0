@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { ClipboardPaste, ImagePlus, Loader2, Plus, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { preparePhoto } from "@/lib/photoPrepare";
 
 export interface OrderItemImageDraft {
@@ -110,6 +114,7 @@ interface OrderItemsEditorProps {
   onChange: (items: OrderItemDraft[]) => void;
   onError?: (message: string) => void;
   maxHeightClass?: string;
+  showRequiredErrors?: boolean;
 }
 
 export function OrderItemsEditor({
@@ -117,6 +122,7 @@ export function OrderItemsEditor({
   onChange,
   onError,
   maxHeightClass = "max-h-[48vh]",
+  showRequiredErrors = false,
 }: OrderItemsEditorProps) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -439,20 +445,32 @@ export function OrderItemsEditor({
                   </div>
                 </td>
                 <td className="px-2 py-1.5">
-                  <input
-                    data-sku-input
-                    value={item.sku}
-                    onChange={(event) => update(index, { sku: event.target.value })}
-                    onPaste={(event) => handleSkuPaste(index, event)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                        event.preventDefault();
-                        if (index === items.length - 1) addRow();
-                      }
-                    }}
-                    className="h-8 w-full rounded-md border border-slate-200 px-2 font-medium outline-none focus:border-sky-400"
-                    placeholder="产品 SKU"
-                  />
+                  {(() => {
+                    const rowTouched = Boolean(item.specification.trim() || item.description.trim() || item.images.length > 0);
+                    const skuMissing = !item.sku.trim() && ((index === 0 && filledCount === 0) || rowTouched);
+                    const skuError = showRequiredErrors && skuMissing;
+                    return (
+                      <input
+                        data-sku-input
+                        value={item.sku}
+                        onChange={(event) => update(index, { sku: event.target.value })}
+                        onPaste={(event) => handleSkuPaste(index, event)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            if (index === items.length - 1) addRow();
+                          }
+                        }}
+                        {...requiredFieldDataAttrs(skuError, skuMissing)}
+                        className={`h-8 w-full rounded-md border px-2 font-medium outline-none transition ${requiredFieldClass({
+                          missing: skuMissing,
+                          error: skuError,
+                          normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                        })}`}
+                        placeholder={skuMissing ? "必填：产品 SKU / 型号" : "产品 SKU"}
+                      />
+                    );
+                  })()}
                 </td>
                 <td className="px-2 py-1.5">
                   <input
@@ -462,14 +480,25 @@ export function OrderItemsEditor({
                   />
                 </td>
                 <td className="px-2 py-1.5">
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={item.quantity}
-                    onChange={(event) => update(index, { quantity: event.target.value })}
-                    className="h-8 w-full rounded-md border border-slate-200 px-2 text-right tabular-nums outline-none focus:border-sky-400"
-                  />
+                  {(() => {
+                    const qtyMissing = Boolean(item.sku.trim()) && !(Number(item.quantity) > 0);
+                    const qtyError = showRequiredErrors && qtyMissing;
+                    return (
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={item.quantity}
+                        onChange={(event) => update(index, { quantity: event.target.value })}
+                        {...requiredFieldDataAttrs(qtyError, qtyMissing)}
+                        className={`h-8 w-full rounded-md border px-2 text-right tabular-nums outline-none transition ${requiredFieldClass({
+                          missing: qtyMissing,
+                          error: qtyError,
+                          normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                        })}`}
+                      />
+                    );
+                  })()}
                 </td>
                 <td className="px-2 py-1.5">
                   <input

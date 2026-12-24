@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Loader2, Plus, RefreshCw, Wallet, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { amountValue, sanitizeTypedNumber } from "@/lib/tradeNumbers";
 import type { TradeCustomerCreditEntry, TradeCustomerCreditLedger } from "@/types";
@@ -47,8 +53,10 @@ export function TradeCustomerCreditModal({
   const [currency, setCurrency] = useState("USD");
   const [amountText, setAmountText] = useState("");
   const [note, setNote] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const adjustFormRef = useRef<HTMLDivElement>(null);
 
   const loadLedger = useCallback(async () => {
     setLoading(true);
@@ -83,9 +91,16 @@ export function TradeCustomerCreditModal({
 
   const handleSubmit = async () => {
     if (!canManage || submittingRef.current) return;
+    setSubmitted(true);
+    if (isBlank(currency)) {
+      setError("请填写币种（如 USD / CNY）");
+      focusFirstInvalidAfterRender(() => adjustFormRef.current);
+      return;
+    }
     const num = amountValue(amountText);
     if (num <= 0) {
       setError("请输入大于 0 的金额");
+      focusFirstInvalidAfterRender(() => adjustFormRef.current);
       return;
     }
     const signedAmount =
@@ -107,6 +122,7 @@ export function TradeCustomerCreditModal({
       setLedger(res.data);
       setAmountText("");
       setNote("");
+      setSubmitted(false);
       setShowAdjust(false);
       await onChanged?.();
     } catch (err) {
@@ -195,7 +211,7 @@ export function TradeCustomerCreditModal({
 
           {/* Adjust / Refund Payout Form */}
           {canManage && showAdjust && (
-            <div className="space-y-3 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.03] p-4 text-sm">
+            <div ref={adjustFormRef} className="space-y-3 rounded-xl border border-[#2F567E]/25 bg-[#2F567E]/[0.03] p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -235,26 +251,50 @@ export function TradeCustomerCreditModal({
                   </label>
                 )}
                 <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-slate-600">币种</span>
+                  <span className="mb-1 block text-xs font-medium text-slate-600">
+                    币种<span className="text-rose-500"> *</span>
+                  </span>
                   <input
                     value={currency}
-                    onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      setCurrency(e.target.value.toUpperCase());
+                      if (error) setError("");
+                    }}
                     placeholder="USD"
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm uppercase outline-none focus:border-[#2F567E]"
+                    {...requiredFieldDataAttrs(submitted && isBlank(currency), isBlank(currency))}
+                    className={`h-9 w-full rounded-lg border px-2.5 text-sm uppercase outline-none transition ${requiredFieldClass({
+                      missing: isBlank(currency),
+                      error: submitted && isBlank(currency),
+                    })}`}
                   />
+                  {submitted && isBlank(currency) && (
+                    <span className="mt-1 block text-[11px] font-medium text-rose-600">请填写币种</span>
+                  )}
                 </label>
                 <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-slate-600">金额</span>
+                  <span className="mb-1 block text-xs font-medium text-slate-600">
+                    金额<span className="text-rose-500"> *</span>
+                  </span>
                   <input
                     value={amountText}
                     inputMode="decimal"
                     onChange={(e) => {
                       const clean = sanitizeTypedNumber(e.target.value);
-                      if (clean !== null) setAmountText(clean);
+                      if (clean !== null) {
+                        setAmountText(clean);
+                        if (error) setError("");
+                      }
                     }}
                     placeholder="0.00"
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm tabular-nums outline-none focus:border-[#2F567E]"
+                    {...requiredFieldDataAttrs(submitted && amountValue(amountText) <= 0, amountValue(amountText) <= 0)}
+                    className={`h-9 w-full rounded-lg border px-2.5 text-sm tabular-nums outline-none transition ${requiredFieldClass({
+                      missing: amountValue(amountText) <= 0,
+                      error: submitted && amountValue(amountText) <= 0,
+                    })}`}
                   />
+                  {submitted && amountValue(amountText) <= 0 && (
+                    <span className="mt-1 block text-[11px] font-medium text-rose-600">请输入大于 0 的金额</span>
+                  )}
                 </label>
                 <label className={`block ${entryType === "manual_adjust" ? "sm:col-span-1" : "sm:col-span-2"}`}>
                   <span className="mb-1 block text-xs font-medium text-slate-600">说明备注</span>

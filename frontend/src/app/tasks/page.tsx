@@ -49,6 +49,12 @@ import {
 import api from "@/lib/api";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
+import {
   ACT_AS_CHANGED_EVENT,
   AUTH_CLEARED_EVENT,
   getStoredUser,
@@ -428,6 +434,8 @@ function TaskCenterContent() {
     decision: "approve" | "reject";
   } | null>(null);
   const [comment, setComment] = useState("");
+  const [decisionCommentError, setDecisionCommentError] = useState("");
+  const decisionDialogRef = useRef<HTMLDivElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [quickApprovingId, setQuickApprovingId] = useState<number | null>(null);
   const [detail, setDetail] = useState<AutomationRunDetail | null>(null);
@@ -454,7 +462,10 @@ function TaskCenterContent() {
   const closeFilter = useCallback(() => setFilterOpen(false), []);
   const closeCreate = useCallback(() => setCreateOpen(false), []);
   const closeDetail = useCallback(() => setDetail(null), []);
-  const closeDecision = useCallback(() => setDecisionTarget(null), []);
+  const closeDecision = useCallback(() => {
+    setDecisionTarget(null);
+    setDecisionCommentError("");
+  }, []);
   useHistoryLayer(filterOpen, closeFilter);
   useHistoryLayer(createOpen, closeCreate);
   useHistoryLayer(Boolean(detail), closeDetail);
@@ -804,6 +815,12 @@ function TaskCenterContent() {
       return;
     }
     if (!decisionTarget || approvalActionLockRef.current || submitting || quickApprovingId !== null) return;
+    if (decisionTarget.decision === "reject" && isBlank(comment)) {
+      setDecisionCommentError("请填写拒绝原因，以便发起人了解退回依据");
+      focusFirstInvalidAfterRender(() => decisionDialogRef.current);
+      return;
+    }
+    setDecisionCommentError("");
     approvalActionLockRef.current = true;
     setSubmitting(true);
     setError("");
@@ -1661,10 +1678,13 @@ function TaskCenterContent() {
             className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/35 p-0 sm:items-center sm:p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !submitting)
-                setDecisionTarget(null);
+                closeDecision();
             }}
           >
-            <div className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-lg sm:rounded-xl sm:p-5">
+            <div
+              ref={decisionDialogRef}
+              className="max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-w-lg sm:rounded-xl sm:p-5"
+            >
               <div className="flex items-start justify-between">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900">
@@ -1679,7 +1699,7 @@ function TaskCenterContent() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDecisionTarget(null)}
+                  onClick={closeDecision}
                   disabled={submitting}
                   className="ui-tooltip -mr-1 -mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:h-8 sm:w-8"
                   title="关闭"
@@ -1692,22 +1712,50 @@ function TaskCenterContent() {
                 <ApprovalContent run={decisionTarget.request.run} />
               )}
               <label className="mt-4 block">
-                <span className="mb-1.5 block text-xs font-medium text-slate-600">
-                  审批意见（{decisionTarget.decision === "reject" ? "建议填写拒绝原因" : "选填"}）
+                <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                  <span>
+                    {decisionTarget.decision === "reject" ? (
+                      <>
+                        拒绝原因<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                      </>
+                    ) : (
+                      "审批意见（选填）"
+                    )}
+                  </span>
+                  {decisionTarget.decision === "reject" && isBlank(comment) && !decisionCommentError && (
+                    <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+                  )}
                 </span>
                 <textarea
                   value={comment}
-                  onChange={(event) => setComment(event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setComment(next);
+                    if (decisionCommentError && !isBlank(next)) setDecisionCommentError("");
+                  }}
                   maxLength={1000}
                   rows={3}
-                  placeholder="说明通过或拒绝原因"
-                  className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10"
+                  placeholder={decisionTarget.decision === "reject" ? "请说明拒绝原因（必填）" : "说明通过原因（选填）"}
+                  {...requiredFieldDataAttrs(
+                    Boolean(decisionCommentError),
+                    decisionTarget.decision === "reject" && isBlank(comment),
+                  )}
+                  className={`w-full resize-y rounded-lg border px-3 py-2 text-sm outline-none transition ${requiredFieldClass({
+                    error: Boolean(decisionCommentError),
+                    missing: decisionTarget.decision === "reject" && isBlank(comment),
+                    normalClass: "border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/10",
+                  })}`}
                 />
+                {decisionCommentError && (
+                  <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                    {decisionCommentError}
+                  </span>
+                )}
               </label>
               <div className="mt-4 flex gap-2 sm:justify-end">
                 <button
                   type="button"
-                  onClick={() => setDecisionTarget(null)}
+                  onClick={closeDecision}
                   disabled={submitting}
                   className="h-10 flex-1 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-600 hover:bg-slate-50 sm:h-9 sm:flex-none"
                 >

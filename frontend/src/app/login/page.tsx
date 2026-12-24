@@ -18,6 +18,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import api from '@/lib/api'
 import { fetchCurrentUser, isAuthenticated, saveTokens } from '@/lib/auth'
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from '@/lib/formValidation'
 import type { TokenResponse } from '@/types'
 
 const REMEMBERED_USERNAME_KEY = 'yaerp:remembered-username'
@@ -48,7 +54,9 @@ export default function LoginPage() {
   const [rememberUsername, setRememberUsername] = useState(true)
   const [capsLockOn, setCapsLockOn] = useState(false)
   const [error, setError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{ username?: string; password?: string }>({})
   const [loading, setLoading] = useState(false)
+  const formRef = useRef<HTMLFormElement | null>(null)
   const usernameRef = useRef<HTMLInputElement | null>(null)
   const passwordRef = useRef<HTMLInputElement | null>(null)
 
@@ -67,6 +75,15 @@ export default function LoginPage() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
     setError('')
+    const nextFieldErrors: { username?: string; password?: string } = {}
+    if (isBlank(username)) nextFieldErrors.username = '请输入员工账号'
+    if (isBlank(password)) nextFieldErrors.password = '请输入登录密码'
+    if (nextFieldErrors.username || nextFieldErrors.password) {
+      setFieldErrors(nextFieldErrors)
+      focusFirstInvalidAfterRender(() => formRef.current)
+      return
+    }
+    setFieldErrors({})
     setLoading(true)
 
     try {
@@ -193,7 +210,7 @@ export default function LoginPage() {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4">
               {error && (
                 <div
                   role="alert"
@@ -204,17 +221,38 @@ export default function LoginPage() {
               )}
 
               <label className="block">
-                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  员工账号
+                <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  <span>
+                    员工账号<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                  </span>
+                  {isBlank(username) && !fieldErrors.username && (
+                    <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-rose-500">
+                      必填
+                    </span>
+                  )}
                 </span>
-                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15">
+                <div
+                  className={`flex h-11 items-center gap-2.5 rounded-xl border px-3.5 transition ${requiredFieldClass({
+                    error: Boolean(fieldErrors.username),
+                    missing: isBlank(username),
+                    normalClass:
+                      'border-slate-200 bg-slate-50/70 focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15',
+                  })}`}
+                >
                   <UserRound className="h-4 w-4 shrink-0 text-slate-400" />
                   <input
                     ref={usernameRef}
                     type="text"
                     value={username}
-                    onChange={(event) => setUsername(event.target.value)}
-                    required
+                    onChange={(event) => {
+                      const next = event.target.value
+                      setUsername(next)
+                      if (fieldErrors.username && !isBlank(next)) {
+                        setFieldErrors((prev) => ({ ...prev, username: undefined }))
+                      }
+                      if (error) setError('')
+                    }}
+                    {...requiredFieldDataAttrs(Boolean(fieldErrors.username), isBlank(username))}
                     autoComplete="username"
                     autoCapitalize="none"
                     autoCorrect="off"
@@ -230,29 +268,55 @@ export default function LoginPage() {
                     className="min-w-0 flex-1 bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400"
                   />
                 </div>
+                {fieldErrors.username && (
+                  <span role="alert" className="mt-1.5 block text-xs font-medium text-rose-600">
+                    {fieldErrors.username}
+                  </span>
+                )}
               </label>
 
               <label className="block">
-                <div className="mb-1.5 flex items-center justify-between">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                    登录密码
+                    登录密码<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
                   </span>
-                  {capsLockOn && (
-                    <span className="text-[11px] font-medium text-amber-600">
-                      大写锁定已开启
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {capsLockOn && (
+                      <span className="text-[11px] font-medium text-amber-600">
+                        大写锁定已开启
+                      </span>
+                    )}
+                    {isBlank(password) && !fieldErrors.password && (
+                      <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">
+                        必填
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 transition focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15">
+                <div
+                  className={`flex h-11 items-center gap-2.5 rounded-xl border px-3.5 transition ${requiredFieldClass({
+                    error: Boolean(fieldErrors.password),
+                    missing: isBlank(password),
+                    normalClass:
+                      'border-slate-200 bg-slate-50/70 focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/15',
+                  })}`}
+                >
                   <LockKeyhole className="h-4 w-4 shrink-0 text-slate-400" />
                   <input
                     ref={passwordRef}
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(event) => setPassword(event.target.value)}
+                    onChange={(event) => {
+                      const next = event.target.value
+                      setPassword(next)
+                      if (fieldErrors.password && !isBlank(next)) {
+                        setFieldErrors((prev) => ({ ...prev, password: undefined }))
+                      }
+                      if (error) setError('')
+                    }}
                     onKeyUp={updateCapsLock}
                     onKeyDown={updateCapsLock}
-                    required
+                    {...requiredFieldDataAttrs(Boolean(fieldErrors.password), isBlank(password))}
                     autoComplete="current-password"
                     enterKeyHint="go"
                     placeholder="请输入密码"
@@ -268,6 +332,11 @@ export default function LoginPage() {
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <span role="alert" className="mt-1.5 block text-xs font-medium text-rose-600">
+                    {fieldErrors.password}
+                  </span>
+                )}
               </label>
 
               <div className="flex items-center justify-between pt-1">
@@ -285,7 +354,7 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={loading || !username.trim() || !password}
+                disabled={loading}
                 className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#2F567E] px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-[#254566] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

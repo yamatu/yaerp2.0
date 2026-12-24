@@ -28,6 +28,7 @@ import { automationHelp } from '@/components/admin/adminHelp'
 import { ensureOk, errorText, formatDateTime } from '@/components/admin/adminApi'
 import { useConfirm, useToast } from '@/components/admin/feedback'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import {
   Button,
   Chip,
@@ -290,6 +291,13 @@ export default function AutomationAdminPage() {
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: string
+    ownerId?: string
+    workbookId?: string
+    sheetId?: string
+    cronExpr?: string
+  }>({})
   const [ruleSearch, setRuleSearch] = useState('')
   const [detail, setDetail] = useState<AutomationRunDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -391,6 +399,7 @@ export default function AutomationAdminPage() {
     setDraft(next)
     setSavedFingerprint(fingerprint(next))
     setFormError('')
+    setFieldErrors({})
     scrollToEditor()
   }
 
@@ -401,6 +410,7 @@ export default function AutomationAdminPage() {
     setDraft(next)
     setSavedFingerprint(fingerprint(next))
     setFormError('')
+    setFieldErrors({})
     if (rule.workbook_id) void loadWorkbookDetail(rule.workbook_id)
     scrollToEditor()
   }
@@ -456,12 +466,33 @@ export default function AutomationAdminPage() {
   }
 
   const saveRule = async () => {
+    const nextFieldErrors: {
+      name?: string
+      ownerId?: string
+      workbookId?: string
+      sheetId?: string
+      cronExpr?: string
+    } = {}
+    const sheetRequiredNow =
+      draft.triggerType === 'cell_change' ||
+      draft.conditions.length > 0 ||
+      draft.actions.some((action) => action.type === 'update_cell')
+    if (isBlank(draft.name)) nextFieldErrors.name = '请填写规则名称'
+    if (!draft.ownerId) nextFieldErrors.ownerId = '请选择规则负责人'
+    if (sheetRequiredNow && !draft.workbookId) nextFieldErrors.workbookId = '请先选择关联工作簿'
+    if (sheetRequiredNow && !draft.sheetId) nextFieldErrors.sheetId = '请选择关联工作表'
+    if (draft.triggerType === 'schedule' && isBlank(draft.cronExpr)) {
+      nextFieldErrors.cronExpr = '定时规则必须填写 Cron 表达式'
+    }
     const validationError = validateDraft()
-    if (validationError) {
-      setFormError(validationError)
-      toast.error(validationError)
+    if (validationError || Object.values(nextFieldErrors).some(Boolean)) {
+      setFieldErrors(nextFieldErrors)
+      setFormError(validationError || '请补充标红必填项')
+      toast.error(validationError || '请补充标红必填项')
+      focusFirstInvalidAfterRender(() => editorRef.current)
       return
     }
+    setFieldErrors({})
     setSaving(true)
     setFormError('')
     try {
@@ -639,11 +670,37 @@ export default function AutomationAdminPage() {
                 </div>
               )}
               <div className="grid gap-3 md:grid-cols-2">
-                <Field label="规则名称" required>
-                  <TextInput value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} maxLength={160} placeholder="例如：采购金额超 5 万需审批" />
+                <Field label="规则名称" required missing={isBlank(draft.name)} error={fieldErrors.name}>
+                  <TextInput
+                    value={draft.name}
+                    missing={isBlank(draft.name)}
+                    invalid={Boolean(fieldErrors.name)}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      setDraft((current) => ({ ...current, name: val }))
+                      if (fieldErrors.name && !isBlank(val)) setFieldErrors((prev) => ({ ...prev, name: undefined }))
+                    }}
+                    maxLength={160}
+                    placeholder="例如：采购金额超 5 万需审批"
+                  />
                 </Field>
-                <Field label="负责人" required hint="规则以负责人身份运行：回写、发频道消息都以此人名义，且此人需能管理所选工作簿。">
-                  <SelectInput value={draft.ownerId} onChange={(event) => setDraft((current) => ({ ...current, ownerId: event.target.value }))}>
+                <Field
+                  label="负责人"
+                  required
+                  missing={!draft.ownerId}
+                  error={fieldErrors.ownerId}
+                  hint="规则以负责人身份运行：回写、发频道消息都以此人名义，且此人需能管理所选工作簿。"
+                >
+                  <SelectInput
+                    value={draft.ownerId}
+                    missing={!draft.ownerId}
+                    invalid={Boolean(fieldErrors.ownerId)}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      setDraft((current) => ({ ...current, ownerId: val }))
+                      if (fieldErrors.ownerId && val) setFieldErrors((prev) => ({ ...prev, ownerId: undefined }))
+                    }}
+                  >
                     <option value="">请选择</option>
                     {users.map((user) => (
                       <option key={user.id} value={user.id}>
@@ -693,8 +750,23 @@ export default function AutomationAdminPage() {
               </Field>
 
               <div className="grid gap-3 md:grid-cols-2">
-                <Field label="工作簿" hint={isCellChange ? '单元格变化规则必须关联工作表。' : '可选；使用条件或回写时必须关联。'}>
-                  <SelectInput value={draft.workbookId} onChange={(event) => void chooseWorkbook(event.target.value)}>
+                <Field
+                  label="工作簿"
+                  required={isCellChange || needsRow}
+                  missing={(isCellChange || needsRow) && !draft.workbookId}
+                  error={fieldErrors.workbookId}
+                  hint={isCellChange ? '单元格变化规则必须关联工作表。' : '可选；使用条件或回写时必须关联。'}
+                >
+                  <SelectInput
+                    value={draft.workbookId}
+                    missing={(isCellChange || needsRow) && !draft.workbookId}
+                    invalid={Boolean(fieldErrors.workbookId)}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      if (fieldErrors.workbookId && val) setFieldErrors((prev) => ({ ...prev, workbookId: undefined }))
+                      void chooseWorkbook(val)
+                    }}
+                  >
                     <option value="">不关联工作簿</option>
                     {workbooks.map((workbook) => (
                       <option key={workbook.id} value={workbook.id}>
@@ -703,11 +775,22 @@ export default function AutomationAdminPage() {
                     ))}
                   </SelectInput>
                 </Field>
-                <Field label="工作表">
+                <Field
+                  label="工作表"
+                  required={isCellChange || needsRow}
+                  missing={(isCellChange || needsRow) && Boolean(draft.workbookId) && !draft.sheetId}
+                  error={fieldErrors.sheetId}
+                >
                   <SelectInput
                     value={draft.sheetId}
                     disabled={!draft.workbookId}
-                    onChange={(event) => setDraft((current) => ({ ...current, sheetId: event.target.value, watchedColumns: [], conditions: [], approvalRanges: [] }))}
+                    missing={(isCellChange || needsRow) && Boolean(draft.workbookId) && !draft.sheetId}
+                    invalid={Boolean(fieldErrors.sheetId)}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      setDraft((current) => ({ ...current, sheetId: val, watchedColumns: [], conditions: [], approvalRanges: [] }))
+                      if (fieldErrors.sheetId && val) setFieldErrors((prev) => ({ ...prev, sheetId: undefined }))
+                    }}
                   >
                     <option value="">{draft.workbookId ? '请选择工作表' : '先选择工作簿'}</option>
                     {selectedWorkbook?.sheets?.map((sheet) => (
@@ -722,8 +805,25 @@ export default function AutomationAdminPage() {
               {draft.triggerType === 'schedule' && (
                 <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Cron 表达式" required hint="分 时 日 月 周，例如 0 9 * * 1-5 = 工作日 9:00。">
-                      <TextInput value={draft.cronExpr} onChange={(event) => setDraft((current) => ({ ...current, cronExpr: event.target.value }))} placeholder="0 9 * * 1-5" className="font-mono" />
+                    <Field
+                      label="Cron 表达式"
+                      required
+                      missing={isBlank(draft.cronExpr)}
+                      error={fieldErrors.cronExpr}
+                      hint="分 时 日 月 周，例如 0 9 * * 1-5 = 工作日 9:00。"
+                    >
+                      <TextInput
+                        value={draft.cronExpr}
+                        missing={isBlank(draft.cronExpr)}
+                        invalid={Boolean(fieldErrors.cronExpr)}
+                        onChange={(event) => {
+                          const val = event.target.value
+                          setDraft((current) => ({ ...current, cronExpr: val }))
+                          if (fieldErrors.cronExpr && !isBlank(val)) setFieldErrors((prev) => ({ ...prev, cronExpr: undefined }))
+                        }}
+                        placeholder="0 9 * * 1-5"
+                        className="font-mono"
+                      />
                     </Field>
                     <Field label="时区" hint="按该时区计算执行时间。">
                       <TextInput list="automation-timezones" value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value }))} placeholder="Asia/Shanghai" />

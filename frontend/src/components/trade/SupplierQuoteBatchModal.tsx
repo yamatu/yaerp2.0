@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
 import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { SupplierQuoteHistoryPickerModal } from "@/components/trade/SupplierQuoteHistoryPickerModal";
@@ -1076,6 +1077,13 @@ export function SupplierQuoteBatchModal({
                     ) : (() => {
                       const validRowLink = safeExternalHttpUrl(draft.supplier_link);
                       const rowQty = item?.quantity && item.quantity > 0 ? item.quantity : 1;
+                      const needsQuoteOnRow = saved === 0 || !isBlankDraft(draft);
+                      const supplierMissing = needsQuoteOnRow && !hasDraftSupplier(draft);
+                      const priceMissing = needsQuoteOnRow && !(Number(draft.unit_price) > 0);
+                      const quoteRateMissing =
+                        !isBlankDraft(draft) &&
+                        (draft.quote_currency || "USD") !== "CNY" &&
+                        !(Number(draft.exchange_rate) > 0);
                       const rowCalc =
                         Number(draft.unit_price) > 0
                           ? calculateSupplierQuotePricing({
@@ -1097,6 +1105,7 @@ export function SupplierQuoteBatchModal({
                             suppliers={suppliers}
                             value={draft.supplier_id}
                             pendingName={draft.supplier_name}
+                            missing={supplierMissing}
                             onChange={(supplierID, supplier) =>
                               updateWithPricing(index, {
                                 supplier_id: supplierID,
@@ -1160,8 +1169,12 @@ export function SupplierQuoteBatchModal({
                               step="any"
                               value={draft.unit_price}
                               onChange={(event) => updateWithPricing(index, { unit_price: event.target.value })}
-                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-right font-mono text-xs font-bold tabular-nums outline-none focus:border-sky-400"
-                              placeholder="供应商价"
+                              {...requiredFieldDataAttrs(false, priceMissing)}
+                              className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs font-bold tabular-nums outline-none transition ${requiredFieldClass({
+                                missing: priceMissing,
+                                normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                              })}`}
+                              placeholder="必填底价"
                             />
                           </div>
                           <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
@@ -1208,7 +1221,12 @@ export function SupplierQuoteBatchModal({
                               disabled={(draft.quote_currency || "USD") === "CNY"}
                               value={(draft.quote_currency || "USD") === "CNY" ? "1" : draft.exchange_rate}
                               onChange={(event) => updateWithPricing(index, { exchange_rate: event.target.value })}
-                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-right font-mono text-xs tabular-nums outline-none focus:border-[#2F567E] disabled:bg-slate-100"
+                              {...requiredFieldDataAttrs(false, quoteRateMissing)}
+                              className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs tabular-nums outline-none transition disabled:bg-slate-100 ${requiredFieldClass({
+                                missing: quoteRateMissing,
+                                disabled: (draft.quote_currency || "USD") === "CNY",
+                                normalClass: "border-slate-200 bg-white focus:border-[#2F567E]",
+                              })}`}
                               placeholder="汇率"
                               title="1 报价币种 = ? CNY"
                             />

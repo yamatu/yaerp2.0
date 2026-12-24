@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -16,6 +16,11 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import {
   calculateSupplierQuotePricing,
   currentYearMonth,
@@ -131,8 +136,10 @@ export function SupplierRequoteModal({
   );
   const [notes, setNotes] = useState("");
   const [syncToSheet, setSyncToSheet] = useState(true);
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -199,24 +206,33 @@ export function SupplierRequoteModal({
   const validLink = safeExternalHttpUrl(supplierLink);
   const nextRoundNo = (parentQuote.round_no || 1) + 1;
 
+  const costInvalid = !Number.isFinite(Number(costPrice)) || Number(costPrice) <= 0;
+  const leadInvalid = !Number.isFinite(Number.parseInt(leadTimeDays, 10)) || Number.parseInt(leadTimeDays, 10) <= 0;
+  const rateInvalid = quoteCurrency !== "CNY" && (!Number.isFinite(Number(exchangeRate)) || Number(exchangeRate) <= 0);
+
   const handleSubmit = async () => {
+    setSubmitted(true);
     const parsedCost = Number(costPrice);
     if (!Number.isFinite(parsedCost) || parsedCost <= 0) {
       setError("请填写大于 0 的供应商底价。");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     const parsedLead = Number.parseInt(leadTimeDays, 10);
     if (!Number.isFinite(parsedLead) || parsedLead <= 0) {
       setError("交期请填写确切的正整数天数（例如 3、7、14）。");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     const parsedRate = quoteCurrency === "CNY" ? 1 : Number(exchangeRate);
     if (quoteCurrency !== "CNY" && (!Number.isFinite(parsedRate) || parsedRate <= 0)) {
       setError(`请填写有效的 1 ${quoteCurrency} 兑人民币汇率。`);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     if (supplierLink.trim() && !validLink) {
       setError("供应商/商品链接必须是有效的 http:// 或 https:// 网址。");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     setSaving(true);
@@ -269,7 +285,7 @@ export function SupplierRequoteModal({
       data-movable-dialog
       className="fixed inset-0 z-[94] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4"
     >
-      <div className="flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-xl">
+      <div ref={dialogRef} className="flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
@@ -368,7 +384,10 @@ export function SupplierRequoteModal({
 
               <label className="block text-xs sm:col-span-3">
                 <span className="mb-1 flex items-center justify-between font-semibold text-slate-700">
-                  <span>{mode === "cut_margin_only" ? "供应商底价（不变）" : "砍价后供应商底价"}</span>
+                  <span>
+                    {mode === "cut_margin_only" ? "供应商底价（不变）" : "砍价后供应商底价"}
+                    {mode !== "cut_margin_only" && <span className="ml-0.5 text-rose-500">*</span>}
+                  </span>
                 </span>
                 <input
                   type="number"
@@ -377,7 +396,12 @@ export function SupplierRequoteModal({
                   disabled={mode === "cut_margin_only"}
                   value={costPrice}
                   onChange={(e) => setCostPrice(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right font-mono text-sm font-bold text-slate-900 outline-none focus:border-[#2F567E] disabled:bg-slate-100 disabled:text-slate-500"
+                  {...requiredFieldDataAttrs(submitted && costInvalid, costInvalid)}
+                  className={`h-9 w-full rounded-lg border px-2.5 text-right font-mono text-sm font-bold text-slate-900 outline-none transition disabled:bg-slate-100 disabled:text-slate-500 ${requiredFieldClass({
+                    missing: costInvalid,
+                    error: submitted && costInvalid,
+                    disabled: mode === "cut_margin_only",
+                  })}`}
                 />
               </label>
 
@@ -404,7 +428,9 @@ export function SupplierRequoteModal({
               </label>
 
               <label className="block text-xs sm:col-span-2">
-                <span className="mb-1 block font-semibold text-slate-700">本月汇率</span>
+                <span className="mb-1 block font-semibold text-slate-700">
+                  本月汇率{quoteCurrency !== "CNY" && <span className="ml-0.5 text-rose-500">*</span>}
+                </span>
                 <input
                   type="number"
                   step="any"
@@ -412,7 +438,12 @@ export function SupplierRequoteModal({
                   disabled={quoteCurrency === "CNY"}
                   value={quoteCurrency === "CNY" ? "1" : exchangeRate}
                   onChange={(e) => setExchangeRate(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right font-mono text-sm outline-none focus:border-[#2F567E] disabled:bg-slate-100"
+                  {...requiredFieldDataAttrs(submitted && rateInvalid, rateInvalid)}
+                  className={`h-9 w-full rounded-lg border px-2.5 text-right font-mono text-sm outline-none transition disabled:bg-slate-100 ${requiredFieldClass({
+                    missing: rateInvalid,
+                    error: submitted && rateInvalid,
+                    disabled: quoteCurrency === "CNY",
+                  })}`}
                 />
               </label>
 
@@ -491,7 +522,9 @@ export function SupplierRequoteModal({
             {/* Lead time (exact number) + Optional Weight + Supplier Link */}
             <div className="mt-3 grid gap-3 sm:grid-cols-12">
               <div className="text-xs sm:col-span-4">
-                <span className="mb-1 block font-semibold text-slate-700">确切交期（天）*</span>
+                <span className="mb-1 block font-semibold text-slate-700">
+                  确切交期（天）<span className="ml-0.5 text-rose-500">*</span>
+                </span>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
@@ -499,7 +532,11 @@ export function SupplierRequoteModal({
                     step="1"
                     value={leadTimeDays}
                     onChange={(e) => setLeadTimeDays(e.target.value.replace(/[^\d]/g, ""))}
-                    className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2.5 text-right font-mono text-sm font-bold outline-none focus:border-[#2F567E]"
+                    {...requiredFieldDataAttrs(submitted && leadInvalid, leadInvalid)}
+                    className={`h-9 w-20 rounded-lg border px-2.5 text-right font-mono text-sm font-bold outline-none transition ${requiredFieldClass({
+                      missing: leadInvalid,
+                      error: submitted && leadInvalid,
+                    })}`}
                   />
                   <span className="text-slate-500">天</span>
                   <div className="flex flex-wrap gap-1">

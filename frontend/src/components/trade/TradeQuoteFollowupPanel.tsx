@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightCircle,
@@ -16,6 +16,12 @@ import {
   XCircle,
 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import type {
   TradeDeliveryScope,
@@ -147,6 +153,7 @@ export function TradeQuoteFollowupPanel({
   const [submitting, setSubmitting] = useState(false);
   const [deletingID, setDeletingID] = useState<number | null>(null);
   const [localError, setLocalError] = useState("");
+  const formRef = useRef<HTMLDivElement>(null);
 
   // Reset form state whenever the displayed order changes so draft text or
   // `markLost = true` from one quote can NEVER carry over to another quote.
@@ -187,6 +194,7 @@ export function TradeQuoteFollowupPanel({
       const msg = "请填写客户跟进内容";
       setLocalError(msg);
       onError?.(msg);
+      focusFirstInvalidAfterRender(() => formRef.current);
       return;
     }
     if (markLost && !canMarkLost) {
@@ -289,7 +297,7 @@ export function TradeQuoteFollowupPanel({
       )}
 
       {canManage && order.stage !== "cancelled" && (
-        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+        <div ref={formRef} className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex flex-wrap gap-1">
               {(Object.keys(FOLLOWUP_CHANNEL_META) as TradeQuoteFollowupChannel[]).map((ch) => (
@@ -341,17 +349,29 @@ export function TradeQuoteFollowupPanel({
             )}
           </div>
           <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-            <textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              rows={2}
-              placeholder={
-                markLost
-                  ? "填写未成交 / 丢单原因（例如：价格高于竞品、客户取消项目、交期不满足）..."
-                  : "记录客户反馈、目标价、货期要求或下一步推进计划..."
-              }
-              className="min-w-0 flex-1 resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#2F567E]"
-            />
+            <div className="min-w-0 flex-1">
+              <textarea
+                value={content}
+                onChange={(e) => {
+                  setContent(e.target.value);
+                  if (localError) setLocalError("");
+                }}
+                rows={2}
+                placeholder={
+                  markLost
+                    ? "必填：填写未成交 / 丢单原因（例如：价格高于竞品、客户取消项目、交期不满足）..."
+                    : "必填：记录客户反馈、目标价、货期要求或下一步推进计划..."
+                }
+                {...requiredFieldDataAttrs(Boolean(localError) && isBlank(content), markLost && isBlank(content))}
+                className={`w-full resize-none rounded-lg border px-3 py-2 text-xs text-slate-800 outline-none transition ${requiredFieldClass({
+                  missing: markLost && isBlank(content),
+                  error: Boolean(localError) && isBlank(content),
+                })}`}
+              />
+              {Boolean(localError) && isBlank(content) && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600">{localError}</p>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void submitFollowup()}
@@ -461,8 +481,10 @@ export function TradeQuoteFollowupQuickModal({
   const [nextDate, setNextDate] = useState(() => defaultDateInput(2));
   const [content, setContent] = useState("");
   const [markLost, setMarkLost] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const isQuoteStage =
     order.stage === "inquiry" ||
@@ -485,10 +507,12 @@ export function TradeQuoteFollowupQuickModal({
 
   const submit = async () => {
     setLocalError("");
+    setSubmitted(true);
     if (!content.trim() && !markLost) {
       const msg = "请填写跟进内容";
       setLocalError(msg);
       onError?.(msg);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
       return;
     }
     setSubmitting(true);
@@ -523,7 +547,7 @@ export function TradeQuoteFollowupQuickModal({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
+      <div ref={dialogRef} className="w-full max-w-lg overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">记录客户跟进</h3>
@@ -612,9 +636,13 @@ export function TradeQuoteFollowupQuickModal({
 
           <label className="block text-xs font-medium text-slate-600">
             {markLost ? "丢单原因" : "跟进内容"}
+            {!markLost && <span className="ml-0.5 text-rose-500">*</span>}
             <textarea
               value={content}
-              onChange={(e) => setContent(e.target.value)}
+              onChange={(e) => {
+                setContent(e.target.value);
+                if (localError) setLocalError("");
+              }}
               rows={3}
               autoFocus
               placeholder={
@@ -622,8 +650,15 @@ export function TradeQuoteFollowupQuickModal({
                   ? "填写未成交原因，提交后该报价单将自动归档为丢单..."
                   : "例如：已发最新报价单到客户 WhatsApp，客户确认数量后周五回复..."
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-[#2F567E]"
+              {...requiredFieldDataAttrs(submitted && !markLost && isBlank(content), !markLost && isBlank(content))}
+              className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm text-slate-800 outline-none transition ${requiredFieldClass({
+                missing: !markLost && isBlank(content),
+                error: submitted && !markLost && isBlank(content),
+              })}`}
             />
+            {submitted && !markLost && isBlank(content) && (
+              <span className="mt-1 block text-[11px] font-medium text-rose-600">请填写跟进内容</span>
+            )}
           </label>
         </div>
 
@@ -696,8 +731,10 @@ export function ConvertQuoteToOrderModal({
     }
     return map;
   });
+  const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -712,7 +749,22 @@ export function ConvertQuoteToOrderModal({
 
   const submit = async () => {
     setLocalError("");
-    const normalizedCur = currency.trim().toUpperCase() || "USD";
+    setSubmitted(true);
+    if (isBlank(dealDate)) {
+      const msg = "请选择成交日期";
+      setLocalError(msg);
+      onError?.(msg);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
+      return;
+    }
+    const normalizedCur = currency.trim().toUpperCase();
+    if (!normalizedCur) {
+      const msg = "请填写收款币种";
+      setLocalError(msg);
+      onError?.(msg);
+      focusFirstInvalidAfterRender(() => dialogRef.current);
+      return;
+    }
     let parsedRate: number | undefined;
     if (exchangeRate.trim() !== "") {
       const fx = Number(exchangeRate);
@@ -720,6 +772,7 @@ export function ConvertQuoteToOrderModal({
         const msg = "结汇汇率必须为大于 0 的数字";
         setLocalError(msg);
         onError?.(msg);
+        focusFirstInvalidAfterRender(() => dialogRef.current);
         return;
       }
       parsedRate = fx;
@@ -787,7 +840,7 @@ export function ConvertQuoteToOrderModal({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
+      <div ref={dialogRef} className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-5 w-5 text-emerald-600" />
@@ -815,26 +868,38 @@ export function ConvertQuoteToOrderModal({
           )}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <label className="text-xs font-medium text-slate-600">
-              成交日期
+              成交日期<span className="ml-0.5 text-rose-500">*</span>
               <input
                 type="date"
                 value={dealDate}
-                onChange={(e) => setDealDate(e.target.value)}
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-[#2F567E]"
+                onChange={(e) => {
+                  setDealDate(e.target.value);
+                  if (localError) setLocalError("");
+                }}
+                {...requiredFieldDataAttrs(submitted && isBlank(dealDate), isBlank(dealDate))}
+                className={`mt-1 h-9 w-full rounded-lg border px-2.5 text-sm outline-none transition ${requiredFieldClass({
+                  missing: isBlank(dealDate),
+                  error: submitted && isBlank(dealDate),
+                })}`}
               />
             </label>
             <label className="text-xs font-medium text-slate-600">
-              收款币种
+              收款币种<span className="ml-0.5 text-rose-500">*</span>
               <input
                 list="trade-currency-options"
                 value={currency}
                 onChange={(e) => {
                   const next = e.target.value.toUpperCase();
                   setCurrency(next);
+                  if (localError) setLocalError("");
                   if (next === "CNY") setExchangeRate("1");
                   else if (exchangeRate.trim() === "1") setExchangeRate("");
                 }}
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2.5 text-sm uppercase outline-none focus:border-[#2F567E]"
+                {...requiredFieldDataAttrs(submitted && isBlank(currency), isBlank(currency))}
+                className={`mt-1 h-9 w-full rounded-lg border px-2.5 text-sm uppercase outline-none transition ${requiredFieldClass({
+                  missing: isBlank(currency),
+                  error: submitted && isBlank(currency),
+                })}`}
               />
             </label>
             <label className="text-xs font-medium text-slate-600">

@@ -1,8 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Calculator, Check, Loader2, Truck, X } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import type { TradeOrder } from "@/types";
 import { getOrderProfitMissingFields } from "@/lib/trade/completeness";
 
@@ -29,8 +34,10 @@ export function TradeProfitSupplementModal({
   const [quotedFreight, setQuotedFreight] = useState("");
   const [exchangeRate, setExchangeRate] = useState("");
   const [paymentFee, setPaymentFee] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const orderId = order?.id ?? null;
 
@@ -51,6 +58,7 @@ export function TradeProfitSupplementModal({
     setQuotedFreight(order.quoted_freight_amount > 0 ? String(order.quoted_freight_amount) : "");
     setExchangeRate(order.quote_exchange_rate_cny > 0 ? String(order.quote_exchange_rate_cny) : "");
     setPaymentFee((order.payment_fee_amount ?? 0) > 0 ? String(order.payment_fee_amount) : "");
+    setSubmitted(false);
     setError("");
     // Reset only when switching to a different order so background WS updates never wipe user edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -72,6 +80,22 @@ export function TradeProfitSupplementModal({
   const currency = (order.currency || "USD").toUpperCase();
   const isForeignCurrency = currency !== "CNY";
   const missingFields = getOrderProfitMissingFields(order);
+  const missingCodes = new Set(missingFields.map((m) => m.code));
+  const freightAmountNum = freightAmount.trim() === "" ? 0 : Number(freightAmount);
+  const freightRateNum = freightRate.trim() === "" ? 0 : Number(freightRate);
+  const exchangeRateNum = exchangeRate.trim() === "" ? 0 : Number(exchangeRate);
+  const freightAmountMissing =
+    missingCodes.has("actual_freight") &&
+    freightMode !== "customer_forwarder" &&
+    (!Number.isFinite(freightAmountNum) || freightAmountNum <= 0);
+  const freightRateMissing =
+    freightCurrency !== "CNY" &&
+    freightAmountNum > 0 &&
+    (!Number.isFinite(freightRateNum) || freightRateNum <= 0);
+  const exchangeRateMissing =
+    isForeignCurrency &&
+    missingCodes.has("exchange_rate") &&
+    (!Number.isFinite(exchangeRateNum) || exchangeRateNum <= 0);
   const canEditFreight = Boolean(order.access?.can_view_profit || order.access?.can_edit_freight_cost);
   // Mirror backend SupplementOrderProfit RBAC strictly: only profit viewers OR the order's owner
   // with customer-pricing visibility may submit customer-side fields (prevents 400/403 rejection
@@ -91,6 +115,7 @@ export function TradeProfitSupplementModal({
     actual_freight_notes?: string;
     freight_mode?: "quoted" | "customer_forwarder";
   }) => {
+    setSubmitted(true);
     setSaving(true);
     setError("");
     try {
@@ -184,6 +209,7 @@ export function TradeProfitSupplementModal({
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存补全配置失败");
+      focusFirstInvalidAfterRender(() => dialogRef.current);
     } finally {
       setSaving(false);
     }
@@ -197,6 +223,7 @@ export function TradeProfitSupplementModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-5 py-4">
@@ -319,14 +346,22 @@ export function TradeProfitSupplementModal({
                       value={freightAmount}
                       onChange={(e) => setFreightAmount(e.target.value)}
                       placeholder={isDomestic ? "如 23，到付可点右上按钮" : "如 480"}
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                      {...requiredFieldDataAttrs(
+                        submitted && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
+                        freightAmountMissing,
+                      )}
+                      className={`h-9 w-full rounded-lg border px-3 font-mono text-sm outline-none transition ${requiredFieldClass({
+                        missing: freightAmountMissing,
+                        error: submitted && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
+                        normalClass: "border-slate-300 bg-white focus:border-[#2F567E]",
+                      })}`}
                     />
                   </div>
                 </div>
                 {freightCurrency !== "CNY" && (
                   <div>
                     <div className="mb-1 text-[11px] text-slate-500">
-                      运费汇率（1 {freightCurrency} = ? CNY）
+                      运费汇率（1 {freightCurrency} = ? CNY）<span className="text-rose-500"> *</span>
                     </div>
                     <input
                       type="number"
@@ -335,8 +370,18 @@ export function TradeProfitSupplementModal({
                       value={freightRate}
                       onChange={(e) => setFreightRate(e.target.value)}
                       placeholder="如 7.20"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                      {...requiredFieldDataAttrs(submitted && freightRateMissing, freightRateMissing)}
+                      className={`h-9 w-full rounded-lg border px-3 font-mono text-sm outline-none transition ${requiredFieldClass({
+                        missing: freightRateMissing,
+                        error: submitted && freightRateMissing,
+                        normalClass: "border-slate-300 bg-white focus:border-[#2F567E]",
+                      })}`}
                     />
+                    {submitted && freightRateMissing && (
+                      <p className="mt-1 text-[11px] font-medium text-rose-600">
+                        请填写有效的 {freightCurrency} 兑人民币汇率
+                      </p>
+                    )}
                   </div>
                 )}
                 <div className={freightCurrency !== "CNY" ? "sm:col-span-2" : ""}>
@@ -360,7 +405,7 @@ export function TradeProfitSupplementModal({
                 {isForeignCurrency && (
                   <div>
                     <div className="mb-1 text-[11px] text-slate-500">
-                      结汇汇率（1 {currency} = ? CNY）
+                      结汇汇率（1 {currency} = ? CNY）{missingCodes.has("exchange_rate") && <span className="text-rose-500"> *</span>}
                     </div>
                     <input
                       type="number"
@@ -369,7 +414,15 @@ export function TradeProfitSupplementModal({
                       value={exchangeRate}
                       onChange={(e) => setExchangeRate(e.target.value)}
                       placeholder="如 7.20"
-                      className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm outline-none focus:border-[#2F567E]"
+                      {...requiredFieldDataAttrs(
+                        submitted && exchangeRate.trim() !== "" && (!Number.isFinite(exchangeRateNum) || exchangeRateNum <= 0),
+                        exchangeRateMissing,
+                      )}
+                      className={`h-9 w-full rounded-lg border px-3 font-mono text-sm outline-none transition ${requiredFieldClass({
+                        missing: exchangeRateMissing,
+                        error: submitted && exchangeRate.trim() !== "" && (!Number.isFinite(exchangeRateNum) || exchangeRateNum <= 0),
+                        normalClass: "border-slate-300 bg-white focus:border-[#2F567E]",
+                      })}`}
                     />
                   </div>
                 )}

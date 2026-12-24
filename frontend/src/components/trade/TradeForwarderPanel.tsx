@@ -16,6 +16,12 @@ import {
   Truck,
 } from "lucide-react";
 import api from "@/lib/api";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import type { TradeDeliveryScope, TradeOrder } from "@/types";
 
 export const FORWARDER_HUB_PRESETS = [
@@ -217,9 +223,13 @@ export function TradeForwarderPanel({
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const submitLockRef = useRef(false);
+  const panelRef = useRef<HTMLElement>(null);
 
   const domestic = draft.delivery_scope === "domestic";
+  const hubMissing = editable && !domestic && isBlank(draft.forwarder_hub);
+  const statusPending = editable && !domestic && order.stage === "forwarder" && draft.forwarder_status === "待发货代";
 
   useEffect(() => {
     onDirtyChange?.(dirty || saving || advancing);
@@ -230,6 +240,7 @@ export function TradeForwarderPanel({
     setDraft(draftFromOrder(order));
     setDirty(false);
     setSaved(false);
+    setSubmitted(false);
     setError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.id]);
@@ -296,8 +307,16 @@ export function TradeForwarderPanel({
         ? "已发往货代"
         : draft.forwarder_status;
 
-    if (!domestic && effectiveStatus !== "待发货代" && !hub) {
+    if (!domestic && (thenAdvance || effectiveStatus !== "待发货代") && !hub) {
+      setSubmitted(true);
       setError("请先选择或填写发往的货代网点（如上海货代、宁波货代）");
+      focusFirstInvalidAfterRender(() => panelRef.current);
+      return;
+    }
+    if (!domestic && thenAdvance && effectiveStatus === "待发货代") {
+      setSubmitted(true);
+      setError("转国际发货前，请先将状态标记为「已发往货代」或「货代已签收」");
+      focusFirstInvalidAfterRender(() => panelRef.current);
       return;
     }
     submitLockRef.current = true;
@@ -334,6 +353,7 @@ export function TradeForwarderPanel({
       }
       setDirty(false);
       setSaved(true);
+      setSubmitted(false);
       setDraft(draftFromOrder(response.data));
       onDirtyChange?.(false);
       await onSaved(response.data);
@@ -386,6 +406,7 @@ export function TradeForwarderPanel({
 
   return (
     <section
+      ref={panelRef}
       className={`mt-4 rounded-xl border p-3.5 sm:p-4 ${
         domestic
           ? "border-emerald-200/90 bg-gradient-to-b from-emerald-50/60 to-white"
@@ -497,13 +518,13 @@ export function TradeForwarderPanel({
               <button
                 type="button"
                 onClick={() => void save(true)}
-                disabled={saving || advancing || !readyToAdvance}
+                disabled={saving || advancing}
                 title={
                   domestic
                     ? "保存国内发货记录并直接完成本订单（无需国际物流）"
                     : readyToAdvance
                       ? "保存发往货代资料并推进到国际发货（走 DHL 等）"
-                      : "请先选择货代网点并标记为已发往货代或货代已签收"
+                      : "点击后将定位未填的货代网点或状态"
                 }
                 className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-white transition disabled:opacity-45 ${
                   domestic
@@ -532,10 +553,25 @@ export function TradeForwarderPanel({
       )}
 
       {/* Step 1: Forwarder Hub OR Domestic Delivery Method */}
-      <div className="mt-3.5 rounded-lg border border-slate-200/80 bg-white p-3">
+      <div
+        className={`mt-3.5 rounded-lg border bg-white p-3 transition ${
+          hubMissing ? "border-rose-300" : "border-slate-200/80"
+        }`}
+      >
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           <MapPin className={`h-3.5 w-3.5 ${domestic ? "text-emerald-600" : "text-indigo-500"}`} />
-          {domestic ? "1. 国内交付方式（选填，默认国内直发）" : "1. 发往哪个货代网点 *"}
+          {domestic ? (
+            "1. 国内交付方式（选填，默认国内直发）"
+          ) : (
+            <>
+              1. 发往哪个货代网点 <span className="text-rose-500">*</span>
+              {hubMissing && (
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">
+                  待填写
+                </span>
+              )}
+            </>
+          )}
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5">
           {(domestic ? DOMESTIC_DELIVERY_PRESETS : FORWARDER_HUB_PRESETS).map((preset) => {
@@ -563,7 +599,13 @@ export function TradeForwarderPanel({
 
         <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
           <label className="block text-xs text-slate-500">
-            {domestic ? "交付方式 / 国内发往城市" : "自定义 / 确认货代网点 *"}
+            {domestic ? (
+              "交付方式 / 国内发往城市"
+            ) : (
+              <>
+                自定义 / 确认货代网点 <span className="text-rose-500">*</span>
+              </>
+            )}
             <input
               value={draft.forwarder_hub}
               disabled={!editable}
@@ -572,10 +614,21 @@ export function TradeForwarderPanel({
               placeholder={
                 domestic
                   ? "例如：国内直发、客户自提、发苏州客户仓库"
-                  : "点击上方上海/宁波货代，或手动输入"
+                  : "必填：点击上方上海/宁波货代，或手动输入"
               }
-              className={`mt-1 ${inputClass}`}
+              {...requiredFieldDataAttrs(submitted && hubMissing, hubMissing)}
+              className={`mt-1 ${inputClass} ${requiredFieldClass({
+                missing: hubMissing,
+                error: submitted && hubMissing,
+                disabled: !editable,
+                normalClass: "",
+              })}`}
             />
+            {submitted && hubMissing && (
+              <span className="mt-1 block text-[11px] font-medium text-rose-600">
+                请选择或填写目标货代网点
+              </span>
+            )}
           </label>
           <label className="block text-xs text-slate-500">
             {domestic ? "国内收件人 / 联系电话（可选）" : "货代公司 / 联系人（可选）"}
@@ -605,10 +658,26 @@ export function TradeForwarderPanel({
       </div>
 
       {/* Step 2: Dispatch Status */}
-      <div className="mt-3 rounded-lg border border-slate-200/80 bg-white p-3">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+      <div
+        {...requiredFieldDataAttrs(submitted && statusPending, statusPending)}
+        className={`mt-3 rounded-lg border bg-white p-3 transition ${requiredFieldClass({
+          missing: statusPending,
+          error: submitted && statusPending,
+          disabled: !editable,
+          normalClass: "border-slate-200/80",
+        })}`}
+      >
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-700">
           <CheckCircle2 className={`h-3.5 w-3.5 ${domestic ? "text-emerald-600" : "text-indigo-500"}`} />
-          {domestic ? "2. 国内发货进度 *" : "2. 国内发往货代进度 *"}
+          <span>
+            {domestic ? "2. 国内发货进度" : "2. 国内发往货代进度"}{" "}
+            <span className="text-rose-500">*</span>
+          </span>
+          {statusPending && (
+            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">
+              推进前请切换为「已发往货代」或「货代已签收」
+            </span>
+          )}
         </div>
         <div className="mt-2 grid gap-2 sm:grid-cols-3">
           {FORWARDER_STATUS_OPTIONS.map((opt) => {

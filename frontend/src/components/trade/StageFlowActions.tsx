@@ -1,16 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   BellRing,
+  ChevronRight,
   ClipboardCheck,
   Loader2,
   RotateCcw,
   UserRound,
   X,
 } from "lucide-react";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 
 const ROLLBACK_QUICK_REASONS = [
   "型号 / SKU 信息需核对",
@@ -35,6 +42,7 @@ interface StageFlowActionsProps {
   onReturn?: (reason: string) => void;
   onAdvance?: () => void;
   onRework: () => void;
+  onJumpToBlocker?: (blocker: string) => void;
 }
 
 export function StageFlowActions({
@@ -51,10 +59,12 @@ export function StageFlowActions({
   onReturn,
   onAdvance,
   onRework,
+  onJumpToBlocker,
 }: StageFlowActionsProps) {
   const [returnModalOpen, setReturnModalOpen] = useState(false);
   const [returnReason, setReturnReason] = useState("");
   const [returnReasonError, setReturnReasonError] = useState("");
+  const returnDialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!returnModalOpen) return;
@@ -87,6 +97,7 @@ export function StageFlowActions({
     const trimmed = returnReason.trim();
     if (!trimmed) {
       setReturnReasonError("请填写具体需要修改的内容或退回原因，方便目标成员在任务中心直接处理。");
+      focusFirstInvalidAfterRender(() => returnDialogRef.current);
       return;
     }
     setReturnModalOpen(false);
@@ -107,14 +118,42 @@ export function StageFlowActions({
         </div>
 
         {blockers.length > 0 && (
-          <div className="mt-3 hidden rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 md:block">
-            <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
-              <ClipboardCheck className="h-4 w-4" />
-              推进前还需完成
+          <div className="mt-3 hidden rounded-lg border border-rose-200 bg-rose-50/75 px-3 py-2.5 md:block">
+            <div className="flex items-center justify-between gap-2 text-sm font-semibold text-rose-800">
+              <span className="flex items-center gap-2">
+                <ClipboardCheck className="h-4 w-4" />
+                推进前还需完成（{blockers.length} 项）
+              </span>
+              {onJumpToBlocker && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToBlocker(blockers[0])}
+                  className="inline-flex items-center gap-0.5 rounded-md border border-rose-300 bg-white px-2 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                >
+                  定位第一项红框
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            <ul className="mt-1.5 space-y-1 text-xs leading-5 text-amber-700">
+            <ul className="mt-1.5 space-y-1 text-xs leading-5 text-rose-700">
               {blockers.map((blocker) => (
-                <li key={blocker}>· {blocker}</li>
+                <li key={blocker}>
+                  {onJumpToBlocker ? (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToBlocker(blocker)}
+                      className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-0.5 text-left transition hover:bg-rose-100/70"
+                    >
+                      <span>· {blocker}</span>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-rose-600">
+                        去补充
+                        <ChevronRight className="h-3 w-3" />
+                      </span>
+                    </button>
+                  ) : (
+                    <span>· {blocker}</span>
+                  )}
+                </li>
               ))}
             </ul>
           </div>
@@ -184,7 +223,10 @@ export function StageFlowActions({
             }
           }}
         >
-          <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:rounded-xl">
+          <div
+            ref={returnDialogRef}
+            className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:rounded-xl"
+          >
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-5">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -247,7 +289,12 @@ export function StageFlowActions({
                     if (returnReasonError) setReturnReasonError("");
                   }}
                   placeholder="请具体说明哪个字段、型号、数量或资料需要修改，例如：型号 6SL3120 缺少电压后缀，请核对数量后重提"
-                  className="mt-1.5 min-h-28 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm leading-6 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100"
+                  {...requiredFieldDataAttrs(Boolean(returnReasonError) && isBlank(returnReason), isBlank(returnReason))}
+                  className={`mt-1.5 min-h-28 w-full resize-y rounded-lg border px-3 py-2 text-sm leading-6 outline-none transition ${requiredFieldClass({
+                    missing: isBlank(returnReason),
+                    error: Boolean(returnReasonError) && isBlank(returnReason),
+                    normalClass: "border-slate-200 bg-white focus:border-amber-400 focus:ring-2 focus:ring-amber-100",
+                  })}`}
                 />
               </label>
 

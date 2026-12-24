@@ -2,6 +2,11 @@
 
 import { useMemo, useRef, useState } from "react";
 import { Building2, UserRound, X } from "lucide-react";
+import {
+  REQUIRED_ERROR_RING_CLASS,
+  REQUIRED_MISSING_RING_CLASS,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 
 export interface RecipientDirectoryItem {
   id: string;
@@ -18,6 +23,10 @@ interface MailRecipientInputProps {
   contacts: RecipientDirectoryItem[];
   placeholder?: string;
   rightSlot?: React.ReactNode;
+  required?: boolean;
+  invalid?: boolean;
+  missing?: boolean;
+  errorMessage?: string;
 }
 
 function parseTokens(raw: string): string[] {
@@ -44,6 +53,10 @@ export default function MailRecipientInput({
   contacts,
   placeholder,
   rightSlot,
+  required = false,
+  invalid = false,
+  missing = false,
+  errorMessage,
 }: MailRecipientInputProps) {
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
@@ -95,14 +108,24 @@ export default function MailRecipientInput({
     inputRef.current?.focus();
   };
 
+  const isMissing = required && missing && !draft.trim();
+  const hasError = invalid || Boolean(errorMessage);
+
   return (
-    <div className="relative border-b border-slate-200 focus-within:border-slate-900">
+    <div className="relative">
       <div
-        className="flex min-h-10 flex-wrap items-center gap-1.5 py-1.5 pl-1 pr-1"
+        className={`flex min-h-10 flex-wrap items-center gap-1.5 rounded-lg border py-1.5 pl-1.5 pr-1.5 transition ${
+          hasError
+            ? REQUIRED_ERROR_RING_CLASS
+            : isMissing
+              ? REQUIRED_MISSING_RING_CLASS
+              : "border-transparent border-b-slate-200 rounded-none focus-within:border-b-slate-900"
+        }`}
         onClick={() => inputRef.current?.focus()}
       >
-        <span className="w-12 shrink-0 pl-1 text-xs font-medium text-slate-400">
+        <span className="w-14 shrink-0 pl-1 text-xs font-medium text-slate-500">
           {label}
+          {required && <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>}
         </span>
         {tokens.map((token, index) => (
           <span
@@ -131,6 +154,7 @@ export default function MailRecipientInput({
           autoCorrect="off"
           spellCheck={false}
           value={draft}
+          {...requiredFieldDataAttrs(hasError, isMissing)}
           onFocus={() => setFocused(true)}
           onBlur={() => {
             window.setTimeout(() => {
@@ -171,6 +195,11 @@ export default function MailRecipientInput({
         />
         {rightSlot && <div className="ml-auto flex shrink-0 items-center gap-1">{rightSlot}</div>}
       </div>
+      {errorMessage && (
+        <div role="alert" className="mt-1 px-2 text-xs font-medium text-rose-600">
+          {errorMessage}
+        </div>
+      )}
 
       {focused && suggestions.length > 0 && (
         <div className="absolute left-12 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10">

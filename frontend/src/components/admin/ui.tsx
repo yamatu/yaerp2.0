@@ -21,6 +21,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { acquirePageScrollLock } from '@/lib/scrollLock'
+import { requiredFieldClass, requiredFieldDataAttrs } from '@/lib/formValidation'
 import {
   forwardRef,
   useEffect,
@@ -119,17 +120,55 @@ export function IconButton({ icon: Icon, label, variant = 'secondary', loading, 
 /* Form controls                                                       */
 /* ------------------------------------------------------------------ */
 
-export const controlClass =
-  'block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9'
+const controlNormalTone =
+  'border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12'
 
-export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function TextInput({ className, ...rest }, ref) {
-  return <input ref={ref} className={cx(controlClass, className)} {...rest} />
+const controlBaseClass =
+  'block h-10 w-full rounded-lg border px-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9'
+
+export const controlClass = `${controlBaseClass} ${controlNormalTone}`
+
+export interface TextInputProps extends InputHTMLAttributes<HTMLInputElement> {
+  invalid?: boolean
+  missing?: boolean
+}
+
+export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function TextInput(
+  { className, invalid = false, missing = false, disabled, ...rest },
+  ref,
+) {
+  return (
+    <input
+      ref={ref}
+      disabled={disabled}
+      {...requiredFieldDataAttrs(!disabled && invalid, !disabled && missing)}
+      className={cx(
+        controlBaseClass,
+        requiredFieldClass({ error: invalid, missing, disabled, normalClass: controlNormalTone }),
+        className,
+      )}
+      {...rest}
+    />
+  )
 })
 
-export function SelectInput({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+export interface SelectInputProps extends SelectHTMLAttributes<HTMLSelectElement> {
+  invalid?: boolean
+  missing?: boolean
+}
+
+export function SelectInput({ className, invalid = false, missing = false, disabled, children, ...rest }: SelectInputProps) {
   return (
     <span className={cx('relative inline-flex w-full items-center', className)}>
-      <select className={cx('ui-select h-10 w-full rounded-lg border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-800 outline-none transition focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9')} {...rest}>
+      <select
+        disabled={disabled}
+        {...requiredFieldDataAttrs(!disabled && invalid, !disabled && missing)}
+        className={cx(
+          'ui-select h-10 w-full rounded-lg border pl-3 pr-8 text-sm text-slate-800 outline-none transition disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 md:h-9',
+          requiredFieldClass({ error: invalid, missing, disabled, normalClass: controlNormalTone }),
+        )}
+        {...rest}
+      >
         {children}
       </select>
       <ChevronDown className="pointer-events-none absolute right-2.5 h-4 w-4 text-slate-400" aria-hidden />
@@ -154,6 +193,8 @@ interface SearchSelectProps {
   searchPlaceholder?: string
   emptyText?: string
   disabled?: boolean
+  invalid?: boolean
+  missing?: boolean
   className?: string
   'aria-label'?: string
 }
@@ -161,7 +202,7 @@ interface SearchSelectProps {
 const SEARCH_SELECT_LIMIT = 200
 
 /** Select with a search box, for lists too long for a native select. */
-export function SearchSelect({ value, onChange, options, placeholder = '请选择', searchPlaceholder = '搜索', emptyText = '没有匹配的选项', disabled, className, 'aria-label': ariaLabel }: SearchSelectProps) {
+export function SearchSelect({ value, onChange, options, placeholder = '请选择', searchPlaceholder = '搜索', emptyText = '没有匹配的选项', disabled, invalid = false, missing = false, className, 'aria-label': ariaLabel }: SearchSelectProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -214,7 +255,12 @@ export function SearchSelect({ value, onChange, options, placeholder = '请选�
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
-        className={cx(controlClass, 'flex items-center gap-2 pr-2 text-left')}
+        {...requiredFieldDataAttrs(!disabled && invalid, !disabled && missing)}
+        className={cx(
+          controlBaseClass,
+          requiredFieldClass({ error: invalid, missing, disabled, normalClass: controlNormalTone }),
+          'flex items-center gap-2 pr-2 text-left',
+        )}
       >
         <span className={cx('min-w-0 flex-1 truncate', !selected && 'text-slate-400')}>
           {selected ? (selected.group ? `${selected.group} / ${selected.label}` : selected.label) : placeholder}
@@ -289,11 +335,19 @@ export function SearchSelect({ value, onChange, options, placeholder = '请选�
   )
 }
 
-export function TextArea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  invalid?: boolean
+  missing?: boolean
+}
+
+export function TextArea({ className, invalid = false, missing = false, disabled, ...rest }: TextAreaProps) {
   return (
     <textarea
+      disabled={disabled}
+      {...requiredFieldDataAttrs(!disabled && invalid, !disabled && missing)}
       className={cx(
-        'block w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12 disabled:bg-slate-50',
+        'block w-full resize-y rounded-lg border px-3 py-2 text-sm leading-6 text-slate-800 outline-none transition placeholder:text-slate-400 disabled:bg-slate-50',
+        requiredFieldClass({ error: invalid, missing, disabled, normalClass: controlNormalTone }),
         className,
       )}
       {...rest}
@@ -306,6 +360,7 @@ interface FieldProps {
   hint?: ReactNode
   error?: ReactNode
   required?: boolean
+  missing?: boolean
   className?: string
   children: ReactNode
   /** Extra element rendered on the right side of the label row. */
@@ -315,20 +370,25 @@ interface FieldProps {
 }
 
 /** Labelled form field with an optional explanatory hint below the control. */
-export function Field({ label, hint, error, required, className, children, aside, group }: FieldProps) {
+export function Field({ label, hint, error, required, missing, className, children, aside, group }: FieldProps) {
   const Tag = group ? 'div' : 'label'
   return (
     <Tag className={cx('block min-w-0', className)}>
       <span className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-slate-600">
-          {label}
-          {required && <span className="ml-0.5 text-rose-500">*</span>}
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600">
+          <span>
+            {label}
+            {required && <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>}
+          </span>
+          {required && missing && !error && (
+            <span className="rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+          )}
         </span>
         {aside}
       </span>
       {children}
       {error ? (
-        <span className="mt-1 block text-xs text-rose-600">{error}</span>
+        <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">{error}</span>
       ) : hint ? (
         <span className="mt-1 block text-xs leading-5 text-slate-500">{hint}</span>
       ) : null}

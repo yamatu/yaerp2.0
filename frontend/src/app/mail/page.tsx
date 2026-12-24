@@ -108,6 +108,12 @@ import {
 } from "@/lib/mailComposeImages";
 import { getStoredUser, isAdmin, saveCurrentUser } from "@/lib/auth";
 import { formatUserDisplayName } from "@/lib/formatUserName";
+import {
+  focusFirstInvalidAfterRender,
+  isBlank,
+  requiredFieldClass,
+  requiredFieldDataAttrs,
+} from "@/lib/formValidation";
 import { sanitizeRichHtml } from "@/lib/sanitizeHtml";
 import type { AuthUser } from "@/types";
 
@@ -820,6 +826,15 @@ export default function MailPage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [compose, setCompose] = useState<ComposeState | null>(null);
+  const [composeErrors, setComposeErrors] = useState<{ to?: string; subject?: string }>({});
+  const composeFormRef = useRef<HTMLDivElement | null>(null);
+  const [accountErrors, setAccountErrors] = useState<{
+    email_address?: string;
+    password?: string;
+    client_id?: string;
+    client_secret?: string;
+  }>({});
+  const accountFormRef = useRef<HTMLDivElement | null>(null);
   const [composeMinimized, setComposeMinimized] = useState(false);
   const composeMinimizedRef = useRef(false);
   composeMinimizedRef.current = composeMinimized;
@@ -2295,6 +2310,34 @@ export default function MailPage() {
   };
 
   const saveAccount = async () => {
+    const nextAccErrors: {
+      email_address?: string;
+      password?: string;
+      client_id?: string;
+      client_secret?: string;
+    } = {};
+    if (isBlank(accountInput.email_address)) {
+      nextAccErrors.email_address = "请填写邮箱地址";
+    } else if (!/^\S+@\S+\.\S+$/.test(accountInput.email_address.trim())) {
+      nextAccErrors.email_address = "请输入有效的邮箱地址";
+    }
+    if (accountInput.provider === "imap") {
+      if (!editingAccountID && isBlank(accountInput.password)) {
+        nextAccErrors.password = "请填写邮箱密码";
+      }
+    } else {
+      if (isBlank(accountInput.client_id)) nextAccErrors.client_id = "请填写应用 Client ID";
+      if (!editingAccountID && isBlank(accountInput.client_secret)) {
+        nextAccErrors.client_secret = "请填写应用 Client Secret";
+      }
+    }
+    if (Object.values(nextAccErrors).some(Boolean)) {
+      setAccountErrors(nextAccErrors);
+      setError("请补充标红的必填项后再保存。");
+      focusFirstInvalidAfterRender(() => accountFormRef.current);
+      return;
+    }
+    setAccountErrors({});
     setSavingAccount(true);
     setError("");
     setNotice("");
@@ -2762,14 +2805,23 @@ export default function MailPage() {
 
   const sendMessage = async () => {
     const recipients = splitAddresses(compose?.to || "");
+    const nextComposeErrors: { to?: string; subject?: string } = {};
     if (!compose || !recipients.length) {
-      setError("请填写收件人。");
+      nextComposeErrors.to = "请填写至少一位收件人";
+    } else if (compose.bulk && recipients.length < 2) {
+      nextComposeErrors.to = "群发邮件至少需要 2 位不同的收件人";
+    }
+    if (compose && isBlank(compose.subject)) {
+      nextComposeErrors.subject = "请填写邮件主题";
+    }
+    if (nextComposeErrors.to || nextComposeErrors.subject) {
+      setComposeErrors(nextComposeErrors);
+      setError(nextComposeErrors.to || nextComposeErrors.subject || "请补充必填项。");
+      focusFirstInvalidAfterRender(() => composeFormRef.current);
       return;
     }
-    if (compose.bulk && recipients.length < 2) {
-      setError("群发邮件至少需要 2 位不同的收件人。");
-      return;
-    }
+    if (!compose) return;
+    setComposeErrors({});
     setSending(true);
     setError("");
     try {
@@ -2811,6 +2863,7 @@ export default function MailPage() {
       if (res.code !== 0) throw new Error(res.message || "发送失败");
       const wasBulk = compose.bulk;
       setCompose(null);
+      setComposeErrors({});
       setComposeFiles([]);
       setComposeMinimized(false);
       if (wasBulk) {
@@ -3575,11 +3628,17 @@ export default function MailPage() {
                 </p>
               </div>
             </div>
-            <AccountForm
-              value={accountInput}
-              onChange={setAccountInput}
-              existing={false}
-            />
+            <div ref={accountFormRef}>
+              <AccountForm
+                value={accountInput}
+                onChange={(next) => {
+                  setAccountInput(next);
+                  setAccountErrors({});
+                }}
+                existing={false}
+                errors={accountErrors}
+              />
+            </div>
             <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <div className="flex items-start gap-2 text-xs text-slate-500">
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -5769,17 +5828,23 @@ export default function MailPage() {
                 </button>
               </div>
             )}
-            <AccountForm
-              value={accountInput}
-              onChange={setAccountInput}
-              existing={Boolean(editingAccountID)}
-              signatureCount={signatures.length}
-              onManageSignatures={() => {
-                setSettingsOpen(false);
-                resetSignatureEditor();
-                setSignaturesOpen(true);
-              }}
-            />
+            <div ref={accountFormRef}>
+              <AccountForm
+                value={accountInput}
+                onChange={(next) => {
+                  setAccountInput(next);
+                  setAccountErrors({});
+                }}
+                existing={Boolean(editingAccountID)}
+                errors={accountErrors}
+                signatureCount={signatures.length}
+                onManageSignatures={() => {
+                  setSettingsOpen(false);
+                  resetSignatureEditor();
+                  setSignaturesOpen(true);
+                }}
+              />
+            </div>
             {(error || notice) && (
               <StatusMessage error={error} notice={notice} />
             )}
@@ -6961,11 +7026,12 @@ export default function MailPage() {
                 <div className="mb-3 grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-0.5 sm:inline-flex">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       setCompose((current) =>
                         current ? { ...current, bulk: false } : current,
-                      )
-                    }
+                      );
+                      setComposeErrors({});
+                    }}
                     className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium sm:h-8 ${!compose.bulk ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
                   >
                     <Mail className="h-3.5 w-3.5" />
@@ -6973,13 +7039,14 @@ export default function MailPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       setCompose((current) =>
                         current
                           ? { ...current, bulk: true, cc: "", bcc: "" }
                           : current,
-                      )
-                    }
+                      );
+                      setComposeErrors({});
+                    }}
                     className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium sm:h-8 ${compose.bulk ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
                   >
                     <Users className="h-3.5 w-3.5" />
@@ -6997,15 +7064,22 @@ export default function MailPage() {
                   </option>
                 ))}
               </datalist>
-              <div className="space-y-1">
+              <div ref={composeFormRef} className="space-y-1.5">
                 <MailRecipientInput
                   label="收件人"
+                  required
                   value={compose.to}
-                  onChange={(next) =>
+                  missing={splitAddresses(compose.to).length < (compose.bulk ? 2 : 1)}
+                  invalid={Boolean(composeErrors.to)}
+                  errorMessage={composeErrors.to}
+                  onChange={(next) => {
                     setCompose((current) =>
                       current ? { ...current, to: next } : current,
-                    )
-                  }
+                    );
+                    if (composeErrors.to && splitAddresses(next).length >= (compose.bulk ? 2 : 1)) {
+                      setComposeErrors((prev) => ({ ...prev, to: undefined }));
+                    }
+                  }}
                   contacts={recipientDirectory}
                   placeholder={
                     compose.bulk
@@ -7061,22 +7135,40 @@ export default function MailPage() {
                     </>
                   )
                 )}
-                <div className="flex items-center border-b border-slate-200 focus-within:border-slate-900">
-                  <span className="w-12 shrink-0 pl-2 text-xs font-medium text-slate-400">
-                    主题
-                  </span>
-                  <input
-                    value={compose.subject}
-                    onChange={(event) =>
-                      setCompose((current) =>
-                        current
-                          ? { ...current, subject: event.target.value }
-                          : current,
-                      )
-                    }
-                    placeholder="输入邮件主题..."
-                    className="h-10 min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-slate-900 outline-none"
-                  />
+                <div>
+                  <div
+                    className={`flex items-center rounded-lg border px-1.5 transition ${requiredFieldClass({
+                      error: Boolean(composeErrors.subject),
+                      missing: isBlank(compose.subject),
+                      normalClass: "rounded-none border-transparent border-b-slate-200 focus-within:border-b-slate-900",
+                    })}`}
+                  >
+                    <span className="w-14 shrink-0 pl-1 text-xs font-medium text-slate-500">
+                      主题<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+                    </span>
+                    <input
+                      value={compose.subject}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setCompose((current) =>
+                          current
+                            ? { ...current, subject: next }
+                            : current,
+                        );
+                        if (composeErrors.subject && !isBlank(next)) {
+                          setComposeErrors((prev) => ({ ...prev, subject: undefined }));
+                        }
+                      }}
+                      placeholder="输入邮件主题..."
+                      {...requiredFieldDataAttrs(Boolean(composeErrors.subject), isBlank(compose.subject))}
+                      className="h-10 min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-slate-900 outline-none placeholder:text-slate-400"
+                    />
+                  </div>
+                  {composeErrors.subject && (
+                    <div role="alert" className="mt-1 px-2 text-xs font-medium text-rose-600">
+                      {composeErrors.subject}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="-mx-3 mt-3 flex items-center gap-2 overflow-x-auto border-b border-slate-100 px-3 pb-3 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
@@ -7710,15 +7802,27 @@ function AccountForm({
   value,
   onChange,
   existing,
+  errors = {},
   signatureCount = 0,
   onManageSignatures,
 }: {
   value: MailAccountInput;
   onChange: (value: MailAccountInput) => void;
   existing: boolean;
+  errors?: {
+    email_address?: string;
+    password?: string;
+    client_id?: string;
+    client_secret?: string;
+  };
   signatureCount?: number;
   onManageSignatures?: () => void;
 }) {
+  const emailMissing = isBlank(value.email_address);
+  const passwordMissing = !existing && isBlank(value.password);
+  const clientIdMissing = isBlank(value.client_id);
+  const clientSecretMissing = !existing && isBlank(value.client_secret);
+  const normalInput = "border-slate-200 bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12";
   return (
     <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-6">
       <label className="sm:col-span-2">
@@ -7738,7 +7842,7 @@ function AccountForm({
                   : false,
             })
           }
-          className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-400 disabled:bg-slate-50 sm:h-10"
+          className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#2F567E] disabled:bg-slate-50 sm:h-10"
         >
           <option value="imap">Poste.io / 标准 IMAP + SMTP</option>
           <option value="alimail">阿里邮箱 OpenAPI</option>
@@ -7752,8 +7856,13 @@ function AccountForm({
         </span>
       </label>
       <label>
-        <span className="mb-1.5 block text-xs font-medium text-slate-600">
-          邮箱地址
+        <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+          <span>
+            邮箱地址<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+          </span>
+          {emailMissing && !errors.email_address && (
+            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+          )}
         </span>
         <input
           type="email"
@@ -7762,8 +7871,18 @@ function AccountForm({
             onChange({ ...value, email_address: event.target.value })
           }
           placeholder="name@example.com"
-          className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+          {...requiredFieldDataAttrs(Boolean(errors.email_address), emailMissing)}
+          className={`h-11 w-full rounded-lg border px-3 text-sm outline-none transition sm:h-10 ${requiredFieldClass({
+            error: Boolean(errors.email_address),
+            missing: emailMissing,
+            normalClass: normalInput,
+          })}`}
         />
+        {errors.email_address && (
+          <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+            {errors.email_address}
+          </span>
+        )}
       </label>
       <label>
         <span className="mb-1.5 block text-xs font-medium text-slate-600">
@@ -7775,7 +7894,7 @@ function AccountForm({
             onChange({ ...value, display_name: event.target.value })
           }
           placeholder="你的姓名或部门"
-          className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+          className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] sm:h-10"
         />
       </label>
       {value.provider === "imap" ? (
@@ -7790,12 +7909,17 @@ function AccountForm({
                 onChange({ ...value, login_username: event.target.value })
               }
               placeholder="默认使用完整邮箱地址"
-              className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+              className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#2F567E] sm:h-10"
             />
           </label>
           <label>
-            <span className="mb-1.5 block text-xs font-medium text-slate-600">
-              邮箱密码
+            <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+              <span>
+                邮箱密码{!existing && <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>}
+              </span>
+              {passwordMissing && !errors.password && (
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+              )}
             </span>
             <input
               type="password"
@@ -7806,8 +7930,18 @@ function AccountForm({
               placeholder={
                 existing ? "留空则不修改密码" : "Poste.io 邮箱密码"
               }
-              className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+              {...requiredFieldDataAttrs(Boolean(errors.password), passwordMissing)}
+              className={`h-11 w-full rounded-lg border px-3 text-sm outline-none transition sm:h-10 ${requiredFieldClass({
+                error: Boolean(errors.password),
+                missing: passwordMissing,
+                normalClass: normalInput,
+              })}`}
             />
+            {errors.password && (
+              <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                {errors.password}
+              </span>
+            )}
           </label>
         </>
       ) : (
@@ -7821,7 +7955,7 @@ function AccountForm({
               onChange={(event) =>
                 onChange({ ...value, api_base_url: event.target.value })
               }
-              className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+              className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#2F567E] sm:h-10"
             >
               <option value="https://alimail-cn.aliyuncs.com">
                 中国站企业邮箱
@@ -7835,8 +7969,13 @@ function AccountForm({
             </select>
           </label>
           <label>
-            <span className="mb-1.5 block text-xs font-medium text-slate-600">
-              应用 Client ID
+            <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+              <span>
+                应用 Client ID<span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>
+              </span>
+              {clientIdMissing && !errors.client_id && (
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+              )}
             </span>
             <input
               value={value.client_id}
@@ -7844,12 +7983,27 @@ function AccountForm({
                 onChange({ ...value, client_id: event.target.value })
               }
               placeholder="阿里邮箱域管理后台创建的应用 ID"
-              className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+              {...requiredFieldDataAttrs(Boolean(errors.client_id), clientIdMissing)}
+              className={`h-11 w-full rounded-lg border px-3 text-sm outline-none transition sm:h-10 ${requiredFieldClass({
+                error: Boolean(errors.client_id),
+                missing: clientIdMissing,
+                normalClass: normalInput,
+              })}`}
             />
+            {errors.client_id && (
+              <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                {errors.client_id}
+              </span>
+            )}
           </label>
           <label className="sm:col-span-2">
-            <span className="mb-1.5 block text-xs font-medium text-slate-600">
-              应用 Client Secret
+            <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+              <span>
+                应用 Client Secret{!existing && <span className="ml-0.5 text-rose-500" aria-hidden="true">*</span>}
+              </span>
+              {clientSecretMissing && !errors.client_secret && (
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-500">待填</span>
+              )}
             </span>
             <input
               type="password"
@@ -7858,8 +8012,18 @@ function AccountForm({
                 onChange({ ...value, client_secret: event.target.value })
               }
               placeholder={existing ? "留空则不修改应用密钥" : "应用 Secret"}
-              className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400 sm:h-10"
+              {...requiredFieldDataAttrs(Boolean(errors.client_secret), clientSecretMissing)}
+              className={`h-11 w-full rounded-lg border px-3 text-sm outline-none transition sm:h-10 ${requiredFieldClass({
+                error: Boolean(errors.client_secret),
+                missing: clientSecretMissing,
+                normalClass: normalInput,
+              })}`}
             />
+            {errors.client_secret && (
+              <span role="alert" className="mt-1 block text-xs font-medium text-rose-600">
+                {errors.client_secret}
+              </span>
+            )}
             <span className="mt-1 block text-xs leading-5 text-slate-400">
               应用至少需要 Mail.ReadWrite.All、Mail.Send.All；同步公共通讯录还需要 SharedContact.Read.All。
             </span>

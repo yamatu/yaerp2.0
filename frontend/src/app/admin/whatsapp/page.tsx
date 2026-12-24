@@ -28,6 +28,7 @@ import {
 } from '@/components/admin/ui'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { focusFirstInvalidAfterRender, isBlank } from '@/lib/formValidation'
 import { WhatsAppAvatarImage } from '@/components/whatsapp/WhatsAppAvatarImage'
 import type { WhatsAppAccount, WhatsAppChat, WhatsAppSettings } from '@/types'
 
@@ -101,6 +102,8 @@ export default function WhatsAppAdminPage() {
   const [loadingChats, setLoadingChats] = useState(false)
   const [saving, setSaving] = useState(false)
   const [settingsError, setSettingsError] = useState('')
+  const [proxyFieldErrors, setProxyFieldErrors] = useState<{ proxy_host?: string; proxy_port?: string }>({})
+  const settingsFormRef = useRef<HTMLDivElement | null>(null)
   const [acting, setActing] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'pending' | 'attention'>('all')
   const chatRequestSequenceRef = useRef(0)
@@ -224,10 +227,20 @@ export default function WhatsAppAdminPage() {
   const settingsDirty = fingerprintOf(settings) !== savedFingerprint
 
   const saveSettings = async () => {
-    if (settings.proxy_type !== 'none' && (!settings.proxy_host.trim() || !settings.proxy_port)) {
-      setSettingsError('请填写代理主机和端口')
-      return
+    if (settings.proxy_type !== 'none') {
+      const nextProxyErrors: { proxy_host?: string; proxy_port?: string } = {}
+      if (isBlank(settings.proxy_host)) nextProxyErrors.proxy_host = '请填写代理主机'
+      if (!settings.proxy_port || settings.proxy_port < 1 || settings.proxy_port > 65535) {
+        nextProxyErrors.proxy_port = '请填写有效端口 (1–65535)'
+      }
+      if (nextProxyErrors.proxy_host || nextProxyErrors.proxy_port) {
+        setProxyFieldErrors(nextProxyErrors)
+        setSettingsError('请填写标红的代理主机和端口')
+        focusFirstInvalidAfterRender(() => settingsFormRef.current)
+        return
+      }
     }
+    setProxyFieldErrors({})
     setSaving(true)
     setSettingsError('')
     try {
@@ -456,7 +469,7 @@ export default function WhatsAppAdminPage() {
       </div>
 
       <SectionCard title="系统设置" description="仅管理员可见，对所有员工的 WhatsApp 会话生效。" icon={Server} iconTone="violet">
-        <div className="space-y-4">
+        <div ref={settingsFormRef} className="space-y-4">
           <div className="grid gap-2 md:grid-cols-2">
             <SwitchField
               label="启用 WhatsApp 服务"
@@ -473,18 +486,65 @@ export default function WhatsAppAdminPage() {
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <Field label="代理类型" hint="若 XTLS 代理开启了 WhatsApp 分流，以 XTLS 为准。" className="lg:col-span-1">
-              <SelectInput value={settings.proxy_type} onChange={(event) => setSettings((current) => ({ ...current, proxy_type: event.target.value as WhatsAppSettings['proxy_type'] }))}>
+              <SelectInput
+                value={settings.proxy_type}
+                onChange={(event) => {
+                  const val = event.target.value as WhatsAppSettings['proxy_type']
+                  setSettings((current) => ({ ...current, proxy_type: val }))
+                  if (val === 'none') {
+                    setProxyFieldErrors({})
+                    setSettingsError('')
+                  }
+                }}
+              >
                 <option value="none">不使用代理</option>
                 <option value="http">HTTP</option>
                 <option value="https">HTTPS</option>
                 <option value="socks5">SOCKS5</option>
               </SelectInput>
             </Field>
-            <Field label="代理主机" required={settings.proxy_type !== 'none'}>
-              <TextInput disabled={settings.proxy_type === 'none'} value={settings.proxy_host} onChange={(event) => setSettings((current) => ({ ...current, proxy_host: event.target.value }))} placeholder="127.0.0.1" />
+            <Field
+              label="代理主机"
+              required={settings.proxy_type !== 'none'}
+              missing={settings.proxy_type !== 'none' && isBlank(settings.proxy_host)}
+              error={proxyFieldErrors.proxy_host}
+            >
+              <TextInput
+                disabled={settings.proxy_type === 'none'}
+                missing={settings.proxy_type !== 'none' && isBlank(settings.proxy_host)}
+                invalid={Boolean(proxyFieldErrors.proxy_host)}
+                value={settings.proxy_host}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setSettings((current) => ({ ...current, proxy_host: val }))
+                  if (proxyFieldErrors.proxy_host && !isBlank(val)) {
+                    setProxyFieldErrors((prev) => ({ ...prev, proxy_host: undefined }))
+                  }
+                }}
+                placeholder="127.0.0.1"
+              />
             </Field>
-            <Field label="端口" required={settings.proxy_type !== 'none'}>
-              <TextInput type="number" disabled={settings.proxy_type === 'none'} value={settings.proxy_port || ''} onChange={(event) => setSettings((current) => ({ ...current, proxy_port: Number(event.target.value || 0) }))} placeholder="7890" />
+            <Field
+              label="端口"
+              required={settings.proxy_type !== 'none'}
+              missing={settings.proxy_type !== 'none' && !settings.proxy_port}
+              error={proxyFieldErrors.proxy_port}
+            >
+              <TextInput
+                type="number"
+                disabled={settings.proxy_type === 'none'}
+                missing={settings.proxy_type !== 'none' && !settings.proxy_port}
+                invalid={Boolean(proxyFieldErrors.proxy_port)}
+                value={settings.proxy_port || ''}
+                onChange={(event) => {
+                  const num = Number(event.target.value || 0)
+                  setSettings((current) => ({ ...current, proxy_port: num }))
+                  if (proxyFieldErrors.proxy_port && num >= 1 && num <= 65535) {
+                    setProxyFieldErrors((prev) => ({ ...prev, proxy_port: undefined }))
+                  }
+                }}
+                placeholder="7890"
+              />
             </Field>
             <Field label="代理账号">
               <TextInput disabled={settings.proxy_type === 'none'} value={settings.proxy_username} onChange={(event) => setSettings((current) => ({ ...current, proxy_username: event.target.value }))} placeholder="可留空" />
