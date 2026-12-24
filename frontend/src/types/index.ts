@@ -1791,6 +1791,7 @@ export interface TradeShipment {
   actual_freight_amount: number;
   actual_freight_to_cny_rate: number;
   actual_freight_notes: string;
+  actual_freight_confirmed?: boolean;
   notes: string;
   updated_at: string;
 }
@@ -2423,6 +2424,7 @@ export interface TradeOrder {
   actual_freight_amount: number;
   actual_freight_to_cny_rate: number;
   actual_freight_notes: string;
+  actual_freight_confirmed?: boolean;
   forwarder_hub?: string;
   forwarder_name?: string;
   forwarder_status?: string;

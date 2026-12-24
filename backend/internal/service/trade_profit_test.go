@@ -184,3 +184,91 @@ func TestBuildTradeOrderProfitCheckRBACScoping(t *testing.T) {
 		t.Fatalf("domestic order marked 到付 should be complete, got %#v", domWaived)
 	}
 }
+
+func TestZeroConfirmedFreightClearsMissingAndFinalizesProfit(t *testing.T) {
+	adminAccess := &model.TradeOrderAccess{
+		CanViewProfit:          true,
+		CanViewSupplierPricing: true,
+		CanViewCustomerPricing: true,
+		CanEditFreightCost:     true,
+		CanSupplementProfit:    true,
+	}
+
+	// 1. Domestic completed order with 0 freight explicitly confirmed (even when note is "国内快递费 · 中通").
+	domestic := &model.TradeOrder{
+		Stage:                  model.TradeStageCompleted,
+		DeliveryScope:          model.TradeDeliveryScopeDomestic,
+		Currency:               "CNY",
+		PricingMode:            model.TradePricingModeItemized,
+		ActualFreightAmount:    0,
+		ActualFreightNotes:     "国内快递费 · 中通",
+		ActualFreightConfirmed: true,
+	}
+	domItems := []model.TradeOrderItem{
+		{ID: 1, LineNo: 1, SKU: "SKU-DOM", Quantity: 2, QuotedPrice: 500, PurchasePrice: 300, PurchaseCurrency: "CNY"},
+	}
+	domSummary := buildTradeProfitSummary(domestic, domItems)
+	if !domSummary.CostComplete || !domSummary.Finalized || !almostEqual(domSummary.ProfitAmountCNY, 400) {
+		t.Fatalf("expected finalized domestic 0-freight profit=400, got %+v", domSummary)
+	}
+	domCheck := buildTradeOrderProfitCheck(domestic, domItems, domSummary, adminAccess, false)
+	if domCheck == nil || !domCheck.Complete || len(domCheck.MissingFields) != 0 {
+		t.Fatalf("expected zero missing fields for confirmed 0 domestic freight, got %#v", domCheck)
+	}
+
+	// 2. International Ordoro-bundled order with 0 freight explicitly confirmed and NO waiver note.
+	intlOrdoro := &model.TradeOrder{
+		Stage:                  model.TradeStageCompleted,
+		DeliveryScope:          model.TradeDeliveryScopeInternational,
+		PricingMode:            model.TradePricingModeOrdoroBundled,
+		OrdoroGrossAmount:      500,
+		Currency:               "USD",
+		QuoteExchangeRateCNY:   7.0,
+		ActualFreightAmount:    0,
+		ActualFreightNotes:     "",
+		ActualFreightConfirmed: true,
+	}
+	intlItems := []model.TradeOrderItem{
+		{ID: 2, LineNo: 1, SKU: "SKU-INTL", Quantity: 1, PurchasePrice: 2000, PurchaseCurrency: "CNY"},
+	}
+	intlSummary := buildTradeProfitSummary(intlOrdoro, intlItems)
+	if !intlSummary.CostComplete || !intlSummary.Finalized || !almostEqual(intlSummary.ProfitAmountCNY, 1500) {
+		t.Fatalf("expected finalized international 0-freight profit=1500, got %+v", intlSummary)
+	}
+	intlCheck := buildTradeOrderProfitCheck(intlOrdoro, intlItems, intlSummary, adminAccess, false)
+	if intlCheck == nil || !intlCheck.Complete || len(intlCheck.MissingFields) != 0 {
+		t.Fatalf("expected zero missing fields for confirmed 0 international freight, got %#v", intlCheck)
+	}
+
+	// 3. International order with unconfirmed 0 freight still flags 缺货代运费.
+	intlOrdoro.ActualFreightConfirmed = false
+	unconfirmedCheck := buildTradeOrderProfitCheck(intlOrdoro, intlItems, nil, adminAccess, false)
+	if unconfirmedCheck == nil || unconfirmedCheck.Complete || len(unconfirmedCheck.MissingFields) != 1 || unconfirmedCheck.MissingFields[0].Code != "actual_freight" {
+		t.Fatalf("expected unconfirmed 0 international freight to flag actual_freight, got %#v", unconfirmedCheck)
+	}
+}
+
+func TestResolveSupplementFreightConfirmed(t *testing.T) {
+	bPtr := func(v bool) *bool { return &v }
+
+	// Note-only edit on unconfirmed order (amount omitted, explicit nil): MUST stay false!
+	if got := resolveSupplementFreightConfirmed(false, 0, false, nil); got {
+		t.Fatal("note-only edit on unconfirmed order must NOT falsely confirm freight")
+	}
+	// Note-only edit on already-confirmed 0-freight order: preserves true.
+	if got := resolveSupplementFreightConfirmed(true, 0, false, nil); !got {
+		t.Fatal("note-only edit on already-confirmed order must preserve confirmed=true")
+	}
+	// Explicitly submitting 0 freight (amountProvided=true): confirms true.
+	if got := resolveSupplementFreightConfirmed(false, 0, true, nil); !got {
+		t.Fatal("explicitly submitting actual_freight_amount=0 must confirm freight")
+	}
+	// Explicitly clearing confirmed 0 freight back to blank (explicitConfirmed=false, amount=0): resets to false!
+	if got := resolveSupplementFreightConfirmed(true, 0, true, bPtr(false)); got {
+		t.Fatal("explicit actual_freight_confirmed=false with amount=0 must reset confirmed to false")
+	}
+	// Positive amount always confirms true even if explicitConfirmed=false.
+	if got := resolveSupplementFreightConfirmed(false, 120, true, bPtr(false)); !got {
+		t.Fatal("positive actual_freight_amount must always be confirmed")
+	}
+}

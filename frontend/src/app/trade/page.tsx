@@ -1413,6 +1413,9 @@ function TradeWorkspacePageContent() {
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] =
     useState<TradeCustomer | null>(null);
+  const [updatingCustomerOwnerID, setUpdatingCustomerOwnerID] = useState<
+    number | null
+  >(null);
   const [customerMode, setCustomerMode] = useState<"manual" | "whatsapp">(
     "manual",
   );
@@ -2710,6 +2713,10 @@ function TradeWorkspacePageContent() {
     try {
       const payload = {
         ...customerDraft,
+        owner_id:
+          canManageTradeAll && customerDraft.owner_id && customerDraft.owner_id > 0
+            ? customerDraft.owner_id
+            : undefined,
         name: cleanedName,
         company_name: getDistinctCompanyName(cleanedName, customerDraft.company_name),
         contact_name: cleanDisplayText(customerDraft.contact_name),
@@ -2766,6 +2773,46 @@ function TradeWorkspacePageContent() {
       );
     } finally {
       setSavingCustomer(false);
+    }
+  };
+
+  const updateCustomerOwner = async (
+    customer: TradeCustomer,
+    nextOwnerID: number,
+  ) => {
+    if (
+      !canManageTradeAll ||
+      readOnlyImpersonation ||
+      !nextOwnerID ||
+      nextOwnerID === customer.owner_id ||
+      updatingCustomerOwnerID === customer.id
+    ) {
+      return;
+    }
+    setUpdatingCustomerOwnerID(customer.id);
+    setError("");
+    try {
+      const response = await api.put<TradeCustomer>(
+        `/trade/customers/${customer.id}/owner`,
+        { owner_id: nextOwnerID },
+      );
+      if (response.code !== 0 || !response.data) {
+        throw new Error(response.message || "修改客户负责人失败");
+      }
+      const updated = response.data;
+      setCustomers((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setNotice(
+        `客户「${updated.name}」负责人已修改为 ${formatUserDisplayName(updated.owner_name) || `#${updated.owner_id}`}。`,
+      );
+      void loadData(true);
+    } catch (ownerErr) {
+      setError(
+        ownerErr instanceof Error ? ownerErr.message : "修改客户负责人失败",
+      );
+    } finally {
+      setUpdatingCustomerOwnerID(null);
     }
   };
 
@@ -5609,6 +5656,7 @@ function TradeWorkspacePageContent() {
         actual_freight_currency: "CNY",
         actual_freight_amount: parsed,
         actual_freight_to_cny_rate: 1,
+        actual_freight_confirmed: true,
         actual_freight_notes: domesticFreightNoteDraft.trim() || (parsed === 0 ? "客户到付/免运费" : "国内快递费"),
       });
       if (res.code !== 0 || !res.data) {
@@ -8642,12 +8690,52 @@ function TradeWorkspacePageContent() {
                           </div>
                         </div>
 
-                        <div className="grid shrink-0 grid-cols-3 gap-4 rounded-lg bg-slate-50/70 px-3 py-2 text-xs text-slate-500 xl:w-72 xl:bg-transparent xl:px-0 xl:py-0">
+                        <div className="grid shrink-0 grid-cols-3 gap-4 rounded-lg bg-slate-50/70 px-3 py-2 text-xs text-slate-500 xl:w-80 xl:bg-transparent xl:px-0 xl:py-0">
                           <div>
                             <div className="text-[11px] text-slate-400">负责人</div>
-                            <div className="mt-0.5 truncate font-medium text-slate-700">
-                              {formatUserDisplayName(customer.owner_name) || "-"}
-                            </div>
+                            {canManageTradeAll &&
+                            !readOnlyImpersonation &&
+                            (users.length > 0 || profile?.id) ? (
+                              <div className="mt-0.5 flex items-center gap-1">
+                                <select
+                                  aria-label={`修改客户 ${customer.name} 负责人`}
+                                  value={customer.owner_id || 0}
+                                  disabled={updatingCustomerOwnerID === customer.id}
+                                  onChange={(event) =>
+                                    void updateCustomerOwner(
+                                      customer,
+                                      Number(event.target.value),
+                                    )
+                                  }
+                                  className="h-7 max-w-[110px] rounded-md border border-slate-200 bg-white px-1.5 text-xs font-medium text-slate-700 outline-none transition hover:border-[#2F567E]/50 focus:border-[#2F567E] disabled:opacity-50"
+                                  title="点击修改该客户的负责人 / 录入人"
+                                >
+                                  {customer.owner_id > 0 &&
+                                    !users.some(
+                                      (u) => u.id === customer.owner_id && u.status !== 0,
+                                    ) && (
+                                      <option value={customer.owner_id}>
+                                        {formatUserDisplayName(customer.owner_name) ||
+                                          `用户 #${customer.owner_id}`}
+                                      </option>
+                                    )}
+                                  {users
+                                    .filter((u) => u.status !== 0)
+                                    .map((u) => (
+                                      <option key={u.id} value={u.id}>
+                                        {formatUserDisplayName(u.username)}
+                                      </option>
+                                    ))}
+                                </select>
+                                {updatingCustomerOwnerID === customer.id && (
+                                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#2F567E]" />
+                                )}
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 truncate font-medium text-slate-700">
+                                {formatUserDisplayName(customer.owner_name) || "-"}
+                              </div>
+                            )}
                           </div>
                           <div>
                             <div className="text-[11px] text-slate-400">往来业务单</div>
@@ -8937,6 +9025,10 @@ function TradeWorkspacePageContent() {
             initialMode={customerMode}
             saving={savingCustomer}
             error={error}
+            users={users}
+            canAssignOwner={canManageTradeAll && !readOnlyImpersonation}
+            currentUserId={profile?.id}
+            currentUserName={profile?.username}
             sourceLabels={SOURCE_LABELS}
             statusLabels={CUSTOMER_STATUS_LABELS}
             whatsAppAccount={whatsAppAccount}
@@ -12761,7 +12853,11 @@ function TradeWorkspacePageContent() {
                                           type="button"
                                           onClick={() => {
                                             setDomesticFreightDraft(
-                                              summary.freight_cost_cny > 0 ? String(summary.freight_cost_cny) : "",
+                                              summary.freight_cost_cny > 0
+                                                ? String(summary.freight_cost_cny)
+                                                : detailOrder.actual_freight_confirmed
+                                                  ? "0"
+                                                  : "",
                                             );
                                             setDomesticFreightNoteDraft(
                                               detailOrder.actual_freight_notes ||
@@ -12820,26 +12916,36 @@ function TradeWorkspacePageContent() {
                                       </div>
                                     ) : (
                                       <>
+                                        {(() => {
+                                          const freightZeroConfirmed = Boolean(
+                                            detailOrder.actual_freight_confirmed ||
+                                              detailOrder.shipment?.actual_freight_confirmed ||
+                                              /到付|自提|免运|无运费|无我方运费|客户自有货代/.test(
+                                                detailOrder.actual_freight_notes || "",
+                                              ),
+                                          );
+                                          return (
                                         <div
                                           className={`mt-0.5 text-sm font-semibold tabular-nums ${
                                             summary.freight_cost_cny > 0
                                               ? "text-slate-900"
-                                              : isDomesticOrder(detailOrder) &&
-                                                  (detailOrder.stage === "completed" ||
-                                                    /到付|自提|免运/.test(detailOrder.actual_freight_notes || ""))
+                                              : freightZeroConfirmed
                                                 ? "text-slate-600"
                                                 : "text-amber-600"
                                           }`}
                                         >
                                           {summary.freight_cost_cny > 0
                                             ? formatFinancialMoney("CNY", summary.freight_cost_cny)
-                                            : isDomesticOrder(detailOrder)
-                                              ? detailOrder.stage === "completed" ||
-                                                /到付|自提|免运/.test(detailOrder.actual_freight_notes || "")
+                                            : freightZeroConfirmed
+                                              ? isDomesticOrder(detailOrder)
                                                 ? "CNY 0.00（到付/免运费）"
-                                                : "待填快递费（到付填0）"
-                                              : "待录入"}
+                                                : "CNY 0.00（无运费/免运费）"
+                                              : isDomesticOrder(detailOrder)
+                                                ? "待填快递费（无运费填 0）"
+                                                : "待录入（无运费填 0）"}
                                         </div>
+                                          );
+                                        })()}
                                         {detailOrder.actual_freight_notes ? (
                                           <div className="mt-0.5 truncate text-[10px] text-slate-400">
                                             {detailOrder.actual_freight_notes}

@@ -8,13 +8,48 @@ import (
 	"yaerp/internal/model"
 )
 
+func resolveSupplementFreightConfirmed(
+	currentConfirmed bool,
+	amount float64,
+	amountProvided bool,
+	explicitConfirmed *bool,
+) bool {
+	if explicitConfirmed != nil {
+		return *explicitConfirmed || amount > 0
+	}
+	if amount > 0 || amountProvided {
+		return true
+	}
+	return currentConfirmed
+}
+
+func tradeOrderActualFreightConfirmed(order *model.TradeOrder) bool {
+	if order == nil {
+		return false
+	}
+	if order.ActualFreightAmount > 0 || order.ActualFreightConfirmed {
+		return true
+	}
+	if order.Shipment != nil && (order.Shipment.ActualFreightAmount > 0 || order.Shipment.ActualFreightConfirmed) {
+		return true
+	}
+	notes := order.ActualFreightNotes
+	if notes == "" && order.Shipment != nil {
+		notes = order.Shipment.ActualFreightNotes
+	}
+	return strings.Contains(notes, "到付") ||
+		strings.Contains(notes, "自提") ||
+		strings.Contains(notes, "免运") ||
+		strings.Contains(notes, "无运费") ||
+		strings.Contains(notes, "无我方运费") ||
+		strings.Contains(notes, "客户自有货代")
+}
+
 func tradeOrderDomesticFreightWaived(order *model.TradeOrder) bool {
 	if order == nil || !order.IsDomestic() {
 		return false
 	}
-	return strings.Contains(order.ActualFreightNotes, "到付") ||
-		strings.Contains(order.ActualFreightNotes, "自提") ||
-		strings.Contains(order.ActualFreightNotes, "免运")
+	return tradeOrderActualFreightConfirmed(order)
 }
 
 func tradeOrderExpectsFreightCost(
@@ -245,9 +280,10 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 	actualFreightCNY := 0.0
 	freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
 	explicitCustomerForwarder := strings.EqualFold(strings.TrimSpace(order.FreightMode), "customer_forwarder")
+	freightConfirmed := tradeOrderActualFreightConfirmed(order)
 	hasActualFreight := order.ActualFreightAmount > 0 && (!explicitCustomerForwarder || len(order.Parcels) > 0 || ordoroBundled || lineFreight > 0 || order.IsDomestic())
 	expectsFreightCost := tradeOrderExpectsFreightCost(order, ordoroBundled, freightMode, lineFreight, activeLineCount, summary.CancelledQuantity)
-	if hasActualFreight || expectsFreightCost {
+	if hasActualFreight || (expectsFreightCost && !freightConfirmed) {
 		actualCurrency := strings.ToUpper(firstNonEmptyTrade(order.ActualFreightCurrency, "CNY"))
 		actualRate := nonNegativeTradeValue(order.ActualFreightToCNYRate)
 		if strings.EqualFold(actualCurrency, "CNY") {
@@ -256,9 +292,9 @@ func buildTradeProfitSummary(order *model.TradeOrder, items []model.TradeOrderIt
 		if !hasActualFreight {
 			summary.CostComplete = false
 			if order.IsDomestic() {
-				addWarning("尚未录入国内快递/物流费（CNY），若客户到付可在国内发货备注填写「到付」")
+				addWarning("尚未录入国内快递/物流费（CNY），无运费可填 0 或选择免运费")
 			} else if tradeStageAtOrAfter(order.Stage, model.TradeStageShipment) {
-				addWarning("尚未录入国内货代/实际快递费（CNY）")
+				addWarning("尚未录入国内货代/实际快递费（CNY），无运费可填 0")
 			} else {
 				addWarning("货代实际运费尚未录入，当前利润为暂估")
 			}
@@ -399,7 +435,7 @@ func buildTradeOrderProfitCheck(
 		freightMode := strings.ToLower(firstNonEmptyTrade(order.FreightMode, "customer_forwarder"))
 		domestic := order.IsDomestic()
 		expectsFreight := tradeOrderExpectsFreightCost(order, ordoroBundled, freightMode, lineFreight, activeLineCount, summary.CancelledQuantity)
-		if expectsFreight && order.ActualFreightAmount <= 0 {
+		if expectsFreight && !tradeOrderActualFreightConfirmed(order) {
 			label := "缺货代运费"
 			if domestic {
 				label = "缺国内快递费"

@@ -297,7 +297,7 @@ export function FreightPasteSyncModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-5">
+    <div className="fixed inset-0 z-[95] flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-5">
       <div className="flex max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[92vh] sm:rounded-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-2.5 border-b border-slate-100 px-4 py-3 sm:gap-3 sm:px-5 sm:py-3.5">

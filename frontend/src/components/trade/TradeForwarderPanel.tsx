@@ -174,6 +174,9 @@ function draftFromOrder(order: TradeOrder): ForwarderDraft {
   const domestic = isDomesticOrder(order);
   const freightAmt =
     sh?.actual_freight_amount || order.actual_freight_amount || 0;
+  const freightConfirmed = Boolean(
+    sh?.actual_freight_confirmed || order.actual_freight_confirmed,
+  );
   return {
     delivery_scope: domestic ? "domestic" : "international",
     forwarder_hub: sh?.forwarder_hub || order.forwarder_hub || (domestic ? "国内直发" : ""),
@@ -184,7 +187,8 @@ function draftFromOrder(order: TradeOrder): ForwarderDraft {
     forwarder_sent_at: (sh?.forwarder_sent_at || order.forwarder_sent_at || "").slice(0, 10),
     forwarder_received_at: (sh?.forwarder_received_at || order.forwarder_received_at || "").slice(0, 10),
     forwarder_notes: sh?.forwarder_notes || order.forwarder_notes || "",
-    domestic_freight_cny: freightAmt > 0 ? String(freightAmt) : "",
+    domestic_freight_cny:
+      freightAmt > 0 ? String(freightAmt) : freightConfirmed ? "0" : "",
   };
 }
 
@@ -342,6 +346,7 @@ export function TradeForwarderPanel({
         const parsedFreight = Number(draft.domestic_freight_cny.trim());
         if (Number.isFinite(parsedFreight) && parsedFreight >= 0) {
           payload.actual_freight_amount = parsedFreight;
+          payload.actual_freight_confirmed = true;
           payload.actual_freight_notes = draft.domestic_carrier.trim()
             ? `国内快递费 · ${draft.domestic_carrier.trim()}`
             : "国内发货运费";

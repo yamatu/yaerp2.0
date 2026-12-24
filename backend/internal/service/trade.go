@@ -238,6 +238,32 @@ func matchExistingOwnerCustomerByName(existing []model.TradeCustomer, name, comp
 	return nil
 }
 
+// resolveTradeCustomerOwner validates an optional customer owner_id assignment.
+// Only admins/managers (canManageAll) may assign or reassign a customer to
+// another active user; non-privileged callers attempting to assign someone else
+// receive ErrTradeProcurementForbidden (HTTP 403).
+func resolveTradeCustomerOwner(
+	canManageAll bool,
+	requestedOwnerID *int64,
+	defaultOwnerID int64,
+	lookup func(int64) (*model.User, error),
+) (int64, error) {
+	if requestedOwnerID == nil || *requestedOwnerID <= 0 || *requestedOwnerID == defaultOwnerID {
+		return defaultOwnerID, nil
+	}
+	if !canManageAll {
+		return 0, fmt.Errorf("%w：仅管理员或业务负责人可以指定或修改客户负责人", ErrTradeProcurementForbidden)
+	}
+	if lookup == nil {
+		return 0, fmt.Errorf("用户服务不可用")
+	}
+	target, err := lookup(*requestedOwnerID)
+	if err != nil || target == nil || target.Status != 1 {
+		return 0, fmt.Errorf("指定的客户负责人不存在或已停用")
+	}
+	return target.ID, nil
+}
+
 func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCustomerRequest) (*model.TradeCustomer, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
@@ -253,17 +279,25 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 	if name == "" {
 		return nil, fmt.Errorf("客户名称不能为空")
 	}
+	var lookupUser func(int64) (*model.User, error)
+	if s.userRepo != nil {
+		lookupUser = s.userRepo.GetByID
+	}
+	targetOwnerID, err := resolveTradeCustomerOwner(access.profile.CanViewAllOrders, request.OwnerID, userID, lookupUser)
+	if err != nil {
+		return nil, err
+	}
 	companyName := normalizeTradeDistinctCompany(name, request.CompanyName)
 	request.WhatsAppChatID = strings.TrimSpace(request.WhatsAppChatID)
 	if request.WhatsAppChatID != "" {
-		if existing, err := s.repo.GetCustomerByWhatsApp(userID, request.WhatsAppChatID); err == nil {
+		if existing, err := s.repo.GetCustomerByWhatsApp(targetOwnerID, request.WhatsAppChatID); err == nil {
 			existing.IntegrationWarning = "该 WhatsApp 客户已建档，已直接打开原客户资料。"
 			return existing, nil
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
-	if candidates, findErr := s.repo.FindCustomersByNormalizedName(userID, name); findErr != nil {
+	if candidates, findErr := s.repo.FindCustomersByNormalizedName(targetOwnerID, name); findErr != nil {
 		return nil, findErr
 	} else if existing := matchExistingOwnerCustomerByName(candidates, name, companyName); existing != nil {
 		existing.IntegrationWarning = fmt.Sprintf("客户「%s」已建档（%s），已直接为您选中原客户资料。", existing.Name, existing.CustomerCode)
@@ -293,7 +327,7 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 		phone = phoneFromWhatsAppChat(request.WhatsAppChatID)
 	}
 	customer := &model.TradeCustomer{
-		OwnerID: userID, Name: name, CompanyName: companyName,
+		OwnerID: targetOwnerID, Name: name, CompanyName: companyName,
 		Country: strings.TrimSpace(request.Country), Region: strings.TrimSpace(request.Region),
 		ContactName: cleanTradePartyText(request.ContactName), Email: strings.TrimSpace(request.Email),
 		Phone: phone, Source: source, CustomerLevel: level, WhatsAppAccountID: request.WhatsAppAccountID,
@@ -307,8 +341,10 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 	if err := s.repo.CreateCustomer(customer); err != nil {
 		return nil, err
 	}
-	if user, err := s.userRepo.GetByID(userID); err == nil && user != nil {
-		customer.OwnerName = user.Username
+	if s.userRepo != nil {
+		if user, err := s.userRepo.GetByID(targetOwnerID); err == nil && user != nil {
+			customer.OwnerName = user.Username
+		}
 	}
 
 	if loaded, err := s.getCustomer(userID, customer.ID); err == nil {
@@ -329,21 +365,69 @@ func (s *TradeService) UpdateCustomer(userID, customerID int64, request *model.U
 	if err != nil {
 		return nil, err
 	}
+	var lookupUser func(int64) (*model.User, error)
+	if s.userRepo != nil {
+		lookupUser = s.userRepo.GetByID
+	}
+	nextOwnerID, err := resolveTradeCustomerOwner(access.profile.CanViewAllOrders, request.OwnerID, current.OwnerID, lookupUser)
+	if err != nil {
+		return nil, err
+	}
 	updated, err := normalizeTradeCustomerUpdate(request)
 	if err != nil {
 		return nil, err
 	}
 	updated.ID = current.ID
-	updated.OwnerID = current.OwnerID
+	updated.OwnerID = nextOwnerID
 	updated.CustomerCode = current.CustomerCode
 	updated.ChannelID = current.ChannelID
 	if err := s.repo.UpdateCustomer(updated); err != nil {
 		if strings.Contains(err.Error(), "uq_trade_customers_owner_whatsapp_chat") {
-			return nil, fmt.Errorf("该 WhatsApp 会话已经关联到其他客户")
+			return nil, fmt.Errorf("目标负责人名下已存在绑定该 WhatsApp 会话的客户")
 		}
 		return nil, err
 	}
+	if nextOwnerID != current.OwnerID {
+		s.bossCache.invalidate()
+	}
 	return s.repo.GetCustomer(customerID, userID, access.profile.CanViewAllOrders)
+}
+
+// UpdateCustomerOwner reassigns an existing customer's responsible person (负责人/录入人).
+// Strictly restricted to admins and trade managers (CanViewAllOrders).
+func (s *TradeService) UpdateCustomerOwner(userID, customerID, ownerID int64) (*model.TradeCustomer, error) {
+	if ownerID <= 0 {
+		return nil, fmt.Errorf("请选择有效的客户负责人")
+	}
+	access, err := s.loadTradeUserAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	if !access.profile.CanViewAllOrders {
+		return nil, fmt.Errorf("%w：仅管理员或业务负责人可以修改客户负责人", ErrTradeProcurementForbidden)
+	}
+	current, err := s.repo.GetCustomer(customerID, userID, true)
+	if err != nil {
+		return nil, sql.ErrNoRows
+	}
+	var lookupUser func(int64) (*model.User, error)
+	if s.userRepo != nil {
+		lookupUser = s.userRepo.GetByID
+	}
+	nextOwnerID, err := resolveTradeCustomerOwner(true, &ownerID, current.OwnerID, lookupUser)
+	if err != nil {
+		return nil, err
+	}
+	if nextOwnerID != current.OwnerID {
+		if err := s.repo.UpdateCustomerOwner(customerID, nextOwnerID); err != nil {
+			if strings.Contains(err.Error(), "uq_trade_customers_owner_whatsapp_chat") {
+				return nil, fmt.Errorf("目标负责人名下已存在绑定该 WhatsApp 会话的客户")
+			}
+			return nil, err
+		}
+		s.bossCache.invalidate()
+	}
+	return s.repo.GetCustomer(customerID, userID, true)
 }
 
 func normalizeTradeCustomerUpdate(request *model.UpdateTradeCustomerRequest) (*model.TradeCustomer, error) {
@@ -1236,7 +1320,9 @@ func (s *TradeService) UpdateStageData(userID, orderID int64, request *model.Upd
 			ActualFreightCurrency:  strings.ToUpper(strings.TrimSpace(request.Shipment.ActualFreightCurrency)),
 			ActualFreightAmount:    nonNegativeTradeValue(request.Shipment.ActualFreightAmount),
 			ActualFreightToCNYRate: nonNegativeTradeValue(request.Shipment.ActualFreightToCNYRate),
-			ActualFreightNotes:     strings.TrimSpace(request.Shipment.ActualFreightNotes), Notes: strings.TrimSpace(request.Shipment.Notes),
+			ActualFreightNotes:     strings.TrimSpace(request.Shipment.ActualFreightNotes),
+			ActualFreightConfirmed: request.Shipment.ActualFreightConfirmed || request.Shipment.ActualFreightAmount > 0,
+			Notes:                  strings.TrimSpace(request.Shipment.Notes),
 		}
 		if shipment.ActualFreightCurrency == "" {
 			shipment.ActualFreightCurrency = "CNY"
@@ -1248,6 +1334,7 @@ func (s *TradeService) UpdateStageData(userID, orderID int64, request *model.Upd
 			shipment.ActualFreightAmount = 0
 			shipment.ActualFreightToCNYRate = 1
 			shipment.ActualFreightNotes = "客户自有货代，无我方运费"
+			shipment.ActualFreightConfirmed = true
 		} else if shipment.ActualFreightAmount > 0 && shipment.ActualFreightToCNYRate <= 0 {
 			return nil, fmt.Errorf("实际运费为外币时必须填写兑人民币汇率")
 		}
@@ -3635,6 +3722,7 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 			blockers = append(blockers, "完成订单前必须上传客户付款凭证")
 		}
 		if order.FreightMode == "quoted" {
+			freightConfirmed := tradeOrderActualFreightConfirmed(order)
 			if len(order.Parcels) > 0 {
 				totalParcelFreight := 0.0
 				missingParcelRate := false
@@ -3646,15 +3734,15 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 						}
 					}
 				}
-				if totalParcelFreight <= 0 {
+				if totalParcelFreight <= 0 && !freightConfirmed {
 					blockers = append(blockers, "我方已向客户报价运费，请在包裹中填写最终实际运费")
 				} else if missingParcelRate {
 					blockers = append(blockers, "请填写包裹实际运费兑人民币汇率")
 				}
 			} else if shipment := order.Shipment; shipment != nil {
-				if shipment.ActualFreightAmount <= 0 {
+				if shipment.ActualFreightAmount <= 0 && !freightConfirmed {
 					blockers = append(blockers, "我方已向客户报价运费，请填写最终实际运费")
-				} else if !strings.EqualFold(shipment.ActualFreightCurrency, "CNY") && shipment.ActualFreightToCNYRate <= 0 {
+				} else if shipment.ActualFreightAmount > 0 && !strings.EqualFold(shipment.ActualFreightCurrency, "CNY") && shipment.ActualFreightToCNYRate <= 0 {
 					blockers = append(blockers, "请填写实际运费兑人民币汇率")
 				}
 			}

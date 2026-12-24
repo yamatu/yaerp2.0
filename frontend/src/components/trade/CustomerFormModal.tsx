@@ -10,11 +10,13 @@ import {
   requiredFieldClass,
   requiredFieldDataAttrs,
 } from "@/lib/formValidation";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
 import { matchesWhatsAppChat } from "@/lib/whatsappSearch";
-import type { TradeCustomer, WhatsAppAccount, WhatsAppChat } from "@/types";
+import type { TradeCustomer, User, WhatsAppAccount, WhatsAppChat } from "@/types";
 
 export interface CustomerDraft {
+  owner_id?: number;
   name: string;
   company_name: string;
   country: string;
@@ -33,9 +35,10 @@ export interface CustomerDraft {
   avatar_url: string;
 }
 
-function draftFor(customer: TradeCustomer | null): CustomerDraft {
+function draftFor(customer: TradeCustomer | null, currentUserId?: number): CustomerDraft {
   if (!customer) {
     return {
+      owner_id: currentUserId || 0,
       name: "",
       company_name: "",
       country: "",
@@ -55,6 +58,7 @@ function draftFor(customer: TradeCustomer | null): CustomerDraft {
   }
   const cleanedName = cleanDisplayText(customer.name);
   return {
+    owner_id: customer.owner_id,
     name: cleanedName,
     company_name: getDistinctCompanyName(cleanedName, customer.company_name),
     country: customer.country,
@@ -79,6 +83,10 @@ interface Props {
   initialMode: "manual" | "whatsapp";
   saving: boolean;
   error?: string;
+  users?: User[];
+  canAssignOwner?: boolean;
+  currentUserId?: number;
+  currentUserName?: string;
   sourceLabels: Record<TradeCustomer["source"], string>;
   statusLabels: Record<TradeCustomer["status"], string>;
   whatsAppAccount: WhatsAppAccount | null;
@@ -101,6 +109,10 @@ export function CustomerFormModal({
   initialMode,
   saving,
   error,
+  users = [],
+  canAssignOwner = false,
+  currentUserId,
+  currentUserName,
   sourceLabels,
   statusLabels,
   whatsAppAccount,
@@ -111,7 +123,12 @@ export function CustomerFormModal({
   onSubmit,
 }: Props) {
   const [draft, setDraft] = useState<CustomerDraft>(() =>
-    draftFor(editingCustomer),
+    draftFor(editingCustomer, currentUserId),
+  );
+  const activeUsers = useMemo(() => users.filter((u) => u.status !== 0), [users]);
+  const showOwnerSelect = Boolean(
+    canAssignOwner &&
+      (activeUsers.length > 0 || currentUserId || editingCustomer?.owner_id),
   );
   const [submitted, setSubmitted] = useState(false);
   const dialogBodyRef = useRef<HTMLDivElement>(null);
@@ -329,6 +346,38 @@ export function CustomerFormModal({
           )}
           <div className="grid gap-4 sm:grid-cols-2">
             {textField("客户简称", "name", true, "例如：俄罗斯Dmitry")}
+            {showOwnerSelect && (
+              <label className="text-sm font-medium text-slate-700">
+                负责人 / 录入人
+                <select
+                  aria-label="客户负责人"
+                  value={draft.owner_id || editingCustomer?.owner_id || currentUserId || 0}
+                  onChange={(event) => set("owner_id", Number(event.target.value))}
+                  className={`${INPUT_CLASS} bg-white focus:border-[#2F567E] focus:ring-2 focus:ring-[#2F567E]/12`}
+                >
+                  {editingCustomer?.owner_id &&
+                    !activeUsers.some((u) => u.id === editingCustomer.owner_id) && (
+                      <option value={editingCustomer.owner_id}>
+                        {formatUserDisplayName(editingCustomer.owner_name) ||
+                          `用户 #${editingCustomer.owner_id}`}
+                      </option>
+                    )}
+                  {currentUserId &&
+                    currentUserId !== editingCustomer?.owner_id &&
+                    !activeUsers.some((u) => u.id === currentUserId) && (
+                      <option value={currentUserId}>
+                        {formatUserDisplayName(currentUserName) || `用户 #${currentUserId}`}（我）
+                      </option>
+                    )}
+                  {activeUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {formatUserDisplayName(u.username)}
+                      {u.id === currentUserId ? "（我）" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {textField("公司全称", "company_name", false, "选填，与客户简称不同时填写")}
             {textField("联系人", "contact_name", false, "选填，与客户简称不同时填写")}
             {textField("电话 / WhatsApp", "phone")}

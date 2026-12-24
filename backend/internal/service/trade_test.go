@@ -670,3 +670,102 @@ func TestResolveTradeOrderOwnerDefaultsToOperatorNeverCustomerOwner(t *testing.T
 		t.Fatalf("impersonated operator must own created order (5, calara), got (%d, %q, %v)", ownerID, ownerName, err)
 	}
 }
+
+func TestResolveTradeCustomerOwner(t *testing.T) {
+	users := map[int64]*model.User{
+		1: {ID: 1, Username: "admin", Status: 1},
+		2: {ID: 2, Username: "flora", Status: 1},
+		5: {ID: 5, Username: "calara", Status: 1},
+		8: {ID: 8, Username: "disabled_user", Status: 0},
+	}
+	lookup := func(id int64) (*model.User, error) {
+		u, ok := users[id]
+		if !ok {
+			return nil, errors.New("not found")
+		}
+		return u, nil
+	}
+	ptr := func(v int64) *int64 { return &v }
+
+	// Nil or unchanged owner keeps default without error.
+	if got, err := resolveTradeCustomerOwner(false, nil, 5, lookup); err != nil || got != 5 {
+		t.Fatalf("expected (5, nil), got (%d, %v)", got, err)
+	}
+	if got, err := resolveTradeCustomerOwner(false, ptr(5), 5, lookup); err != nil || got != 5 {
+		t.Fatalf("expected unchanged owner (5, nil), got (%d, %v)", got, err)
+	}
+
+	// Admin reassigning customer from admin (1) to flora (2) succeeds.
+	if got, err := resolveTradeCustomerOwner(true, ptr(2), 1, lookup); err != nil || got != 2 {
+		t.Fatalf("expected admin reassign to (2, nil), got (%d, %v)", got, err)
+	}
+
+	// Admin assigning disabled or missing user fails cleanly.
+	if _, err := resolveTradeCustomerOwner(true, ptr(8), 1, lookup); err == nil {
+		t.Fatal("expected error for disabled user")
+	}
+	if _, err := resolveTradeCustomerOwner(true, ptr(999), 1, lookup); err == nil {
+		t.Fatal("expected error for nonexistent user")
+	}
+
+	// Non-admin attempting to reassign to another user gets ErrTradeProcurementForbidden (403).
+	if _, err := resolveTradeCustomerOwner(false, ptr(2), 5, lookup); !errors.Is(err, ErrTradeProcurementForbidden) {
+		t.Fatalf("expected ErrTradeProcurementForbidden for non-admin reassign, got %v", err)
+	}
+}
+
+func TestTradeOrderAdvanceBlockersZeroConfirmedFreight(t *testing.T) {
+	modules := model.DefaultTradeModules()
+	paidItem := []model.TradeOrderItem{{ID: 1, LineNo: 1, SKU: "SKU-1", Quantity: 1, WorkflowData: map[string]any{"paid_contract": true}}}
+	baseOrder := func(confirmed bool) *model.TradeOrder {
+		return &model.TradeOrder{
+			Stage:                  model.TradeStageShipment,
+			DeliveryScope:          model.TradeDeliveryScopeInternational,
+			FreightMode:            "quoted",
+			ActualFreightAmount:    0,
+			ActualFreightConfirmed: confirmed,
+			Items:                  paidItem,
+			Parcels: []model.TradeParcel{
+				{
+					ParcelNo:       1,
+					Carrier:        "DHL",
+					TrackingNo:     "1234567890",
+					ShippingStatus: "已发货",
+					Boxes:          []model.TradeParcelBox{{GroupNo: 1, Copies: 1}},
+				},
+			},
+			PackingGroups: []model.TradePackingGroup{{GroupNo: 1, Copies: 1}},
+		}
+	}
+
+	// Unconfirmed 0 freight on quoted-freight order blocks completion.
+	unconfirmed := baseOrder(false)
+	blockers := tradeOrderAdvanceBlockersWith(unconfirmed, modules)
+	if len(blockers) != 1 || !strings.Contains(blockers[0], "实际运费") {
+		t.Fatalf("expected missing actual freight blocker when unconfirmed, got %v", blockers)
+	}
+
+	// Explicitly confirmed 0 freight unblocks completion cleanly!
+	confirmed := baseOrder(true)
+	if blockers := tradeOrderAdvanceBlockersWith(confirmed, modules); len(blockers) != 0 {
+		t.Fatalf("expected zero blockers when 0 freight is explicitly confirmed, got %v", blockers)
+	}
+
+	// Shipment-only fallback (no parcels) also unblocks when confirmed=true.
+	shipmentOnly := &model.TradeOrder{
+		Stage:         model.TradeStageShipment,
+		DeliveryScope: model.TradeDeliveryScopeInternational,
+		FreightMode:   "quoted",
+		Items:         paidItem,
+		Shipment: &model.TradeShipment{
+			Carrier:                "DHL",
+			BookingNo:              "DHL-001",
+			ShippingStatus:         "已发货",
+			ActualFreightAmount:    0,
+			ActualFreightConfirmed: true,
+		},
+	}
+	if blockers := tradeOrderAdvanceBlockersWith(shipmentOnly, modules); len(blockers) != 0 {
+		t.Fatalf("expected zero blockers for confirmed 0 freight on shipment record, got %v", blockers)
+	}
+}

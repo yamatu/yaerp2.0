@@ -75,9 +75,23 @@ func (s *TradeService) UpdateParcels(userID, orderID int64, request *model.Updat
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.ReplaceParcels(orderID, parcels, tradeParcelSummary(parcels)); err != nil {
+	summary := tradeParcelSummary(parcels)
+	if canEditFreight {
+		freightConfirmed := (request.ActualFreightConfirmed != nil && *request.ActualFreightConfirmed) || summary.ActualFreightAmount > 0
+		if !freightConfirmed {
+			for _, input := range request.Parcels {
+				if input.ActualFreightConfirmed || input.ActualFreightAmount > 0 {
+					freightConfirmed = true
+					break
+				}
+			}
+		}
+		summary.ActualFreightConfirmed = freightConfirmed
+	}
+	if err := s.repo.ReplaceParcels(orderID, parcels, summary); err != nil {
 		return nil, err
 	}
+	s.bossCache.invalidate()
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }

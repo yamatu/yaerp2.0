@@ -95,8 +95,8 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 	if err := s.repo.UpdateOrderPricingHeader(order.ID, order.Currency, rate, nonNegativeTradeValue(request.PaymentFeeAmount), nil); err != nil {
 		return nil, err
 	}
-	if withCost && request.ActualFreightAmount > 0 {
-		if err := s.repo.UpsertOrderActualFreight(order.ID, "CNY", nonNegativeTradeValue(request.ActualFreightAmount), 1, request.ActualFreightNotes); err != nil {
+	if withCost && (request.ActualFreightAmount > 0 || request.ActualFreightConfirmed) {
+		if err := s.repo.UpsertOrderActualFreight(order.ID, "CNY", nonNegativeTradeValue(request.ActualFreightAmount), 1, request.ActualFreightNotes, true); err != nil {
 			return nil, err
 		}
 	}
@@ -324,13 +324,25 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 			return nil, err
 		}
 	}
-	if withCost && request.ActualFreightAmount != nil {
+	if withCost && (request.ActualFreightAmount != nil || request.ActualFreightConfirmed != nil) {
 		notes := ""
 		if request.ActualFreightNotes != nil {
 			notes = *request.ActualFreightNotes
 		}
-		if err := s.repo.UpsertOrderActualFreight(orderID, "CNY", nonNegativeTradeValue(*request.ActualFreightAmount), 1, notes); err != nil {
-			return nil, err
+		amt := order.ActualFreightAmount
+		if request.ActualFreightAmount != nil {
+			amt = nonNegativeTradeValue(*request.ActualFreightAmount)
+		}
+		confirmed := order.ActualFreightConfirmed
+		if request.ActualFreightConfirmed != nil {
+			confirmed = *request.ActualFreightConfirmed || amt > 0
+		} else if amt > 0 {
+			confirmed = true
+		}
+		if amt > 0 || confirmed || order.ActualFreightAmount > 0 || order.ActualFreightConfirmed || strings.TrimSpace(notes) != "" {
+			if err := s.repo.UpsertOrderActualFreight(orderID, "CNY", amt, 1, notes, confirmed); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if withCost && (request.AdditionalCostAmount != nil || request.AdditionalCostNotes != nil) {
@@ -356,6 +368,7 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	if err := s.repo.RecalculateOrderTotal(orderID); err != nil {
 		return nil, err
 	}
+	s.bossCache.invalidate()
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -396,6 +409,7 @@ func (s *TradeService) SupplementOrderProfit(
 	wantsFreight := request.ActualFreightAmount != nil ||
 		request.ActualFreightNotes != nil ||
 		request.ActualFreightToCNYRate != nil ||
+		request.ActualFreightConfirmed != nil ||
 		strings.TrimSpace(request.ActualFreightCurrency) != ""
 	wantsCustomerSide := request.FreightMode != nil || request.QuotedFreightAmount != nil ||
 		request.QuoteExchangeRateCNY != nil || request.PaymentFeeAmount != nil
@@ -436,7 +450,13 @@ func (s *TradeService) SupplementOrderProfit(
 		if request.ActualFreightNotes != nil {
 			notes = strings.TrimSpace(*request.ActualFreightNotes)
 		}
-		if err := s.repo.UpsertOrderActualFreight(orderID, cur, amt, rate, notes); err != nil {
+		confirmed := resolveSupplementFreightConfirmed(
+			order.ActualFreightConfirmed,
+			amt,
+			request.ActualFreightAmount != nil,
+			request.ActualFreightConfirmed,
+		)
+		if err := s.repo.UpsertOrderActualFreight(orderID, cur, amt, rate, notes, confirmed); err != nil {
 			return nil, err
 		}
 	}
@@ -487,6 +507,7 @@ func (s *TradeService) SupplementOrderProfit(
 	if err := s.repo.RecalculateOrderTotal(orderID); err != nil {
 		return nil, err
 	}
+	s.bossCache.invalidate()
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }

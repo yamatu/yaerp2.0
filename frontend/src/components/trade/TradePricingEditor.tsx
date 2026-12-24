@@ -1619,7 +1619,7 @@ function CostAndCreditSection({
               label={isDomestic ? "国内快递运费（CNY，选填）" : "货代报给我的运费价格（CNY）"}
               value={actualFreightCNY}
               onChange={onActualFreightChange}
-              placeholder={isDomestic ? "顺丰/德邦国内运费，包邮/自提可留空" : "货代实报人民币运费"}
+              placeholder={isDomestic ? "顺丰/德邦国内运费，无运费可填 0" : "货代实报人民币运费，无运费填 0"}
             />
             <label className="block text-sm">
               <span className="mb-1 block text-xs font-medium text-slate-600">
@@ -1891,6 +1891,7 @@ export function ConfirmedOrderModal({
         payment_method: paymentMethod.trim() || (pricingMode === "ordoro_bundled" && computedFee > 0 ? "PayPal" : ""),
         credit_applied_amount: amountValue(creditApplied),
         actual_freight_amount: showCost ? amountValue(actualFreightCNY) : 0,
+        actual_freight_confirmed: showCost && actualFreightCNY.trim() !== "",
         actual_freight_notes: showCost ? actualFreightNotes.trim() : "",
         additional_cost_amount: showCost ? amountValue(additionalCostOrderCur) : 0,
         additional_cost_notes: showCost ? additionalCostNotes.trim() : "",
@@ -2238,7 +2239,9 @@ export function OrderPricingModal({
     order.payment_method || (initialMode === "ordoro_bundled" ? "PayPal" : ""),
   );
   const [actualFreightCNY, setActualFreightCNY] = useState(() => {
-    if (!order.actual_freight_amount) return "";
+    if (!order.actual_freight_amount) {
+      return order.actual_freight_confirmed ? "0" : "";
+    }
     const cur = (order.actual_freight_currency || "CNY").toUpperCase();
     const toCny = cur === "CNY" ? 1 : order.actual_freight_to_cny_rate || 1;
     return String(Math.round(order.actual_freight_amount * toCny * 100) / 100);
@@ -2353,7 +2356,13 @@ export function OrderPricingModal({
         removed_item_ids: removed,
       };
       if (showCost) {
-        payload.actual_freight_amount = amountValue(actualFreightCNY);
+        if (actualFreightCNY.trim() !== "") {
+          payload.actual_freight_amount = amountValue(actualFreightCNY);
+          payload.actual_freight_confirmed = true;
+        } else if (order.actual_freight_amount > 0 || order.actual_freight_confirmed) {
+          payload.actual_freight_amount = 0;
+          payload.actual_freight_confirmed = false;
+        }
         payload.actual_freight_notes = actualFreightNotes.trim();
         payload.additional_cost_amount = amountValue(additionalCostOrderCur);
         payload.additional_cost_notes = additionalCostNotes.trim();

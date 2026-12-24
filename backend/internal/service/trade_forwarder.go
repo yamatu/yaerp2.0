@@ -285,16 +285,22 @@ func (s *TradeService) UpdateOrderForwarder(userID, orderID int64, request *mode
 	if err := s.repo.UpsertOrderForwarder(orderID, hub, name, status, carrier, tracking, sentAt, receivedAt, notes); err != nil {
 		return nil, err
 	}
-	if request.ActualFreightAmount != nil && (access.profile.CanViewProfit || access.positionCodes["forwarder"] || access.positionCodes["logistics"]) {
+	if (request.ActualFreightAmount != nil || (request.ActualFreightConfirmed != nil && *request.ActualFreightConfirmed)) &&
+		(access.profile.CanViewProfit || access.positionCodes["forwarder"] || access.positionCodes["logistics"]) {
 		freightNotes := ""
 		if request.ActualFreightNotes != nil {
 			freightNotes = strings.TrimSpace(*request.ActualFreightNotes)
 		} else if domestic && carrier != "" {
 			freightNotes = "国内快递费 · " + carrier
 		}
-		if err := s.repo.UpsertOrderActualFreight(orderID, "CNY", nonNegativeTradeValue(*request.ActualFreightAmount), 1, freightNotes); err != nil {
+		amt := 0.0
+		if request.ActualFreightAmount != nil {
+			amt = nonNegativeTradeValue(*request.ActualFreightAmount)
+		}
+		if err := s.repo.UpsertOrderActualFreight(orderID, "CNY", amt, 1, freightNotes, true); err != nil {
 			return nil, err
 		}
+		s.bossCache.invalidate()
 	}
 	// If switching to domestic while sitting in shipment, rescue stage so order is never stranded.
 	if domestic && order.Stage == model.TradeStageShipment {

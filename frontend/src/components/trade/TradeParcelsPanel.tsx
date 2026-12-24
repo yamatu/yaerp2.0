@@ -34,7 +34,7 @@ interface ParcelDraft {
 
 let draftCounter = 0;
 
-function draftFromParcel(parcel?: TradeParcel, defaultHub = ""): ParcelDraft {
+function draftFromParcel(parcel?: TradeParcel, defaultHub = "", confirmedZero = false): ParcelDraft {
   draftCounter += 1;
   return {
     key: `parcel-${parcel?.id || "new"}-${draftCounter}`,
@@ -45,7 +45,11 @@ function draftFromParcel(parcel?: TradeParcel, defaultHub = ""): ParcelDraft {
     shipping_status: parcel?.shipping_status || "未发货",
     ship_date: parcel?.ship_date?.slice(0, 10) || "",
     actual_freight_currency: parcel?.actual_freight_currency || "CNY",
-    actual_freight_amount: parcel?.actual_freight_amount ? String(parcel.actual_freight_amount) : "",
+    actual_freight_amount: parcel?.actual_freight_amount
+      ? String(parcel.actual_freight_amount)
+      : confirmedZero
+        ? "0"
+        : "",
     actual_freight_to_cny_rate:
       parcel?.actual_freight_to_cny_rate && parcel.actual_freight_currency !== "CNY"
         ? String(parcel.actual_freight_to_cny_rate)
@@ -97,8 +101,13 @@ export function TradeParcelsPanel({
   );
   const defaultHub = order.shipment?.forwarder_hub || order.forwarder_hub || "";
   const forwarderBadge = getForwarderBadgeInfo(order);
+  const confirmedZeroFreight = Boolean(
+    order.actual_freight_confirmed && !(order.actual_freight_amount > 0),
+  );
   const [drafts, setDrafts] = useState<ParcelDraft[]>(() =>
-    (order.parcels || []).map((p) => draftFromParcel(p, defaultHub)),
+    (order.parcels || []).map((p, idx) =>
+      draftFromParcel(p, defaultHub, confirmedZeroFreight && idx === 0),
+    ),
   );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -115,7 +124,11 @@ export function TradeParcelsPanel({
   useEffect(()=>{ onDirtyChange?.(dirty || saving); return ()=>onDirtyChange?.(false); },[dirty,saving,onDirtyChange]);
 
   useEffect(() => {
-    setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
+    setDrafts(
+      (order.parcels || []).map((p, idx) =>
+        draftFromParcel(p, defaultHub, confirmedZeroFreight && idx === 0),
+      ),
+    );
     setDirty(false);
     setError("");
     setSyncNotice("");
@@ -125,8 +138,14 @@ export function TradeParcelsPanel({
 
   // Follow updates from elsewhere (another user, a reload) while not editing.
   useEffect(() => {
-    if (!dirty) setDrafts((order.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
-  }, [order.parcels, defaultHub, dirty]);
+    if (!dirty) {
+      setDrafts(
+        (order.parcels || []).map((p, idx) =>
+          draftFromParcel(p, defaultHub, confirmedZeroFreight && idx === 0),
+        ),
+      );
+    }
+  }, [order.parcels, defaultHub, confirmedZeroFreight, dirty]);
 
   const assigned = (groupNo: number, except?: string) =>
     drafts.reduce((sum, draft) => (draft.key === except ? sum : sum + (draft.boxes[groupNo] || 0)), 0);
@@ -168,7 +187,9 @@ export function TradeParcelsPanel({
     setSaving(true);
     setError("");
     try {
+      const anyFreightEntered = drafts.some((d) => d.actual_freight_amount.trim() !== "");
       const response = await api.put<TradeOrder>(`/trade/orders/${order.id}/parcels`, {
+        actual_freight_confirmed: anyFreightEntered ? true : undefined,
         parcels: drafts.map((draft) => ({
           id: draft.id,
           forwarder_hub: draft.forwarder_hub.trim(),
@@ -180,6 +201,7 @@ export function TradeParcelsPanel({
           actual_freight_amount: amountValue(draft.actual_freight_amount),
           actual_freight_to_cny_rate:
             draft.actual_freight_currency.toUpperCase() === "CNY" ? 1 : amountValue(draft.actual_freight_to_cny_rate),
+          actual_freight_confirmed: draft.actual_freight_amount.trim() !== "",
           notes: draft.notes.trim(),
           boxes: Object.entries(draft.boxes)
             .filter(([, copies]) => copies > 0)
@@ -187,10 +209,17 @@ export function TradeParcelsPanel({
         })),
       });
       if (response.code !== 0 || !response.data) throw new Error(response.message || "保存发货包裹失败");
+      const savedConfirmedZero = Boolean(
+        response.data.actual_freight_confirmed && !(response.data.actual_freight_amount > 0),
+      );
       setDirty(false);
       setSaved(true);
       setSubmitted(false);
-      setDrafts((response.data.parcels || []).map((p) => draftFromParcel(p, defaultHub)));
+      setDrafts(
+        (response.data.parcels || []).map((p, idx) =>
+          draftFromParcel(p, defaultHub, savedConfirmedZero && idx === 0),
+        ),
+      );
       await onSaved(response.data);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "保存发货包裹失败");
@@ -474,15 +503,34 @@ export function TradeParcelsPanel({
                 <>
                   <label className="block text-xs text-slate-500">
                     实际运费
+                    {order.freight_mode === "quoted" && order.stage === "shipment" && (
+                      <span className="ml-0.5 text-rose-500">*</span>
+                    )}
                     <div className="mt-0.5 flex gap-1">
+                      {(() => {
+                        const parcelFreightMissing =
+                          editable &&
+                          order.freight_mode === "quoted" &&
+                          order.stage === "shipment" &&
+                          !order.actual_freight_confirmed &&
+                          !drafts.some((d) => d.actual_freight_amount.trim() !== "");
+                        return (
                       <input
                         value={draft.actual_freight_amount}
                         inputMode="decimal"
                         disabled={!editable}
+                        placeholder="无运费填 0"
                         onChange={(event) => numberChange(draft, "actual_freight_amount", event.target.value)}
                         aria-label={`包裹 ${index + 1} 实际运费`}
-                        className={`${inputClass} text-right`}
+                        {...requiredFieldDataAttrs(false, parcelFreightMissing)}
+                        className={`${inputClass} text-right transition ${requiredFieldClass({
+                          missing: parcelFreightMissing,
+                          disabled: !editable,
+                          normalClass: "",
+                        })}`}
                       />
+                        );
+                      })()}
                       <select
                         value={draft.actual_freight_currency}
                         disabled={!editable}

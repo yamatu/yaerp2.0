@@ -513,6 +513,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 				order.Shipment.ActualFreightAmount = 0
 				order.Shipment.ActualFreightToCNYRate = 0
 				order.Shipment.ActualFreightNotes = ""
+				order.Shipment.ActualFreightConfirmed = false
 			}
 			for index := range order.Parcels {
 				order.Parcels[index].ActualFreightCurrency = ""
@@ -548,6 +549,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 			order.ActualFreightAmount = 0
 			order.ActualFreightToCNYRate = 0
 			order.ActualFreightNotes = ""
+			order.ActualFreightConfirmed = false
 		}
 		order.AdditionalCostAmount = 0
 		order.AdditionalCostNotes = ""

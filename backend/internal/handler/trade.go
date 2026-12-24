@@ -134,6 +134,10 @@ func (h *TradeHandler) CreateCustomer(c *gin.Context) {
 		return
 	}
 	customer, err := h.service.CreateCustomer(c.GetInt64("user_id"), &request)
+	if errors.Is(err, service.ErrTradeProcurementForbidden) {
+		response.Forbidden(c, err.Error())
+		return
+	}
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -155,6 +159,10 @@ func (h *TradeHandler) UpdateCustomer(c *gin.Context) {
 	customer, err := h.service.UpdateCustomer(c.GetInt64("user_id"), customerID, &request)
 	if errors.Is(err, sql.ErrNoRows) {
 		response.NotFound(c, "客户不存在或无权编辑")
+		return
+	}
+	if errors.Is(err, service.ErrTradeProcurementForbidden) {
+		response.Forbidden(c, err.Error())
 		return
 	}
 	if err != nil {

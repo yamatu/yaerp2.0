@@ -423,6 +423,7 @@ type TradeShipment struct {
 	ActualFreightAmount    float64    `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64    `json:"actual_freight_to_cny_rate"`
 	ActualFreightNotes     string     `json:"actual_freight_notes"`
+	ActualFreightConfirmed bool       `json:"actual_freight_confirmed"`
 	Notes                  string     `json:"notes"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 }
@@ -516,23 +517,25 @@ type TradeParcelInput struct {
 	ActualFreightCurrency  string           `json:"actual_freight_currency"`
 	ActualFreightAmount    float64          `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64          `json:"actual_freight_to_cny_rate"`
+	ActualFreightConfirmed bool             `json:"actual_freight_confirmed,omitempty"`
 	Boxes                  []TradeParcelBox `json:"boxes"`
 	Notes                  string           `json:"notes"`
 }
 
 type UpdateTradeForwarderRequest struct {
-	DeliveryScope       string   `json:"delivery_scope"`
-	ForwarderHub        string   `json:"forwarder_hub"`
-	ForwarderName       string   `json:"forwarder_name"`
-	ForwarderStatus     string   `json:"forwarder_status"`
-	DomesticCarrier     string   `json:"domestic_carrier"`
-	DomesticTrackingNo  string   `json:"domestic_tracking_no"`
-	ForwarderSentAt     string   `json:"forwarder_sent_at"`
-	ForwarderReceivedAt string   `json:"forwarder_received_at"`
-	ForwarderNotes      string   `json:"forwarder_notes"`
-	ActualFreightAmount *float64 `json:"actual_freight_amount,omitempty"`
-	ActualFreightNotes  *string  `json:"actual_freight_notes,omitempty"`
-	AdvanceAfterSave    bool     `json:"advance_after_save,omitempty"`
+	DeliveryScope          string   `json:"delivery_scope"`
+	ForwarderHub           string   `json:"forwarder_hub"`
+	ForwarderName          string   `json:"forwarder_name"`
+	ForwarderStatus        string   `json:"forwarder_status"`
+	DomesticCarrier        string   `json:"domestic_carrier"`
+	DomesticTrackingNo     string   `json:"domestic_tracking_no"`
+	ForwarderSentAt        string   `json:"forwarder_sent_at"`
+	ForwarderReceivedAt    string   `json:"forwarder_received_at"`
+	ForwarderNotes         string   `json:"forwarder_notes"`
+	ActualFreightAmount    *float64 `json:"actual_freight_amount,omitempty"`
+	ActualFreightNotes     *string  `json:"actual_freight_notes,omitempty"`
+	ActualFreightConfirmed *bool    `json:"actual_freight_confirmed,omitempty"`
+	AdvanceAfterSave       bool     `json:"advance_after_save,omitempty"`
 }
 
 type UpdateTradeDeliveryScopeRequest struct {
@@ -562,7 +565,8 @@ type BatchUpdateTradeForwarderResult struct {
 }
 
 type UpdateTradeParcelsRequest struct {
-	Parcels []TradeParcelInput `json:"parcels"`
+	Parcels                []TradeParcelInput `json:"parcels"`
+	ActualFreightConfirmed *bool              `json:"actual_freight_confirmed,omitempty"`
 }
 
 type TradePackingGroup struct {
@@ -833,6 +837,7 @@ type TradeOrder struct {
 	ActualFreightAmount    float64    `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64    `json:"actual_freight_to_cny_rate"`
 	ActualFreightNotes     string     `json:"actual_freight_notes"`
+	ActualFreightConfirmed bool       `json:"actual_freight_confirmed"`
 	ForwarderHub           string     `json:"forwarder_hub"`
 	ForwarderName          string     `json:"forwarder_name"`
 	ForwarderStatus        string     `json:"forwarder_status"`
@@ -1019,6 +1024,7 @@ type UpdateTradeProfitSupplementRequest struct {
 	ActualFreightAmount    *float64 `json:"actual_freight_amount,omitempty"`
 	ActualFreightToCNYRate *float64 `json:"actual_freight_to_cny_rate,omitempty"`
 	ActualFreightNotes     *string  `json:"actual_freight_notes,omitempty"`
+	ActualFreightConfirmed *bool    `json:"actual_freight_confirmed,omitempty"`
 	FreightMode            *string  `json:"freight_mode,omitempty"`
 	QuotedFreightAmount    *float64 `json:"quoted_freight_amount,omitempty"`
 	QuoteExchangeRateCNY   *float64 `json:"quote_exchange_rate_cny,omitempty"`
@@ -1349,6 +1355,7 @@ type TradeDashboard struct {
 }
 
 type CreateTradeCustomerRequest struct {
+	OwnerID           *int64   `json:"owner_id,omitempty"`
 	Name              string   `json:"name" binding:"required"`
 	CompanyName       string   `json:"company_name"`
 	Country           string   `json:"country"`
@@ -1367,6 +1374,7 @@ type CreateTradeCustomerRequest struct {
 }
 
 type UpdateTradeCustomerRequest struct {
+	OwnerID           *int64   `json:"owner_id,omitempty"`
 	Name              string   `json:"name" binding:"required"`
 	CompanyName       string   `json:"company_name"`
 	Country           string   `json:"country"`
@@ -1383,6 +1391,10 @@ type UpdateTradeCustomerRequest struct {
 	AvatarURL         string   `json:"avatar_url"`
 	Tags              []string `json:"tags"`
 	Notes             string   `json:"notes"`
+}
+
+type UpdateTradeCustomerOwnerRequest struct {
+	OwnerID int64 `json:"owner_id" binding:"required"`
 }
 
 type TradeCustomerDeleteRequestInput struct {
@@ -1456,6 +1468,7 @@ type UpdateTradeStageShipmentRequest struct {
 	ActualFreightAmount    float64 `json:"actual_freight_amount"`
 	ActualFreightToCNYRate float64 `json:"actual_freight_to_cny_rate"`
 	ActualFreightNotes     string  `json:"actual_freight_notes"`
+	ActualFreightConfirmed bool    `json:"actual_freight_confirmed,omitempty"`
 	Notes                  string  `json:"notes"`
 }
 
@@ -1498,9 +1511,10 @@ type UpdateTradeOrderPricingRequest struct {
 	PaymentFeeAmount     *float64                `json:"payment_fee_amount"`
 	PaymentMethod        *string                 `json:"payment_method"`
 	CreditAppliedAmount  *float64                `json:"credit_applied_amount"`
-	ActualFreightAmount  *float64                `json:"actual_freight_amount"`
-	ActualFreightNotes   *string                 `json:"actual_freight_notes"`
-	AdditionalCostAmount *float64                `json:"additional_cost_amount"`
+	ActualFreightAmount    *float64                `json:"actual_freight_amount"`
+	ActualFreightNotes     *string                 `json:"actual_freight_notes"`
+	ActualFreightConfirmed *bool                   `json:"actual_freight_confirmed,omitempty"`
+	AdditionalCostAmount   *float64                `json:"additional_cost_amount"`
 	AdditionalCostNotes  *string                 `json:"additional_cost_notes"`
 	Items                []TradeOrderPricingItem `json:"items"`
 	RemovedItemIDs       []int64                 `json:"removed_item_ids"`
@@ -1539,9 +1553,10 @@ type CreateTradeOrderRequest struct {
 	ExchangeRateCNY      float64 `json:"exchange_rate_cny"`
 	PaymentFeeAmount    float64 `json:"payment_fee_amount"`
 	CreditAppliedAmount float64 `json:"credit_applied_amount"`
-	ActualFreightAmount float64 `json:"actual_freight_amount"`
-	ActualFreightNotes  string  `json:"actual_freight_notes"`
-	AdditionalCostAmount float64 `json:"additional_cost_amount"`
+	ActualFreightAmount    float64 `json:"actual_freight_amount"`
+	ActualFreightNotes     string  `json:"actual_freight_notes"`
+	ActualFreightConfirmed bool    `json:"actual_freight_confirmed,omitempty"`
+	AdditionalCostAmount   float64 `json:"additional_cost_amount"`
 	AdditionalCostNotes string  `json:"additional_cost_notes"`
 	// YYYY-MM-DD; confirmed orders default to today.
 	DealDate string `json:"deal_date"`

@@ -45,7 +45,13 @@ export function TradeProfitSupplementModal({
     if (!order) return;
     const fCur = (order.actual_freight_currency || "CNY").toUpperCase();
     setFreightCurrency(fCur);
-    setFreightAmount(order.actual_freight_amount > 0 ? String(order.actual_freight_amount) : "");
+    setFreightAmount(
+      order.actual_freight_amount > 0
+        ? String(order.actual_freight_amount)
+        : order.actual_freight_confirmed
+          ? "0"
+          : "",
+    );
     setFreightRate(
       fCur === "CNY"
         ? "1"
@@ -81,21 +87,31 @@ export function TradeProfitSupplementModal({
   const isForeignCurrency = currency !== "CNY";
   const missingFields = getOrderProfitMissingFields(order);
   const missingCodes = new Set(missingFields.map((m) => m.code));
-  const freightAmountNum = freightAmount.trim() === "" ? 0 : Number(freightAmount);
+  const freightAmountEntered = freightAmount.trim() !== "";
+  const freightAmountNum = freightAmountEntered ? Number(freightAmount) : NaN;
+  const freightAmountValid =
+    freightAmountEntered && Number.isFinite(freightAmountNum) && freightAmountNum >= 0;
   const freightRateNum = freightRate.trim() === "" ? 0 : Number(freightRate);
   const exchangeRateNum = exchangeRate.trim() === "" ? 0 : Number(exchangeRate);
   const freightAmountMissing =
     missingCodes.has("actual_freight") &&
     freightMode !== "customer_forwarder" &&
-    (!Number.isFinite(freightAmountNum) || freightAmountNum <= 0);
+    !freightAmountValid;
   const freightRateMissing =
     freightCurrency !== "CNY" &&
+    freightAmountValid &&
     freightAmountNum > 0 &&
     (!Number.isFinite(freightRateNum) || freightRateNum <= 0);
   const exchangeRateMissing =
     isForeignCurrency &&
     missingCodes.has("exchange_rate") &&
     (!Number.isFinite(exchangeRateNum) || exchangeRateNum <= 0);
+  const subtitleText =
+    order.title &&
+    order.customer_name &&
+    order.title.trim().toLowerCase().startsWith(order.customer_name.trim().toLowerCase())
+      ? order.title
+      : [order.customer_name, order.title].filter(Boolean).join(" · ");
   const canEditFreight = Boolean(order.access?.can_view_profit || order.access?.can_edit_freight_cost);
   // Mirror backend SupplementOrderProfit RBAC strictly: only profit viewers OR the order's owner
   // with customer-pricing visibility may submit customer-side fields (prevents 400/403 rejection
@@ -127,14 +143,14 @@ export function TradeProfitSupplementModal({
         const origNotes = (order.actual_freight_notes || "").trim();
 
         const nextCur = overrides?.actual_freight_amount !== undefined ? "CNY" : (freightCurrency || "CNY").toUpperCase();
-        const amt =
-          overrides?.actual_freight_amount !== undefined
-            ? overrides.actual_freight_amount
-            : freightAmount.trim() === ""
-              ? 0
-              : Number(freightAmount);
+        const hasOverrideAmt = overrides?.actual_freight_amount !== undefined;
+        const amt = hasOverrideAmt
+          ? overrides.actual_freight_amount!
+          : freightAmount.trim() === ""
+            ? 0
+            : Number(freightAmount);
         if (!Number.isFinite(amt) || amt < 0) {
-          throw new Error("请输入有效的运费金额（≥ 0）");
+          throw new Error("请输入有效的运费金额（≥ 0，无运费请填 0）");
         }
         const nextRate = nextCur === "CNY" ? 1 : freightRate.trim() === "" ? 0 : Number(freightRate);
         if (!Number.isFinite(nextRate) || nextRate < 0 || (nextCur !== "CNY" && amt > 0 && nextRate <= 0)) {
@@ -145,9 +161,18 @@ export function TradeProfitSupplementModal({
             ? overrides.actual_freight_notes
             : freightNotes.trim();
 
+        const confirmingZeroFreight =
+          (hasOverrideAmt && amt === 0) ||
+          (freightAmount.trim() !== "" && amt === 0 && !order.actual_freight_confirmed);
+        const clearingFreight =
+          !hasOverrideAmt &&
+          freightAmount.trim() === "" &&
+          (origAmt > 0 || Boolean(order.actual_freight_confirmed));
         const freightChanged =
-          overrides?.actual_freight_amount !== undefined ||
+          hasOverrideAmt ||
           overrides?.actual_freight_notes !== undefined ||
+          confirmingZeroFreight ||
+          clearingFreight ||
           nextCur !== origCur ||
           Math.abs(amt - origAmt) > 1e-6 ||
           Math.abs(nextRate - origRate) > 1e-6 ||
@@ -155,9 +180,15 @@ export function TradeProfitSupplementModal({
 
         if (freightChanged) {
           payload.actual_freight_currency = nextCur;
-          payload.actual_freight_amount = amt;
           payload.actual_freight_to_cny_rate = nextRate;
           payload.actual_freight_notes = nextNotes;
+          if (hasOverrideAmt || freightAmount.trim() !== "") {
+            payload.actual_freight_amount = amt;
+            payload.actual_freight_confirmed = true;
+          } else if (clearingFreight) {
+            payload.actual_freight_amount = 0;
+            payload.actual_freight_confirmed = false;
+          }
         }
       }
       if (canEditCustomerSide) {
@@ -217,13 +248,16 @@ export function TradeProfitSupplementModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/45 p-3 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div
         ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="补全运费与利润配置"
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-5 py-4">
@@ -236,7 +270,7 @@ export function TradeProfitSupplementModal({
               </span>
             </div>
             <p className="mt-1 truncate text-xs text-slate-500">
-              {order.customer_name} · {order.title}
+              {subtitleText}
             </p>
           </div>
           <button
@@ -294,26 +328,41 @@ export function TradeProfitSupplementModal({
                     className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                   >
                     <Check className="h-3 w-3" />
-                    客户到付 / 免运费
+                    客户到付 / 免运费（0元）
                   </button>
                 ) : (
-                  !isOrdoroBundled &&
-                  canEditCustomerSide && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() =>
                         void handleSave({
                           actual_freight_amount: 0,
-                          actual_freight_notes: "客户自有货代，无我方运费",
-                          freight_mode: "customer_forwarder",
+                          actual_freight_notes: freightNotes.trim() || "无运费 / 免运费",
                         })
                       }
-                      className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                     >
-                      客户自提 / 客户货代（无我方运费）
+                      <Check className="h-3 w-3" />
+                      免运费 / 0元
                     </button>
-                  )
+                    {!isOrdoroBundled && canEditCustomerSide && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          void handleSave({
+                            actual_freight_amount: 0,
+                            actual_freight_notes: "客户自有货代，无我方运费",
+                            freight_mode: "customer_forwarder",
+                          })
+                        }
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        客户自有货代
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -345,14 +394,14 @@ export function TradeProfitSupplementModal({
                       step="any"
                       value={freightAmount}
                       onChange={(e) => setFreightAmount(e.target.value)}
-                      placeholder={isDomestic ? "如 23，到付可点右上按钮" : "如 480"}
+                      placeholder={isDomestic ? "如 23，无运费填 0" : "如 480，无运费填 0"}
                       {...requiredFieldDataAttrs(
-                        submitted && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
+                        submitted && freightAmountEntered && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
                         freightAmountMissing,
                       )}
                       className={`h-9 w-full rounded-lg border px-3 font-mono text-sm outline-none transition ${requiredFieldClass({
                         missing: freightAmountMissing,
-                        error: submitted && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
+                        error: submitted && freightAmountEntered && (!Number.isFinite(freightAmountNum) || freightAmountNum < 0),
                         normalClass: "border-slate-300 bg-white focus:border-[#2F567E]",
                       })}`}
                     />

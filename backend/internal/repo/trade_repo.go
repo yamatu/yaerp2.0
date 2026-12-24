@@ -193,16 +193,31 @@ func (r *TradeRepo) UpdateCustomer(customer *model.TradeCustomer) error {
 		 name=$2,company_name=$3,country=$4,region=$5,contact_name=$6,email=$7,phone=$8,
 		 source=$9,status=$10,customer_level=$11,whatsapp_account_id=$12,
 		 whatsapp_chat_id=NULLIF($13,''),whatsapp_chat_name=$14,avatar_url=$15,
-		 tags=$16,notes=$17,
+		 tags=$16,notes=$17,owner_id=$18,
 		 updated_at=NOW()
 		 WHERE id=$1 AND deleted_at IS NULL`,
 		customer.ID, customer.Name, customer.CompanyName, customer.Country, customer.Region,
 		customer.ContactName, customer.Email, customer.Phone, customer.Source, customer.Status,
 		customer.CustomerLevel, customer.WhatsAppAccountID, customer.WhatsAppChatID,
-		customer.WhatsAppChatName, customer.AvatarURL, tags, customer.Notes,
+		customer.WhatsAppChatName, customer.AvatarURL, tags, customer.Notes, customer.OwnerID,
 	)
 	if err != nil {
 		return fmt.Errorf("update trade customer: %w", err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (r *TradeRepo) UpdateCustomerOwner(customerID, ownerID int64) error {
+	result, err := r.db.Exec(
+		`UPDATE trade_customers SET owner_id=$2, updated_at=NOW()
+		 WHERE id=$1 AND deleted_at IS NULL`,
+		customerID, ownerID,
+	)
+	if err != nil {
+		return fmt.Errorf("update trade customer owner: %w", err)
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		return sql.ErrNoRows
@@ -825,6 +840,7 @@ const tradeOrderSelect = `
 	       COALESCE(sh.actual_freight_amount, 0),
 	       COALESCE(sh.actual_freight_to_cny_rate, 1),
 	       COALESCE(sh.actual_freight_notes, ''),
+	       COALESCE(sh.actual_freight_confirmed, FALSE),
 	       COALESCE(sh.forwarder_hub, ''),
 	       COALESCE(sh.forwarder_name, ''),
 	       COALESCE(NULLIF(TRIM(sh.forwarder_status), ''), '待发货代'),
@@ -879,6 +895,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 		&order.PaymentMethod, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
 		&order.FreightMode, &order.QuotedFreightAmount, &order.ActualFreightCurrency,
 		&order.ActualFreightAmount, &order.ActualFreightToCNYRate, &order.ActualFreightNotes,
+		&order.ActualFreightConfirmed,
 		&order.ForwarderHub, &order.ForwarderName, &order.ForwarderStatus,
 		&order.DomesticCarrier, &order.DomesticTrackingNo, &forwarderSentAt, &forwarderReceivedAt,
 		&order.ForwarderNotes, &order.ShippingCarrier, &order.ShippingTrackingNo, &order.ShippingStatus,
@@ -1149,6 +1166,7 @@ func (r *TradeRepo) ListOrdersForBossReport(settlementMonths []string) ([]model.
 		       COALESCE(sh.actual_freight_amount, 0),
 		       COALESCE(sh.actual_freight_to_cny_rate, 1),
 		       COALESCE(sh.actual_freight_notes, ''),
+		       COALESCE(sh.actual_freight_confirmed, FALSE),
 		       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
 		       o.pricing_mode, o.ordoro_gross_amount,
 		       o.notes, o.source, o.ai_import_id,
@@ -1178,7 +1196,7 @@ func (r *TradeRepo) ListOrdersForBossReport(settlementMonths []string) ([]model.
 			&order.Currency, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
 			&order.FreightMode, &order.QuotedFreightAmount,
 			&order.ActualFreightCurrency, &order.ActualFreightAmount, &order.ActualFreightToCNYRate,
-			&order.ActualFreightNotes,
+			&order.ActualFreightNotes, &order.ActualFreightConfirmed,
 			&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
 			&order.PricingMode, &order.OrdoroGrossAmount,
 			&order.Notes, &order.Source, &order.AIImportID,
@@ -1470,18 +1488,21 @@ func (r *TradeRepo) UpsertShipment(shipment *model.TradeShipment) error {
 	if shipment == nil || shipment.OrderID <= 0 {
 		return fmt.Errorf("invalid shipment")
 	}
+	confirmed := shipment.ActualFreightConfirmed || shipment.ActualFreightAmount > 0
 	_, err := r.db.Exec(
 		`INSERT INTO trade_order_shipments(order_id,booking_no,carrier,vessel_flight,etd,eta,bl_no,shipping_status,
-		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,notes,updated_at)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,actual_freight_confirmed,notes,updated_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
 		 ON CONFLICT(order_id) DO UPDATE SET booking_no=EXCLUDED.booking_no,carrier=EXCLUDED.carrier,
 		 vessel_flight=EXCLUDED.vessel_flight,etd=EXCLUDED.etd,eta=EXCLUDED.eta,bl_no=EXCLUDED.bl_no,
 		 shipping_status=EXCLUDED.shipping_status,actual_freight_currency=EXCLUDED.actual_freight_currency,
 		 actual_freight_amount=EXCLUDED.actual_freight_amount,actual_freight_to_cny_rate=EXCLUDED.actual_freight_to_cny_rate,
-		 actual_freight_notes=EXCLUDED.actual_freight_notes,notes=EXCLUDED.notes,updated_at=NOW()`,
+		 actual_freight_notes=EXCLUDED.actual_freight_notes,
+		 actual_freight_confirmed=CASE WHEN EXCLUDED.actual_freight_confirmed THEN TRUE ELSE trade_order_shipments.actual_freight_confirmed END,
+		 notes=EXCLUDED.notes,updated_at=NOW()`,
 		shipment.OrderID, shipment.BookingNo, shipment.Carrier, shipment.VesselFlight, shipment.ETD,
 		shipment.ETA, shipment.BLNo, shipment.ShippingStatus, shipment.ActualFreightCurrency,
-		shipment.ActualFreightAmount, shipment.ActualFreightToCNYRate, shipment.ActualFreightNotes, shipment.Notes,
+		shipment.ActualFreightAmount, shipment.ActualFreightToCNYRate, shipment.ActualFreightNotes, confirmed, shipment.Notes,
 	)
 	return err
 }
@@ -1549,7 +1570,8 @@ func (r *TradeRepo) GetShipment(orderID int64) (*model.TradeShipment, error) {
 		`SELECT order_id,booking_no,carrier,vessel_flight,etd,eta,bl_no,shipping_status,
 		 COALESCE(forwarder_hub,''),COALESCE(forwarder_name,''),COALESCE(NULLIF(TRIM(forwarder_status),''),'待发货代'),
 		 COALESCE(domestic_carrier,''),COALESCE(domestic_tracking_no,''),forwarder_sent_at,forwarder_received_at,COALESCE(forwarder_notes,''),
-		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,notes,updated_at
+		 actual_freight_currency,actual_freight_amount,actual_freight_to_cny_rate,actual_freight_notes,
+		 COALESCE(actual_freight_confirmed,FALSE),notes,updated_at
 		 FROM trade_order_shipments WHERE order_id=$1`, orderID,
 	).Scan(&shipment.OrderID, &shipment.BookingNo, &shipment.Carrier, &shipment.VesselFlight, &etd,
 		&eta, &shipment.BLNo, &shipment.ShippingStatus,
@@ -1557,6 +1579,7 @@ func (r *TradeRepo) GetShipment(orderID int64) (*model.TradeShipment, error) {
 		&shipment.DomesticCarrier, &shipment.DomesticTrackingNo, &forwarderSentAt, &forwarderReceivedAt, &shipment.ForwarderNotes,
 		&shipment.ActualFreightCurrency,
 		&shipment.ActualFreightAmount, &shipment.ActualFreightToCNYRate, &shipment.ActualFreightNotes,
+		&shipment.ActualFreightConfirmed,
 		&shipment.Notes, &shipment.UpdatedAt)
 	if err != nil {
 		return nil, err

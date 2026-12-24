@@ -211,8 +211,10 @@ func (r *TradeRepo) UpdateOrderItemShortage(orderID, itemID int64, cancelledQty 
 }
 
 // UpsertOrderActualFreight writes the order's actual domestic/forwarder freight
-// cost directly from the unified pricing & cost modal without requiring parcels.
-func (r *TradeRepo) UpsertOrderActualFreight(orderID int64, currency string, amount, toCNYRate float64, notes string) error {
+// cost directly from the unified pricing, forwarder, or profit-supplement modal.
+// confirmed=true records that the user explicitly confirmed the entered freight
+// (including 0 for freight-free / collect deliveries).
+func (r *TradeRepo) UpsertOrderActualFreight(orderID int64, currency string, amount, toCNYRate float64, notes string, confirmed bool) error {
 	cur := strings.ToUpper(strings.TrimSpace(currency))
 	if cur == "" {
 		cur = "CNY"
@@ -225,18 +227,20 @@ func (r *TradeRepo) UpsertOrderActualFreight(orderID int64, currency string, amo
 	if amount < 0 {
 		amount = 0
 	}
+	isConfirmed := confirmed || amount > 0
 	_, err := r.db.Exec(
 		`INSERT INTO trade_order_shipments(
 			order_id, booking_no, carrier, vessel_flight, bl_no, shipping_status,
-			actual_freight_currency, actual_freight_amount, actual_freight_to_cny_rate, actual_freight_notes, notes, updated_at
-		 ) VALUES ($1, '', '', '', '', '未发货', $2, $3, $4, $5, '', NOW())
+			actual_freight_currency, actual_freight_amount, actual_freight_to_cny_rate, actual_freight_notes, actual_freight_confirmed, notes, updated_at
+		 ) VALUES ($1, '', '', '', '', '未发货', $2, $3, $4, $5, $6, '', NOW())
 		 ON CONFLICT(order_id) DO UPDATE SET
 			actual_freight_currency = EXCLUDED.actual_freight_currency,
 			actual_freight_amount = EXCLUDED.actual_freight_amount,
 			actual_freight_to_cny_rate = EXCLUDED.actual_freight_to_cny_rate,
 			actual_freight_notes = CASE WHEN EXCLUDED.actual_freight_notes <> '' THEN EXCLUDED.actual_freight_notes ELSE trade_order_shipments.actual_freight_notes END,
+			actual_freight_confirmed = EXCLUDED.actual_freight_confirmed,
 			updated_at = NOW()`,
-		orderID, cur, amount, toCNYRate, strings.TrimSpace(notes),
+		orderID, cur, amount, toCNYRate, strings.TrimSpace(notes), isConfirmed,
 	)
 	return err
 }
