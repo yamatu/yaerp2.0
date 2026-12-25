@@ -318,13 +318,13 @@ func (r *TradeRepo) AttachOrdoroImportIdentity(orderID int64, importKey, ordoroO
 	}
 	_, err := r.db.Exec(
 		`UPDATE trade_orders
-		 SET ordoro_order_number = CASE WHEN $2 <> '' THEN $2 ELSE ordoro_order_number END,
+		 SET ordoro_order_number = CASE WHEN $2::text <> '' THEN $2::text ELSE ordoro_order_number END,
 		     ordoro_account_user_id = COALESCE(ordoro_account_user_id, $3),
 		     source = CASE WHEN source = '' OR source = 'manual' OR source = 'excel_import' THEN 'ordoro' ELSE source END,
 		     import_key = CASE
-		       WHEN $4 <> '' AND NOT EXISTS (
-		         SELECT 1 FROM trade_orders other WHERE other.import_key = $4 AND other.id <> $1
-		       ) THEN $4
+		       WHEN $4::text <> '' AND NOT EXISTS (
+		         SELECT 1 FROM trade_orders other WHERE other.import_key = $4::text AND other.id <> $1
+		       ) THEN $4::text
 		       ELSE import_key
 		     END,
 		     updated_at = NOW()

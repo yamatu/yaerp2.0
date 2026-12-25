@@ -339,6 +339,30 @@ func TestApplyTradeProcurementItemPatchAndPartialPurchaseBlockers(t *testing.T) 
 		Status:   tradePurchasePending,
 	}
 
+	// Saving a purchase price estimate WITHOUT PurchaseStatus or PurchasedQty
+	// MUST keep the item in 待采购 (never auto-mark 已采购 and unlock receiving!).
+	estItem := &model.TradeOrderItem{
+		ID:       12,
+		OrderID:  501,
+		LineNo:   2,
+		SKU:      "6SL3352-1AG37",
+		Quantity: 3,
+		Status:   tradePurchasePending,
+	}
+	if _, err := applyTradeProcurementItemPatch(order, estItem, &model.TradeProcurementItemUpdate{
+		OrderItemID:   12,
+		PurchasePrice: floatPtr(23500),
+	}, 20); err != nil {
+		t.Fatalf("price estimate patch failed: %v", err)
+	}
+	if tradeItemPurchaseStatus(estItem) != tradePurchasePending {
+		t.Fatalf("entering PurchasePrice estimate must stay 待采购, got %q wf=%#v", tradeItemPurchaseStatus(estItem), estItem.WorkflowData)
+	}
+	order.Items = []model.TradeOrderItem{*estItem}
+	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) == 0 {
+		t.Fatal("item with only a purchase price estimate must remain blocked in purchase stage until explicitly marked 已采购")
+	}
+
 	// Partial procurement (bought 6 of 10): auto-sets 部分采购 and blocks advancing.
 	triggered, err := applyTradeProcurementItemPatch(order, item, &model.TradeProcurementItemUpdate{
 		OrderItemID:         11,

@@ -251,9 +251,14 @@ func (s *AIService) normalizeAITradeOrderDraft(userID int64, draft *AITradeOrder
 		draft.Priority = "normal"
 	}
 	draft.DestinationCountry = strings.TrimSpace(firstNonEmptyTrade(draft.DestinationCountry, draft.Country))
-	draft.TargetStage = model.TradeStageReceiving
-	if draft.PaidContract {
-		draft.TargetStage = confirmedOrderStartStage(s.tradeService.Modules())
+	if s.tradeService != nil {
+		target := confirmedOrderStartStage(s.tradeService.Modules())
+		if target == model.TradeStageReceiving {
+			target = model.TradeStagePurchase
+		}
+		draft.TargetStage = target
+	} else {
+		draft.TargetStage = model.TradeStagePurchase
 	}
 	if draft.Confidence < 0 {
 		draft.Confidence = 0
@@ -462,13 +467,13 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 	}
 	modules := s.tradeService.Modules()
 	target := confirmedOrderStartStage(modules)
-	if !draft.PaidContract && modules.Receiving {
-		target = model.TradeStageReceiving
+	if target == model.TradeStageReceiving {
+		target = model.TradeStagePurchase
 	}
-	note := "AI 历史资料导入至仓库到货，上游资料待人工核验"
+	note := "AI 历史资料导入至采购中，上游资料待人工核验"
 	if draft.PaidContract {
 		note = "销售合同已核对并确认收款"
-	} else if target != model.TradeStageReceiving {
+	} else if target != model.TradeStagePurchase {
 		note = "AI 历史资料导入，上游资料待人工核验"
 	}
 	if order.Stage != model.TradeStageInquiry && order.DataStatus != "importing" {
@@ -498,19 +503,15 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 				item.PurchasePrice = math.Max(input.PurchaseUnitPrice, 0)
 			}
 			item.ReceivedQuantity = 0
-			item.Status = "待到货"
+			item.Status = tradePurchasePending
 			if item.WorkflowData == nil {
 				item.WorkflowData = map[string]any{}
 			}
-			item.WorkflowData["purchase_status"] = "AI 导入，待核验"
+			item.WorkflowData["purchase_status"] = tradePurchasePending
 			item.WorkflowData["receipt_status"] = "待到货"
 			item.WorkflowData["ai_import"] = true
 			if draft.PaidContract {
 				item.WorkflowData["paid_contract"] = true
-			}
-			if draft.PaidContract && target == model.TradeStagePurchase {
-				item.Status = "待采购"
-				item.WorkflowData["purchase_status"] = "待采购"
 				if item.PurchaseCurrency == "" {
 					item.PurchaseCurrency = "CNY"
 				}
@@ -561,7 +562,7 @@ func (s *AIService) finishAITradeOrderImport(userID int64, draft *AITradeOrderIm
 }
 
 func heuristicAITradeOrderDraft(rawText string) *AITradeOrderImportDraft {
-	draft := &AITradeOrderImportDraft{Priority: "normal", TargetStage: model.TradeStageReceiving, Confidence: 0.56}
+	draft := &AITradeOrderImportDraft{Priority: "normal", TargetStage: model.TradeStagePurchase, Confidence: 0.56}
 	item := AITradeOrderImportItem{Quantity: 1, Unit: "件"}
 	if match := aiTradeSKURegexp.FindString(rawText); match != "" {
 		item.SKU = strings.ToUpper(match)

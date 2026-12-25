@@ -443,14 +443,14 @@ func TestTradeOrderAdvanceBlockers(t *testing.T) {
 
 	order.Stage = model.TradeStageShipment
 	order.Shipment = &model.TradeShipment{OrderID: order.ID, BookingNo: "BK-001", ShippingStatus: "未发货"}
-	if blockers := tradeOrderAdvanceBlockers(order); len(blockers) != 3 {
-		t.Fatalf("incomplete shipment should require carrier, arrival and payment proof, got %#v", blockers)
+	if blockers := tradeOrderAdvanceBlockers(order); len(blockers) != 2 {
+		t.Fatalf("incomplete shipment should require carrier and shipped status (no payment proof blocker), got %#v", blockers)
 	}
 	order.Shipment.Carrier = "DHL"
 	order.Shipment.ShippingStatus = "已发货"
-	order.CustomerQuotes[0].PaymentProofs = []model.TradePaymentProof{{ID: 1, OrderID: order.ID, QuoteID: 1}}
+	// Payment proof upload is optional and must NOT block completion for either legacy or new orders.
 	if blockers := tradeOrderAdvanceBlockers(order); len(blockers) != 0 {
-		t.Fatalf("complete shipment should have no blockers, got %#v", blockers)
+		t.Fatalf("complete shipment without payment proof should have no blockers, got %#v", blockers)
 	}
 	order.FreightMode = "quoted"
 	if blockers := tradeOrderAdvanceBlockers(order); len(blockers) != 1 || blockers[0] != "我方已向客户报价运费，请填写最终实际运费" {

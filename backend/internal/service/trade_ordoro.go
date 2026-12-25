@@ -68,7 +68,13 @@ func resolveOrdoroImportStage(status string, modules model.TradeModules) (confir
 	if status == "cancelled" {
 		return false, model.TradeStageCancelled
 	}
-	return true, confirmedOrderStartStage(modules)
+	start := confirmedOrderStartStage(modules)
+	// Unshipped Ordoro orders have NOT been procured yet — always enter
+	// purchasing (采购中), never skip straight into warehouse receiving (到货).
+	if start == model.TradeStageReceiving {
+		start = model.TradeStagePurchase
+	}
+	return true, start
 }
 
 func (s *TradeService) fetchOrdoroOrdersWithRows(ctx context.Context, client *ordoroClient, since time.Time) ([]ordoroOrder, []model.TradeOrdoroRow, int, []string, error) {
@@ -995,6 +1001,9 @@ func mergeOrdoroParcel(
 			summary.ActualFreightToCNYRate = 1
 		}
 	}
+	if existingShip != nil && existingShip.ActualFreightConfirmed {
+		summary.ActualFreightConfirmed = true
+	}
 	return parcels, summary
 }
 
@@ -1394,7 +1403,8 @@ func (s *TradeService) reimportOrdoroOrder(
 		if order.Stage == model.TradeStageCancelled {
 			note = "Ordoro 重新导入恢复订单，直接进入采购中"
 		}
-		if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, confirmedOrderStartStage(s.Modules()), note); err != nil {
+		_, targetStage := resolveOrdoroImportStage(row.Status, s.Modules())
+		if err := s.repo.AdvanceOrder(order.ID, userID, true, order.Stage, targetStage, note); err != nil {
 			return nil, err
 		}
 	}

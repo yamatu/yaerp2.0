@@ -209,10 +209,10 @@ export function PaymentProofPanel({
           )}
           <div>
             <div className="text-sm font-semibold text-slate-700">
-              {uploading ? "正在上传付款凭证" : "添加付款凭证"}
+              {uploading ? "正在上传付款凭证" : "添加付款凭证（选填）"}
             </div>
             <div className="mt-0.5 text-xs text-slate-400">
-              图片 / PDF · 支持拖放与粘贴
+              图片 / PDF · 选填留档，不阻塞订单流转
             </div>
           </div>
           <input

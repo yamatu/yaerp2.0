@@ -495,6 +495,26 @@ func TestResolveOrdoroImportStageBypassesQuotation(t *testing.T) {
 	if confirmed, stage := resolveOrdoroImportStage("cancelled", modules); confirmed || stage != model.TradeStageCancelled {
 		t.Fatalf("cancelled: got confirmed=%v stage=%q, want false/%q", confirmed, stage, model.TradeStageCancelled)
 	}
+
+	// Guard: Even if Purchase module is switched off while Receiving is on,
+	// unshipped Ordoro orders MUST still land in purchase (采购中), NEVER receiving (到货)!
+	noPurchaseModules := model.TradeModules{Receiving: true, Shipment: true}
+	if confirmed, stage := resolveOrdoroImportStage("awaiting_fulfillment", noPurchaseModules); !confirmed || stage != model.TradeStagePurchase {
+		t.Fatalf("awaiting_fulfillment with Purchase=false must still land in purchase (never receiving): got confirmed=%v stage=%q", confirmed, stage)
+	}
+
+	// Guard: mergeOrdoroParcel MUST preserve ActualFreightConfirmed=true on 0-freight orders!
+	zeroConfirmedShip := &model.TradeShipment{
+		ForwarderHub:           "上海货代",
+		ActualFreightCurrency:  "CNY",
+		ActualFreightAmount:    0,
+		ActualFreightConfirmed: true,
+		ActualFreightNotes:     "客户到付",
+	}
+	_, zeroSummary := mergeOrdoroParcel(nil, zeroConfirmedShip, nil, "DHL", "4993640000", nil)
+	if !zeroSummary.ActualFreightConfirmed {
+		t.Fatalf("mergeOrdoroParcel must preserve ActualFreightConfirmed=true on confirmed 0-freight orders: %+v", zeroSummary)
+	}
 }
 
 func TestApplyOrdoroExistingCancelledInERPButActiveInOrdoro(t *testing.T) {

@@ -255,8 +255,6 @@ func applyTradeProcurementItemPatch(
 				nextStatus = tradePurchasePending
 			}
 		}
-	} else if !statusExplicit && patch.PurchasePrice != nil && *patch.PurchasePrice > 0 && prevStatus == tradePurchasePending {
-		nextStatus = tradePurchaseBought
 	}
 
 	if nextStatus == tradePurchaseNotBought {
@@ -474,7 +472,7 @@ func (s *TradeService) ProcurementQueue(userID int64, search string) (*model.Tra
 		}
 	}
 
-	access.stageLookup = newTradeStageLookup(s)
+	access.stageLookup = newTradeStageLookupFromAccess(s, userID, access)
 	summary := model.TradeProcurementQueueSummary{}
 	queueOrders := make([]model.TradeOrder, 0, len(activeOrders))
 
@@ -490,6 +488,8 @@ func (s *TradeService) ProcurementQueue(userID int64, search string) (*model.Tra
 			}
 		}
 		order.Items = items
+		order.ItemCount = int64(len(items))
+		order.SKUPreview = buildTradeOrderSKUPreview(items)
 
 		// Classify queue relevance BEFORE redacting commercial fields.
 		activeLines := tradeActiveItems(items)
@@ -815,7 +815,7 @@ func (s *TradeService) BatchUpdateProcurement(
 		byOrder[ref.OrderID] = append(byOrder[ref.OrderID], upd)
 	}
 
-	access.stageLookup = newTradeStageLookup(s)
+	access.stageLookup = newTradeStageLookupFromAccess(s, userID, access)
 
 	for _, orderID := range orderSeq {
 		updates := byOrder[orderID]

@@ -227,9 +227,9 @@ func (r *TradeRepo) UpsertOrderFreightAndTracking(
 			 SET actual_freight_currency = $2,
 			     actual_freight_amount = $3,
 			     actual_freight_to_cny_rate = $4,
-			     actual_freight_notes = CASE WHEN $5 <> '' THEN $5 ELSE actual_freight_notes END,
+			     actual_freight_notes = CASE WHEN $5::text <> '' THEN $5::text ELSE actual_freight_notes END,
 			     booking_no = CASE WHEN $6 THEN $7 ELSE booking_no END,
-			     carrier = CASE WHEN $6 AND TRIM(COALESCE(carrier, '')) = '' AND $8 <> '' THEN $8 ELSE carrier END,
+			     carrier = CASE WHEN $6 AND TRIM(COALESCE(carrier, '')) = '' AND $8::text <> '' THEN $8::text ELSE carrier END,
 			     shipping_status = CASE WHEN $6 AND (TRIM(COALESCE(shipping_status, '')) = '' OR shipping_status = '未发货') THEN '已发货' ELSE shipping_status END,
 			     updated_at = NOW()
 			 WHERE order_id = $1`,

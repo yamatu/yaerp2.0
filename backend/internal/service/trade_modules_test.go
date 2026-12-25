@@ -71,8 +71,8 @@ func TestBlockersIgnoreSwitchedOffStages(t *testing.T) {
 
 	order.Stage = model.TradeStageShipment
 	order.Shipment = &model.TradeShipment{Carrier: "DHL", BookingNo: "B1", ShippingStatus: "已发货"}
-	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 1 {
-		t.Fatalf("quoting on still requires a payment proof, got %#v", blockers)
+	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 0 {
+		t.Fatalf("obsolete payment proof blocker must never block shipment completion, got %#v", blockers)
 	}
 	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
 		t.Fatalf("confirmed orders are already paid, got %#v", blockers)
@@ -85,8 +85,10 @@ func TestApplyTradeItemPricing(t *testing.T) {
 	if item.QuotedPrice != 100 || item.FreightAmount != 12 || item.PurchasePrice != 60 || item.PurchaseCurrency != "CNY" || item.SupplierName != "工厂A" {
 		t.Fatalf("pricing not applied: %#v", item)
 	}
-	if item.Status != "已采购" || tradeWorkflowString(item, "purchase_status") != "已采购" {
-		t.Fatalf("a line with supplier and cost should count as ordered: %#v", item)
+	// Entering a purchase price estimate must NOT silently auto-mark 已采购;
+	// items must stay 待采购 until buyers explicitly confirm procurement.
+	if tradeWorkflowString(item, "purchase_status") != tradePurchasePending || item.Status == tradePurchaseBought {
+		t.Fatalf("entering cost estimate must keep purchase_status=待采购 (never auto-mark 已采购): %#v", item)
 	}
 
 	received := &model.TradeOrderItem{Status: "已到货", WorkflowData: map[string]any{"purchase_status": "已完成"}}
@@ -140,8 +142,14 @@ func TestPurchaseNeedsOnlyCostWithoutQuoting(t *testing.T) {
 	order := &model.TradeOrder{ID: 1, Stage: model.TradeStagePurchase, Items: []model.TradeOrderItem{item}}
 	noQuote := model.DefaultTradeModules()
 	noQuote.Quotation = false
+	// Entering purchase price alone leaves item 待采购 and MUST block advancing to receiving!
+	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 1 {
+		t.Fatalf("unconfirmed purchase price estimate must still block advancing to receiving, got %#v", blockers)
+	}
+	// Once explicitly marked 已采购, advancing succeeds without quoting while quoting still requires supplier.
+	setTradeWorkflowValue(&order.Items[0], "purchase_status", tradePurchaseBought)
 	if blockers := tradeOrderAdvanceBlockersWith(order, noQuote); len(blockers) != 0 {
-		t.Fatalf("cost alone should be enough without quoting, got %#v", blockers)
+		t.Fatalf("explicit 已采购 should unblock without quoting, got %#v", blockers)
 	}
 	if blockers := tradeOrderAdvanceBlockersWith(order, model.AllTradeModules()); len(blockers) != 1 {
 		t.Fatalf("with quoting the adopted supplier is still required, got %#v", blockers)

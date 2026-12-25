@@ -33,6 +33,8 @@ interface SelectDropdownProps {
   options: SelectDropdownOption[];
   placeholder?: string;
   icon?: ReactNode;
+  prefixBadge?: ReactNode;
+  triggerTextClassName?: string;
   ariaLabel?: string;
   title?: string;
   disabled?: boolean;
@@ -55,6 +57,8 @@ export function SelectDropdown({
   options,
   placeholder = "请选择",
   icon,
+  prefixBadge,
+  triggerTextClassName = "",
   ariaLabel,
   title,
   disabled = false,
@@ -242,7 +246,7 @@ export function SelectDropdown({
 
   const triggerClasses =
     variant === "embedded"
-      ? `inline-flex items-center gap-1.5 bg-transparent px-2 font-medium text-slate-700 outline-none transition hover:text-slate-900 disabled:opacity-50 ${heightCls} ${className}`
+      ? `inline-flex items-center justify-between gap-1.5 bg-transparent px-2 font-medium text-slate-700 outline-none transition hover:text-slate-900 disabled:opacity-50 ${heightCls} ${className}`
       : `inline-flex items-center justify-between gap-2 rounded-lg border px-2.5 font-medium outline-none transition disabled:cursor-not-allowed disabled:opacity-50 ${heightCls} ${
           !disabled && invalid
             ? `${REQUIRED_ERROR_RING_CLASS} text-slate-900`
@@ -251,7 +255,7 @@ export function SelectDropdown({
               : open
                 ? "border-[#2F567E] bg-white text-slate-900 ring-2 ring-[#2F567E]/12"
                 : activeHighlight
-                  ? "border-[#2F567E]/50 bg-[#2F567E]/[0.05] text-[#224264] hover:border-[#2F567E]/70"
+                  ? "border-2 border-[#2F567E] bg-[#EEF5FC] font-semibold text-[#1D3B58] ring-2 ring-[#2F567E]/15 hover:bg-[#E2EFFB]"
                   : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70"
         } ${className}`;
 
@@ -420,12 +424,29 @@ export function SelectDropdown({
         className={triggerClasses}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          {icon && <span className="shrink-0 text-slate-400">{icon}</span>}
-          <span className="truncate">{selected?.label || placeholder}</span>
+          {icon && (
+            <span className={`shrink-0 ${activeHighlight ? "text-[#2F567E]" : "text-slate-400"}`}>
+              {icon}
+            </span>
+          )}
+          {prefixBadge}
+          <span className={`truncate ${triggerTextClassName}`}>
+            {selected?.label || placeholder}
+          </span>
+          {activeHighlight && variant !== "embedded" && (
+            <span
+              className="h-2 w-2 shrink-0 rounded-full bg-[#2F567E]"
+              aria-hidden="true"
+            />
+          )}
         </span>
         <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 ${
-            open ? "rotate-180 text-[#2F567E]" : ""
+          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+            open
+              ? "rotate-180 text-[#2F567E]"
+              : activeHighlight
+                ? "text-[#2F567E]"
+                : "text-slate-400"
           }`}
         />
       </button>

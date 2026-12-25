@@ -356,6 +356,7 @@ type TradeCustomerQuoteRound struct {
 	PaidAmount                     float64                  `json:"paid_amount"`
 	PaymentProofs                  []TradePaymentProof      `json:"payment_proofs,omitempty"`
 	PIBankDetailsImageAttachmentID *int64                   `json:"pi_bank_details_image_attachment_id,omitempty"`
+	PIBankDetailsImageContentHash  string                   `json:"-"`
 	PIBankDetailsImageURL          string                   `json:"pi_bank_details_image_url,omitempty"`
 	PISellerProfile                *TradePISellerProfile    `json:"pi_seller_profile,omitempty"`
 	CreatedBy                      int64                    `json:"created_by"`

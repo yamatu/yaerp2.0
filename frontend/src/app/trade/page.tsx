@@ -230,7 +230,14 @@ const TradeScanModal = dynamic(
   () => import("@/components/trade/TradeScanModal").then((m) => m.TradeScanModal),
   { ssr: false },
 );
-import TradeKpiStrip, { type TradeKpiItem } from "@/components/trade/TradeKpiStrip";
+import { TradePeriodSelector } from "@/components/trade/TradePeriodSelector";
+import { TradeActiveFiltersBar } from "@/components/trade/TradeActiveFiltersBar";
+import { TradeOrderDetailSkeleton } from "@/components/trade/TradeOrderDetailSkeleton";
+import {
+  TradeOrderDetailCache,
+  buildTradeActiveFilterChips,
+  type ActiveFilterChipKey,
+} from "@/lib/trade/activeFilters";
 import TradeEmptyOrdersNotice from "@/components/trade/TradeEmptyOrdersNotice";
 import TradeOrderQuickFilters, {
   type OrderQuickFilter,
@@ -1541,6 +1548,19 @@ function TradeWorkspacePageContent() {
     Exclude<TradeStage, "cancelled">
   >("inquiry");
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailHydrated, setDetailHydrated] = useState(false);
+  const [detailSyncing, setDetailSyncing] = useState(false);
+  const [pendingDetailOrderId, setPendingDetailOrderId] = useState<number | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailCacheRef = useRef<TradeOrderDetailCache<TradeOrder>>(
+    new TradeOrderDetailCache<TradeOrder>(25, 30_000),
+  );
+  const quoteMatchCacheRef = useRef<
+    Map<string, { bindingCount: number; results: Record<string, TradeQuoteSheetBatchSummary> }>
+  >(new Map());
+  const usersLoadedRef = useRef(false);
+  const lastOrdersRefreshAtRef = useRef(0);
+  const lastLocalOrderMutationRef = useRef<{ id: number; at: number } | null>(null);
   const [flowing, setFlowing] = useState(false);
   const [completingAIImport, setCompletingAIImport] = useState(false);
   const [parcelDirty,setParcelDirty]=useState(false);
@@ -1611,12 +1631,14 @@ function TradeWorkspacePageContent() {
   const [customerOnlyCredit, setCustomerOnlyCredit] = useState(false);
 
   const patchOrderInList = useCallback((updated: TradeOrder) => {
+    detailCacheRef.current.invalidate(updated.id);
     setOrders((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
     setQuotes((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
   }, []);
 
   const refreshOrdersAndDashboard = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
+    lastOrdersRefreshAtRef.current = Date.now();
     try {
       const requestedMonth = orderMonthRef.current;
       const shouldFetchQuotes = quotationEnabledRef.current;
@@ -1641,6 +1663,8 @@ function TradeWorkspacePageContent() {
   const loadData = useCallback(
     async (quiet = false) => {
       const seq = ++loadSeqRef.current;
+      detailCacheRef.current.clear();
+      lastOrdersRefreshAtRef.current = Date.now();
       if (quiet) setRefreshing(true);
       else setLoading(true);
       setError("");
@@ -1735,10 +1759,11 @@ function TradeWorkspacePageContent() {
             ),
           );
         }
-        if (adminMode) {
+        if (adminMode && (!quiet || !usersLoadedRef.current)) {
           const userResponse = await api.get<PageData<User>>("/users?page=1&size=1000");
           if (seq !== loadSeqRef.current) return;
           if (userResponse.code === 0) {
+            usersLoadedRef.current = true;
             const availableUsers = (userResponse.data?.list || []).filter(
               (user) => user.status === 1,
             );
@@ -1777,43 +1802,76 @@ function TradeWorkspacePageContent() {
   );
 
   const detailSeqRef = useRef(0);
+  const prefetchInFlightRef = useRef<Map<number, Promise<TradeOrder | null>>>(new Map());
   const openOrderByIDRef = useRef<(orderID: number) => Promise<void>>(async () => {});
 
   const loadOrderDetail = useCallback(
     async (orderID: number, showLoader = true, silentIfMissing = false): Promise<TradeOrder | null> => {
       const seq = ++detailSeqRef.current;
-      if (showLoader) setDetailLoading(true);
+      if (showLoader) {
+        detailAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      if (showLoader) {
+        detailAbortRef.current = controller;
+        setDetailLoading(true);
+      }
+      setDetailSyncing(true);
       try {
-        const response = await api.get<TradeOrder>(`/trade/orders/${orderID}`);
-        if (seq !== detailSeqRef.current) return null;
-        if (response.code !== 0 || !response.data) {
-          if (silentIfMissing) {
-            setDetailOrder(null);
-            detailOrderIDRef.current = null;
-            const saved = readTradeWorkspaceState() || {};
-            window.localStorage.setItem(
-              TRADE_STATE_KEY,
-              JSON.stringify({ ...saved, detailOrderId: undefined }),
-            );
-            return null;
-          }
-          throw new Error(response.message || "加载业务单详情失败");
+        let loadedOrder: TradeOrder | null = null;
+        const inflightPrefetch = prefetchInFlightRef.current.get(orderID);
+        if (inflightPrefetch) {
+          loadedOrder = await inflightPrefetch;
+          if (seq !== detailSeqRef.current || controller.signal.aborted) return null;
         }
-        const isSwitchingOrder = detailOrderIDRef.current !== response.data.id;
-        setDetailOrder(response.data);
+        if (!loadedOrder) {
+          const response = await api.get<TradeOrder>(`/trade/orders/${orderID}`, {
+            signal: controller.signal,
+          });
+          if (seq !== detailSeqRef.current) return null;
+          if (response.code !== 0 || !response.data) {
+            if (silentIfMissing) {
+              setDetailOrder(null);
+              setPendingDetailOrderId(null);
+              setDetailHydrated(false);
+              detailOrderIDRef.current = null;
+              const saved = readTradeWorkspaceState() || {};
+              window.localStorage.setItem(
+                TRADE_STATE_KEY,
+                JSON.stringify({ ...saved, detailOrderId: undefined }),
+              );
+              return null;
+            }
+            throw new Error(response.message || "加载业务单详情失败");
+          }
+          loadedOrder = response.data;
+        }
+        const isSwitchingOrder = detailOrderIDRef.current !== loadedOrder.id;
+        setDetailOrder(loadedOrder);
+        setDetailHydrated(true);
+        setPendingDetailOrderId(null);
         // Only reset the viewed stage tab when opening a different order so background
         // WebSocket refreshes never yank the user away from the tab they are inspecting.
         if (isSwitchingOrder || showLoader) {
-          setDetailViewStage(safeDetailViewStage(response.data.stage));
+          setDetailViewStage(safeDetailViewStage(loadedOrder.stage));
         }
-        detailOrderIDRef.current = response.data.id;
+        detailOrderIDRef.current = loadedOrder.id;
         setInspectionItemID((current) =>
-          resolveInspectionItemID(response.data!, current),
+          resolveInspectionItemID(loadedOrder!, current),
         );
-        return response.data;
+        patchOrderInList(loadedOrder);
+        detailCacheRef.current.set(loadedOrder.id, loadedOrder);
+        return loadedOrder;
       } catch (detailError) {
-        if (seq !== detailSeqRef.current) return null;
+        if (
+          seq !== detailSeqRef.current ||
+          (detailError instanceof DOMException && detailError.name === "AbortError")
+        ) {
+          return null;
+        }
         setDetailOrder(null);
+        setPendingDetailOrderId(null);
+        setDetailHydrated(false);
         detailOrderIDRef.current = null;
         setError(
           detailError instanceof Error
@@ -1822,11 +1880,43 @@ function TradeWorkspacePageContent() {
         );
         return null;
       } finally {
-        if (showLoader && seq === detailSeqRef.current) setDetailLoading(false);
+        if (seq === detailSeqRef.current) {
+          setDetailSyncing(false);
+          if (showLoader) setDetailLoading(false);
+          if (detailAbortRef.current === controller) {
+            detailAbortRef.current = null;
+          }
+        }
       }
     },
-    [],
+    [patchOrderInList],
   );
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+    };
+  }, []);
+
+  const prefetchOrderDetail = useCallback((orderID: number) => {
+    if (!orderID || detailCacheRef.current.get(orderID) || prefetchInFlightRef.current.has(orderID)) return;
+    const promise = api
+      .get<TradeOrder>(`/trade/orders/${orderID}`)
+      .then((res) => {
+        if (res.code === 0 && res.data) {
+          detailCacheRef.current.set(res.data.id, res.data);
+          return res.data;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (prefetchInFlightRef.current.get(orderID) === promise) {
+          prefetchInFlightRef.current.delete(orderID);
+        }
+      });
+    prefetchInFlightRef.current.set(orderID, promise);
+  }, []);
 
   useEffect(() => {
     const saved = readTradeWorkspaceState();
@@ -2204,6 +2294,11 @@ function TradeWorkspacePageContent() {
     wsClient.connect();
     let pendingDetailOrderId: number | null = null;
     const unsubscribe = wsClient.on("trade_order_updated", (message) => {
+      if (message.orderId) {
+        detailCacheRef.current.invalidate(message.orderId);
+      } else {
+        detailCacheRef.current.clear();
+      }
       if (message.orderId && detailOrderIDRef.current === message.orderId) {
         pendingDetailOrderId = message.orderId;
       }
@@ -2211,12 +2306,23 @@ function TradeWorkspacePageContent() {
       realtimeTimerRef.current = setTimeout(() => {
         const detailToRefresh = pendingDetailOrderId;
         pendingDetailOrderId = null;
-        // Lightweight 3-endpoint refresh (orders + dashboard + months) instead of full
-        // 10-endpoint reload; prevents API storms and never wipes admin settings drafts.
-        void refreshOrdersAndDashboard();
+        const now = Date.now();
+        // Skip duplicate burst when this same tab just refreshed orders within 800ms
+        // after its own mutation (prevents HTTP/1.1 6-connection pool starvation).
+        if (now - lastOrdersRefreshAtRef.current >= 800) {
+          void refreshOrdersAndDashboard();
+        }
         setProcurementRefreshSignal((n) => n + 1);
-        if (detailToRefresh && detailOrderIDRef.current === detailToRefresh)
+        const recentLocalMutation = lastLocalOrderMutationRef.current;
+        const isSelfEcho = Boolean(
+          detailToRefresh &&
+            recentLocalMutation &&
+            recentLocalMutation.id === detailToRefresh &&
+            now - recentLocalMutation.at < 1500,
+        );
+        if (detailToRefresh && detailOrderIDRef.current === detailToRefresh && !isSelfEcho) {
           void loadOrderDetail(detailToRefresh, false);
+        }
       }, 180);
     });
     return () => {
@@ -2271,7 +2377,7 @@ function TradeWorkspacePageContent() {
     [activeView],
   );
 
-  const filteredOrders = useMemo(() => {
+  const baseScopedOrders = useMemo(() => {
     const keyword = search.trim().toLowerCase();
     return orders.filter((order) => {
       if (showOnlyMine && profile?.id && order.owner_id !== profile.id)
@@ -2280,20 +2386,6 @@ function TradeWorkspacePageContent() {
       if (customerFilter !== "all" && order.customer_id !== customerFilter)
         return false;
       const effectivelyCancelled = isOrderEffectivelyCancelled(order);
-      const effectiveStage: TradeStage = effectivelyCancelled ? "cancelled" : order.stage;
-      if (stageFilter !== "all" && effectiveStage !== stageFilter) return false;
-      if (stageFilter === "receiving" && receivingSubFilter !== "all") {
-        if (order.access?.can_view_receiving === false) return false;
-        const prog = getOrderReceivingProgress(order);
-        if (prog.state === "empty") return false;
-        if (receivingSubFilter === "incomplete" && prog.state === "complete") return false;
-        if (receivingSubFilter === "complete" && prog.state !== "complete") return false;
-      }
-      if (stageFilter === "completed" && completedSubFilter !== "all") {
-        const incomplete = isCompletedOrderIncomplete(order);
-        if (completedSubFilter === "incomplete" && !incomplete) return false;
-        if (completedSubFilter === "complete" && incomplete) return false;
-      }
       const hasOrdoro = isOrdoroOrder(order);
       if (orderQuickFilter === "actionable" && (!order.can_operate_stage || effectivelyCancelled))
         return false;
@@ -2357,15 +2449,38 @@ function TradeWorkspacePageContent() {
       );
     });
   }, [
-    completedSubFilter,
     customerFilter,
     orderQuickFilter,
     orders,
     ownerFilter,
     profile?.id,
-    receivingSubFilter,
     search,
     showOnlyMine,
+  ]);
+
+  const filteredOrders = useMemo(() => {
+    return baseScopedOrders.filter((order) => {
+      const effectivelyCancelled = isOrderEffectivelyCancelled(order);
+      const effectiveStage: TradeStage = effectivelyCancelled ? "cancelled" : order.stage;
+      if (stageFilter !== "all" && effectiveStage !== stageFilter) return false;
+      if (stageFilter === "receiving" && receivingSubFilter !== "all") {
+        if (order.access?.can_view_receiving === false) return false;
+        const prog = getOrderReceivingProgress(order);
+        if (prog.state === "empty") return false;
+        if (receivingSubFilter === "incomplete" && prog.state === "complete") return false;
+        if (receivingSubFilter === "complete" && prog.state !== "complete") return false;
+      }
+      if (stageFilter === "completed" && completedSubFilter !== "all") {
+        const incomplete = isCompletedOrderIncomplete(order);
+        if (completedSubFilter === "incomplete" && !incomplete) return false;
+        if (completedSubFilter === "complete" && incomplete) return false;
+      }
+      return true;
+    });
+  }, [
+    baseScopedOrders,
+    completedSubFilter,
+    receivingSubFilter,
     stageFilter,
   ]);
 
@@ -2375,7 +2490,7 @@ function TradeWorkspacePageContent() {
     let total = 0;
     let incomplete = 0;
     let complete = 0;
-    for (const order of orders) {
+    for (const order of baseScopedOrders) {
       if (
         isOrderEffectivelyCancelled(order) ||
         order.stage !== "receiving" ||
@@ -2390,7 +2505,7 @@ function TradeWorkspacePageContent() {
       else incomplete += 1;
     }
     return { total, incomplete, complete };
-  }, [orders]);
+  }, [baseScopedOrders]);
 
   const completedProfitStats = useMemo(() => {
     let total = 0;
@@ -2400,7 +2515,7 @@ function TradeWorkspacePageContent() {
     let missingPurchase = 0;
     let missingRate = 0;
     let missingSales = 0;
-    for (const order of orders) {
+    for (const order of baseScopedOrders) {
       if (isOrderEffectivelyCancelled(order) || order.stage !== "completed") continue;
       total += 1;
       const missing = getOrderProfitMissingFields(order);
@@ -2415,7 +2530,7 @@ function TradeWorkspacePageContent() {
       if (missing.some((m) => m.code === "sales_price" || m.code === "quoted_freight")) missingSales += 1;
     }
     return { total, incomplete, complete, missingFreight, missingPurchase, missingRate, missingSales };
-  }, [orders]);
+  }, [baseScopedOrders]);
 
   const quickFilterCounts = useMemo(() => {
     let actionable = 0;
@@ -2500,14 +2615,23 @@ function TradeWorkspacePageContent() {
 
   const orderStageCounts = useMemo(() => {
     const counts: Partial<Record<TradeStage, number>> = {};
-    orders.forEach((order) => {
+    baseScopedOrders.forEach((order) => {
       const effectiveStage: TradeStage = isOrderEffectivelyCancelled(order)
         ? "cancelled"
         : order.stage;
       counts[effectiveStage] = (counts[effectiveStage] || 0) + 1;
     });
     return counts;
-  }, [orders]);
+  }, [baseScopedOrders]);
+
+  const inProgressOrdersCount = useMemo(
+    () =>
+      baseScopedOrders.filter(
+        (order) =>
+          !isOrderEffectivelyCancelled(order) && order.stage !== "completed",
+      ).length,
+    [baseScopedOrders],
+  );
 
   // Deals of the listed month as filtered on screen: goods and amounts per
   // currency, the CNY total at each order's rate, and orders still lacking one.
@@ -3291,8 +3415,12 @@ function TradeWorkspacePageContent() {
   };
 
   const applyEditedOrder = async (order: TradeOrder) => {
+    lastLocalOrderMutationRef.current = { id: order.id, at: Date.now() };
     setDetailOrder(order);
-    await loadData(true);
+    setDetailHydrated(true);
+    patchOrderInList(order);
+    detailCacheRef.current.set(order.id, order);
+    void refreshOrdersAndDashboard();
   };
 
   // One field of one product in the current stage, saved like the modal does.
@@ -3329,10 +3457,10 @@ function TradeWorkspacePageContent() {
         if (
           stage === "purchase" &&
           key === "purchase_price" &&
-          Number(value) > 0 &&
-          draft.purchase_status === "待采购"
+          Number(value) > 0
         ) {
-          draft.purchase_status = "已采购";
+          // Never auto-flip 待采购 -> 已采购 just because a cost estimate was typed;
+          // procurement must explicitly confirm purchase before advancing to 到货.
           draft.purchase_currency ||= "CNY";
         }
         const response = await api.put<TradeOrder>(`/trade/orders/${orderID}/stage-data`, {
@@ -3639,9 +3767,15 @@ function TradeWorkspacePageContent() {
 
   const openOrderDetail = useCallback(async (order: TradeOrder): Promise<TradeOrder | null> => {
     captureListScrollY();
-    setDetailOrder(order);
-    setDetailViewStage(safeDetailViewStage(order.stage));
-    setShowPackingCustomsFields(orderHasLegacyPackingCustomsData(order));
+    const cached = detailCacheRef.current.get(order.id);
+    const initialOrder = cached || order;
+    setPendingDetailOrderId(null);
+    setDetailOrder(initialOrder);
+    setDetailHydrated(Boolean(cached));
+    setDetailLoading(false);
+    setDetailSyncing(true);
+    setDetailViewStage(safeDetailViewStage(initialOrder.stage));
+    setShowPackingCustomsFields(orderHasLegacyPackingCustomsData(initialOrder));
     detailOrderIDRef.current = order.id;
     setAdvanceNote("");
     setInspectionItemID(null);
@@ -3653,7 +3787,7 @@ function TradeWorkspacePageContent() {
         detailDrawerScrollRef.current.scrollTop = 0;
       }
     });
-    return loadOrderDetail(order.id);
+    return loadOrderDetail(order.id, !cached);
   }, [captureListScrollY, loadOrderDetail, persistWorkspaceState]);
 
   const handleKanbanOpenOrder = useCallback(
@@ -3697,12 +3831,19 @@ function TradeWorkspacePageContent() {
   };
 
   const openOrderByID = async (orderID: number) => {
-    const order = orders.find((candidate) => candidate.id === orderID);
+    const cached = detailCacheRef.current.get(orderID);
+    const order =
+      cached ||
+      orders.find((candidate) => candidate.id === orderID) ||
+      quotes.find((candidate) => candidate.id === orderID);
     if (order) {
       await openOrderDetail(order);
       return;
     }
     captureListScrollY();
+    setDetailOrder(null);
+    setDetailHydrated(false);
+    setPendingDetailOrderId(orderID);
     detailOrderIDRef.current = orderID;
     persistWorkspaceState();
     requestAnimationFrame(() => {
@@ -3710,12 +3851,19 @@ function TradeWorkspacePageContent() {
         detailDrawerScrollRef.current.scrollTop = 0;
       }
     });
-    await loadOrderDetail(orderID);
+    await loadOrderDetail(orderID, true);
   };
 
   const closeOrderDetail = useCallback(() => {
     const targetScrollY = listScrollYRef.current;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    detailSeqRef.current += 1;
     setDetailOrder(null);
+    setPendingDetailOrderId(null);
+    setDetailHydrated(false);
+    setDetailSyncing(false);
+    setDetailLoading(false);
     detailOrderIDRef.current = null;
     setInspectionItemID(null);
     setTimelineExpanded(false);
@@ -3760,11 +3908,11 @@ function TradeWorkspacePageContent() {
 
   const closeMobileFilter = useCallback(() => setMobileFilterOpen(false), []);
   useHistoryLayer(mobileFilterOpen, closeMobileFilter);
-  useHistoryLayer(Boolean(detailOrder), closeOrderDetail);
+  useHistoryLayer(Boolean(detailOrder || pendingDetailOrderId), closeOrderDetail);
   useBodyClass(
     "fab-hidden",
     isPhone &&
-      (Boolean(detailOrder) ||
+      (Boolean(detailOrder || pendingDetailOrderId) ||
         mobileFilterOpen ||
         (activeView === "orders" && Boolean(tradeAccess?.can_create_orders)) ||
         (activeView === "customers" && Boolean(tradeAccess?.can_create_customers))),
@@ -4185,11 +4333,15 @@ function TradeWorkspacePageContent() {
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "保存利润设置失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setProfitSettingsOpen(false);
       setProfitSettingsDraft(null);
       setNotice("成本、汇率和利润汇总已更新。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (saveError) {
       setError(
         saveError instanceof Error ? saveError.message : "保存利润设置失败",
@@ -4207,12 +4359,14 @@ function TradeWorkspacePageContent() {
       const response = await api.delete(`/trade/orders/${deleteTarget.id}`);
       if (response.code !== 0)
         throw new Error(response.message || "删除业务订单失败");
+      lastLocalOrderMutationRef.current = { id: deleteTarget.id, at: Date.now() };
+      detailCacheRef.current.invalidate(deleteTarget.id);
       if (detailOrderIDRef.current === deleteTarget.id) closeOrderDetail();
       setDeleteTarget(null);
       setNotice(
         `业务订单 ${deleteTarget.order_no} 已移入回收站，30 天内可完整还原。`,
       );
-      await loadData(true);
+      await refreshOrdersAndDashboard();
     } catch (deleteError) {
       setError(
         deleteError instanceof Error ? deleteError.message : "删除业务订单失败",
@@ -4250,7 +4404,13 @@ function TradeWorkspacePageContent() {
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "流转业务流程失败");
       const handedOff = response.data.access?.scope_label === "任务已交接";
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
+      patchOrderInList(response.data);
+      if (!handedOff) {
+        detailCacheRef.current.set(response.data.id, response.data);
+      }
       setDetailOrder(handedOff ? null : response.data);
+      setDetailHydrated(!handedOff);
       if (!handedOff) {
         setDetailViewStage(
           response.data.stage === "cancelled"
@@ -4266,7 +4426,7 @@ function TradeWorkspacePageContent() {
           ? `${response.data.order_no} 已标记为取消订单。`
           : `${response.data.order_no} 已进入${stageDefinition(targetStage)?.label || targetStage}阶段${handedOff ? "，任务已交接给下一岗位。" : "。"}`,
       );
-      await loadData(true);
+      void refreshOrdersAndDashboard();
       return true;
     } catch (flowError) {
       setError(
@@ -4348,10 +4508,13 @@ function TradeWorkspacePageContent() {
     setNotice(
       `成交订单 ${order.order_no} 已录入，当前阶段：${stageDefinition(order.stage)?.label || order.stage}。`,
     );
+    lastLocalOrderMutationRef.current = { id: order.id, at: Date.now() };
     setDetailOrder(order);
+    setDetailHydrated(true);
+    detailCacheRef.current.set(order.id, order);
     setDetailViewStage(safeDetailViewStage(order.stage));
     detailOrderIDRef.current = order.id;
-    await loadData(true);
+    await refreshOrdersAndDashboard();
   };
 
   const handlePricingSaved = async (order: TradeOrder, convert: boolean) => {
@@ -4371,7 +4534,9 @@ function TradeWorkspacePageContent() {
       current = response.data;
     }
     setDetailOrder(current);
+    setDetailHydrated(true);
     patchOrderInList(current);
+    detailCacheRef.current.set(current.id, current);
     setDetailViewStage(safeDetailViewStage(current.stage));
     setNotice(
       convert
@@ -4392,9 +4557,13 @@ function TradeWorkspacePageContent() {
       if (response.code !== 0 || !response.data) {
         throw new Error(response.message || "确认 AI 导入资料失败");
       }
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setNotice("AI 导入待补标记已清除，现在可以按正常流程继续推进。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (completeError) {
       setError(
         completeError instanceof Error
@@ -4421,12 +4590,16 @@ function TradeWorkspacePageContent() {
       if (response.code !== 0 || !response.data) {
         throw new Error(response.message || "退回采购失败");
       }
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setDetailViewStage("purchase");
       setReturnToPurchaseOpen(false);
       setReturnToPurchaseReason("");
       setNotice("订单已标记采购异常并退回采购环节，采购岗位已收到提醒。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (returnError) {
       setError(
         returnError instanceof Error ? returnError.message : "退回采购失败",
@@ -4562,9 +4735,13 @@ function TradeWorkspacePageContent() {
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "删除供应商报价失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setNotice("供应商报价已删除。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (deleteError) {
       setError(
         deleteError instanceof Error
@@ -4583,9 +4760,13 @@ function TradeWorkspacePageContent() {
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "采用供应商报价失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setNotice("已采用该供应商报价，采购资料已同步。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (selectError) {
       setError(
         selectError instanceof Error
@@ -4646,7 +4827,11 @@ function TradeWorkspacePageContent() {
           );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "保存对客报价失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setCustomerQuoteModalOpen(false);
       const unpriced = payload.items.filter(
         (item) => !(item.unit_price > 0),
@@ -4656,7 +4841,7 @@ function TradeWorkspacePageContent() {
           ? "报价已标记为向客户发送。客户确定要哪些产品后，点「客户接受」勾选客户下单的产品。"
           : `对客报价草稿已保存${unpriced > 0 ? `，还有 ${unpriced} 项未填对客单价` : ""}，可以随时点「继续编辑」。`,
       );
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (saveError) {
       setError(
         saveError instanceof Error ? saveError.message : "保存对客报价失败",
@@ -4713,7 +4898,11 @@ function TradeWorkspacePageContent() {
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "更新报价状态失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setCustomerQuoteStatusDraft(null);
       setNotice(
         `第 ${customerQuoteStatusDraft.quote.round_no} 轮报价已更新为“${customerQuoteStatusLabels[customerQuoteStatusDraft.status]}”。` +
@@ -4721,7 +4910,7 @@ function TradeWorkspacePageContent() {
             ? `客户下单 ${customerQuoteStatusDraft.selected_item_ids.length} / ${customerQuoteStatusDraft.quote.items.length} 项，其余产品报价保留在报价库。`
             : ""),
       );
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (saveError) {
       setError(
         saveError instanceof Error ? saveError.message : "更新报价状态失败",
@@ -4754,10 +4943,14 @@ function TradeWorkspacePageContent() {
       );
       if (response.code !== 0 || !response.data)
         throw new Error(response.message || "保存付款信息失败");
+      lastLocalOrderMutationRef.current = { id: response.data.id, at: Date.now() };
       setDetailOrder(response.data);
+      setDetailHydrated(true);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setPaymentQuoteID(null);
       setNotice("客户付款信息已保存。");
-      await loadData(true);
+      void refreshOrdersAndDashboard();
     } catch (paymentError) {
       setError(
         paymentError instanceof Error ? paymentError.message : "保存付款信息失败",
@@ -5136,175 +5329,6 @@ function TradeWorkspacePageContent() {
     rememberAndNavigate("/channels");
   };
 
-  const metrics: TradeKpiItem[] = [
-    ...(tradeAccess?.can_view_customers
-      ? [
-          {
-            id: "customers",
-            label: "客户总数",
-            value: dashboard?.customer_count || 0,
-            icon: Users,
-            color: "text-slate-700",
-            active: activeView === "customers",
-            onClick: () => switchTradeView("customers"),
-          },
-        ]
-      : []),
-    ...(canViewProcurementWorkbench
-      ? [
-          {
-            id: "procurement_workbench",
-            label: "采购工作台",
-            value: dashboard?.purchase_count || 0,
-            hint: "跨月全量队列",
-            icon: ShoppingCart,
-            color: "text-[#2F567E]",
-            active: activeView === "procurement",
-            onClick: () => switchTradeView("procurement"),
-          },
-        ]
-      : []),
-    {
-      id: "active",
-      label: "进行中",
-      value: dashboard?.active_order_count || 0,
-      icon: BriefcaseBusiness,
-      color: "text-blue-600",
-      active: activeView === "orders" && stageFilter === "all" && orderQuickFilter === "all",
-      onClick: () => {
-        switchTradeView("orders");
-        setStageFilter("all");
-        setOrderQuickFilter("all");
-      },
-    },
-    ...(modules.quotation
-      ? [
-          {
-            id: "quote",
-            label: "客户报价中",
-            value: quotes.filter((q) => q.stage !== "cancelled").length || dashboard?.pending_quote_count || 0,
-            icon: Clock3,
-            color: "text-amber-600",
-            active: activeView === "quotes",
-            onClick: () => {
-              switchTradeView("quotes");
-            },
-          },
-        ]
-      : []),
-    ...(modules.purchase
-      ? [
-          {
-            id: "purchase",
-            label: "采购中",
-            value: dashboard?.purchase_count || 0,
-            icon: ShoppingCart,
-            color: "text-violet-600",
-            active: activeView === "orders" && stageFilter === "purchase",
-            onClick: () => {
-              switchTradeView("orders");
-              setStageFilter("purchase");
-            },
-          },
-        ]
-      : []),
-    ...(modules.receiving || modules.inspection || modules.packing
-      ? [
-          {
-            id: "warehouse",
-            label: "仓库环节",
-            value: dashboard?.warehouse_count || 0,
-            icon: Warehouse,
-            color: "text-cyan-600",
-            active:
-              activeView === "orders" &&
-              (stageFilter === "receiving" ||
-                stageFilter === "inspection" ||
-                stageFilter === "packing"),
-            onClick: () => {
-              switchTradeView("orders");
-              setStageFilter(
-                modules.receiving
-                  ? "receiving"
-                  : modules.inspection
-                    ? "inspection"
-                    : "packing",
-              );
-            },
-          },
-        ]
-      : []),
-    ...(modules.forwarder !== false
-      ? [
-          {
-            id: "forwarder",
-            label: "发往货代",
-            value: dashboard?.forwarder_count || 0,
-            hint:
-              (dashboard?.forwarder_pending_count || 0) > 0
-                ? `${dashboard?.forwarder_pending_count} 单待发出`
-                : "上海/宁波等货代",
-            icon: Truck,
-            color: "text-indigo-600",
-            active: activeView === "orders" && stageFilter === "forwarder",
-            onClick: () => {
-              switchTradeView("orders");
-              setStageFilter("forwarder");
-            },
-          },
-        ]
-      : []),
-    ...(modules.shipment
-      ? [
-          {
-            id: "shipping",
-            label: "国际发货",
-            value: dashboard?.shipping_count || 0,
-            icon: Ship,
-            color: "text-blue-700",
-            active: activeView === "orders" && stageFilter === "shipment",
-            onClick: () => {
-              switchTradeView("orders");
-              setStageFilter("shipment");
-            },
-          },
-        ]
-      : []),
-    ...(modules.quotation
-      ? [
-          {
-            id: "overdue",
-            label: "报价逾期",
-            value: dashboard?.overdue_quote_count || 0,
-            icon: CalendarDays,
-            color: "text-rose-600",
-            active: activeView === "orders" && orderQuickFilter === "urgent",
-            onClick: () => {
-              switchTradeView("orders");
-              setOrderQuickFilter("urgent");
-            },
-          },
-        ]
-      : []),
-    {
-      id: "completed",
-      label: "本月完成",
-      value: dashboard?.completed_this_month || 0,
-      icon: PackageCheck,
-      color: "text-emerald-600",
-      active: activeView === "orders" && stageFilter === "completed" && !monthChoice,
-      onClick: () => {
-        switchTradeView("orders");
-        setMonthChoice(null);
-        setOrderQuickFilter("all");
-        setSearch("");
-        setOwnerFilter("all");
-        setCustomerFilter("all");
-        setShowOnlyMine(false);
-        setStageFilter("completed");
-      },
-    },
-  ];
   const activeQuotesCount = useMemo(
     () => quotes.filter((q) => q.stage !== "cancelled").length,
     [quotes],
@@ -5316,6 +5340,10 @@ function TradeWorkspacePageContent() {
         return u.level === "overdue" || u.level === "today";
       }).length,
     [quotes],
+  );
+  const overdueQuoteAlertCount = Math.max(
+    dashboard?.overdue_quote_count || 0,
+    dueFollowupCount,
   );
 
   // 「成交订单」tab focuses on fulfillment stages; pre-deal quotations live in 「客户报价」.
@@ -5330,6 +5358,115 @@ function TradeWorkspacePageContent() {
       ),
     [modules, dashboard?.stage_counts],
   );
+
+  const selectedOwnerDisplayName = useMemo(() => {
+    if (ownerFilter === "all") return "";
+    const match = orderOwners.find((o) => o.id === ownerFilter);
+    return formatUserDisplayName(match?.name) || `用户 #${ownerFilter}`;
+  }, [orderOwners, ownerFilter]);
+
+  const selectedCustomerDisplayName = useMemo(() => {
+    if (customerFilter === "all") return "";
+    const match = customers.find((c) => c.id === customerFilter);
+    return cleanDisplayText(match?.name) || match?.customer_code || `客户 #${customerFilter}`;
+  }, [customerFilter, customers]);
+
+  const activeStageFilterLabel = useMemo(() => {
+    if (stageFilter === "all") return "";
+    if (stageFilter === "cancelled") return "已取消";
+    return stageDefinition(stageFilter)?.shortLabel || stageFilter;
+  }, [stageFilter]);
+
+  const activeFilterChips = useMemo(
+    () =>
+      buildTradeActiveFilterChips({
+        activeView,
+        orderMonth,
+        currentMonth,
+        search,
+        showOnlyMine,
+        ownerFilter,
+        ownerLabel: selectedOwnerDisplayName,
+        customerFilter,
+        customerLabel: selectedCustomerDisplayName,
+        stageFilter,
+        stageLabel: activeStageFilterLabel,
+        receivingSubFilter,
+        completedSubFilter,
+        orderQuickFilter,
+        customerOnlyCredit,
+      }),
+    [
+      activeStageFilterLabel,
+      activeView,
+      completedSubFilter,
+      currentMonth,
+      customerFilter,
+      customerOnlyCredit,
+      orderMonth,
+      orderQuickFilter,
+      ownerFilter,
+      receivingSubFilter,
+      search,
+      selectedCustomerDisplayName,
+      selectedOwnerDisplayName,
+      showOnlyMine,
+      stageFilter,
+    ],
+  );
+
+  const removeActiveFilterChip = useCallback((key: ActiveFilterChipKey) => {
+    switch (key) {
+      case "month":
+        setMonthChoice(null);
+        break;
+      case "search":
+        setSearch("");
+        break;
+      case "mine":
+        setShowOnlyMine(false);
+        break;
+      case "owner":
+        setOwnerFilter("all");
+        break;
+      case "customer":
+        setCustomerFilter("all");
+        break;
+      case "stage":
+        setStageFilter("all");
+        setReceivingSubFilter("all");
+        setCompletedSubFilter("all");
+        break;
+      case "receiving_sub":
+        setReceivingSubFilter("all");
+        break;
+      case "completed_sub":
+        setCompletedSubFilter("all");
+        break;
+      case "quick_filter":
+        setOrderQuickFilter("all");
+        break;
+      case "customer_credit":
+        setCustomerOnlyCredit(false);
+        break;
+    }
+  }, []);
+
+  const clearAllActiveFilters = useCallback(() => {
+    setSearch("");
+    setShowOnlyMine(false);
+    if (activeView === "orders") {
+      setMonthChoice(null);
+      setStageFilter("all");
+      setOrderQuickFilter("all");
+      setReceivingSubFilter("all");
+      setCompletedSubFilter("all");
+      setOwnerFilter("all");
+      setCustomerFilter("all");
+    } else if (activeView === "customers") {
+      setCustomerOnlyCredit(false);
+    }
+  }, [activeView]);
   // Admins/managers edit prices and cost; the order's salesperson edits the
   // selling side only (the server ignores cost fields from them).
   // Staff edit products only until the order reaches receiving; returning it
@@ -5437,9 +5574,25 @@ function TradeWorkspacePageContent() {
         .join("|"),
     [detailOrder?.items],
   );
+  const detailNeedsInlineQuoteMatches = Boolean(
+    detailHydrated &&
+      detailOrder?.id &&
+      canSyncInlineQuotes &&
+      detailOrderSkuKey &&
+      (detailViewStage === "purchase" ||
+        detailViewStage === "supplier_quote" ||
+        detailViewStage === "quotation" ||
+        (detailViewStage === "completed" &&
+          (detailOrder.items || []).some(
+            (it) =>
+              !tradeItemExcluded(it) &&
+              Math.max(0, (it.quantity || 0) - (it.cancelled_quantity || 0)) > 0 &&
+              !(it.purchase_price > 0),
+          ))),
+  );
   useEffect(() => {
-    if (!detailOrder?.id || !canSyncInlineQuotes || !detailOrderSkuKey) {
-      setOrderQuoteMatches({});
+    if (!detailNeedsInlineQuoteMatches || !detailOrder) {
+      if (!detailOrder?.id) setOrderQuoteMatches({});
       return;
     }
     const skus = Array.from(
@@ -5450,6 +5603,14 @@ function TradeWorkspacePageContent() {
       ),
     );
     if (skus.length === 0) return;
+    const cacheKey = `${quoteBindingsVersion}:${[...skus].sort().join("|")}`;
+    const cached = quoteMatchCacheRef.current.get(cacheKey);
+    if (cached) {
+      setOrderQuoteBindingCount(cached.bindingCount);
+      setOrderQuoteMatches(cached.results);
+      setLoadingOrderQuoteMatches(false);
+      return;
+    }
     let cancelled = false;
     setLoadingOrderQuoteMatches(true);
     void api
@@ -5460,8 +5621,14 @@ function TradeWorkspacePageContent() {
       .then((res) => {
         if (cancelled) return;
         if (res.code === 0 && res.data) {
-          setOrderQuoteBindingCount(res.data.binding_count || 0);
-          setOrderQuoteMatches(res.data.results || {});
+          const bindingCount = res.data.binding_count || 0;
+          const results = res.data.results || {};
+          if (quoteMatchCacheRef.current.size > 40) {
+            quoteMatchCacheRef.current.clear();
+          }
+          quoteMatchCacheRef.current.set(cacheKey, { bindingCount, results });
+          setOrderQuoteBindingCount(bindingCount);
+          setOrderQuoteMatches(results);
         }
       })
       .catch(() => undefined)
@@ -5471,7 +5638,7 @@ function TradeWorkspacePageContent() {
     return () => {
       cancelled = true;
     };
-  }, [canSyncInlineQuotes, detailOrder?.id, detailOrderSkuKey, quoteBindingsVersion]);
+  }, [detailNeedsInlineQuoteMatches, detailOrder, quoteBindingsVersion]);
 
   const applyQuoteMatchToOrderItem = async (
     item: TradeOrderItem,
@@ -5506,9 +5673,6 @@ function TradeWorkspacePageContent() {
           purchase_currency: nextCurrency,
           purchase_price: nextPrice > 0 ? String(nextPrice) : "",
         };
-        if (detailOrder.stage === "purchase" && nextPrice > 0 && draft.purchase_status === "待采购") {
-          draft.purchase_status = "已采购";
-        }
         const stagePayload = {
           ...stagePayloadForItem(detailOrder.stage, item, draft),
           supplier_link: nextLink,
@@ -5629,9 +5793,6 @@ function TradeWorkspacePageContent() {
               purchase_currency: (match.supplier_currency || item.purchase_currency || "CNY").toUpperCase(),
               purchase_price: String(match.supplier_price || item.purchase_price),
             };
-            if (detailOrder.stage === "purchase" && draft.purchase_status === "待采购") {
-              draft.purchase_status = "已采购";
-            }
             return {
               ...stagePayloadForItem(detailOrder.stage, item, draft),
               supplier_link: safeExternalHttpUrl(match.supplier_link) || item.supplier_link || "",
@@ -6185,12 +6346,9 @@ function TradeWorkspacePageContent() {
             </div>
           )}
 
-          <div data-tour="trade-kpi">
-            <TradeKpiStrip items={metrics} />
-          </div>
-
-          <section className="mt-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="flex flex-col gap-3 border-b border-slate-200 p-3 lg:flex-row lg:items-center lg:justify-between">
+          <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            {/* Tier 1: Primary Workspace Tabs + Prominent Period Control Pill */}
+            <div className="flex flex-col gap-2.5 border-b border-slate-200 px-3 py-2.5 lg:flex-row lg:items-center lg:justify-between">
               <div data-tour="trade-view-tabs" className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
                 <button
                   type="button"
@@ -6205,6 +6363,7 @@ function TradeWorkspacePageContent() {
                     data-tour="trade-tab-procurement"
                     onClick={() => switchTradeView("procurement")}
                     className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "procurement" ? "bg-white text-[#2F567E] shadow-2xs ring-1 ring-[#2F567E]/25" : "text-slate-500 hover:text-slate-800"}`}
+                    title="跨月全量待采购队列"
                   >
                     <ShoppingCart className="h-3.5 w-3.5" />
                     <span>采购工作台</span>
@@ -6260,9 +6419,20 @@ function TradeWorkspacePageContent() {
                     type="button"
                     data-tour="trade-tab-customers"
                     onClick={() => switchTradeView("customers")}
-                    className={`inline-flex h-8 shrink-0 items-center justify-center rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "customers" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
+                    className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3.5 text-xs font-semibold leading-none transition ${activeView === "customers" ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80" : "text-slate-500 hover:text-slate-800"}`}
                   >
-                    客户
+                    <span>客户</span>
+                    {(customers.length || dashboard?.customer_count || 0) > 0 && (
+                      <span
+                        className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums ${
+                          activeView === "customers"
+                            ? "bg-[#2F567E]/15 text-[#2F567E]"
+                            : "bg-slate-200/90 text-slate-600"
+                        }`}
+                      >
+                        {customers.length || dashboard?.customer_count}
+                      </span>
+                    )}
                   </button>
                 )}
                 {tradeAccess?.can_view_suppliers && (
@@ -6287,212 +6457,29 @@ function TradeWorkspacePageContent() {
                   </button>
                 )}
               </div>
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 md:justify-end">
-                {activeView === "orders" && (
-                  <div className="flex w-full items-center gap-2 md:w-auto">
-                    <div
-                      className="flex h-9 min-w-0 flex-1 items-center rounded-lg border border-slate-200 bg-white transition hover:border-slate-300 md:flex-none"
-                      title="按账期月份查看订单"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => chooseMonth(shiftSettlementMonth(orderMonth === "all" ? currentMonth : orderMonth, -1))}
-                        className="inline-flex h-full w-8 shrink-0 items-center justify-center rounded-l-lg border-r border-slate-100 text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
-                        aria-label="上个月"
-                      >
-                        <ChevronLeft className="h-4 w-4" />
-                      </button>
-                      <SelectDropdown
-                        variant="embedded"
-                        value={orderMonth}
-                        onChange={(next) =>
-                          next === "all"
-                            ? setMonthChoice("all")
-                            : chooseMonth(next)
-                        }
-                        ariaLabel="账期月份"
-                        icon={<CalendarDays className="h-3.5 w-3.5 text-[#2F567E]" />}
-                        className="min-w-0 flex-1 md:max-w-[190px] md:flex-none"
-                        searchPlaceholder="搜索月份..."
-                        options={[
-                          {
-                            value: "all",
-                            label: "全部月份",
-                            badge: totalOrdersAcrossMonths > 0 ? `${totalOrdersAcrossMonths} 单` : undefined,
-                          },
-                          ...monthOptions.map((option) => ({
-                            value: option.month,
-                            label: `${formatSettlementMonth(option.month)}${option.month === currentMonth ? "（本月）" : ""}`,
-                            badge: option.count > 0 ? `${option.count} 单` : undefined,
-                          })),
-                        ]}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => chooseMonth(shiftSettlementMonth(orderMonth === "all" ? currentMonth : orderMonth, 1))}
-                        className="inline-flex h-full w-8 shrink-0 items-center justify-center rounded-r-lg border-l border-slate-100 text-slate-500 transition hover:bg-slate-50 hover:text-slate-800"
-                        aria-label="下个月"
-                      >
-                        <ChevronRight className="h-4 w-4" />
-                      </button>
-                    </div>
-                    {orderMonth !== currentMonth && (
-                      <button
-                        type="button"
-                        onClick={() => setMonthChoice(null)}
-                        className="h-9 shrink-0 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-50 md:text-sm"
-                      >
-                        回到本月
-                      </button>
-                    )}
-                  </div>
-                )}
-                {activeView !== "boss" && activeView !== "products" && activeView !== "quotes" && activeView !== "procurement" && (
-                  <div className="order-first flex basis-full min-w-0 items-center gap-2 md:order-none md:min-w-[220px] md:basis-[220px] md:flex-1 lg:max-w-md">
-                    <label
-                      className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition ${
-                        search.trim()
-                          ? "border-[#2F567E]/70 bg-white text-slate-800 ring-2 ring-[#2F567E]/10"
-                          : "border-slate-200 bg-slate-50/70 text-slate-500 focus-within:border-[#2F567E] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2F567E]/10"
-                      }`}
-                    >
-                      <Search
-                        className={`h-4 w-4 shrink-0 ${search.trim() ? "text-[#2F567E]" : "text-slate-400"}`}
-                      />
-                      <input
-                        value={search}
-                        onChange={(event) => handleSearchChange(event.target.value)}
-                        placeholder={
-                          activeView === "orders"
-                            ? tradeAccess?.is_procurement_only
-                              ? "搜索单号、型号 SKU、供应商、国内快递单号..."
-                              : "搜索单号、客户、型号、国内/国际单号（自动清筛选，保留当前月份）..."
-                            : activeView === "customers"
-                              ? "搜索客户名称、编号、电话..."
-                              : "搜索供应商、联系人、电话..."
-                        }
-                        className="min-w-0 flex-1 bg-transparent text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-sm"
-                      />
-                      {search && (
-                        <button
-                          type="button"
-                          onClick={() => setSearch("")}
-                          className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                          title="清空搜索内容"
-                          aria-label="清空搜索内容"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </label>
-                    {/* Mobile Filter & Tools Sheet Trigger */}
-                    {(() => {
-                      const mobileFilterCount =
-                        (showOnlyMine ? 1 : 0) +
-                        (activeView === "orders" && ownerFilter !== "all" ? 1 : 0) +
-                        (activeView === "orders" && customerFilter !== "all" ? 1 : 0) +
-                        (activeView === "orders" && orderQuickFilter !== "all" ? 1 : 0);
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setMobileFilterOpen(true)}
-                          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition md:hidden ${
-                            mobileFilterCount > 0
-                              ? "border-[#2F567E] bg-[#2F567E]/10 text-[#2F567E]"
-                              : "border-slate-200 bg-white text-slate-700 active:bg-slate-50"
-                          }`}
-                          aria-label="展开筛选与工具"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" />
-                          <span>筛选</span>
-                          {mobileFilterCount > 0 && (
-                            <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#2F567E] px-1 text-[10px] text-white">
-                              {mobileFilterCount}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })()}
-                  </div>
-                )}
-                {activeView === "orders" &&
-                  tradeAccess?.can_view_all_orders && (
-                    <SelectDropdown
-                      value={ownerFilter === "all" ? "all" : String(ownerFilter)}
-                      onChange={(next) => {
-                        setOwnerFilter(next === "all" ? "all" : Number(next));
-                        setShowOnlyMine(false);
-                      }}
-                      ariaLabel="按业务员筛选"
-                      title="按业务员查看"
-                      icon={<UserRound className="h-3.5 w-3.5" />}
-                      activeHighlight={ownerFilter !== "all"}
-                      searchPlaceholder="搜索业务员..."
-                      className="hidden w-36 md:inline-flex lg:w-40"
-                      options={[
-                        { value: "all", label: "全部业务员" },
-                        ...orderOwners.map((owner) => ({
-                          value: String(owner.id),
-                          label: formatUserDisplayName(owner.name) || `用户 #${owner.id}`,
-                        })),
-                      ]}
-                    />
-                  )}
-                {activeView === "orders" && tradeAccess?.can_view_customers && (
-                  <SelectDropdown
-                    value={customerFilter === "all" ? "all" : String(customerFilter)}
-                    onChange={(next) =>
-                      setCustomerFilter(next === "all" ? "all" : Number(next))
-                    }
-                    ariaLabel="按客户筛选"
-                    title="按客户查看往来订单"
-                    icon={<Users className="h-3.5 w-3.5" />}
-                    activeHighlight={customerFilter !== "all"}
-                    searchable
-                    align="right"
-                    searchPlaceholder="搜索客户名称或编号..."
-                    className="hidden w-36 md:inline-flex lg:w-44"
-                    options={[
-                      {
-                        value: "all",
-                        label: "全部客户",
-                        badge: customers.length > 0 ? `${customers.length}` : undefined,
-                      },
-                      ...(() => {
-                        const dupKeys = collectDuplicateCustomerNameKeys(customers);
-                        return customers.map((customer) => {
-                          const displayName = cleanDisplayText(customer.name) || customer.customer_code;
-                          const hasDuplicateName = dupKeys.has(normalizeDisplayKey(displayName));
-                          return {
-                            value: String(customer.id),
-                            label: displayName,
-                            description: formatCustomerSubtitle(customer, { hasDuplicateName }),
-                            keywords: `${customer.customer_code} ${customer.company_name} ${customer.owner_name} ${customer.country} ${customer.phone}`,
-                            badge:
-                              customer.order_count > 0
-                                ? `${customer.order_count} 单`
-                                : undefined,
-                          };
-                        });
-                      })(),
-                    ]}
-                  />
-                )}
-                {activeView !== "boss" && activeView !== "products" && activeView !== "quotes" && activeView !== "procurement" && !tradeAccess?.is_procurement_only && (
+
+              <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
+                {modules.quotation && overdueQuoteAlertCount > 0 && activeView !== "quotes" && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowOnlyMine((current) => !current);
-                      setOwnerFilter("all");
-                    }}
-                    className={`hidden h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition md:inline-flex ${showOnlyMine ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}
-                    title="只显示由我负责的数据"
+                    onClick={() => switchTradeView("quotes")}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+                    title="点击前往「客户报价」跟进逾期报价"
                   >
-                    <Check
-                      className={`h-4 w-4 ${showOnlyMine ? "" : "opacity-30"}`}
-                    />
-                    <span>仅看我的</span>
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    <span>报价逾期 {overdueQuoteAlertCount}</span>
                   </button>
+                )}
+                {activeView === "orders" && (
+                  <TradePeriodSelector
+                    orderMonth={orderMonth}
+                    currentMonth={currentMonth}
+                    monthOptions={monthOptions}
+                    totalOrdersAcrossMonths={totalOrdersAcrossMonths}
+                    onSelectMonth={chooseMonth}
+                    onSelectAllMonths={() => setMonthChoice("all")}
+                    onReturnCurrentMonth={() => setMonthChoice(null)}
+                  />
                 )}
                 {activeView === "customers" &&
                   tradeAccess?.is_admin && (
@@ -6535,200 +6522,327 @@ function TradeWorkspacePageContent() {
               </div>
             </div>
 
-            {/* Active Search & Filter Indicator Banner */}
+            {/* Tier 2: Dedicated Single-Line Search & Highlighted Filter Controls */}
             {activeView !== "boss" &&
               activeView !== "products" &&
               activeView !== "quotes" &&
-              activeView !== "procurement" &&
-              (search.trim() ||
-                showOnlyMine ||
-                (activeView === "orders" &&
-                  (ownerFilter !== "all" || customerFilter !== "all"))) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2F567E]/15 bg-[#2F567E]/[0.04] px-3.5 py-2 text-xs text-[#2F567E]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Search className="h-3.5 w-3.5 shrink-0" />
-                    <span className="font-medium">当前搜索 / 筛选：</span>
-                    {search.trim() && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-semibold text-slate-800 shadow-2xs ring-1 ring-[#2F567E]/25">
-                        关键词「{search.trim()}」
+              activeView !== "procurement" && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/50 px-3 py-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <label
+                      className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition ${
+                        search.trim()
+                          ? "border-2 border-[#2F567E] bg-[#EEF5FC] text-slate-900 ring-2 ring-[#2F567E]/15"
+                          : "border-slate-200 bg-white text-slate-500 focus-within:border-[#2F567E] focus-within:ring-2 focus-within:ring-[#2F567E]/12"
+                      }`}
+                    >
+                      <Search
+                        className={`h-4 w-4 shrink-0 ${search.trim() ? "text-[#2F567E]" : "text-slate-400"}`}
+                      />
+                      <input
+                        value={search}
+                        onChange={(event) => handleSearchChange(event.target.value)}
+                        placeholder={
+                          activeView === "orders"
+                            ? tradeAccess?.is_procurement_only
+                              ? "搜索单号、型号 SKU、供应商、国内快递单号..."
+                              : "搜索单号、客户、型号、国内/国际单号（保留当前账期）..."
+                            : activeView === "customers"
+                              ? "搜索客户名称、编号、电话..."
+                              : "搜索供应商、联系人、电话..."
+                        }
+                        className="min-w-0 flex-1 bg-transparent text-base text-slate-800 outline-none placeholder:text-slate-400 md:text-sm"
+                      />
+                      {search.trim() && (
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full bg-[#2F567E]"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {search && (
                         <button
                           type="button"
                           onClick={() => setSearch("")}
-                          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          aria-label="删除搜索关键词"
-                          title="删除搜索关键词"
+                          className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+                          title="清空搜索内容"
+                          aria-label="清空搜索内容"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-3.5 w-3.5" />
                         </button>
-                      </span>
-                    )}
-                    {showOnlyMine && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 shadow-2xs ring-1 ring-slate-200">
-                        仅看我负责的
-                        <button
-                          type="button"
-                          onClick={() => setShowOnlyMine(false)}
-                          className="text-slate-400 hover:text-slate-700"
-                          aria-label="取消仅看我的"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    )}
-                    {activeView === "orders" && ownerFilter !== "all" && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 shadow-2xs ring-1 ring-slate-200">
-                        业务员：
-                        {orderOwners.find((o) => o.id === ownerFilter)?.name ||
-                          `#${ownerFilter}`}
-                        <button
-                          type="button"
-                          onClick={() => setOwnerFilter("all")}
-                          className="text-slate-400 hover:text-slate-700"
-                          aria-label="取消业务员筛选"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    )}
-                    {activeView === "orders" && customerFilter !== "all" && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-medium text-slate-700 shadow-2xs ring-1 ring-slate-200">
-                        客户：
-                        {customers.find((c) => c.id === customerFilter)?.name ||
-                          `#${customerFilter}`}
-                        <button
-                          type="button"
-                          onClick={() => setCustomerFilter("all")}
-                          className="text-slate-400 hover:text-slate-700"
-                          aria-label="取消客户筛选"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    )}
-                    <span className="text-slate-500">
-                      {activeView === "orders" && search.trim()
-                        ? `· ${orderMonth === "all" ? "全部月份" : formatSettlementMonth(orderMonth)}全状态匹配 `
-                        : "· 共匹配 "}
-                      <strong className="font-semibold text-slate-800">
-                        {activeView === "orders"
-                          ? filteredOrders.length
-                          : activeView === "customers"
-                            ? filteredCustomers.length
-                            : filteredSuppliers.length}
-                      </strong>{" "}
-                      条
-                      {activeView === "orders"
-                        ? "业务单"
-                        : activeView === "customers"
-                          ? "客户"
-                          : "供应商"}
-                    </span>
-                    {activeView === "orders" && search.trim() && orderMonth !== "all" && (
-                      <button
-                        type="button"
-                        onClick={() => setMonthChoice("all")}
-                        className="rounded-md border border-[#2F567E]/30 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#2F567E] transition hover:bg-[#2F567E] hover:text-white"
-                      >
-                        改搜全部月份
-                      </button>
-                    )}
+                      )}
+                    </label>
+
+                    {/* Mobile Filter & Tools Sheet Trigger */}
+                    <button
+                      type="button"
+                      onClick={() => setMobileFilterOpen(true)}
+                      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition md:hidden ${
+                        activeFilterChips.length > 0
+                          ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs"
+                          : "border-slate-200 bg-white text-slate-700 active:bg-slate-50"
+                      }`}
+                      aria-label="展开筛选与工具"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <span>筛选</span>
+                      {activeFilterChips.length > 0 && (
+                        <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-[#2F567E]">
+                          {activeFilterChips.length}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearch("");
-                      setShowOnlyMine(false);
-                      if (activeView === "orders") {
-                        setOwnerFilter("all");
-                        setCustomerFilter("all");
+
+                  {activeView === "orders" &&
+                    tradeAccess?.can_view_all_orders && (
+                      <SelectDropdown
+                        value={ownerFilter === "all" ? "all" : String(ownerFilter)}
+                        onChange={(next) => {
+                          setOwnerFilter(next === "all" ? "all" : Number(next));
+                          setShowOnlyMine(false);
+                        }}
+                        ariaLabel="按业务员筛选"
+                        title="按业务员查看"
+                        icon={<UserRound className="h-3.5 w-3.5" />}
+                        activeHighlight={ownerFilter !== "all"}
+                        searchPlaceholder="搜索业务员..."
+                        className="hidden w-40 shrink-0 md:inline-flex lg:w-44"
+                        options={[
+                          { value: "all", label: "全部业务员" },
+                          ...orderOwners.map((owner) => ({
+                            value: String(owner.id),
+                            label: formatUserDisplayName(owner.name) || `用户 #${owner.id}`,
+                          })),
+                        ]}
+                      />
+                    )}
+                  {activeView === "orders" && tradeAccess?.can_view_customers && (
+                    <SelectDropdown
+                      value={customerFilter === "all" ? "all" : String(customerFilter)}
+                      onChange={(next) =>
+                        setCustomerFilter(next === "all" ? "all" : Number(next))
                       }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-[#2F567E] ring-1 ring-[#2F567E]/25 transition hover:bg-[#2F567E] hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                    清空搜索
-                  </button>
+                      ariaLabel="按客户筛选"
+                      title="按客户查看往来订单"
+                      icon={<Users className="h-3.5 w-3.5" />}
+                      activeHighlight={customerFilter !== "all"}
+                      searchable
+                      align="right"
+                      searchPlaceholder="搜索客户名称或编号..."
+                      className="hidden w-44 shrink-0 md:inline-flex lg:w-52"
+                      options={[
+                        {
+                          value: "all",
+                          label: "全部客户",
+                          badge: customers.length > 0 ? `${customers.length}` : undefined,
+                        },
+                        ...(() => {
+                          const dupKeys = collectDuplicateCustomerNameKeys(customers);
+                          return customers.map((customer) => {
+                            const displayName = cleanDisplayText(customer.name) || customer.customer_code;
+                            const hasDuplicateName = dupKeys.has(normalizeDisplayKey(displayName));
+                            return {
+                              value: String(customer.id),
+                              label: displayName,
+                              description: formatCustomerSubtitle(customer, { hasDuplicateName }),
+                              keywords: `${customer.customer_code} ${customer.company_name} ${customer.owner_name} ${customer.country} ${customer.phone}`,
+                              badge:
+                                customer.order_count > 0
+                                  ? `${customer.order_count} 单`
+                                  : undefined,
+                            };
+                          });
+                        })(),
+                      ]}
+                    />
+                  )}
+                  {!tradeAccess?.is_procurement_only && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOnlyMine((current) => !current);
+                        setOwnerFilter("all");
+                      }}
+                      className={`hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-sm font-medium transition md:inline-flex ${
+                        showOnlyMine
+                          ? "border-2 border-[#2F567E] bg-[#2F567E] font-semibold text-white ring-2 ring-[#2F567E]/20 shadow-xs"
+                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                      }`}
+                      title="只显示由我负责的数据"
+                    >
+                      <Check
+                        className={`h-4 w-4 ${showOnlyMine ? "text-white" : "opacity-35"}`}
+                      />
+                      <span>仅看我的</span>
+                      {showOnlyMine && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-amber-300"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  )}
                 </div>
+              )}
+
+            {/* High-Contrast Active Filters Banner */}
+            {activeView !== "boss" &&
+              activeView !== "products" &&
+              activeView !== "quotes" &&
+              activeView !== "procurement" && (
+                <TradeActiveFiltersBar
+                  chips={activeFilterChips}
+                  matchCount={
+                    activeView === "orders"
+                      ? filteredOrders.length
+                      : activeView === "customers"
+                        ? filteredCustomers.length
+                        : filteredSuppliers.length
+                  }
+                  entityUnit={
+                    activeView === "orders"
+                      ? "单"
+                      : activeView === "customers"
+                        ? "位客户"
+                        : "家供应商"
+                  }
+                  isNonDefaultMonth={
+                    activeView === "orders" && orderMonth !== currentMonth
+                  }
+                  showSearchAllMonthsHint={Boolean(
+                    activeView === "orders" &&
+                      search.trim() &&
+                      orderMonth !== "all",
+                  )}
+                  onSearchAllMonths={() => setMonthChoice("all")}
+                  onRemoveChip={removeActiveFilterChip}
+                  onClearAll={clearAllActiveFilters}
+                />
               )}
 
             {activeView === "orders" && (
               <>
-                <div className="overflow-x-auto border-b border-slate-200 p-3">
-                  <div className="flex min-w-max items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setStageFilter("all")}
-                      className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold leading-none transition ${stageFilter === "all" ? "border-[#2F567E]/40 bg-[#2F567E]/10 text-[#224264]" : "border-slate-200/90 bg-white text-slate-600 hover:bg-slate-50"}`}
-                    >
-                      <span>全部</span>
-                      <span className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums leading-none ${stageFilter === "all" ? "bg-white/80 text-[#224264]" : "bg-slate-100 text-slate-500"}`}>{orders.length}</span>
-                    </button>
-                    {visibleStages.map((stage) => {
-                      const Icon = stage.icon;
-                      const count = orderStageCounts[stage.key] || 0;
-                      const subWarn =
-                        stage.key === "receiving" && receivingStageStats.incomplete > 0
-                          ? `未齐 ${receivingStageStats.incomplete}`
-                          : stage.key === "completed" && completedProfitStats.incomplete > 0
-                            ? `缺配 ${completedProfitStats.incomplete}`
-                            : "";
-                      return (
-                        <button
-                          key={stage.key}
-                          type="button"
-                          onClick={() => setStageFilter(stage.key)}
-                          className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold leading-none transition ${stageFilter === stage.key ? `${stage.background} ${stage.color} border-current shadow-2xs` : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
-                        >
-                          <Icon className={`h-3.5 w-3.5 ${stageFilter === stage.key ? "" : stage.color}`} />
-                          <span>{stage.shortLabel}</span>
-                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-black/5 px-1 text-[10px] font-bold tabular-nums leading-none">{count}</span>
-                          {subWarn && (
-                            <span className="inline-flex h-4 items-center rounded-full bg-amber-100 px-1.5 text-[10px] font-bold leading-none text-amber-800">
-                              {subWarn}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    {((orderStageCounts.cancelled || 0) > 0 || stageFilter === "cancelled") && (
+                {/* Unified Scannable Stage Pipeline Strip (Zero Duplication, 100% Scoped Counts) */}
+                <div
+                  data-tour="trade-kpi"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5"
+                >
+                  <div className="min-w-0 flex-1 overflow-x-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+                    <div className="flex min-w-max items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setStageFilter("cancelled")}
-                        className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold leading-none transition ${stageFilter === "cancelled" ? "border-rose-400 bg-rose-50 text-rose-700 shadow-2xs" : "border-rose-200/80 bg-white text-rose-700 hover:bg-rose-50/70"}`}
+                        onClick={() => {
+                          setStageFilter("all");
+                          setReceivingSubFilter("all");
+                          setCompletedSubFilter("all");
+                        }}
+                        className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold leading-none transition ${
+                          stageFilter === "all"
+                            ? "border-[#2F567E] bg-[#2F567E] text-white shadow-2xs"
+                            : "border-slate-200/90 bg-white text-slate-600 hover:bg-slate-50"
+                        }`}
                       >
-                        <Ban className="h-3.5 w-3.5 text-rose-600" />
-                        <span>已取消</span>
-                        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-100/80 px-1 text-[10px] font-bold tabular-nums leading-none text-rose-700">
-                          {orderStageCounts.cancelled || 0}
+                        <span>全部</span>
+                        <span
+                          className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums leading-none ${
+                            stageFilter === "all"
+                              ? "bg-white/20 text-white"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {baseScopedOrders.length}
                         </span>
                       </button>
-                    )}
+                      {visibleStages.map((stage) => {
+                        const Icon = stage.icon;
+                        const count = orderStageCounts[stage.key] || 0;
+                        const isSelected = stageFilter === stage.key;
+                        const subWarn =
+                          stage.key === "receiving" && receivingStageStats.incomplete > 0
+                            ? `未齐 ${receivingStageStats.incomplete}`
+                            : stage.key === "completed" && completedProfitStats.incomplete > 0
+                              ? `缺配 ${completedProfitStats.incomplete}`
+                              : "";
+                        return (
+                          <button
+                            key={stage.key}
+                            type="button"
+                            onClick={() => {
+                              setStageFilter(stage.key);
+                              if (stage.key !== "receiving") setReceivingSubFilter("all");
+                              if (stage.key !== "completed") setCompletedSubFilter("all");
+                            }}
+                            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold leading-none transition ${
+                              isSelected
+                                ? `${stage.background} ${stage.color} border-current ring-2 ring-current/15 shadow-2xs`
+                                : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                            }`}
+                          >
+                            <Icon className={`h-3.5 w-3.5 ${isSelected ? "" : stage.color}`} />
+                            <span>{stage.shortLabel}</span>
+                            <span
+                              className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums leading-none ${
+                                isSelected ? "bg-white/80" : "bg-black/5"
+                              }`}
+                            >
+                              {count}
+                            </span>
+                            {subWarn && (
+                              <span className="inline-flex h-4 items-center rounded-full bg-amber-100 px-1.5 text-[10px] font-bold leading-none text-amber-800">
+                                {subWarn}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                      {((orderStageCounts.cancelled || 0) > 0 || stageFilter === "cancelled") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStageFilter("cancelled");
+                            setReceivingSubFilter("all");
+                            setCompletedSubFilter("all");
+                          }}
+                          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold leading-none transition ${
+                            stageFilter === "cancelled"
+                              ? "border-rose-500 bg-rose-50 text-rose-700 ring-2 ring-rose-400/20 shadow-2xs"
+                              : "border-rose-200/80 bg-white text-rose-700 hover:bg-rose-50/70"
+                          }`}
+                        >
+                          <Ban className="h-3.5 w-3.5 text-rose-600" />
+                          <span>已取消</span>
+                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-100/80 px-1 text-[10px] font-bold tabular-nums leading-none text-rose-700">
+                            {orderStageCounts.cancelled || 0}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {/* Ultra-compact inline period progress summary (0 extra vertical rows) */}
+                  <div className="hidden shrink-0 items-center gap-2 border-l border-slate-200 pl-3 text-[11px] font-medium text-slate-500 xl:flex">
+                    <span className="tabular-nums">
+                      进行中 <strong className="font-bold text-slate-900">{inProgressOrdersCount}</strong>
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setStageFilter("completed")}
+                      className="tabular-nums transition hover:text-emerald-700"
+                    >
+                      {orderMonth === currentMonth ? "本月完成" : "已完成"}{" "}
+                      <strong className="font-bold text-emerald-700">
+                        {orderStageCounts.completed || 0}
+                      </strong>
+                    </button>
                   </div>
                 </div>
                 <TradeOrderQuickFilters
                   value={orderQuickFilter}
                   onChange={setOrderQuickFilter}
                   counts={quickFilterCounts}
-                  hasActiveFilters={
-                    Boolean(search.trim()) ||
-                    stageFilter !== "all" ||
-                    orderQuickFilter !== "all" ||
-                    receivingSubFilter !== "all" ||
-                    completedSubFilter !== "all" ||
-                    showOnlyMine ||
-                    ownerFilter !== "all" ||
-                    customerFilter !== "all"
-                  }
-                  onResetAllFilters={() => {
-                    setSearch("");
-                    setStageFilter("all");
-                    setOrderQuickFilter("all");
-                    setReceivingSubFilter("all");
-                    setCompletedSubFilter("all");
-                    setShowOnlyMine(false);
-                    setOwnerFilter("all");
-                    setCustomerFilter("all");
-                  }}
+                  hasActiveFilters={activeFilterChips.length > 0}
+                  hideResetButton={activeFilterChips.length > 0}
+                  onResetAllFilters={clearAllActiveFilters}
                   density={tableDensity}
                   onDensityChange={updateTableDensity}
                   viewMode={ordersViewMode}
@@ -6783,14 +6897,27 @@ function TradeWorkspacePageContent() {
                   }}
                 />
                 {orderMonth !== "all" && tradeAccess?.can_view_customer_pricing !== false && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                    <span className="font-semibold text-slate-800">
-                      {formatSettlementMonth(orderMonth)}账期
-                      {settlementRangeLabel(orderMonth, settlementStartDay) && (
-                        <span className="ml-1 font-normal text-slate-400">
-                          （{settlementRangeLabel(orderMonth, settlementStartDay)}）
+                  <div
+                    className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-3 py-2 text-xs ${
+                      orderMonth !== currentMonth
+                        ? "border-amber-200/90 bg-amber-50/55 text-amber-950"
+                        : "border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                      {orderMonth !== currentMonth && (
+                        <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                          历史账期
                         </span>
                       )}
+                      <span>
+                        {formatSettlementMonth(orderMonth)}账期
+                        {settlementRangeLabel(orderMonth, settlementStartDay) && (
+                          <span className="ml-1 font-normal text-slate-400">
+                            （{settlementRangeLabel(orderMonth, settlementStartDay)}）
+                          </span>
+                        )}
+                      </span>
                     </span>
                     <span>成交 {monthSummary.deals} 单</span>
                     {Array.from(monthSummary.goods).map(([currency, value]) =>
@@ -6949,30 +7076,14 @@ function TradeWorkspacePageContent() {
                       <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500">
                         共 <strong className="text-slate-900">{filteredOrders.length}</strong> 单
                       </span>
-                      {(Boolean(search.trim()) ||
-                        stageFilter !== "all" ||
-                        orderQuickFilter !== "all" ||
-                        receivingSubFilter !== "all" ||
-                        completedSubFilter !== "all" ||
-                        showOnlyMine ||
-                        ownerFilter !== "all" ||
-                        customerFilter !== "all") && (
+                      {activeFilterChips.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSearch("");
-                            setStageFilter("all");
-                            setOrderQuickFilter("all");
-                            setReceivingSubFilter("all");
-                            setCompletedSubFilter("all");
-                            setShowOnlyMine(false);
-                            setOwnerFilter("all");
-                            setCustomerFilter("all");
-                          }}
+                          onClick={clearAllActiveFilters}
                           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 text-[11px] font-semibold text-blue-700"
                         >
                           <RotateCcw className="h-3 w-3" />
-                          重置
+                          清空筛选
                         </button>
                       )}
                     </div>
@@ -7670,6 +7781,7 @@ function TradeWorkspacePageContent() {
                                   <div className="flex items-end gap-0.5">
                                     <button
                                       type="button"
+                                      onPointerDown={() => prefetchOrderDetail(order.id)}
                                       onClick={() => void openOrderDetail(order)}
                                       className="min-w-0 text-left"
                                     >
@@ -8106,6 +8218,7 @@ function TradeWorkspacePageContent() {
                                     )}
                                     <button
                                       type="button"
+                                      onPointerDown={() => prefetchOrderDetail(order.id)}
                                       onClick={() => void openOrderDetail(order)}
                                       className="inline-flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                                     >
@@ -10792,7 +10905,7 @@ function TradeWorkspacePageContent() {
                 <div>
                   <h2 className="font-semibold">登记客户付款</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    付款凭证可在报价卡片中单独上传。
+                    付款凭证为选填存档项，不阻塞订单流转；如需留档可在报价卡片中上传。
                   </p>
                 </div>
                 <button
@@ -11871,7 +11984,7 @@ function TradeWorkspacePageContent() {
           </div>
         )}
 
-        {detailOrder && (
+        {(detailOrder || pendingDetailOrderId) && (
           <div
             className="fixed inset-0 z-[61] bg-slate-950/35"
             onMouseDown={(event) => {
@@ -11881,6 +11994,8 @@ function TradeWorkspacePageContent() {
           >
             <aside className="absolute inset-y-0 right-0 flex w-full max-w-5xl flex-col bg-white shadow-2xl xl:max-w-6xl 2xl:max-w-7xl">
               <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200 bg-slate-50/40 px-3.5 py-2.5 sm:px-4 sm:py-3.5 md:flex-row md:items-start md:justify-between md:gap-3">
+                {detailOrder ? (
+                <>
                 <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -12034,16 +12149,47 @@ function TradeWorkspacePageContent() {
                     <X className="h-4 w-4" />
                   </button>
                 </div>
+                </>
+                ) : (
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2F567E]" />
+                      <span className="truncate text-sm font-semibold text-slate-800">
+                        正在打开业务单 #{pendingDetailOrderId}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={closeOrderDetail}
+                      aria-label="关闭订单详情"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
               </div>
               <div
                 ref={detailDrawerScrollRef}
                 className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
               >
-                {detailLoading ? (
-                  <div className="flex h-72 items-center justify-center text-sm text-slate-400">
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    加载业务单详情...
-                  </div>
+                {!detailHydrated || !detailOrder ? (
+                  <TradeOrderDetailSkeleton
+                    order={detailOrder}
+                    stageLabel={
+                      detailOrder
+                        ? isOrderEffectivelyCancelled(detailOrder)
+                          ? "取消订单"
+                          : stageDefinition(detailOrder.stage, detailOrder)?.label || detailOrder.stage
+                        : undefined
+                    }
+                    nextStageLabel={
+                      detailOrder && nextStage(detailOrder)
+                        ? stageDefinition(nextStage(detailOrder)!, detailOrder)?.shortLabel
+                        : undefined
+                    }
+                    formatMoney={formatFinancialMoney}
+                  />
                 ) : (
                   <>
                     <div className={`sticky top-0 z-20 border-b px-3.5 py-2 sm:px-4 sm:py-2.5 ${isOrderEffectivelyCancelled(detailOrder) ? "border-rose-200 bg-rose-50/90" : "border-slate-200 bg-white"}`} aria-live="polite">
@@ -12051,7 +12197,10 @@ function TradeWorkspacePageContent() {
                         <strong className={`min-w-0 truncate text-sm ${isOrderEffectivelyCancelled(detailOrder) ? "text-rose-700" : "text-[#21486f]"}`}>
                           当前 · {isOrderEffectivelyCancelled(detailOrder) ? "取消订单" : stageDefinition(detailOrder.stage, detailOrder)?.label || "已取消"}
                         </strong>
-                        <span className={`shrink-0 whitespace-nowrap ${isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}`}>
+                        <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap ${isOrderEffectivelyCancelled(detailOrder) ? "font-medium text-rose-600" : "text-slate-500"}`}>
+                          {detailSyncing && (
+                            <Loader2 className="h-3 w-3 animate-spin text-[#2F567E]" aria-label="同步最新数据中" />
+                          )}
                           {isOrderEffectivelyCancelled(detailOrder)
                             ? `${orderCancelReasonLabel(detailOrder)} · 无需采购发货`
                             : savingStage
@@ -13105,7 +13254,7 @@ function TradeWorkspacePageContent() {
                           <p className="mt-0.5 text-xs text-slate-500">
                             {detailViewStage === "forwarder" && isDomesticOrder(detailOrder)
                               ? "国内直发无需国外货代报价：直接填写顺丰/德邦等国内快递单号与物流费，支持系统内查实时物流进度。"
-                              : ({purchase:"填入供应商单价自动标记已采购，支持从关联报价表一键同步历史供应商与采购单价。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",forwarder:"选择发往上海/宁波等货代网点，填写国内快递单号并标记发出/签收。",shipment:"填写 DHL/FedEx/UPS 国际物流单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
+                              : ({purchase:"填写供应商与采购单价后，确认实际下单请点击「已采购」或「全部已采购」；支持从关联报价表一键同步历史报价。",receiving:"填写实到数量或选择全部到货，可直接拍照。",inspection:"确认合格数量，至少上传一张照片。",packing:"填写装箱数量和箱数，混装可编辑装箱组合。",forwarder:"选择发往上海/宁波等货代网点，填写国内快递单号并标记发出/签收。",shipment:"填写 DHL/FedEx/UPS 国际物流单号，标记已发货并保存。"} as Partial<Record<TradeStage,string>>)[detailViewStage] || "点击可编辑字段即可修改。"}
                           </p>
                         </div>
                         <div className="flex flex-wrap justify-end gap-1.5 sm:gap-2">
@@ -14217,7 +14366,7 @@ function TradeWorkspacePageContent() {
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           <div>
                                             <div className="text-xs font-semibold text-slate-700">
-                                              客户付款
+                                              客户付款记录（选填）
                                             </div>
                                             {detailOrder.access
                                               ?.can_view_all_payment_records ? (
@@ -14291,17 +14440,22 @@ function TradeWorkspacePageContent() {
                             detailOrder.customer_quotes || []
                           ).find((quote) => quote.status === "accepted");
                           if (!acceptedQuote) return null;
+                          const existingProofs = acceptedQuote.payment_proofs || [];
+                          const hasRecordedPayment =
+                            existingProofs.length > 0 || (acceptedQuote.paid_amount || 0) > 0;
                           return (
-                            <section className="mt-6 rounded-lg border border-emerald-200 bg-emerald-50/40 p-3">
-                              <div className="flex flex-wrap items-start justify-between gap-3">
-                                <div>
-                                  <h3 className="text-sm font-semibold text-slate-900">
-                                    采购前客户付款核对
+                            <details
+                              open={hasRecordedPayment}
+                              className="mt-6 rounded-lg border border-slate-200 bg-slate-50/60 p-3"
+                            >
+                              <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="text-xs font-semibold text-slate-800">
+                                    客户付款记录（选填 · 不阻塞采购及后续流转）
                                   </h3>
-                                  <p className="mt-1 text-xs text-slate-500">
+                                  <span className="text-[11px] text-slate-400">
                                     第 {acceptedQuote.round_no} 轮报价
-                                    {detailOrder.access
-                                      ?.can_view_customer_pricing && (
+                                    {detailOrder.access?.can_view_customer_pricing && (
                                       <>
                                         {" · 应收 "}
                                         {formatFinancialMoney(
@@ -14310,62 +14464,61 @@ function TradeWorkspacePageContent() {
                                         )}
                                       </>
                                     )}
-                                  </p>
+                                  </span>
                                 </div>
-                                {detailOrder.access
-                                  ?.can_view_all_payment_records ? (
+                                {detailOrder.access?.can_view_all_payment_records ? (
                                   <span
-                                    className={`rounded-md px-2 py-1 text-xs font-semibold ${acceptedQuote.payment_status === "paid" ? "bg-emerald-100 text-emerald-700" : acceptedQuote.payment_status === "partial" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-600"}`}
+                                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${acceptedQuote.payment_status === "paid" ? "bg-emerald-100 text-emerald-700" : acceptedQuote.payment_status === "partial" ? "bg-amber-100 text-amber-700" : "bg-slate-200/70 text-slate-600"}`}
                                   >
                                     {acceptedQuote.payment_status === "paid"
                                       ? "已付款"
-                                      : acceptedQuote.payment_status ===
-                                          "partial"
+                                      : acceptedQuote.payment_status === "partial"
                                         ? "部分付款"
-                                        : "未付款"}
+                                        : "未登记"}
                                     {acceptedQuote.paid_amount > 0 &&
                                       ` · ${acceptedQuote.payment_currency || acceptedQuote.currency} ${acceptedQuote.paid_amount}`}
                                   </span>
-                                ) : (
-                                  <span className="rounded-md bg-white px-2 py-1 text-xs font-semibold text-slate-600">
-                                    本人凭证
+                                ) : existingProofs.length > 0 ? (
+                                  <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                                    已上传 {existingProofs.length} 份
                                   </span>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">展开查看</span>
                                 )}
+                              </summary>
+                              <div className="mt-3 border-t border-slate-200/70 pt-3">
+                                {detailOrder.access?.can_manage_payment_status && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentEditor(acceptedQuote)}
+                                    className="h-8 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                                  >
+                                    登记付款金额
+                                  </button>
+                                )}
+                                {!detailOrder.access?.can_view_all_payment_records && (
+                                  <p className="mt-2 text-[11px] text-slate-500">
+                                    当前仅显示你本人上传的存档记录。
+                                  </p>
+                                )}
+                                <PaymentProofPanel
+                                  proofs={existingProofs}
+                                  canUpload={Boolean(
+                                    detailOrder.access?.can_upload_payment_proofs,
+                                  )}
+                                  uploading={uploadingPaymentProof}
+                                  canDelete={Boolean(tradeAccess?.is_admin)}
+                                  deletingID={deletingPaymentProofID}
+                                  onDelete={deleteCustomerPaymentProof}
+                                  onUpload={(files) =>
+                                    uploadCustomerPaymentProofs(
+                                      acceptedQuote.id,
+                                      files,
+                                    )
+                                  }
+                                />
                               </div>
-                              {detailOrder.access
-                                ?.can_manage_payment_status && (
-                                <button
-                                  type="button"
-                                  onClick={() => openPaymentEditor(acceptedQuote)}
-                                  className="mt-3 h-8 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-700"
-                                >
-                                  登记付款金额
-                                </button>
-                              )}
-                              {!detailOrder.access
-                                ?.can_view_all_payment_records && (
-                                <p className="mt-3 text-[11px] text-slate-500">
-                                  为保护员工付款资料，当前仅显示并允许上传你自己的付款凭证。
-                                </p>
-                              )}
-                              <PaymentProofPanel
-                                proofs={acceptedQuote.payment_proofs || []}
-                                canUpload={Boolean(
-                                  detailOrder.access
-                                    ?.can_upload_payment_proofs,
-                                )}
-                                uploading={uploadingPaymentProof}
-                                canDelete={Boolean(tradeAccess?.is_admin)}
-                                deletingID={deletingPaymentProofID}
-                                onDelete={deleteCustomerPaymentProof}
-                                onUpload={(files) =>
-                                  uploadCustomerPaymentProofs(
-                                    acceptedQuote.id,
-                                    files,
-                                  )
-                                }
-                              />
-                            </section>
+                            </details>
                           );
                         })()}
                       {QUOTE_STAGES.includes(detailViewStage) &&
@@ -15091,7 +15244,9 @@ function TradeWorkspacePageContent() {
                   </>
                 )}
               </div>
-              {!detailLoading &&
+              {detailHydrated &&
+                detailOrder &&
+                !detailLoading &&
                 !readOnlyImpersonation &&
                 detailOrder.can_operate_stage &&
                 nextStage(detailOrder) && (
@@ -15132,14 +15287,7 @@ function TradeWorkspacePageContent() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearch("");
-                      setShowOnlyMine(false);
-                      setOwnerFilter("all");
-                      setCustomerFilter("all");
-                      setOrderQuickFilter("all");
-                      setStageFilter("all");
-                    }}
+                    onClick={clearAllActiveFilters}
                     className="rounded-lg px-2.5 py-1 text-xs font-semibold text-[#2F567E]"
                   >
                     重置全部

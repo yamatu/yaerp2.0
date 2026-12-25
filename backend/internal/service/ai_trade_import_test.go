@@ -3,7 +3,20 @@ package service
 import (
 	"strings"
 	"testing"
+
+	"yaerp/internal/model"
 )
+
+func TestHeuristicAITradeOrderDraftDefaultsToPurchaseNotReceiving(t *testing.T) {
+	draft := heuristicAITradeOrderDraft("6ES7214-1AG40 $120 卖2个")
+	if draft.TargetStage != model.TradeStagePurchase {
+		t.Fatalf("AI trade import default stage = %q, want %q (never skip directly to receiving)", draft.TargetStage, model.TradeStagePurchase)
+	}
+	(&AIService{}).normalizeAITradeOrderDraft(1, draft)
+	if draft.TargetStage != model.TradeStagePurchase {
+		t.Fatalf("normalized AI trade import stage = %q, want %q", draft.TargetStage, model.TradeStagePurchase)
+	}
+}
 
 func TestHeuristicAITradeOrderDraftParsesMessySample(t *testing.T) {
 	draft := heuristicAITradeOrderDraft(strings.TrimSpace(`A860-0309-T302 $104 卖3个

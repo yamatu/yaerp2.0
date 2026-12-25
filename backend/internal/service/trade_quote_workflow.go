@@ -331,6 +331,9 @@ func (s *TradeService) ConvertQuoteToOrder(userID, orderID int64, request *model
 			wf[k] = v
 		}
 		wf["paid_contract"] = true
+		if strings.TrimSpace(tradeString(wf["purchase_status"])) == "" {
+			wf["purchase_status"] = tradePurchasePending
+		}
 		quotedPrice := item.QuotedPrice
 		freightAmount := item.FreightAmount
 		if ov, ok := overrides[item.ID]; ok {
@@ -359,6 +362,9 @@ func (s *TradeService) ConvertQuoteToOrder(userID, orderID int64, request *model
 		effectiveOrder.DeliveryScope = model.NormalizeTradeDeliveryScope(scope)
 	}
 	targetStage := confirmedOrderStartStageForOrder(&effectiveOrder, s.Modules())
+	if targetStage == model.TradeStageReceiving {
+		targetStage = model.TradeStagePurchase
+	}
 	note := strings.TrimSpace(request.Note)
 	if note == "" {
 		note = fmt.Sprintf("报价成交转入订单（成交日期 %s）", dealDate.Format("2006-01-02"))

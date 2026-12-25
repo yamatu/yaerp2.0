@@ -36,8 +36,9 @@ func normalizeTradeOrderRate(currency string, rate float64) float64 {
 }
 
 // applyTradeItemPricing writes the selling side of a line and, when withCost
-// is set, its purchase cost. Entering a cost marks the line as ordered unless
-// a purchase status was already recorded; the supplier is optional.
+// is set, its purchase cost estimate. Entering a purchase price does NOT
+// silently mark the line as 已采购 — buyers must explicitly confirm procurement
+// (purchase_status = 已采购 or purchased_qty) before advancing to receiving.
 func applyTradeItemPricing(item *model.TradeOrderItem, input model.TradeOrderPricingItem, withCost bool, orderStage string) {
 	item.QuotedPrice = nonNegativeTradeValue(input.SalesPrice)
 	item.FreightAmount = nonNegativeTradeValue(input.FreightAmount)
@@ -57,11 +58,8 @@ func applyTradeItemPricing(item *model.TradeOrderItem, input model.TradeOrderPri
 	if item.PurchaseCurrency == "" {
 		item.PurchaseCurrency = "CNY"
 	}
-	if item.PurchasePrice > 0 && (tradeWorkflowString(item, "purchase_status") == "" || tradeWorkflowString(item, "purchase_status") == tradePurchasePending) {
-		setTradeWorkflowValue(item, "purchase_status", tradePurchaseBought)
-		if !tradeStageAtOrAfter(orderStage, model.TradeStageReceiving) {
-			item.Status = tradePurchaseBought
-		}
+	if tradeWorkflowString(item, "purchase_status") == "" && !tradeStageAtOrAfter(orderStage, model.TradeStageReceiving) {
+		setTradeWorkflowValue(item, "purchase_status", tradePurchasePending)
 	}
 }
 
@@ -77,16 +75,19 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 		input := request.Items[index]
 		item := &items[index]
 		item.Status = "客户确认"
+		if item.WorkflowData == nil {
+			item.WorkflowData = map[string]any{}
+		}
 		if request.ImportKey == "" && request.Confirmed {
-			if item.WorkflowData == nil {
-				item.WorkflowData = map[string]any{}
-			}
 			item.WorkflowData["paid_contract"] = true
 		}
 		applyTradeItemPricing(item, model.TradeOrderPricingItem{
 			SalesPrice: input.SalesPrice, FreightAmount: input.FreightAmount, SupplierName: input.SupplierName,
 			PurchaseCurrency: input.PurchaseCurrency, PurchasePrice: input.PurchasePrice,
 		}, withCost, model.TradeStageInquiry)
+		if tradeWorkflowString(item, "purchase_status") == "" {
+			setTradeWorkflowValue(item, "purchase_status", tradePurchasePending)
+		}
 		if err := s.repo.SaveOrderItem(item); err != nil {
 			return nil, err
 		}
@@ -116,10 +117,17 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 		return nil, err
 	}
 	start := confirmedOrderStartStageForOrder(order, s.Modules())
+	if start == model.TradeStageReceiving {
+		// Unpurchased confirmed orders must enter purchase (采购中), never skip to receiving (仓库到货).
+		start = model.TradeStagePurchase
+	}
 	note := "录入成交订单：客户已确认并付款"
 	imported := request.ImportKey != ""
 	if imported {
 		start = firstNonEmptyTrade(request.ImportStage, start)
+		if start == model.TradeStageReceiving {
+			start = model.TradeStagePurchase
+		}
 		note = "从月度订单表导入"
 		if strings.HasPrefix(request.ImportKey, ordoroImportPrefix) {
 			note = "从 Ordoro 导入"

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"yaerp/internal/model"
 )
@@ -11,6 +12,7 @@ import (
 type tradeUserAccess struct {
 	profile                model.TradeAccessProfile
 	positionCodes          map[string]bool
+	positionIDs            map[int64]bool
 	stageAccess            map[string]bool
 	hasExplicitPaymentPerm bool
 	// Set while a list of orders is resolved; nil means look up per call.
@@ -27,21 +29,38 @@ func (s *TradeService) AccessProfile(userID int64) (*model.TradeAccessProfile, e
 }
 
 func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, error) {
-	admin, err := s.isAdmin(userID)
-	if err != nil {
-		return nil, err
+	var (
+		admin     bool
+		adminErr  error
+		positions []model.TradePosition
+		posErr    error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		admin, adminErr = s.isAdmin(userID)
+	}()
+	go func() {
+		defer wg.Done()
+		positions, posErr = s.repo.ListUserPositions(userID)
+	}()
+	wg.Wait()
+	if adminErr != nil {
+		return nil, adminErr
 	}
-	positions, err := s.repo.ListUserPositions(userID)
-	if err != nil {
-		return nil, err
+	if posErr != nil {
+		return nil, posErr
 	}
 	codes := make(map[string]bool, len(positions))
+	posIDs := make(map[int64]bool, len(positions))
 	stages := make(map[string]bool, len(positions))
 	positionCodes := make([]string, 0, len(positions))
 	positionNames := make([]string, 0, len(positions))
 	allowedStages := make([]string, 0, len(positions))
 	for _, position := range positions {
 		codes[position.Code] = true
+		posIDs[position.ID] = true
 		stages[position.Stage] = true
 		positionCodes = append(positionCodes, position.Code)
 		positionNames = append(positionNames, position.Name)
@@ -115,6 +134,7 @@ func (s *TradeService) loadTradeUserAccess(userID int64) (*tradeUserAccess, erro
 			ScopeLabel:             scopeLabel,
 		},
 		positionCodes:          codes,
+		positionIDs:            posIDs,
 		stageAccess:            stages,
 		hasExplicitPaymentPerm: hasExplicitPaymentPerm,
 	}, nil

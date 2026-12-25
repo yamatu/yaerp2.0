@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -151,7 +151,10 @@ export function TradeErpConnectionsStrip({
     linkLabel?: string;
   } | null>(null);
 
+  const loadSeqRef = useRef(0);
+
   const loadLinks = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!anyEnterpriseEnabled || !order.id) {
       setLinks([]);
       return;
@@ -159,13 +162,16 @@ export function TradeErpConnectionsStrip({
     setLoading(true);
     try {
       const res = await platformApi.listLinks("trade_order", order.id);
+      if (seq !== loadSeqRef.current) return;
       if (res.code === 0 && res.data) {
         setLinks(Array.isArray(res.data.links) ? res.data.links : []);
       }
     } catch {
       // Gracefully keep strip non-blocking if platform links endpoint is transient
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [anyEnterpriseEnabled, order.id]);
 
@@ -175,6 +181,9 @@ export function TradeErpConnectionsStrip({
     setConfirmDuplicate(null);
     setFeedback(null);
     void loadLinks();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [anyEnterpriseEnabled, loadLinks, order.id]);
 
   const normalizedLinks = useMemo(

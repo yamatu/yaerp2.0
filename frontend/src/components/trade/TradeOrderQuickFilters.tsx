@@ -44,6 +44,7 @@ interface TradeOrderQuickFiltersProps {
   onChange: (next: OrderQuickFilter) => void;
   counts: QuickFilterCounts;
   hasActiveFilters: boolean;
+  hideResetButton?: boolean;
   onResetAllFilters: () => void;
   density: TableDensity;
   onDensityChange: (next: TableDensity) => void;
@@ -61,6 +62,7 @@ interface TradeOrderQuickFiltersProps {
 
 export default function TradeOrderQuickFilters({
   hasActiveFilters,
+  hideResetButton = false,
   onResetAllFilters,
   density,
   onDensityChange,
@@ -80,7 +82,7 @@ export default function TradeOrderQuickFilters({
         <span className="text-xs font-medium tabular-nums text-slate-500">
           共 <strong className="text-slate-900">{filteredCount}</strong> 单
         </span>
-        {hasActiveFilters && (
+        {hasActiveFilters && !hideResetButton && (
           <button
             type="button"
             onClick={onResetAllFilters}

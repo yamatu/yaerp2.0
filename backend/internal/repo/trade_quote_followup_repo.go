@@ -162,7 +162,7 @@ func (r *TradeRepo) CreateQuoteFollowupWithCancel(
 		   last_followup_at = $4,
 		   last_followup_note = $5,
 		   followup_count = (SELECT COUNT(*) FROM trade_quote_followups WHERE order_id = $1),
-		   lost_reason = CASE WHEN $6 <> '' THEN $6 ELSE lost_reason END,
+		   lost_reason = CASE WHEN $6::text <> '' THEN $6::text ELSE lost_reason END,
 		   updated_at = NOW()
 		 WHERE id = $1 AND deleted_at IS NULL`,
 		orderID, status, nextNull, created.CreatedAt, summaryNote, strings.TrimSpace(lostReason),
@@ -257,12 +257,12 @@ func (r *TradeRepo) DeleteQuoteFollowup(orderID, followupID int64) error {
 	}
 	if _, err := tx.Exec(
 		`UPDATE trade_orders SET
-		   followup_status = $2,
+		   followup_status = $2::varchar(32),
 		   next_followup_at = $3,
 		   last_followup_at = $4,
 		   last_followup_note = $5,
 		   followup_count = (SELECT COUNT(*) FROM trade_quote_followups WHERE order_id = $1),
-		   lost_reason = CASE WHEN $2 = 'lost' THEN lost_reason ELSE '' END,
+		   lost_reason = CASE WHEN $2::varchar(32) = 'lost' THEN lost_reason ELSE '' END,
 		   updated_at = NOW()
 		 WHERE id = $1 AND deleted_at IS NULL`,
 		orderID, latestStatus, latestNext, latestAt, strings.TrimSpace(latestNote),
@@ -332,13 +332,13 @@ func (r *TradeRepo) ConvertQuoteToOrderTx(p ConvertQuoteToOrderParams) error {
 		if _, err := tx.Exec(
 			`UPDATE trade_order_items
 			    SET quoted_price = $3,
-			        freight_amount = $4,
-			        cancel_freight_refund = LEAST(cancel_freight_refund, $4),
+			        freight_amount = $4::numeric,
+			        cancel_freight_refund = LEAST(cancel_freight_refund, $7::double precision),
 			        status = $5,
 			        workflow_data = $6,
 			        updated_at = NOW()
 			  WHERE id = $1 AND order_id = $2`,
-			u.ItemID, p.OrderID, u.QuotedPrice, u.FreightAmount, u.Status, wfRaw,
+			u.ItemID, p.OrderID, u.QuotedPrice, u.FreightAmount, u.Status, wfRaw, u.FreightAmount,
 		); err != nil {
 			return fmt.Errorf("update item during quote conversion: %w", err)
 		}
@@ -359,11 +359,11 @@ func (r *TradeRepo) ConvertQuoteToOrderTx(p ConvertQuoteToOrderParams) error {
 		`UPDATE trade_orders SET
 		   deal_date = $2,
 		   settlement_month = $3,
-		   currency = CASE WHEN $4 <> '' THEN $4 ELSE currency END,
+		   currency = CASE WHEN $4::text <> '' THEN $4::text ELSE currency END,
 		   quote_exchange_rate_cny = $5,
 		   payment_fee_amount = $6,
-		   payment_method = COALESCE($7, payment_method),
-		   payment_terms = CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($7, payment_terms) ELSE payment_terms END,
+		   payment_method = COALESCE($7::text, payment_method),
+		   payment_terms = CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($7::text, payment_terms) ELSE payment_terms END,
 		   updated_at = NOW()
 		 WHERE id = $1 AND deleted_at IS NULL`,
 		p.OrderID, p.DealDate, p.SettlementMonth, cur, p.ExchangeRateCNY, p.PaymentFee, p.PaymentMethod,
@@ -466,8 +466,8 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		       JOIN trade_order_items i ON i.id = q.order_item_id
 		       LEFT JOIN trade_suppliers s ON s.id = q.supplier_id
 		       WHERE q.unit_price > 0
-		         AND ($2 = 0 OR q.supplier_id = $2)
-		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), o.order_no, q.notes) ILIKE '%' || $1 || '%' ESCAPE '\')
+		         AND ($2::bigint = 0 OR q.supplier_id = $2::bigint)
+		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), o.order_no, q.notes) ILIKE '%' || $1::text || '%' ESCAPE '\')
 
 		       UNION ALL
 
@@ -495,14 +495,14 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           COALESCE(o.deal_date::timestamptz, i.updated_at, o.created_at) AS quoted_at
 		       FROM trade_order_items i
 		       JOIN trade_orders o ON o.id = i.order_id AND o.deleted_at IS NULL
-		       LEFT JOIN trade_suppliers sm ON $2 > 0 AND sm.id = $2
+		       LEFT JOIN trade_suppliers sm ON $2::bigint > 0 AND sm.id = $2::bigint
 		       WHERE i.purchase_price > 0
-		         AND ($2 = 0 OR (sm.id IS NOT NULL AND LOWER(TRIM(i.supplier_name)) = LOWER(TRIM(sm.name))))
+		         AND ($2::bigint = 0 OR (sm.id IS NOT NULL AND LOWER(TRIM(i.supplier_name)) = LOWER(TRIM(sm.name))))
 		         AND NOT EXISTS (
 		             SELECT 1 FROM trade_supplier_quotes q
 		              WHERE q.order_item_id = i.id AND q.is_selected = TRUE AND q.unit_price = i.purchase_price
 		         )
-		         AND ($1 = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, o.order_no, i.description) ILIKE '%' || $1 || '%' ESCAPE '\')
+		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, o.order_no, i.description) ILIKE '%' || $1::text || '%' ESCAPE '\')
 		   ) combined
 		  ORDER BY quoted_at DESC, order_item_id DESC
 		  LIMIT $3`,

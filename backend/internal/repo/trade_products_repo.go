@@ -77,6 +77,50 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 	return result, rows.Err()
 }
 
+// ListItemImagesByOrder loads all inquiry and product-inspection images for
+// one order directly by order_id (indexed on both tables), allowing GetOrder to
+// fetch item images in parallel with ListOrderItems without waiting for item IDs.
+func (r *TradeRepo) ListItemImagesByOrder(orderID int64, preferInspection bool) ([]model.TradeItemImage, error) {
+	if orderID <= 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query(
+		`SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source FROM (
+		   SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
+		          CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
+		   FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
+		   WHERE i.order_id = $1
+		     AND NOT EXISTS (
+		       SELECT 1 FROM trade_inspection_photos p2
+		       WHERE p2.order_id = i.order_id
+		         AND p2.attachment_id = i.attachment_id
+		         AND COALESCE(p2.photo_category, 'product') = 'packing'
+		     )
+		   UNION ALL
+		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
+		          CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
+		   FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
+		   WHERE p.order_id = $1
+		     AND p.order_item_id IS NOT NULL
+		     AND COALESCE(p.photo_category, 'product') <> 'packing'
+		 ) images ORDER BY rank,created_at,id`,
+		orderID, preferInspection,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list trade item images by order: %w", err)
+	}
+	defer rows.Close()
+	result := make([]model.TradeItemImage, 0)
+	for rows.Next() {
+		var image model.TradeItemImage
+		if err := rows.Scan(&image.ID, &image.OrderID, &image.OrderItemID, &image.AttachmentID, &image.ContentHash, &image.Filename, &image.Source); err != nil {
+			return nil, err
+		}
+		result = append(result, image)
+	}
+	return result, rows.Err()
+}
+
 func (r *TradeRepo) ListOrderItemsByIDs(itemIDs []int64) ([]model.TradeOrderItem, error) {
 	if len(itemIDs) == 0 {
 		return nil, nil

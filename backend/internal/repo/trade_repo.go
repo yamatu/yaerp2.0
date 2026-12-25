@@ -1032,15 +1032,63 @@ func (r *TradeRepo) UpdateImportedOrderCommercials(orderID int64, currency strin
 	return r.RecalculateOrderTotal(orderID)
 }
 
+const tradeOrderListSelect = `
+	SELECT o.id, o.order_no, o.customer_id, c.name, c.company_name, c.avatar_url,
+	       o.owner_id, COALESCE(u.username, ''), o.title, o.stage, o.priority,
+	       o.inquiry_date, o.quote_deadline, o.expected_ship_date, o.currency, o.incoterm,
+	       o.destination_country, o.destination_port, o.payment_terms, o.payment_method, o.total_amount,
+	       o.quoted_goods_amount, o.quote_exchange_rate_cny, o.freight_mode, o.quoted_freight_amount,
+	       COALESCE(sh.actual_freight_currency, 'CNY'),
+	       COALESCE(sh.actual_freight_amount, 0),
+	       COALESCE(sh.actual_freight_to_cny_rate, 1),
+	       COALESCE(sh.actual_freight_notes, ''),
+	       COALESCE(sh.actual_freight_confirmed, FALSE),
+	       COALESCE(sh.forwarder_hub, ''),
+	       COALESCE(sh.forwarder_name, ''),
+	       COALESCE(NULLIF(TRIM(sh.forwarder_status), ''), '待发货代'),
+	       COALESCE(sh.domestic_carrier, ''),
+	       COALESCE(sh.domestic_tracking_no, ''),
+	       sh.forwarder_sent_at,
+	       sh.forwarder_received_at,
+	       COALESCE(sh.forwarder_notes, ''),
+	       COALESCE(sh.carrier, ''),
+	       COALESCE(sh.booking_no, ''),
+	       COALESCE(sh.shipping_status, ''),
+	       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
+	       o.pricing_mode, o.ordoro_gross_amount, COALESCE(NULLIF(TRIM(o.delivery_scope), ''), 'international'),
+	       o.channel_id, o.notes, o.label_width_mm, o.label_height_mm,
+	       o.source, o.data_status, o.ai_import_id, o.ai_source_text, o.ai_missing_fields, o.ai_import_model,
+	       o.label_paper_size, o.label_paper_width_mm, o.label_paper_height_mm, o.label_orientation,
+	       o.label_margin_top_mm, o.label_margin_right_mm, o.label_margin_bottom_mm, o.label_margin_left_mm,
+	       o.label_gap_x_mm, o.label_gap_y_mm, o.label_content_scale, o.label_start_slot,
+	       o.label_offset_x_mm, o.label_offset_y_mm, o.inspection_gallery_directory_id,
+	       o.payment_gallery_directory_id, o.rework_required, o.rework_reason, o.rework_count,
+	       0::bigint, '',
+	       o.stage_updated_at, o.created_at, o.updated_at,
+	       o.deal_date, o.settlement_month, o.shipping_address, o.import_key,
+	       o.ordoro_order_number, o.ordoro_account_user_id,
+	       COALESCE(o.sku_label_scene, 'null'::jsonb),
+	       COALESCE(o.followup_status, ''), o.next_followup_at, o.last_followup_at,
+	       COALESCE(o.last_followup_note, ''), COALESCE(o.followup_count, 0), COALESCE(o.lost_reason, ''),
+	       COALESCE(sqc.cnt, 0),
+	       COALESCE(cqc.cnt, 0)
+	FROM trade_orders o
+	JOIN trade_customers c ON c.id = o.customer_id
+	LEFT JOIN users u ON u.id = o.owner_id
+	LEFT JOIN trade_order_shipments sh ON sh.order_id = o.id
+	LEFT JOIN (SELECT order_id, COUNT(*)::int AS cnt FROM trade_supplier_quotes GROUP BY order_id) sqc ON sqc.order_id = o.id
+	LEFT JOIN (SELECT order_id, COUNT(*)::int AS cnt FROM trade_customer_quote_rounds GROUP BY order_id) cqc ON cqc.order_id = o.id`
+
 func (r *TradeRepo) ListOrders(userID int64, isAdmin bool, filter model.TradeOrderFilter) ([]model.TradeOrder, error) {
 	return r.ListOrdersScoped(userID, isAdmin, nil, filter)
 }
 
 func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []string, filter model.TradeOrderFilter) ([]model.TradeOrder, error) {
-	query := tradeOrderSelect + `
-		WHERE ($1 OR o.owner_id = $2 OR o.stage = ANY($3))
-		  AND ($4 = '' OR o.stage = $4)
-		  AND ($5 = 0 OR o.customer_id = $5)
+	query := tradeOrderListSelect + `
+		WHERE o.deleted_at IS NULL
+		  AND ($1 OR o.owner_id = $2 OR o.stage = ANY($3))
+		  AND ($4::text = '' OR o.stage = $4::text)
+		  AND ($5::bigint = 0 OR o.customer_id = $5::bigint)
 		  AND ($6 = '' OR o.order_no ILIKE '%' || $6 || '%'
 		       OR (($1 OR o.owner_id = $2) AND CONCAT_WS(' ', o.title, c.name, c.company_name, o.destination_country, o.destination_port, o.shipping_address) ILIKE '%' || $6 || '%')
 		       OR EXISTS (
@@ -1059,11 +1107,11 @@ func (r *TradeRepo) ListOrdersScoped(userID int64, canViewAll bool, stages []str
 		       )
 		       OR CONCAT_WS(' ', COALESCE(sh.forwarder_hub, ''), COALESCE(sh.forwarder_name, ''), COALESCE(sh.domestic_carrier, ''), COALESCE(sh.domestic_tracking_no, ''), COALESCE(sh.carrier, ''), COALESCE(sh.booking_no, '')) ILIKE '%' || $6 || '%')
 		  AND (
-		      $8 = ''
-		      OR ($8 = 'quotes' AND (o.stage IN ('inquiry', 'supplier_quote', 'quotation') OR (o.stage = 'cancelled' AND o.deal_date IS NULL)))
-		      OR ($8 = 'orders' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation') AND NOT (o.stage = 'cancelled' AND o.deal_date IS NULL))
+		      $8::text = ''
+		      OR ($8::text = 'quotes' AND (o.stage IN ('inquiry', 'supplier_quote', 'quotation') OR (o.stage = 'cancelled' AND o.deal_date IS NULL)))
+		      OR ($8::text = 'orders' AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation') AND NOT (o.stage = 'cancelled' AND o.deal_date IS NULL))
 		  )
-		  AND ($7 = '' OR ($8 = 'quotes' AND TO_CHAR(o.inquiry_date, 'YYYY-MM') = $7) OR ($8 <> 'quotes' AND o.settlement_month = $7))
+		  AND ($7::text = '' OR ($8::text = 'quotes' AND TO_CHAR(o.inquiry_date, 'YYYY-MM') = $7::text) OR ($8::text <> 'quotes' AND o.settlement_month = $7::text))
 		ORDER BY CASE WHEN o.stage IN ('completed', 'cancelled') THEN 1 ELSE 0 END,
 		         o.updated_at DESC, o.id DESC
 		LIMIT 2000`
@@ -1094,6 +1142,180 @@ func (r *TradeRepo) GetOrder(orderID, userID int64, isAdmin bool) (*model.TradeO
 		return nil, err
 	}
 	return order, nil
+}
+
+// GetOrderDetailHeader loads a single non-deleted order together with its
+// embedded shipment row in one direct PK lookup without any correlated
+// subqueries (ItemCount, SKUPreview, SupplierQuoteCount, and CustomerQuoteCount
+// are derived in memory after hydrating the child collections in parallel).
+func (r *TradeRepo) GetOrderDetailHeader(orderID int64) (*model.TradeOrder, error) {
+	const query = `
+		SELECT o.id, o.order_no, o.customer_id, c.name, c.company_name, c.avatar_url,
+		       o.owner_id, COALESCE(u.username, ''), o.title, o.stage, o.priority,
+		       o.inquiry_date, o.quote_deadline, o.expected_ship_date, o.currency, o.incoterm,
+		       o.destination_country, o.destination_port, o.payment_terms, o.payment_method, o.total_amount,
+		       o.quoted_goods_amount, o.quote_exchange_rate_cny, o.freight_mode, o.quoted_freight_amount,
+		       COALESCE(sh.actual_freight_currency, 'CNY'),
+		       COALESCE(sh.actual_freight_amount, 0),
+		       COALESCE(sh.actual_freight_to_cny_rate, 1),
+		       COALESCE(sh.actual_freight_notes, ''),
+		       COALESCE(sh.actual_freight_confirmed, FALSE),
+		       COALESCE(sh.forwarder_hub, ''),
+		       COALESCE(sh.forwarder_name, ''),
+		       COALESCE(NULLIF(TRIM(sh.forwarder_status), ''), '待发货代'),
+		       COALESCE(sh.domestic_carrier, ''),
+		       COALESCE(sh.domestic_tracking_no, ''),
+		       sh.forwarder_sent_at,
+		       sh.forwarder_received_at,
+		       COALESCE(sh.forwarder_notes, ''),
+		       COALESCE(sh.carrier, ''),
+		       COALESCE(sh.booking_no, ''),
+		       COALESCE(sh.shipping_status, ''),
+		       o.additional_cost_amount, o.additional_cost_notes, o.payment_fee_amount, o.credit_applied_amount,
+		       o.pricing_mode, o.ordoro_gross_amount, COALESCE(NULLIF(TRIM(o.delivery_scope), ''), 'international'),
+		       o.channel_id, o.notes, o.label_width_mm, o.label_height_mm,
+		       o.source, o.data_status, o.ai_import_id, o.ai_source_text, o.ai_missing_fields, o.ai_import_model,
+		       o.label_paper_size, o.label_paper_width_mm, o.label_paper_height_mm, o.label_orientation,
+		       o.label_margin_top_mm, o.label_margin_right_mm, o.label_margin_bottom_mm, o.label_margin_left_mm,
+		       o.label_gap_x_mm, o.label_gap_y_mm, o.label_content_scale, o.label_start_slot,
+		       o.label_offset_x_mm, o.label_offset_y_mm, o.inspection_gallery_directory_id,
+		       o.payment_gallery_directory_id, o.rework_required, o.rework_reason, o.rework_count,
+		       o.stage_updated_at, o.created_at, o.updated_at,
+		       o.deal_date, o.settlement_month, o.shipping_address, o.import_key,
+		       o.ordoro_order_number, o.ordoro_account_user_id,
+		       COALESCE(o.sku_label_scene, 'null'::jsonb),
+		       COALESCE(o.followup_status, ''), o.next_followup_at, o.last_followup_at,
+		       COALESCE(o.last_followup_note, ''), COALESCE(o.followup_count, 0), COALESCE(o.lost_reason, ''),
+		       sh.order_id, COALESCE(sh.vessel_flight, ''), sh.etd, sh.eta, COALESCE(sh.bl_no, ''),
+		       COALESCE(sh.notes, ''), sh.updated_at
+		  FROM trade_orders o
+		  JOIN trade_customers c ON c.id = o.customer_id
+		  LEFT JOIN users u ON u.id = o.owner_id
+		  LEFT JOIN trade_order_shipments sh ON sh.order_id = o.id
+		 WHERE o.id = $1 AND o.deleted_at IS NULL`
+
+	var order model.TradeOrder
+	var quoteDeadline, expectedShipDate, dealDate, forwarderSentAt, forwarderReceivedAt sql.NullTime
+	var nextFollowupAt, lastFollowupAt sql.NullTime
+	var channelID sql.NullInt64
+	var inspectionGalleryDirectoryID, paymentGalleryDirectoryID, ordoroAccountUserID sql.NullInt64
+	var aiMissingFieldsRaw, skuLabelSceneRaw []byte
+	var shOrderID sql.NullInt64
+	var shVesselFlight, shBLNo, shNotes string
+	var shETD, shETA, shUpdatedAt sql.NullTime
+
+	if err := r.db.QueryRow(query, orderID).Scan(
+		&order.ID, &order.OrderNo, &order.CustomerID, &order.CustomerName, &order.CustomerCompany,
+		&order.CustomerAvatarURL, &order.OwnerID, &order.OwnerName, &order.Title, &order.Stage,
+		&order.Priority, &order.InquiryDate, &quoteDeadline, &expectedShipDate, &order.Currency,
+		&order.Incoterm, &order.DestinationCountry, &order.DestinationPort, &order.PaymentTerms,
+		&order.PaymentMethod, &order.TotalAmount, &order.QuotedGoodsAmount, &order.QuoteExchangeRateCNY,
+		&order.FreightMode, &order.QuotedFreightAmount, &order.ActualFreightCurrency,
+		&order.ActualFreightAmount, &order.ActualFreightToCNYRate, &order.ActualFreightNotes,
+		&order.ActualFreightConfirmed,
+		&order.ForwarderHub, &order.ForwarderName, &order.ForwarderStatus,
+		&order.DomesticCarrier, &order.DomesticTrackingNo, &forwarderSentAt, &forwarderReceivedAt,
+		&order.ForwarderNotes, &order.ShippingCarrier, &order.ShippingTrackingNo, &order.ShippingStatus,
+		&order.AdditionalCostAmount, &order.AdditionalCostNotes, &order.PaymentFeeAmount, &order.CreditAppliedAmount,
+		&order.PricingMode, &order.OrdoroGrossAmount, &order.DeliveryScope,
+		&channelID, &order.Notes,
+		&order.LabelWidthMM, &order.LabelHeightMM, &order.Source, &order.DataStatus, &order.AIImportID,
+		&order.AISourceText, &aiMissingFieldsRaw, &order.AIImportModel, &order.LabelPaperSize, &order.LabelPaperWidthMM,
+		&order.LabelPaperHeightMM, &order.LabelOrientation, &order.LabelMarginTopMM, &order.LabelMarginRightMM,
+		&order.LabelMarginBottomMM, &order.LabelMarginLeftMM, &order.LabelGapXMM, &order.LabelGapYMM,
+		&order.LabelContentScale, &order.LabelStartSlot, &order.LabelOffsetXMM, &order.LabelOffsetYMM,
+		&inspectionGalleryDirectoryID, &paymentGalleryDirectoryID, &order.ReworkRequired,
+		&order.ReworkReason, &order.ReworkCount,
+		&order.StageUpdatedAt, &order.CreatedAt, &order.UpdatedAt,
+		&dealDate, &order.SettlementMonth, &order.ShippingAddress, &order.ImportKey,
+		&order.OrdoroOrderNumber, &ordoroAccountUserID, &skuLabelSceneRaw,
+		&order.FollowupStatus, &nextFollowupAt, &lastFollowupAt,
+		&order.LastFollowupNote, &order.FollowupCount, &order.LostReason,
+		&shOrderID, &shVesselFlight, &shETD, &shETA, &shBLNo, &shNotes, &shUpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if nextFollowupAt.Valid {
+		t := nextFollowupAt.Time
+		order.NextFollowupAt = &t
+	}
+	if lastFollowupAt.Valid {
+		t := lastFollowupAt.Time
+		order.LastFollowupAt = &t
+	}
+	if forwarderSentAt.Valid {
+		t := forwarderSentAt.Time
+		order.ForwarderSentAt = &t
+	}
+	if forwarderReceivedAt.Valid {
+		t := forwarderReceivedAt.Time
+		order.ForwarderReceivedAt = &t
+	}
+	if ordoroAccountUserID.Valid {
+		order.OrdoroAccountUserID = &ordoroAccountUserID.Int64
+	}
+	if dealDate.Valid {
+		order.DealDate = &dealDate.Time
+	}
+	if quoteDeadline.Valid {
+		order.QuoteDeadline = &quoteDeadline.Time
+	}
+	if expectedShipDate.Valid {
+		order.ExpectedShipDate = &expectedShipDate.Time
+	}
+	if channelID.Valid {
+		order.ChannelID = &channelID.Int64
+	}
+	if inspectionGalleryDirectoryID.Valid {
+		order.InspectionGalleryDirectoryID = &inspectionGalleryDirectoryID.Int64
+	}
+	if paymentGalleryDirectoryID.Valid {
+		order.PaymentGalleryDirectoryID = &paymentGalleryDirectoryID.Int64
+	}
+	order.AIMissingFields = []string{}
+	if len(aiMissingFieldsRaw) > 0 {
+		_ = json.Unmarshal(aiMissingFieldsRaw, &order.AIMissingFields)
+	}
+	if trimmedScene := strings.TrimSpace(string(skuLabelSceneRaw)); trimmedScene != "" && trimmedScene != "null" {
+		order.SKULabelScene = json.RawMessage(trimmedScene)
+	}
+	if shOrderID.Valid {
+		shipment := &model.TradeShipment{
+			OrderID:                shOrderID.Int64,
+			BookingNo:              order.ShippingTrackingNo,
+			Carrier:                order.ShippingCarrier,
+			VesselFlight:           shVesselFlight,
+			BLNo:                   shBLNo,
+			ShippingStatus:         order.ShippingStatus,
+			ForwarderHub:           order.ForwarderHub,
+			ForwarderName:          order.ForwarderName,
+			ForwarderStatus:        order.ForwarderStatus,
+			DomesticCarrier:        order.DomesticCarrier,
+			DomesticTrackingNo:     order.DomesticTrackingNo,
+			ForwarderSentAt:        order.ForwarderSentAt,
+			ForwarderReceivedAt:    order.ForwarderReceivedAt,
+			ForwarderNotes:         order.ForwarderNotes,
+			ActualFreightCurrency:  order.ActualFreightCurrency,
+			ActualFreightAmount:    order.ActualFreightAmount,
+			ActualFreightToCNYRate: order.ActualFreightToCNYRate,
+			ActualFreightNotes:     order.ActualFreightNotes,
+			ActualFreightConfirmed: order.ActualFreightConfirmed,
+			Notes:                  shNotes,
+		}
+		if shETD.Valid {
+			t := shETD.Time
+			shipment.ETD = &t
+		}
+		if shETA.Valid {
+			t := shETA.Time
+			shipment.ETA = &t
+		}
+		if shUpdatedAt.Valid {
+			shipment.UpdatedAt = shUpdatedAt.Time
+		}
+		order.Shipment = shipment
+	}
+	return &order, nil
 }
 
 func (r *TradeRepo) ListOrderItems(orderID int64) ([]model.TradeOrderItem, error) {
@@ -1430,12 +1652,12 @@ func (r *TradeRepo) UpdateOrderItemPricing(orderID, itemID int64, quotedPrice, f
 	_, err := r.db.Exec(
 		`UPDATE trade_order_items
 		 SET quoted_price=$3,
-		     freight_amount=$4,
-		     cancel_freight_refund=LEAST(cancel_freight_refund, $4),
+		     freight_amount=$4::numeric,
+		     cancel_freight_refund=LEAST(cancel_freight_refund, $6::double precision),
 		     status=COALESCE($5, status),
 		     updated_at=NOW()
 		 WHERE id=$1 AND order_id=$2`,
-		itemID, orderID, quotedPrice, freightAmount, status,
+		itemID, orderID, quotedPrice, freightAmount, status, freightAmount,
 	)
 	return err
 }
@@ -2040,8 +2262,8 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 		}
 		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,supplier_link=$3,purchase_price=$4,
 		 purchase_currency=$5,
-		 weight_kg=CASE WHEN $6 > 0 THEN $6 ELSE weight_kg END,
-		 quoted_price=CASE WHEN $7 > 0 THEN $7 ELSE quoted_price END,
+		 weight_kg=CASE WHEN $6::numeric > 0 THEN $6::numeric ELSE weight_kg END,
+		 quoted_price=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE quoted_price END,
 		 updated_at=NOW() WHERE id=$1 AND order_id=$8`,
 			request.OrderItemID, supplierName, strings.TrimSpace(request.SupplierLink), request.UnitPrice, request.Currency,
 			request.WeightKG, request.QuotedUnitPrice, orderID); err != nil {
@@ -2109,8 +2331,8 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 		     supplier_link=$3,
 		     purchase_price=$4,
 		     purchase_currency=$5,
-		     weight_kg=CASE WHEN $6 > 0 THEN $6 ELSE weight_kg END,
-		     quoted_price=CASE WHEN $7 > 0 THEN $7 ELSE quoted_price END,
+		     weight_kg=CASE WHEN $6::numeric > 0 THEN $6::numeric ELSE weight_kg END,
+		     quoted_price=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE quoted_price END,
 		     updated_at=NOW()
 		 WHERE id=$1`,
 		itemID, supplierName, supplierLink, unitPrice, purchaseCurrency, weightKG, quotedUnitPrice,
@@ -2121,7 +2343,7 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 		if exchangeRate > 0 {
 			if _, err := tx.Exec(
 				`UPDATE trade_orders
-				 SET currency=CASE WHEN quote_exchange_rate_cny <= 0 AND $2 <> '' THEN $2 ELSE currency END,
+				 SET currency=CASE WHEN quote_exchange_rate_cny <= 0 AND $2::text <> '' THEN $2::text ELSE currency END,
 				     quote_exchange_rate_cny=CASE WHEN quote_exchange_rate_cny <= 0 THEN $3 ELSE quote_exchange_rate_cny END,
 				     updated_at=NOW()
 				 WHERE id=$1 AND deleted_at IS NULL`,
@@ -2148,7 +2370,7 @@ func scanTradeCustomerQuoteRound(scanner tradeRowScanner) (*model.TradeCustomerQ
 		&quote.GoodsAmount, &quote.ExchangeRateCNY, &quote.ProfitMarginPercent, &quote.FreightMode, &quote.FreightAmount,
 		&quote.TotalAmount, &quote.TotalAmountCNY, &itemsRaw, &quote.CustomerFeedback, &quote.Notes,
 		&quote.PaymentStatus, &quote.PaymentCurrency, &quote.PaidAmount,
-		&piBankImageID, &piSellerProfileRaw,
+		&piBankImageID, &quote.PIBankDetailsImageContentHash, &piSellerProfileRaw,
 		&quote.CreatedBy, &quote.CreatedByName, &sentAt, &quote.CreatedAt, &quote.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -2179,9 +2401,10 @@ const tradeCustomerQuoteRoundSelect = `
 	SELECT q.id,q.order_id,q.round_no,q.currency,q.status,q.goods_amount,q.exchange_rate_cny,
 	       q.profit_margin_percent,q.freight_mode,q.freight_amount,q.total_amount,q.total_amount_cny,q.item_prices,
 	       q.customer_feedback,q.notes,q.payment_status,q.payment_currency,q.paid_amount,
-	       q.pi_bank_details_image_attachment_id,q.pi_seller_profile,
+	       q.pi_bank_details_image_attachment_id,COALESCE(bank_att.content_hash,''),q.pi_seller_profile,
 	       q.created_by,COALESCE(u.username,''),q.sent_at,q.created_at,q.updated_at
 	FROM trade_customer_quote_rounds q
+	LEFT JOIN attachments bank_att ON bank_att.id=q.pi_bank_details_image_attachment_id
 	LEFT JOIN users u ON u.id=q.created_by`
 
 func (r *TradeRepo) ListCustomerQuoteRounds(orderID int64) ([]model.TradeCustomerQuoteRound, error) {
@@ -2950,11 +3173,11 @@ func (r *TradeRepo) UpdateOrderPricingHeader(orderID int64, currency string, rat
 	cur := strings.TrimSpace(currency)
 	result, err := r.db.Exec(
 		`UPDATE trade_orders SET
-		 currency=CASE WHEN $2 <> '' THEN $2 ELSE currency END,
+		 currency=CASE WHEN $2::text <> '' THEN $2::text ELSE currency END,
 		 quote_exchange_rate_cny=$3,
 		 payment_fee_amount=$4,
-		 payment_method=COALESCE($5, payment_method),
-		 payment_terms=CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($5, payment_terms) ELSE payment_terms END,
+		 payment_method=COALESCE($5::text, payment_method),
+		 payment_terms=CASE WHEN TRIM(COALESCE(payment_terms,''))='' THEN COALESCE($5::text, payment_terms) ELSE payment_terms END,
 		 updated_at=NOW()
 		 WHERE id=$1 AND deleted_at IS NULL`,
 		orderID, cur, rateCNY, paymentFee, paymentMethod,

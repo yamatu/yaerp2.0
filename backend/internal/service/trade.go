@@ -737,6 +737,8 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 					}
 				}
 				orders[index].Items = items
+				orders[index].ItemCount = int64(len(items))
+				orders[index].SKUPreview = buildTradeOrderSKUPreview(items)
 				if orders[index].PricingMode == model.TradePricingModeOrdoroBundled || orders[index].PaymentFeeAmount > 0 {
 					orders[index].TotalAmount = buildTradeProfitSummary(&orders[index], items).GrossPayment
 				}
@@ -755,7 +757,7 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 	}
 	// One lookup for the whole page: the permission queries do not depend on
 	// the row, only on the user and the stage.
-	access.stageLookup = newTradeStageLookup(s)
+	access.stageLookup = newTradeStageLookupFromAccess(s, userID, access)
 	for index := range orders {
 		s.enrichOrderPermissionsWith(access.stageLookup, userID, &orders[index])
 		if err := s.redactTradeOrder(userID, &orders[index], access); err != nil {
@@ -766,106 +768,203 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 	return orders, nil
 }
 
-func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error) {
-	order, err := s.repo.GetOrder(orderID, userID, true)
-	if err != nil {
-		return nil, err
+func buildTradeOrderSKUPreview(items []model.TradeOrderItem) string {
+	limit := len(items)
+	if limit > 4 {
+		limit = 4
 	}
-	access, err := s.loadTradeUserAccess(userID)
-	if err != nil {
-		return nil, err
+	codes := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		code := strings.TrimSpace(items[i].SKU)
+		if code == "" {
+			code = items[i].ProductName
+		}
+		codes = append(codes, code)
+	}
+	return strings.Join(codes, " · ")
+}
+
+func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error) {
+	var (
+		order     *model.TradeOrder
+		orderErr  error
+		access    *tradeUserAccess
+		accessErr error
+		headerWG  sync.WaitGroup
+	)
+	headerWG.Add(2)
+	go func() {
+		defer headerWG.Done()
+		order, orderErr = s.repo.GetOrderDetailHeader(orderID)
+	}()
+	go func() {
+		defer headerWG.Done()
+		access, accessErr = s.loadTradeUserAccess(userID)
+	}()
+	headerWG.Wait()
+	if orderErr != nil {
+		return nil, orderErr
+	}
+	if accessErr != nil {
+		return nil, accessErr
 	}
 	if !s.canViewTradeOrder(userID, order, access) {
 		return nil, sql.ErrNoRows
 	}
-	items, err := s.repo.ListOrderItems(orderID)
-	if err != nil {
-		return nil, err
+
+	var (
+		items          []model.TradeOrderItem
+		itemsErr       error
+		itemImages     []model.TradeItemImage
+		itemImgErr     error
+		events         []model.TradeOrderStageEvent
+		eventsErr      error
+		customer       *model.TradeCustomer
+		customerErr    error
+		creditMap      map[int64][]model.TradeCustomerCreditBalance
+		parcels        []model.TradeParcel
+		parcelsErr     error
+		supplierQuotes []model.TradeSupplierQuote
+		supQuotesErr   error
+		customerQuotes []model.TradeCustomerQuoteRound
+		custQuotesErr  error
+		proofs         []model.TradePaymentProof
+		proofsErr      error
+		photos         []model.TradeInspectionPhoto
+		photosErr      error
+		groups         []model.TradePackingGroup
+		groupsErr      error
+		followups      []model.TradeQuoteFollowup
+		followupsErr   error
+		allPositions   []model.TradePosition
+		allPosLoaded   bool
+	)
+
+	// Bound concurrent DB queries per GetOrder request so detail latency drops
+	// from ~20+ sequential RTTs to ~2-3 parallel RTTs without starving the pool.
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			fn()
+		}()
 	}
-	events, err := s.repo.ListOrderEvents(orderID)
-	if err != nil {
-		return nil, err
+
+	run(func() { items, itemsErr = s.repo.ListOrderItems(orderID) })
+	run(func() { itemImages, itemImgErr = s.repo.ListItemImagesByOrder(orderID, false) })
+	run(func() { events, eventsErr = s.repo.ListOrderEvents(orderID) })
+	run(func() { customer, customerErr = s.repo.GetCustomerIncludingDeleted(order.CustomerID, userID, true) })
+	if order.CustomerID > 0 {
+		customerID := order.CustomerID
+		run(func() {
+			if balances, err := s.repo.ListCustomerCreditBalances([]int64{customerID}); err == nil {
+				creditMap = balances
+			}
+		})
 	}
-	customer, err := s.repo.GetCustomerIncludingDeleted(order.CustomerID, userID, true)
-	if err != nil {
-		return nil, err
+	run(func() { parcels, parcelsErr = s.repo.ListParcels(orderID) })
+	run(func() { supplierQuotes, supQuotesErr = s.repo.ListSupplierQuotes(orderID) })
+	run(func() { customerQuotes, custQuotesErr = s.repo.ListCustomerQuoteRounds(orderID) })
+	run(func() { proofs, proofsErr = s.repo.ListPaymentProofs(orderID) })
+	run(func() { photos, photosErr = s.repo.ListInspectionPhotos(orderID) })
+	run(func() { groups, groupsErr = s.repo.ListPackingGroups(orderID) })
+	run(func() { followups, followupsErr = s.repo.ListQuoteFollowups(orderID) })
+	if order.Stage != model.TradeStageCancelled {
+		run(func() {
+			if positions, err := s.repo.ListPositions(); err == nil {
+				allPositions = positions
+				allPosLoaded = true
+			}
+		})
 	}
-	s.hydrateSingleCustomerCreditBalances(customer)
-	if err := s.loadOrderItemImages(items); err != nil {
-		return nil, err
+	wg.Wait()
+
+	for _, err := range []error{
+		itemsErr, eventsErr, customerErr, itemImgErr, parcelsErr,
+		supQuotesErr, custQuotesErr, proofsErr, photosErr, groupsErr, followupsErr,
+	} {
+		if err != nil {
+			return nil, err
+		}
 	}
+
+	if customer != nil && len(creditMap) > 0 {
+		customer.CreditBalances = creditMap[customer.ID]
+	}
+	if len(itemImages) > 0 && len(items) > 0 {
+		byItem := make(map[int64][]model.TradeItemImage, len(items))
+		for _, image := range itemImages {
+			if s.uploadSvc != nil {
+				image.URL, image.ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+					image.AttachmentID, image.ContentHash, 480,
+				)
+			}
+			byItem[image.OrderItemID] = append(byItem[image.OrderItemID], image)
+		}
+		for index := range items {
+			items[index].Images = byItem[items[index].ID]
+		}
+	}
+
 	order.Items = items
+	order.ItemCount = int64(len(items))
+	order.SKUPreview = buildTradeOrderSKUPreview(items)
 	order.Events = events
 	order.Customer = customer
 	// Parcels decide whether recorded shipping counts as a cost.
-	parcels, err := s.repo.ListParcels(orderID)
-	if err != nil {
-		return nil, err
-	}
 	order.Parcels = parcels
 	order.ProfitSummary = buildTradeProfitSummary(order, items)
 	if order.PricingMode == model.TradePricingModeOrdoroBundled || order.PaymentFeeAmount > 0 {
 		order.TotalAmount = order.ProfitSummary.GrossPayment
 	}
-	if quotes, quoteErr := s.repo.ListSupplierQuotes(orderID); quoteErr == nil {
-		order.SupplierQuotes = quotes
-	} else {
-		return nil, quoteErr
+	order.SupplierQuotes = supplierQuotes
+	order.SupplierQuoteCount = len(supplierQuotes)
+
+	proofsByQuote := make(map[int64][]model.TradePaymentProof, len(proofs))
+	for index := range proofs {
+		if s.uploadSvc != nil {
+			proofs[index].AttachmentURL, proofs[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+				proofs[index].AttachmentID, proofs[index].ContentHash, 480,
+			)
+		}
+		proofsByQuote[proofs[index].QuoteID] = append(proofsByQuote[proofs[index].QuoteID], proofs[index])
 	}
-	if customerQuotes, quoteErr := s.repo.ListCustomerQuoteRounds(orderID); quoteErr == nil {
-		for index := range customerQuotes {
-			if attachmentID := customerQuotes[index].PIBankDetailsImageAttachmentID; attachmentID != nil {
+	for index := range customerQuotes {
+		if attachmentID := customerQuotes[index].PIBankDetailsImageAttachmentID; attachmentID != nil && s.uploadSvc != nil {
+			if customerQuotes[index].PIBankDetailsImageContentHash != "" {
+				customerQuotes[index].PIBankDetailsImageURL = s.uploadSvc.BuildFileAccessURL(
+					*attachmentID, customerQuotes[index].PIBankDetailsImageContentHash,
+				)
+			} else {
 				customerQuotes[index].PIBankDetailsImageURL, _ = s.uploadSvc.GetFileURL(*attachmentID)
 			}
 		}
-		order.CustomerQuotes = customerQuotes
-	} else {
-		return nil, quoteErr
+		customerQuotes[index].PaymentProofs = proofsByQuote[customerQuotes[index].ID]
 	}
-	if proofs, proofErr := s.repo.ListPaymentProofs(orderID); proofErr == nil {
-		proofsByQuote := make(map[int64][]model.TradePaymentProof)
-		for index := range proofs {
-			if s.uploadSvc != nil {
-				proofs[index].AttachmentURL, proofs[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
-					proofs[index].AttachmentID, proofs[index].ContentHash, 480,
-				)
-			}
-			proofsByQuote[proofs[index].QuoteID] = append(proofsByQuote[proofs[index].QuoteID], proofs[index])
+	order.CustomerQuotes = customerQuotes
+	order.CustomerQuoteCount = len(customerQuotes)
+
+	for index := range photos {
+		if s.uploadSvc != nil {
+			photos[index].AttachmentURL, photos[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
+				photos[index].AttachmentID, photos[index].ContentHash, 480,
+			)
 		}
-		for index := range order.CustomerQuotes {
-			order.CustomerQuotes[index].PaymentProofs = proofsByQuote[order.CustomerQuotes[index].ID]
-		}
-	} else {
-		return nil, proofErr
 	}
-	if photos, photoErr := s.repo.ListInspectionPhotos(orderID); photoErr == nil {
-		for index := range photos {
-			if s.uploadSvc != nil {
-				photos[index].AttachmentURL, photos[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
-					photos[index].AttachmentID, photos[index].ContentHash, 480,
-				)
-			}
-		}
-		order.InspectionPhotos = photos
-	} else {
-		return nil, photoErr
+	order.InspectionPhotos = photos
+	order.PackingGroups = groups
+	order.Followups = followups
+
+	lookup := newTradeStageLookupFromAccess(s, userID, access)
+	if allPosLoaded {
+		lookup.seedPositions(allPositions)
 	}
-	if shipment, shipmentErr := s.repo.GetShipment(orderID); shipmentErr == nil {
-		order.Shipment = shipment
-	} else if !errors.Is(shipmentErr, sql.ErrNoRows) {
-		return nil, shipmentErr
-	}
-	if groups, packingErr := s.repo.ListPackingGroups(orderID); packingErr == nil {
-		order.PackingGroups = groups
-	} else {
-		return nil, packingErr
-	}
-	if followups, fErr := s.repo.ListQuoteFollowups(orderID); fErr == nil {
-		order.Followups = followups
-	} else {
-		return nil, fErr
-	}
-	s.enrichOrderPermissions(userID, order)
+	access.stageLookup = lookup
+	s.enrichOrderPermissionsWith(lookup, userID, order)
 	if err := s.redactTradeOrder(userID, order, access); err != nil {
 		return nil, err
 	}
@@ -3524,29 +3623,11 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 			}
 			order.PackingGroups = groups
 		}
-		if order.CustomerQuotes == nil {
-			quotes, err := s.repo.ListCustomerQuoteRounds(order.ID)
-			if err != nil {
-				return nil, err
-			}
-			proofs, err := s.repo.ListPaymentProofs(order.ID)
-			if err != nil {
-				return nil, err
-			}
-			proofsByQuote := make(map[int64][]model.TradePaymentProof)
-			for _, proof := range proofs {
-				proofsByQuote[proof.QuoteID] = append(proofsByQuote[proof.QuoteID], proof)
-			}
-			for index := range quotes {
-				quotes[index].PaymentProofs = proofsByQuote[quotes[index].ID]
-			}
-			order.CustomerQuotes = quotes
-		}
 	}
 	return tradeOrderAdvanceBlockersWith(order, tradeModulesForOrder(order, s.Modules())), nil
 }
 
-// Direct imports have no accepted ERP quote to attach a proof to.
+// Direct imports and direct manual deal orders have no accepted ERP quote.
 func tradeDirectImport(order *model.TradeOrder) bool {
 	if order == nil || order.DealDate == nil || len(order.CustomerQuotes) != 0 {
 		return false
@@ -3554,10 +3635,10 @@ func tradeDirectImport(order *model.TradeOrder) bool {
 	if order.Source == "ordoro" {
 		return order.PricingMode == model.TradePricingModeOrdoroBundled
 	}
-	if order.Source == "excel_import" {
+	if order.Source == "excel_import" || order.Source == "manual" {
 		return true
 	}
-	if order.Source == "ai_import" || order.Source == "manual" {
+	if order.Source == "ai_import" {
 		for _, item := range order.Items {
 			if item.WorkflowData["paid_contract"] == true {
 				return true
@@ -3709,18 +3790,6 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 				blockers = append(blockers, "物流状态更新为“已发货”后才能完成订单")
 			}
 		}
-		paymentProofFound := false
-		for _, quote := range order.CustomerQuotes {
-			if quote.Status == "accepted" && len(quote.PaymentProofs) > 0 {
-				paymentProofFound = true
-				break
-			}
-		}
-		// Payment proofs hang off accepted quotes; without the quotation module
-		// or when directly converted/entered as paid, skip duplicate payment proof.
-		if !paymentProofFound && modules.Quotation && !tradeDirectImport(order) && !tradeOrderHasPaidContract(order) {
-			blockers = append(blockers, "完成订单前必须上传客户付款凭证")
-		}
 		if order.FreightMode == "quoted" {
 			freightConfirmed := tradeOrderActualFreightConfirmed(order)
 			if len(order.Parcels) > 0 {
@@ -3833,12 +3902,14 @@ func (s *TradeService) canOperateStageForStage(userID int64, order *model.TradeO
 // tradeStageLookup remembers the permission lookups of one request, so a list
 // of orders resolves them once instead of once per row.
 type tradeStageLookup struct {
-	svc         *TradeService
-	admins      map[int64]tradeLookupBool
-	positions   map[string]tradeLookupPosition
-	memberships map[[2]int64]tradeLookupBool
-	members     map[int64]tradeLookupUserIDs
-	modules     *model.TradeModules
+	svc                 *TradeService
+	admins              map[int64]tradeLookupBool
+	positions           map[string]tradeLookupPosition
+	allPositionsLoaded  bool
+	memberships         map[[2]int64]tradeLookupBool
+	userPositionsLoaded map[int64]bool
+	members             map[int64]tradeLookupUserIDs
+	modules             *model.TradeModules
 }
 
 func (l *tradeStageLookup) tradeModules() model.TradeModules {
@@ -3866,12 +3937,28 @@ type tradeLookupUserIDs struct {
 
 func newTradeStageLookup(svc *TradeService) *tradeStageLookup {
 	return &tradeStageLookup{
-		svc:         svc,
-		admins:      map[int64]tradeLookupBool{},
-		positions:   map[string]tradeLookupPosition{},
-		memberships: map[[2]int64]tradeLookupBool{},
-		members:     map[int64]tradeLookupUserIDs{},
+		svc:                 svc,
+		admins:              map[int64]tradeLookupBool{},
+		positions:           map[string]tradeLookupPosition{},
+		memberships:         map[[2]int64]tradeLookupBool{},
+		userPositionsLoaded: map[int64]bool{},
+		members:             map[int64]tradeLookupUserIDs{},
 	}
+}
+
+func newTradeStageLookupFromAccess(svc *TradeService, userID int64, access *tradeUserAccess) *tradeStageLookup {
+	lookup := newTradeStageLookup(svc)
+	if access == nil {
+		return lookup
+	}
+	lookup.admins[userID] = tradeLookupBool{value: access.profile.IsAdmin}
+	if access.positionIDs != nil {
+		for posID := range access.positionIDs {
+			lookup.memberships[[2]int64{userID, posID}] = tradeLookupBool{value: true}
+		}
+		lookup.userPositionsLoaded[userID] = true
+	}
+	return lookup
 }
 
 func (l *tradeStageLookup) isAdmin(userID int64) (bool, error) {
@@ -3883,9 +3970,31 @@ func (l *tradeStageLookup) isAdmin(userID int64) (bool, error) {
 	return cached.value, cached.err
 }
 
+func (l *tradeStageLookup) seedPositions(positions []model.TradePosition) {
+	for i := range positions {
+		pos := positions[i]
+		memberIDs := make([]int64, 0, len(pos.Members))
+		for _, m := range pos.Members {
+			memberIDs = append(memberIDs, m.UserID)
+		}
+		l.members[pos.ID] = tradeLookupUserIDs{userIDs: memberIDs}
+		if !pos.Enabled {
+			continue
+		}
+		if _, exists := l.positions[pos.Stage]; !exists {
+			copied := pos
+			l.positions[pos.Stage] = tradeLookupPosition{position: &copied}
+		}
+	}
+	l.allPositionsLoaded = true
+}
+
 func (l *tradeStageLookup) positionForStage(stage string) (*model.TradePosition, error) {
 	cached, ok := l.positions[stage]
 	if !ok {
+		if l.allPositionsLoaded {
+			return nil, sql.ErrNoRows
+		}
 		if l.svc == nil || l.svc.repo == nil {
 			return nil, sql.ErrNoRows
 		}
@@ -3899,6 +4008,9 @@ func (l *tradeStageLookup) userHasPosition(userID, positionID int64) (bool, erro
 	key := [2]int64{userID, positionID}
 	cached, ok := l.memberships[key]
 	if !ok {
+		if l.userPositionsLoaded[userID] {
+			return false, nil
+		}
 		cached.value, cached.err = l.svc.repo.UserHasPosition(userID, positionID)
 		l.memberships[key] = cached
 	}
