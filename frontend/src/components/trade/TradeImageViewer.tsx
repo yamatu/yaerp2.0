@@ -59,7 +59,11 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
           deletePath: inspection
             ? `/trade/orders/${order.id}/inspection-photos/${image.id}`
             : `/trade/orders/${order.id}/items/${item.id}/images/${image.id}`,
-          editable: Boolean(inspection ? access?.can_manage_inspection_photos : access?.can_manage_item_images),
+          editable: Boolean(
+            inspection
+              ? access?.can_manage_inspection_photos
+              : access?.can_manage_item_images || access?.can_manage_inspection_photos,
+          ),
         });
       }
     }
@@ -113,7 +117,11 @@ function viewerImages(order: TradeOrder, target: TradeImageTarget, userID?: numb
       deletePath: inspection
         ? `/trade/orders/${order.id}/inspection-photos/${image.id}`
         : `/trade/orders/${order.id}/items/${target.itemID}/images/${image.id}`,
-      editable: Boolean(inspection ? access?.can_manage_inspection_photos : access?.can_manage_item_images),
+      editable: Boolean(
+        inspection
+          ? access?.can_manage_inspection_photos
+          : access?.can_manage_item_images || access?.can_manage_inspection_photos,
+      ),
     };
   });
 }

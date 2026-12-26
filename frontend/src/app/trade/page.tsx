@@ -5070,6 +5070,7 @@ function TradeWorkspacePageContent() {
     }
     setDetailOrder(response.data);
     patchOrderInList(response.data);
+    detailCacheRef.current.set(response.data.id, response.data);
     setNotice(
       attachmentIDs.length > 0
         ? `已将 ${attachmentIDs.length} 张照片归入「装箱完成图（箱子+标签）」。`
@@ -5097,24 +5098,36 @@ function TradeWorkspacePageContent() {
       latest = response.data;
       onProgress(index + 1);
     }
-    if (latest) setDetailOrder(latest);
-    setNotice("客户询价图片已保存。");
+    if (latest) {
+      setDetailOrder(latest);
+      patchOrderInList(latest);
+      detailCacheRef.current.set(latest.id, latest);
+    }
+    setNotice("产品图片已保存，并已自动同步到「产品实拍图」。");
   };
 
-  const deleteItemImage = async (itemID: number, imageID: number) => {
+  const deleteItemImage = async (
+    itemID: number,
+    imageID: number,
+    source: string = "inquiry",
+  ) => {
     if (!detailOrder) return;
-    if (!window.confirm("确认移除这张客户询价图片吗？")) return;
+    if (!window.confirm("确认移除这张产品图片吗？（同步的产品实拍图也会一并移除）")) return;
     setError("");
     try {
-      const response = await api.delete<TradeOrder>(
-        `/trade/orders/${detailOrder.id}/items/${itemID}/images/${imageID}`,
-      );
+      const endpoint =
+        source === "inspection"
+          ? `/trade/orders/${detailOrder.id}/inspection-photos/${imageID}`
+          : `/trade/orders/${detailOrder.id}/items/${itemID}/images/${imageID}`;
+      const response = await api.delete<TradeOrder>(endpoint);
       if (response.code !== 0 || !response.data)
-        throw new Error(response.message || "移除询价图片失败");
+        throw new Error(response.message || "移除产品图片失败");
       setDetailOrder(response.data);
+      patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
     } catch (deleteError) {
       setError(
-        deleteError instanceof Error ? deleteError.message : "移除询价图片失败",
+        deleteError instanceof Error ? deleteError.message : "移除产品图片失败",
       );
     }
   };
@@ -5180,6 +5193,7 @@ function TradeWorkspacePageContent() {
         throw new Error(response.message || "关联图库图片失败");
       setDetailOrder(response.data);
       patchOrderInList(response.data);
+      detailCacheRef.current.set(response.data.id, response.data);
       setGalleryPickerOpen(false);
       setGallerySelectedIDs([]);
       setNotice(
@@ -7511,8 +7525,11 @@ function TradeWorkspacePageContent() {
                                 }
                                 onOrderUpdated={(updated) => {
                                   patchOrderInList(updated);
-                                  if (detailOrder?.id === updated.id) setDetailOrder(updated);
-                                  setNotice("已更新订单图片归类。");
+                                  if (detailOrder?.id === updated.id) {
+                                    setDetailOrder(updated);
+                                    detailCacheRef.current.set(updated.id, updated);
+                                  }
+                                  setNotice("已同步更新订单图片。");
                                 }}
                                 onOpenDetail={() => void openOrderDetail(order)}
                               />
@@ -8564,8 +8581,11 @@ function TradeWorkspacePageContent() {
                                         }
                                         onOrderUpdated={(updated) => {
                                           patchOrderInList(updated);
-                                          if (detailOrder?.id === updated.id) setDetailOrder(updated);
-                                          setNotice("已更新订单图片归类。");
+                                          if (detailOrder?.id === updated.id) {
+                                            setDetailOrder(updated);
+                                            detailCacheRef.current.set(updated.id, updated);
+                                          }
+                                          setNotice("已同步更新订单图片。");
                                         }}
                                         onOpenDetail={() => void openOrderDetail(order)}
                                       />
@@ -13375,7 +13395,7 @@ function TradeWorkspacePageContent() {
                                 type="button"
                                 onClick={() => {
                                   if (cover) setImageViewer({ kind: "item", itemID: item.id });
-                                  else if (canInspect) setPhotoSheet({ kind: "inspection", itemID: item.id });
+                                  else if (canInspect) setPhotoSheet({ kind: "inspection", itemID: item.id, photoCategory: "product" });
                                   else if (canInquiryImage) setPhotoSheet({ kind: "inquiry", itemID: item.id });
                                 }}
                                 className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 text-slate-300"
@@ -13665,11 +13685,14 @@ function TradeWorkspacePageContent() {
                                             className="h-full w-full object-cover"
                                           />
                                         </button>
-                                        {image.source === "inquiry" &&
-                                          detailOrder.access?.can_manage_item_images && (
+                                        {((image.source === "inquiry" &&
+                                          (detailOrder.access?.can_manage_item_images ||
+                                            detailOrder.access?.can_manage_inspection_photos)) ||
+                                          (image.source === "inspection" &&
+                                            detailOrder.access?.can_manage_inspection_photos)) && (
                                             <button
                                               type="button"
-                                              onClick={() => void deleteItemImage(item.id, image.id)}
+                                              onClick={() => void deleteItemImage(item.id, image.id, image.source)}
                                               className="absolute right-0 top-0 hidden h-4 w-4 items-center justify-center rounded-bl bg-rose-600 text-white group-hover:flex"
                                               title="移除图片"
                                             >
@@ -13689,7 +13712,7 @@ function TradeWorkspacePageContent() {
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          setPhotoSheet({ kind: "inspection", itemID: item.id })
+                                          setPhotoSheet({ kind: "inspection", itemID: item.id, photoCategory: "product" })
                                         }
                                         className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg border border-dashed border-[#2F567E]/50 bg-[#2F567E]/[0.04] px-2 text-xs font-medium text-[#2F567E] transition hover:border-[#2F567E] hover:bg-[#2F567E]/10"
                                         title="拍摄或上传该 SKU 的装箱 / 质检实拍照片"
@@ -16761,11 +16784,17 @@ function TradeWorkspacePageContent() {
             onOrderChange={(order) => {
               setDetailOrder(order);
               patchOrderInList(order);
+              detailCacheRef.current.set(order.id, order);
               void loadData(true);
             }}
             onAddImage={(itemID) => {
               setImageViewer(null);
-              setPhotoSheet({ kind: "inquiry", itemID });
+              setPhotoSheet(
+                (detailOrder.stage === "inspection" || detailOrder.stage === "packing") &&
+                  detailOrder.access?.can_manage_inspection_photos
+                  ? { kind: "inspection", itemID, photoCategory: "product" }
+                  : { kind: "inquiry", itemID },
+              );
             }}
           />
         )}
@@ -16782,7 +16811,10 @@ function TradeWorkspacePageContent() {
             onOrderChange={(updated) => {
               setInlineImageViewer((prev) => (prev ? { ...prev, order: updated } : null));
               patchOrderInList(updated);
-              if (detailOrder?.id === updated.id) setDetailOrder(updated);
+              if (detailOrder?.id === updated.id) {
+                setDetailOrder(updated);
+                detailCacheRef.current.set(updated.id, updated);
+              }
               void loadData(true);
             }}
           />

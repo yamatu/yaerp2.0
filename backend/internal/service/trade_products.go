@@ -11,7 +11,7 @@ import (
 	"yaerp/internal/model"
 )
 
-const maxTradeItemImages = 12
+const maxTradeItemImages = 30
 
 // validateRequestedItemImages only accepts images the caller uploaded
 // themselves, so an attachment ID cannot be used to pull in someone else's file.
@@ -48,29 +48,89 @@ func (s *TradeService) validateOwnImageAttachment(userID, attachmentID int64) er
 func (s *TradeService) attachRequestedItemImages(userID, orderID int64, items []model.TradeOrderItem, inputs []model.CreateTradeOrderItemRequest) error {
 	order, _ := s.repo.GetOrder(orderID, userID, true)
 	var dirID *int64
+	if order != nil && s.uploadSvc != nil {
+		dirID, _ = s.ensureOrderGalleryDirectory(order, userID)
+	}
 	for index, input := range inputs {
 		if index >= len(items) || items[index].ID <= 0 {
 			break
 		}
 		itemSKU := firstNonEmptyTrade(items[index].SKU, items[index].ProductName)
 		for _, attachmentID := range input.ImageAttachmentIDs {
-			if err := s.repo.AddItemImage(orderID, items[index].ID, attachmentID, userID); err != nil {
-				return err
-			}
+			effectiveAttachmentID := attachmentID
 			if itemSKU != "" {
-				_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachmentID, []string{itemSKU}, false)
+				_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, []string{itemSKU}, false)
 			}
-			if order != nil && s.uploadSvc != nil {
-				if dirID == nil {
-					dirID, _ = s.ensureOrderGalleryDirectory(order, userID)
+			if dirID != nil && s.uploadSvc != nil {
+				if canonicalID, duplicate, galErr := s.uploadSvc.SaveOrderImageToGallery(effectiveAttachmentID, dirID, userID); galErr == nil && canonicalID > 0 {
+					if duplicate && canonicalID != effectiveAttachmentID {
+						effectiveAttachmentID = canonicalID
+						if itemSKU != "" {
+							_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, []string{itemSKU}, false)
+						}
+					}
 				}
-				if dirID != nil {
-					_, _, _ = s.uploadSvc.SaveOrderImageToGallery(attachmentID, dirID, userID)
-				}
+			}
+			if err := s.repo.AddItemImageAndSyncInspection(orderID, items[index].ID, effectiveAttachmentID, userID, dirID, ""); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func dedupeTradeItemImages(images []model.TradeItemImage) []model.TradeItemImage {
+	if len(images) <= 1 {
+		return images
+	}
+	out := make([]model.TradeItemImage, 0, len(images))
+	seen := make(map[int64]struct{}, len(images))
+	for _, img := range images {
+		if img.AttachmentID > 0 {
+			if _, ok := seen[img.AttachmentID]; ok {
+				continue
+			}
+			seen[img.AttachmentID] = struct{}{}
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
+func dedupeTradeInspectionPhotos(photos []model.TradeInspectionPhoto) []model.TradeInspectionPhoto {
+	if len(photos) <= 1 {
+		return photos
+	}
+	out := make([]model.TradeInspectionPhoto, 0, len(photos))
+	seen := make(map[int64]struct{}, len(photos))
+	for _, photo := range photos {
+		if photo.AttachmentID > 0 {
+			if _, ok := seen[photo.AttachmentID]; ok {
+				continue
+			}
+			seen[photo.AttachmentID] = struct{}{}
+		}
+		out = append(out, photo)
+	}
+	return out
+}
+
+// tradeOrderHasAnySyncedPhoto reports whether an order has at least one synced
+// inspection or item product photo so inspection-stage advance checks count
+// both buckets consistently.
+func tradeOrderHasAnySyncedPhoto(order *model.TradeOrder) bool {
+	if order == nil {
+		return false
+	}
+	if len(order.InspectionPhotos) > 0 {
+		return true
+	}
+	for _, item := range order.Items {
+		if len(item.Images) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *TradeService) itemImagesWithURLs(itemIDs []int64, preferInspection bool) (map[int64][]model.TradeItemImage, error) {
@@ -79,7 +139,19 @@ func (s *TradeService) itemImagesWithURLs(itemIDs []int64, preferInspection bool
 		return nil, err
 	}
 	result := make(map[int64][]model.TradeItemImage, len(itemIDs))
+	seenByItem := make(map[int64]map[int64]struct{}, len(itemIDs))
 	for _, image := range images {
+		if image.AttachmentID > 0 {
+			seen := seenByItem[image.OrderItemID]
+			if seen == nil {
+				seen = make(map[int64]struct{})
+				seenByItem[image.OrderItemID] = seen
+			}
+			if _, dup := seen[image.AttachmentID]; dup {
+				continue
+			}
+			seen[image.AttachmentID] = struct{}{}
+		}
 		if s.uploadSvc != nil {
 			image.URL, image.ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(image.AttachmentID, image.ContentHash, 480)
 		}
@@ -119,7 +191,7 @@ func (s *TradeService) itemImageOrderAccess(userID, orderID, itemID int64) error
 	if err != nil {
 		return err
 	}
-	if !orderAccess.CanManageItemImages {
+	if !orderAccess.CanManageItemImages && !orderAccess.CanManageInspectionPhotos {
 		return fmt.Errorf("只有订单负责人、当前环节负责人或业务负责人可以维护产品图片")
 	}
 	belongs, err := s.repo.OrderItemBelongsToOrder(orderID, itemID)
@@ -159,19 +231,34 @@ func (s *TradeService) UploadItemImage(userID, orderID, itemID int64, file multi
 	}
 	// Auto-name uploaded product image with its item SKU + random suffix and
 	// register it in the order's gallery directory so Gallery search finds it.
+	var itemSKU string
 	if itemRows, itemErr := s.repo.ListOrderItemsByIDs([]int64{itemID}); itemErr == nil && len(itemRows) > 0 {
-		if sku := firstNonEmptyTrade(itemRows[0].SKU, itemRows[0].ProductName); sku != "" {
-			_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, []string{sku}, false)
+		itemSKU = firstNonEmptyTrade(itemRows[0].SKU, itemRows[0].ProductName)
+		if itemSKU != "" {
+			_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, []string{itemSKU}, false)
 		}
 	}
-	if err := s.repo.AddItemImage(orderID, itemID, attachment.ID, userID); err != nil {
-		_ = s.uploadSvc.DeleteFile(attachment.ID)
-		return nil, err
-	}
+	effectiveAttachmentID := attachment.ID
+	var dirID *int64
 	if order, oErr := s.repo.GetOrder(orderID, userID, true); oErr == nil && order != nil {
-		if dirID, dirErr := s.ensureOrderGalleryDirectory(order, userID); dirErr == nil && dirID != nil {
-			_, _, _ = s.uploadSvc.SaveOrderImageToGallery(attachment.ID, dirID, userID)
+		if resolvedDirID, dirErr := s.ensureOrderGalleryDirectory(order, userID); dirErr == nil && resolvedDirID != nil {
+			dirID = resolvedDirID
+			if canonicalID, duplicate, galErr := s.uploadSvc.SaveOrderImageToGallery(attachment.ID, dirID, userID); galErr == nil && canonicalID > 0 {
+				if duplicate && canonicalID != attachment.ID {
+					_ = s.uploadSvc.DeleteFile(attachment.ID)
+					effectiveAttachmentID = canonicalID
+					if itemSKU != "" {
+						_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, []string{itemSKU}, false)
+					}
+				}
+			}
 		}
+	}
+	if err := s.repo.AddItemImageAndSyncInspection(orderID, itemID, effectiveAttachmentID, userID, dirID, ""); err != nil {
+		if effectiveAttachmentID == attachment.ID {
+			_ = s.uploadSvc.DeleteFile(attachment.ID)
+		}
+		return nil, err
 	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)

@@ -743,7 +743,7 @@ func (s *TradeService) ListOrders(userID int64, filter model.TradeOrderFilter) (
 					orders[index].TotalAmount = buildTradeProfitSummary(&orders[index], items).GrossPayment
 				}
 			}
-			if photos := photosByOrder[orders[index].ID]; len(photos) > 0 {
+			if photos := dedupeTradeInspectionPhotos(photosByOrder[orders[index].ID]); len(photos) > 0 {
 				if s.uploadSvc != nil {
 					for pIdx := range photos {
 						photos[pIdx].AttachmentURL, photos[pIdx].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
@@ -906,7 +906,7 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 			byItem[image.OrderItemID] = append(byItem[image.OrderItemID], image)
 		}
 		for index := range items {
-			items[index].Images = byItem[items[index].ID]
+			items[index].Images = dedupeTradeItemImages(byItem[items[index].ID])
 		}
 	}
 
@@ -948,6 +948,7 @@ func (s *TradeService) GetOrder(userID, orderID int64) (*model.TradeOrder, error
 	order.CustomerQuotes = customerQuotes
 	order.CustomerQuoteCount = len(customerQuotes)
 
+	photos = dedupeTradeInspectionPhotos(photos)
 	for index := range photos {
 		if s.uploadSvc != nil {
 			photos[index].AttachmentURL, photos[index].ThumbnailURL = s.uploadSvc.BuildFileAndThumbnailURLs(
@@ -3214,6 +3215,25 @@ func normalizeTradePhotoCategory(raw string) string {
 	}
 }
 
+// resolveInspectionPhotoTargetItemID resolves which order item a product-category
+// inspection photo should sync with: keeps an explicit order_item_id, or when
+// omitted on a single-active-item order auto-binds to that sole active item.
+// Packing photos are never auto-bound to an item.
+func resolveInspectionPhotoTargetItemID(items []model.TradeOrderItem, requested *int64, category string) *int64 {
+	if category == model.TradePhotoCategoryPacking {
+		return requested
+	}
+	if requested != nil && *requested > 0 {
+		return requested
+	}
+	active := tradeActiveItems(items)
+	if len(active) == 1 && active[0].ID > 0 {
+		id := active[0].ID
+		return &id
+	}
+	return nil
+}
+
 func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int64, note, photoCategory string, file multipart.File, header *multipart.FileHeader) (*model.TradeInspectionPhoto, error) {
 	order, err := s.repo.GetOrder(orderID, userID, true)
 	if err != nil {
@@ -3238,6 +3258,10 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 			return nil, fmt.Errorf("所选产品不属于当前业务单")
 		}
 	}
+	category := normalizeTradePhotoCategory(photoCategory)
+	items, _ := s.repo.ListOrderItems(orderID)
+	targetItemID := resolveInspectionPhotoTargetItemID(items, itemID, category)
+
 	attachment, err := s.uploadSvc.Upload(file, header, userID)
 	if err != nil {
 		return nil, err
@@ -3249,10 +3273,9 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 	}
 	// Auto-name uploaded inspection/packing photos using the linked order's
 	// SKU(s) + random suffix so searching any model in Gallery finds them immediately.
-	if items, itemErr := s.repo.ListOrderItems(orderID); itemErr == nil && len(items) > 0 {
-		if skus := extractSKUsFromOrderItems(items, itemID); len(skus) > 0 {
-			_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, skus, false)
-		}
+	skus := extractSKUsFromOrderItems(items, targetItemID)
+	if len(skus) > 0 {
+		_, _, _, _ = s.renameAttachmentWithOrderSKUs(attachment.ID, skus, false)
 	}
 	directoryID, dirErr := s.ensureOrderGalleryDirectory(order, userID)
 	if dirErr != nil {
@@ -3266,19 +3289,27 @@ func (s *TradeService) UploadInspectionPhoto(userID, orderID int64, itemID *int6
 	}
 	if duplicate && effectiveAttachmentID != attachment.ID {
 		_ = s.uploadSvc.DeleteFile(attachment.ID)
-		if items, itemErr := s.repo.ListOrderItems(orderID); itemErr == nil && len(items) > 0 {
-			if skus := extractSKUsFromOrderItems(items, itemID); len(skus) > 0 {
-				_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, skus, false)
-			}
+		if len(skus) > 0 {
+			_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, skus, false)
 		}
 	}
 	photo := &model.TradeInspectionPhoto{
-		OrderID: orderID, OrderItemID: itemID, AttachmentID: effectiveAttachmentID,
+		OrderID: orderID, OrderItemID: targetItemID, AttachmentID: effectiveAttachmentID,
 		GalleryDirectoryID: directoryID, Note: strings.TrimSpace(note),
-		PhotoCategory: normalizeTradePhotoCategory(photoCategory), UploadedBy: userID,
+		PhotoCategory: category, UploadedBy: userID,
 	}
 	if err := s.repo.CreateInspectionPhoto(photo); err != nil {
 		return nil, err
+	}
+	if targetItemID != nil {
+		for _, item := range items {
+			if item.ID == *targetItemID {
+				lineNo := item.LineNo
+				photo.OrderItemLineNo = &lineNo
+				photo.SKU = item.SKU
+				break
+			}
+		}
 	}
 	if user, userErr := s.userRepo.GetByID(userID); userErr == nil && user != nil {
 		photo.UploadedByName = user.Username
@@ -3317,8 +3348,10 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 			return nil, fmt.Errorf("所选产品不属于当前业务单")
 		}
 	}
+	category := normalizeTradePhotoCategory(request.PhotoCategory)
 	orderItems, _ := s.repo.ListOrderItems(orderID)
-	linkedSKUs := extractSKUsFromOrderItems(orderItems, request.OrderItemID)
+	targetItemID := resolveInspectionPhotoTargetItemID(orderItems, request.OrderItemID, category)
+	linkedSKUs := extractSKUsFromOrderItems(orderItems, targetItemID)
 	seen := make(map[int64]struct{}, len(request.AttachmentIDs))
 	for _, attachmentID := range request.AttachmentIDs {
 		if attachmentID <= 0 {
@@ -3340,9 +3373,9 @@ func (s *TradeService) LinkInspectionPhotos(userID, orderID int64, request *mode
 			return nil, fmt.Errorf("图库资源 #%d 不是有效图片", attachmentID)
 		}
 		photo := &model.TradeInspectionPhoto{
-			OrderID: orderID, OrderItemID: request.OrderItemID, AttachmentID: attachmentID,
+			OrderID: orderID, OrderItemID: targetItemID, AttachmentID: attachmentID,
 			Note: strings.TrimSpace(request.Note),
-			PhotoCategory: normalizeTradePhotoCategory(request.PhotoCategory), UploadedBy: userID,
+			PhotoCategory: category, UploadedBy: userID,
 		}
 		if err := s.repo.CreateInspectionPhoto(photo); err != nil {
 			return nil, err
@@ -3591,7 +3624,18 @@ func (s *TradeService) loadTradeOrderAdvanceBlockers(order *model.TradeOrder) ([
 			if err != nil {
 				return nil, err
 			}
-			order.InspectionPhotos = photos
+			order.InspectionPhotos = dedupeTradeInspectionPhotos(photos)
+		}
+		if !tradeOrderHasAnySyncedPhoto(order) && len(order.Items) > 0 {
+			if itemImages, err := s.repo.ListItemImagesByOrder(order.ID, false); err == nil && len(itemImages) > 0 {
+				byItem := make(map[int64][]model.TradeItemImage, len(order.Items))
+				for _, img := range itemImages {
+					byItem[img.OrderItemID] = append(byItem[img.OrderItemID], img)
+				}
+				for idx := range order.Items {
+					order.Items[idx].Images = dedupeTradeItemImages(byItem[order.Items[idx].ID])
+				}
+			}
 		}
 	case model.TradeStageForwarder:
 		if order.Shipment == nil {
@@ -3758,7 +3802,7 @@ func tradeOrderAdvanceBlockersWith(order *model.TradeOrder, modules model.TradeM
 		}); labels != "" {
 			blockers = append(blockers, "尚未完成质检合格数量："+labels)
 		}
-		if len(order.InspectionPhotos) == 0 {
+		if !tradeOrderHasAnySyncedPhoto(order) {
 			blockers = append(blockers, "至少上传一张关联订单的质检照片")
 		}
 	case model.TradeStagePacking:

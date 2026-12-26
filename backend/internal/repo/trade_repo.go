@@ -3259,19 +3259,46 @@ func (r *TradeRepo) SetPaymentGalleryDirectory(orderID, directoryID int64) error
 	return err
 }
 
+// CreateInspectionPhoto persists an inspection/product/packing photo and, when
+// photo_category != 'packing' and an order_item_id is present, atomically syncs
+// the attachment into trade_item_images (deduplicated by (order_item_id, attachment_id)).
 func (r *TradeRepo) CreateInspectionPhoto(photo *model.TradeInspectionPhoto) error {
 	category := photo.PhotoCategory
 	if category != model.TradePhotoCategoryPacking {
 		category = model.TradePhotoCategoryProduct
 	}
 	photo.PhotoCategory = category
-	return r.db.QueryRow(
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := tx.QueryRow(
 		`INSERT INTO trade_inspection_photos(order_id,order_item_id,attachment_id,gallery_directory_id,note,photo_category,uploaded_by,created_at)
 		 VALUES($1,$2,$3,$4,$5,$6,$7,NOW()) ON CONFLICT(order_id,attachment_id) DO UPDATE SET
-		 order_item_id=EXCLUDED.order_item_id,gallery_directory_id=EXCLUDED.gallery_directory_id,
-		 note=EXCLUDED.note,photo_category=EXCLUDED.photo_category RETURNING id,created_at`,
+		 order_item_id=COALESCE(EXCLUDED.order_item_id, trade_inspection_photos.order_item_id),
+		 gallery_directory_id=COALESCE(EXCLUDED.gallery_directory_id, trade_inspection_photos.gallery_directory_id),
+		 note=CASE WHEN TRIM(EXCLUDED.note)<>'' THEN EXCLUDED.note ELSE trade_inspection_photos.note END,
+		 photo_category=EXCLUDED.photo_category
+		 RETURNING id,created_at`,
 		photo.OrderID, photo.OrderItemID, photo.AttachmentID, photo.GalleryDirectoryID, photo.Note, category, photo.UploadedBy,
-	).Scan(&photo.ID, &photo.CreatedAt)
+	).Scan(&photo.ID, &photo.CreatedAt); err != nil {
+		return err
+	}
+	if category != model.TradePhotoCategoryPacking && photo.OrderItemID != nil && *photo.OrderItemID > 0 {
+		if _, err := tx.Exec(
+			`INSERT INTO trade_item_images(order_id,order_item_id,attachment_id,uploaded_by,created_at)
+			 SELECT item.order_id,item.id,$3,$4,NOW() FROM trade_order_items item
+			 WHERE item.order_id=$1 AND item.id=$2
+			 ON CONFLICT(order_item_id,attachment_id) DO NOTHING`,
+			photo.OrderID, *photo.OrderItemID, photo.AttachmentID, photo.UploadedBy,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *TradeRepo) ListInspectionPhotos(orderID int64) ([]model.TradeInspectionPhoto, error) {
@@ -3445,6 +3472,48 @@ func (r *TradeRepo) SetOrderPackingPhotos(orderID, userID int64, attachmentIDs [
 				return err
 			}
 		}
+	}
+
+	// Ensure any non-packing product photos that link to an item (or belong to a
+	// single-active-item order) are mirrored into trade_item_images as well.
+	if _, err := tx.Exec(
+		`WITH single_active_item AS (
+			SELECT order_id, MIN(id) AS only_item_id
+			FROM trade_order_items
+			WHERE order_id = $1
+			  AND `+tradeActiveItemSQL+`
+			  AND NOT (
+				quantity > 0
+				AND cancelled_quantity >= quantity
+				AND cancel_settlement IN ('refunded', 'credit')
+			  )
+			GROUP BY order_id
+			HAVING COUNT(*) = 1
+		),
+		updated_links AS (
+			UPDATE trade_inspection_photos p
+			SET order_item_id = sai.only_item_id
+			FROM single_active_item sai
+			WHERE p.order_id = sai.order_id
+			  AND p.order_item_id IS NULL
+			  AND COALESCE(p.photo_category, 'product') <> 'packing'
+			RETURNING p.order_id, p.order_item_id, p.attachment_id, p.uploaded_by, p.created_at
+		)
+		INSERT INTO trade_item_images(order_id, order_item_id, attachment_id, uploaded_by, created_at)
+		SELECT p.order_id,
+		       COALESCE(p.order_item_id, sai.only_item_id),
+		       p.attachment_id,
+		       p.uploaded_by,
+		       p.created_at
+		FROM trade_inspection_photos p
+		LEFT JOIN single_active_item sai ON sai.order_id = p.order_id
+		WHERE p.order_id = $1
+		  AND COALESCE(p.photo_category, 'product') <> 'packing'
+		  AND COALESCE(p.order_item_id, sai.only_item_id) IS NOT NULL
+		ON CONFLICT(order_item_id, attachment_id) DO NOTHING`,
+		orderID,
+	); err != nil {
+		return err
 	}
 
 	return tx.Commit()

@@ -124,8 +124,19 @@ export function PackingPhotoUploadCard({
   const subtitle = isForwarderContext
     ? "可拍摄国内发往上海/宁波货代的快递底单、贴单外箱或交接装车照片，留底方便对账查件。"
     : isPackingContext
-      ? "集中上传外箱封箱、称重磅单、箱贴与内部装箱照片；自动同步到订单与公共图库，方便发给客户核对。"
-      : "上传到货实拍与质检细节图，自动关联对应型号 SKU 并在产品报价库中优先展示。";
+      ? "集中上传外箱封箱、称重磅单、箱贴与内部装箱照片；产品实拍图已与上方产品明细双向同步，可直接点「设为装箱图」。"
+      : "上传到货实拍与质检细节图，已与上方产品明细图片双向自动同步，自动关联对应型号 SKU 并在产品报价库中优先展示。";
+
+  const dedupedPhotos = useMemo(() => {
+    const seen = new Set<number>();
+    const out: TradeInspectionPhoto[] = [];
+    for (const photo of photos) {
+      if (photo.attachment_id && seen.has(photo.attachment_id)) continue;
+      if (photo.attachment_id) seen.add(photo.attachment_id);
+      out.push(photo);
+    }
+    return out;
+  }, [photos]);
 
   const itemOptions = useMemo(
     () => [
@@ -151,7 +162,7 @@ export function PackingPhotoUploadCard({
   // Build SKU filter tabs when photos span multiple SKUs
   const filterTabs = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
-    for (const p of photos) {
+    for (const p of dedupedPhotos) {
       const k = p.sku ? `sku:${p.sku}` : "whole";
       const label = p.sku || (isPackingContext ? "整单装箱" : "整单质检");
       const prev = counts.get(k);
@@ -163,14 +174,14 @@ export function PackingPhotoUploadCard({
       label: val.label,
       count: val.count,
     }));
-  }, [isPackingContext, photos]);
+  }, [isPackingContext, dedupedPhotos]);
 
   const visiblePhotos = useMemo(() => {
-    if (filterKey === "all") return photos;
-    return photos.filter((p) =>
+    if (filterKey === "all") return dedupedPhotos;
+    return dedupedPhotos.filter((p) =>
       filterKey === "whole" ? !p.sku : `sku:${p.sku}` === filterKey,
     );
-  }, [filterKey, photos]);
+  }, [filterKey, dedupedPhotos]);
 
   const handleFiles = async (rawFiles: File[]) => {
     const images = rawFiles.filter((f) =>
@@ -250,7 +261,7 @@ export function PackingPhotoUploadCard({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
               <span className="inline-flex items-center gap-1 rounded-full bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
-                {photos.length} 张
+                {dedupedPhotos.length} 张
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
@@ -543,7 +554,7 @@ export function PackingPhotoUploadCard({
                   : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
               }`}
             >
-              全部照片 ({photos.length})
+              全部照片 ({dedupedPhotos.length})
             </button>
             {filterTabs.map((tab) => (
               <button
@@ -566,7 +577,7 @@ export function PackingPhotoUploadCard({
         {(() => {
           const packingList = visiblePhotos.filter((p) => p.photo_category === "packing");
           const productList = visiblePhotos.filter((p) => p.photo_category !== "packing");
-          const allPickerPhotos: CategorizedOrderPhoto[] = photos.map((p) => ({
+          const allPickerPhotos: CategorizedOrderPhoto[] = dedupedPhotos.map((p) => ({
             key: `att-${p.attachment_id}`,
             attachmentID: p.attachment_id,
             url: p.attachment_url,
@@ -581,7 +592,7 @@ export function PackingPhotoUploadCard({
             setSavingCategory(true);
             setLocalError("");
             try {
-              const currentIDs = photos
+              const currentIDs = dedupedPhotos
                 .filter((p) => p.photo_category === "packing")
                 .map((p) => p.attachment_id);
               const nextIDs =
@@ -719,11 +730,14 @@ export function PackingPhotoUploadCard({
               {/* Sub-section 2: 产品实拍图 */}
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/40 p-3">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-800">
                     <Images className="h-4 w-4 text-[#2F567E]" />
                     <span>产品实拍图</span>
                     <span className="rounded-full bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-bold text-[#2F567E]">
                       {productList.length} 张
+                    </span>
+                    <span className="text-[11px] font-normal text-slate-500">
+                      · 已与上方产品明细图片双向自动同步，任意一处上传即可，可直接点「设为装箱图」
                     </span>
                   </div>
                 </div>

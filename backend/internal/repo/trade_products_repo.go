@@ -3,6 +3,7 @@ package repo
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,53 +14,124 @@ import (
 )
 
 func (r *TradeRepo) AddItemImage(orderID, itemID, attachmentID, userID int64) error {
-	_, err := r.db.Exec(
+	return r.AddItemImageAndSyncInspection(orderID, itemID, attachmentID, userID, nil, "")
+}
+
+// AddItemImageAndSyncInspection inserts an item product image and atomically
+// mirrors it into trade_inspection_photos (photo_category='product') so both
+// product detail thumbnails and the order's product-photo gallery stay in sync.
+func (r *TradeRepo) AddItemImageAndSyncInspection(orderID, itemID, attachmentID, userID int64, galleryDirID *int64, note string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(
 		`INSERT INTO trade_item_images(order_id,order_item_id,attachment_id,uploaded_by,created_at)
 		 SELECT item.order_id,item.id,$3,$4,NOW() FROM trade_order_items item
 		 WHERE item.order_id=$1 AND item.id=$2
 		 ON CONFLICT(order_item_id,attachment_id) DO NOTHING`,
 		orderID, itemID, attachmentID, userID,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO trade_inspection_photos(order_id,order_item_id,attachment_id,gallery_directory_id,note,photo_category,uploaded_by,created_at)
+		 SELECT item.order_id,item.id,$3,$5,$6,'product',$4,NOW() FROM trade_order_items item
+		 WHERE item.order_id=$1 AND item.id=$2
+		 ON CONFLICT(order_id,attachment_id) DO NOTHING`,
+		orderID, itemID, attachmentID, userID, galleryDirID, strings.TrimSpace(note),
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
+// DeleteItemImage removes the item product image and also removes the mirrored
+// non-packing trade_inspection_photos row when no other item on the order still
+// references the same attachment.
 func (r *TradeRepo) DeleteItemImage(orderID, itemID, imageID int64) (bool, error) {
-	result, err := r.db.Exec(
-		`DELETE FROM trade_item_images WHERE id=$1 AND order_id=$2 AND order_item_id=$3`,
-		imageID, orderID, itemID,
-	)
+	tx, err := r.db.Begin()
 	if err != nil {
 		return false, err
 	}
-	affected, err := result.RowsAffected()
-	return affected > 0, err
+	defer func() { _ = tx.Rollback() }()
+
+	var attachmentID int64
+	err = tx.QueryRow(
+		`DELETE FROM trade_item_images WHERE id=$1 AND order_id=$2 AND order_item_id=$3 RETURNING attachment_id`,
+		imageID, orderID, itemID,
+	).Scan(&attachmentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	var survivingItemID int64
+	err = tx.QueryRow(
+		`SELECT order_item_id FROM trade_item_images WHERE order_id=$1 AND attachment_id=$2 ORDER BY id ASC LIMIT 1`,
+		orderID, attachmentID,
+	).Scan(&survivingItemID)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := tx.Exec(
+			`DELETE FROM trade_inspection_photos
+			 WHERE order_id=$1 AND attachment_id=$2 AND COALESCE(photo_category, 'product') <> 'packing'`,
+			orderID, attachmentID,
+		); err != nil {
+			return false, err
+		}
+	} else if err != nil {
+		return false, err
+	} else {
+		if _, err := tx.Exec(
+			`UPDATE trade_inspection_photos
+			 SET order_item_id=$3
+			 WHERE order_id=$1 AND attachment_id=$2 AND order_item_id=$4 AND COALESCE(photo_category, 'product') <> 'packing'`,
+			orderID, attachmentID, survivingItemID, itemID,
+		); err != nil {
+			return false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ListItemImages returns the customer's inquiry images plus item-linked
-// inspection (arrival) photos. preferInspection puts the real goods photos first.
+// inspection (arrival) photos, deduplicated by (order_item_id, attachment_id).
+// preferInspection puts the real goods photos first.
 func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]model.TradeItemImage, error) {
 	if len(itemIDs) == 0 {
 		return nil, nil
 	}
 	rows, err := r.db.Query(
 		`SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source FROM (
-		   SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
-		          CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
-		   FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
-		   WHERE i.order_item_id = ANY($1)
-		     AND NOT EXISTS (
-		       SELECT 1 FROM trade_inspection_photos p2
-		       WHERE p2.order_id = i.order_id
-		         AND p2.attachment_id = i.attachment_id
-		         AND COALESCE(p2.photo_category, 'product') = 'packing'
-		     )
-		   UNION ALL
-		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
-		          CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
-		   FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
-		   WHERE p.order_item_id = ANY($1)
-		     AND COALESCE(p.photo_category, 'product') <> 'packing'
-		 ) images ORDER BY rank,created_at,id`,
+		   SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source,rank,created_at,
+		          ROW_NUMBER() OVER (PARTITION BY order_item_id, attachment_id ORDER BY rank, created_at, id) AS rn
+		   FROM (
+		     SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
+		            CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
+		     FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
+		     WHERE i.order_item_id = ANY($1)
+		       AND NOT EXISTS (
+		         SELECT 1 FROM trade_inspection_photos p2
+		         WHERE p2.order_id = i.order_id
+		           AND p2.attachment_id = i.attachment_id
+		           AND COALESCE(p2.photo_category, 'product') = 'packing'
+		       )
+		     UNION ALL
+		     SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
+		            CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
+		     FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
+		     WHERE p.order_item_id = ANY($1)
+		       AND COALESCE(p.photo_category, 'product') <> 'packing'
+		   ) raw_images
+		 ) images WHERE rn = 1 ORDER BY rank,created_at,id`,
 		pq.Array(itemIDs), preferInspection,
 	)
 	if err != nil {
@@ -78,32 +150,37 @@ func (r *TradeRepo) ListItemImages(itemIDs []int64, preferInspection bool) ([]mo
 }
 
 // ListItemImagesByOrder loads all inquiry and product-inspection images for
-// one order directly by order_id (indexed on both tables), allowing GetOrder to
-// fetch item images in parallel with ListOrderItems without waiting for item IDs.
+// one order directly by order_id (indexed on both tables), deduplicated by
+// (order_item_id, attachment_id), allowing GetOrder to fetch item images in
+// parallel with ListOrderItems without waiting for item IDs.
 func (r *TradeRepo) ListItemImagesByOrder(orderID int64, preferInspection bool) ([]model.TradeItemImage, error) {
 	if orderID <= 0 {
 		return nil, nil
 	}
 	rows, err := r.db.Query(
 		`SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source FROM (
-		   SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
-		          CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
-		   FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
-		   WHERE i.order_id = $1
-		     AND NOT EXISTS (
-		       SELECT 1 FROM trade_inspection_photos p2
-		       WHERE p2.order_id = i.order_id
-		         AND p2.attachment_id = i.attachment_id
-		         AND COALESCE(p2.photo_category, 'product') = 'packing'
-		     )
-		   UNION ALL
-		   SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
-		          CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
-		   FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
-		   WHERE p.order_id = $1
-		     AND p.order_item_id IS NOT NULL
-		     AND COALESCE(p.photo_category, 'product') <> 'packing'
-		 ) images ORDER BY rank,created_at,id`,
+		   SELECT id,order_id,order_item_id,attachment_id,content_hash,filename,source,rank,created_at,
+		          ROW_NUMBER() OVER (PARTITION BY order_item_id, attachment_id ORDER BY rank, created_at, id) AS rn
+		   FROM (
+		     SELECT i.id,i.order_id,i.order_item_id,i.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inquiry' AS source,
+		            CASE WHEN $2 THEN 1 ELSE 0 END AS rank,i.created_at
+		     FROM trade_item_images i JOIN attachments a ON a.id=i.attachment_id
+		     WHERE i.order_id = $1
+		       AND NOT EXISTS (
+		         SELECT 1 FROM trade_inspection_photos p2
+		         WHERE p2.order_id = i.order_id
+		           AND p2.attachment_id = i.attachment_id
+		           AND COALESCE(p2.photo_category, 'product') = 'packing'
+		       )
+		     UNION ALL
+		     SELECT p.id,p.order_id,p.order_item_id,p.attachment_id,COALESCE(a.content_hash,'') AS content_hash,a.filename,'inspection' AS source,
+		            CASE WHEN $2 THEN 0 ELSE 1 END AS rank,p.created_at
+		     FROM trade_inspection_photos p JOIN attachments a ON a.id=p.attachment_id
+		     WHERE p.order_id = $1
+		       AND p.order_item_id IS NOT NULL
+		       AND COALESCE(p.photo_category, 'product') <> 'packing'
+		   ) raw_images
+		 ) images WHERE rn = 1 ORDER BY rank,created_at,id`,
 		orderID, preferInspection,
 	)
 	if err != nil {
@@ -227,15 +304,30 @@ func (r *TradeRepo) InspectionPhotoUploader(orderID, photoID int64) (int64, erro
 	return uploadedBy, err
 }
 
+// DeleteInspectionPhoto removes an inspection/product/packing photo from the
+// order and atomically removes any synced trade_item_images rows for the same
+// (order_id, attachment_id) so no ghost thumbnails remain.
 func (r *TradeRepo) DeleteInspectionPhoto(orderID, photoID int64) error {
-	result, err := r.db.Exec(`DELETE FROM trade_inspection_photos WHERE id=$1 AND order_id=$2`, photoID, orderID)
+	tx, err := r.db.Begin()
 	if err != nil {
 		return err
 	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		return sql.ErrNoRows
+	defer func() { _ = tx.Rollback() }()
+
+	var attachmentID int64
+	if err := tx.QueryRow(
+		`DELETE FROM trade_inspection_photos WHERE id=$1 AND order_id=$2 RETURNING attachment_id`,
+		photoID, orderID,
+	).Scan(&attachmentID); err != nil {
+		return err
 	}
-	return nil
+	if _, err := tx.Exec(
+		`DELETE FROM trade_item_images WHERE order_id=$1 AND attachment_id=$2`,
+		orderID, attachmentID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // TradeImageSource tells whether an attachment is a product picture
