@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
-import { ClipboardPaste, ImagePlus, Loader2, Plus, Trash2, X } from "lucide-react";
+import { ClipboardPaste, ImagePlus, Loader2, Plus, Scale, Sparkles, Trash2, X } from "lucide-react";
 import api from "@/lib/api";
 import {
   requiredFieldClass,
@@ -21,7 +21,10 @@ export interface OrderItemDraft {
   quantity: string;
   unit: string;
   target_price: string;
+  weight_kg: string;
   description: string;
+  source_callable_quote_id?: number;
+  source_quote_code?: string;
   images: OrderItemImageDraft[];
 }
 
@@ -37,6 +40,7 @@ export function newOrderItem(): OrderItemDraft {
     quantity: "1",
     unit: "件",
     target_price: "",
+    weight_kg: "",
     description: "",
     images: [],
   };
@@ -48,6 +52,7 @@ export function isFilledOrderItem(item: OrderItemDraft) {
 
 export function orderItemPayload(item: OrderItemDraft) {
   const sku = item.sku.trim();
+  const weightVal = item.weight_kg.trim() ? Math.max(0, Number(item.weight_kg) || 0) : 0;
   return {
     sku,
     product_name: sku,
@@ -56,6 +61,10 @@ export function orderItemPayload(item: OrderItemDraft) {
     quantity: Number(item.quantity),
     unit: item.unit.trim() || "件",
     target_price: Number(item.target_price || 0),
+    ...(weightVal > 0 ? { weight_kg: weightVal } : {}),
+    ...(item.source_callable_quote_id && item.source_callable_quote_id > 0
+      ? { source_callable_quote_id: item.source_callable_quote_id }
+      : {}),
     image_attachment_ids: item.images.map((image) => image.id),
   };
 }
@@ -114,6 +123,7 @@ interface OrderItemsEditorProps {
   items: OrderItemDraft[];
   onChange: (items: OrderItemDraft[]) => void;
   onError?: (message: string) => void;
+  onPickCallableQuote?: () => void;
   maxHeightClass?: string;
   showRequiredErrors?: boolean;
 }
@@ -122,6 +132,7 @@ export function OrderItemsEditor({
   items,
   onChange,
   onError,
+  onPickCallableQuote,
   maxHeightClass = "max-h-[48vh]",
   showRequiredErrors = false,
 }: OrderItemsEditorProps) {
@@ -320,7 +331,17 @@ export function OrderItemsEditor({
             SKU 即型号；可从 Excel/微信批量粘贴多行，选中任意行后按 <kbd className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600">Ctrl+V</kbd> 可直接粘贴客户发来的产品截图。
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {onPickCallableQuote && (
+            <button
+              type="button"
+              onClick={onPickCallableQuote}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/8 px-3 text-xs font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/15"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              从采购核价调用
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setPasteOpen((open) => !open)}
@@ -402,11 +423,17 @@ export function OrderItemsEditor({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-600">
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
                     #{index + 1}
                   </span>
                   <span>产品型号与图片</span>
+                  {item.source_callable_quote_id && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E] ring-1 ring-sky-200">
+                      <Sparkles className="h-2.5 w-2.5" />
+                      已调用核价{item.source_quote_code ? ` ${item.source_quote_code}` : ""}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -477,7 +504,7 @@ export function OrderItemsEditor({
                   placeholder="必填：产品 SKU / 型号"
                 />
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="mb-1 text-[11px] font-medium text-slate-500">数量</div>
                   <input
@@ -503,7 +530,7 @@ export function OrderItemsEditor({
                   />
                 </div>
                 <div>
-                  <div className="mb-1 text-[11px] font-medium text-slate-500">目标价</div>
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">参考报价 / 目标价</div>
                   <input
                     type="number"
                     min="0"
@@ -512,6 +539,18 @@ export function OrderItemsEditor({
                     onChange={(event) => update(index, { target_price: event.target.value })}
                     className="h-9 w-full rounded-lg border border-slate-200 px-2 text-right text-sm tabular-nums outline-none focus:border-sky-400"
                     placeholder="可选"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">重量 (kg)</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={item.weight_kg}
+                    onChange={(event) => update(index, { weight_kg: event.target.value })}
+                    className="h-9 w-full rounded-lg border border-slate-200 px-2 text-right text-sm tabular-nums outline-none focus:border-sky-400"
+                    placeholder="选填 kg"
                   />
                 </div>
               </div>
@@ -549,7 +588,13 @@ export function OrderItemsEditor({
               <th className="min-w-[160px] px-2 py-2">规格 / 材质 / 颜色</th>
               <th className="w-24 px-2 py-2">数量</th>
               <th className="w-20 px-2 py-2">单位</th>
-              <th className="w-24 px-2 py-2">目标价</th>
+              <th className="w-24 px-2 py-2">目标/对外价</th>
+              <th className="w-24 px-2 py-2">
+                <span className="inline-flex items-center gap-1">
+                  <Scale className="h-3 w-3 text-slate-400" />
+                  重量(kg)
+                </span>
+              </th>
               <th className="min-w-[160px] px-2 py-2">客户要求 / 备注</th>
               <th className="w-10 px-2 py-2" />
             </tr>
@@ -618,25 +663,33 @@ export function OrderItemsEditor({
                     const skuMissing = !item.sku.trim() && ((index === 0 && filledCount === 0) || rowTouched);
                     const skuError = showRequiredErrors && skuMissing;
                     return (
-                      <input
-                        data-sku-input
-                        value={item.sku}
-                        onChange={(event) => update(index, { sku: event.target.value })}
-                        onPaste={(event) => handleSkuPaste(index, event)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                            event.preventDefault();
-                            if (index === items.length - 1) addRow();
-                          }
-                        }}
-                        {...requiredFieldDataAttrs(skuError, skuMissing)}
-                        className={`h-8 w-full rounded-md border px-2 font-medium outline-none transition ${requiredFieldClass({
-                          missing: skuMissing,
-                          error: skuError,
-                          normalClass: "border-slate-200 bg-white focus:border-sky-400",
-                        })}`}
-                        placeholder={skuMissing ? "必填：产品 SKU / 型号" : "产品 SKU"}
-                      />
+                      <>
+                        <input
+                          data-sku-input
+                          value={item.sku}
+                          onChange={(event) => update(index, { sku: event.target.value })}
+                          onPaste={(event) => handleSkuPaste(index, event)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              event.preventDefault();
+                              if (index === items.length - 1) addRow();
+                            }
+                          }}
+                          {...requiredFieldDataAttrs(skuError, skuMissing)}
+                          className={`h-8 w-full rounded-md border px-2 font-medium outline-none transition ${requiredFieldClass({
+                            missing: skuMissing,
+                            error: skuError,
+                            normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                          })}`}
+                          placeholder={skuMissing ? "必填：产品 SKU / 型号" : "产品 SKU"}
+                        />
+                        {item.source_callable_quote_id && (
+                          <div className="mt-1 inline-flex items-center gap-0.5 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#2F567E]">
+                            <Sparkles className="h-2.5 w-2.5" />
+                            核价调用{item.source_quote_code ? ` · ${item.source_quote_code}` : ""}
+                          </div>
+                        )}
+                      </>
                     );
                   })()}
                 </td>
@@ -684,6 +737,17 @@ export function OrderItemsEditor({
                     onChange={(event) => update(index, { target_price: event.target.value })}
                     className="h-8 w-full rounded-md border border-slate-200 px-2 text-right tabular-nums outline-none focus:border-sky-400"
                     placeholder="可选"
+                  />
+                </td>
+                <td className="px-2 py-1.5">
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={item.weight_kg}
+                    onChange={(event) => update(index, { weight_kg: event.target.value })}
+                    className="h-8 w-full rounded-md border border-slate-200 px-2 text-right tabular-nums outline-none focus:border-sky-400"
+                    placeholder="kg"
                   />
                 </td>
                 <td className="px-2 py-1.5">

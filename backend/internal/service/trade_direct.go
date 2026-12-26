@@ -42,15 +42,18 @@ func normalizeTradeOrderRate(currency string, rate float64) float64 {
 func applyTradeItemPricing(item *model.TradeOrderItem, input model.TradeOrderPricingItem, withCost bool, orderStage string) {
 	item.QuotedPrice = nonNegativeTradeValue(input.SalesPrice)
 	item.FreightAmount = nonNegativeTradeValue(input.FreightAmount)
+	if input.WeightKG != nil && *input.WeightKG >= 0 {
+		item.WeightKG = nonNegativeTradeValue(*input.WeightKG)
+	}
 	if !withCost {
 		return
 	}
 	item.SupplierName = strings.TrimSpace(input.SupplierName)
+	if input.SupplierWebsiteName != nil {
+		item.SupplierWebsiteName = strings.TrimSpace(*input.SupplierWebsiteName)
+	}
 	if input.SupplierLink != nil {
 		item.SupplierLink = sanitizeSupplierLinkOrEmpty(*input.SupplierLink)
-	}
-	if input.WeightKG != nil && *input.WeightKG >= 0 {
-		item.WeightKG = nonNegativeTradeValue(*input.WeightKG)
 	}
 	item.PurchasePrice = nonNegativeTradeValue(input.PurchasePrice)
 	// Validated by the callers; a bad value cannot reach this point.
@@ -81,9 +84,19 @@ func (s *TradeService) finishConfirmedOrder(userID int64, order *model.TradeOrde
 		if request.ImportKey == "" && request.Confirmed {
 			item.WorkflowData["paid_contract"] = true
 		}
+		salesPrice := input.SalesPrice
+		if salesPrice <= 0 && item.QuotedPrice > 0 {
+			salesPrice = item.QuotedPrice
+		}
 		applyTradeItemPricing(item, model.TradeOrderPricingItem{
-			SalesPrice: input.SalesPrice, FreightAmount: input.FreightAmount, SupplierName: input.SupplierName,
-			PurchaseCurrency: input.PurchaseCurrency, PurchasePrice: input.PurchasePrice,
+			SalesPrice:          salesPrice,
+			FreightAmount:       input.FreightAmount,
+			SupplierName:        firstNonEmptyTrade(input.SupplierName, item.SupplierName),
+			SupplierWebsiteName: input.SupplierWebsiteName,
+			SupplierLink:        input.SupplierLink,
+			WeightKG:            input.WeightKG,
+			PurchaseCurrency:    firstNonEmptyTrade(input.PurchaseCurrency, item.PurchaseCurrency),
+			PurchasePrice:       firstNonZeroTrade(input.PurchasePrice, item.PurchasePrice),
 		}, withCost, model.TradeStageInquiry)
 		if tradeWorkflowString(item, "purchase_status") == "" {
 			setTradeWorkflowValue(item, "purchase_status", tradePurchasePending)
@@ -179,6 +192,7 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	}
 	withCost := access.profile.CanViewAllOrders
 	if !withCost {
+		access.stageLookup = newTradeStageLookupFromAccess(s, userID, access)
 		orderAccess, accessErr := s.orderAccessForUser(userID, order, access)
 		if accessErr != nil {
 			return nil, accessErr
@@ -241,6 +255,8 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 	updates := make(map[int64]model.TradeOrderPricingItem, len(request.Items))
 	newInputs := make([]model.TradeOrderPricingItem, 0)
 	newRequests := make([]model.CreateTradeOrderItemRequest, 0)
+	existingCallableIDs := make([]int64, 0)
+	existingCallableRequests := make([]model.CreateTradeOrderItemRequest, 0)
 	for index, input := range request.Items {
 		if input.Quantity <= 0 {
 			return nil, fmt.Errorf("第 %d 行数量必须大于零", index+1)
@@ -251,14 +267,23 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 		if _, err := normalizeTradePurchaseCurrency(input.PurchaseCurrency); err != nil {
 			return nil, fmt.Errorf("第 %d 行%w", index+1, err)
 		}
-		if _, _, err := normalizeTradeItemIdentity(input.SKU, input.ProductName); err != nil {
-			return nil, fmt.Errorf("第 %d 行：%w", index+1, err)
+		hasCallable := input.SourceCallableQuoteID != nil && *input.SourceCallableQuoteID > 0
+		if !hasCallable {
+			if _, _, err := normalizeTradeItemIdentity(input.SKU, input.ProductName); err != nil {
+				return nil, fmt.Errorf("第 %d 行：%w", index+1, err)
+			}
 		}
 		if input.OrderItemID == 0 {
 			newInputs = append(newInputs, input)
 			newRequests = append(newRequests, model.CreateTradeOrderItemRequest{
-				SKU: input.SKU, ProductName: input.ProductName, Specification: input.Specification,
-				Quantity: input.Quantity, Unit: input.Unit,
+				SKU:                   input.SKU,
+				ProductName:           input.ProductName,
+				Specification:         input.Specification,
+				Quantity:              input.Quantity,
+				Unit:                  input.Unit,
+				SalesPrice:            input.SalesPrice,
+				WeightKG:              input.WeightKG,
+				SourceCallableQuoteID: input.SourceCallableQuoteID,
 			})
 			continue
 		}
@@ -266,19 +291,58 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 			return nil, fmt.Errorf("第 %d 行产品不属于当前业务单", index+1)
 		}
 		updates[input.OrderItemID] = input
+		if hasCallable {
+			existingCallableIDs = append(existingCallableIDs, input.OrderItemID)
+			existingCallableRequests = append(existingCallableRequests, model.CreateTradeOrderItemRequest{
+				SKU:                   firstNonEmptyTrade(input.SKU, existing[input.OrderItemID].SKU),
+				ProductName:           firstNonEmptyTrade(input.ProductName, existing[input.OrderItemID].ProductName),
+				Specification:         input.Specification,
+				Quantity:              input.Quantity,
+				Unit:                  firstNonEmptyTrade(input.Unit, existing[input.OrderItemID].Unit),
+				SalesPrice:            input.SalesPrice,
+				WeightKG:              input.WeightKG,
+				SourceCallableQuoteID: input.SourceCallableQuoteID,
+			})
+		}
+	}
+
+	// Validate & expand callable quote references for existing lines before any writes
+	// so cross-salesperson invocations fail closed with ErrTradeCallableQuoteForbidden.
+	existingCallablePrepared := make(map[int64]model.TradeOrderItem, len(existingCallableIDs))
+	existingCallableExtraImages := make(map[int64][]int64, len(existingCallableIDs))
+	if len(existingCallableRequests) > 0 {
+		preparedExisting, extraExistingImgs, prepErr := s.prepareOrderItemsWithCallableQuotes(userID, access, existingCallableRequests)
+		if prepErr != nil {
+			return nil, prepErr
+		}
+		for idx, itemID := range existingCallableIDs {
+			existingCallablePrepared[itemID] = preparedExisting[idx]
+			if imgs := extraExistingImgs[idx]; len(imgs) > 0 {
+				existingCallableExtraImages[itemID] = imgs
+			}
+		}
 	}
 
 	// New lines go in first so removing lines never empties the order.
+	callableCarriedItemIDs := make(map[int64]bool)
 	if len(newRequests) > 0 {
-		added, err := buildTradeOrderItems(newRequests)
+		added, extraImages, err := s.prepareOrderItemsWithCallableQuotes(userID, access, newRequests)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.repo.AddOrderItems(orderID, added); err != nil {
 			return nil, err
 		}
+		if len(extraImages) > 0 {
+			if err := s.attachRequestedItemImagesWithExtra(userID, orderID, added, newRequests, extraImages); err != nil {
+				return nil, err
+			}
+		}
 		for index := range added {
 			updates[added[index].ID] = newInputs[index]
+			if newInputs[index].SourceCallableQuoteID != nil && *newInputs[index].SourceCallableQuoteID > 0 {
+				callableCarriedItemIDs[added[index].ID] = true
+			}
 		}
 	}
 	for id := range removed {
@@ -300,17 +364,64 @@ func (s *TradeService) UpdateOrderPricing(userID, orderID int64, request *model.
 		if !ok {
 			continue
 		}
-		sku, productName, _ := normalizeTradeItemIdentity(input.SKU, input.ProductName)
-		item.SKU, item.ProductName = sku, productName
-		item.Specification = strings.TrimSpace(input.Specification)
+		if prepared, hasPrepared := existingCallablePrepared[item.ID]; hasPrepared {
+			callableCarriedItemIDs[item.ID] = true
+			if item.WeightKG <= 0 && prepared.WeightKG > 0 {
+				item.WeightKG = prepared.WeightKG
+			}
+			if item.QuotedPrice <= 0 && prepared.QuotedPrice > 0 {
+				item.QuotedPrice = prepared.QuotedPrice
+			}
+			if prepared.PurchasePrice > 0 {
+				item.PurchasePrice = prepared.PurchasePrice
+				item.PurchaseCurrency = firstNonEmptyTrade(prepared.PurchaseCurrency, "CNY")
+			}
+			if prepared.SupplierName != "" {
+				item.SupplierName = prepared.SupplierName
+			}
+			if prepared.SupplierWebsiteName != "" {
+				item.SupplierWebsiteName = prepared.SupplierWebsiteName
+			}
+			if prepared.SupplierLink != "" {
+				item.SupplierLink = prepared.SupplierLink
+			}
+		}
+		if strings.TrimSpace(input.SKU) != "" || strings.TrimSpace(input.ProductName) != "" {
+			sku, productName, _ := normalizeTradeItemIdentity(input.SKU, input.ProductName)
+			item.SKU, item.ProductName = sku, productName
+		}
+		if strings.TrimSpace(input.Specification) != "" || !callableCarriedItemIDs[item.ID] {
+			item.Specification = strings.TrimSpace(input.Specification)
+		}
 		item.Quantity = input.Quantity
 		item.Unit = firstNonEmptyTrade(strings.TrimSpace(input.Unit), item.Unit, "件")
 		if item.Status == "" || item.Status == "pending" {
 			item.Status = "客户确认"
 		}
-		applyTradeItemPricing(item, input, withCost, order.Stage)
+		effectiveInput := input
+		if callableCarriedItemIDs[item.ID] {
+			if effectiveInput.SalesPrice <= 0 && item.QuotedPrice > 0 {
+				effectiveInput.SalesPrice = item.QuotedPrice
+			}
+			if withCost {
+				effectiveInput.SupplierName = firstNonEmptyTrade(effectiveInput.SupplierName, item.SupplierName)
+				effectiveInput.PurchaseCurrency = firstNonEmptyTrade(effectiveInput.PurchaseCurrency, item.PurchaseCurrency)
+				effectiveInput.PurchasePrice = firstNonZeroTrade(effectiveInput.PurchasePrice, item.PurchasePrice)
+			}
+		}
+		applyTradeItemPricing(item, effectiveInput, withCost, order.Stage)
 		if err := s.repo.SaveOrderItem(item); err != nil {
 			return nil, err
+		}
+		if imgs := existingCallableExtraImages[item.ID]; len(imgs) > 0 {
+			if err := s.attachRequestedItemImagesWithExtra(
+				userID, orderID,
+				[]model.TradeOrderItem{*item},
+				[]model.CreateTradeOrderItemRequest{{}},
+				map[int][]int64{0: imgs},
+			); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.repo.UpdateOrderPricingHeader(orderID, currency, normalizeTradeOrderRate(currency, rate), nonNegativeTradeValue(fee), paymentMethod); err != nil {

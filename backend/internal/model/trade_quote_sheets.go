@@ -8,8 +8,9 @@ type TradeQuoteSheetColumnMap struct {
 	SKU           *int `json:"sku,omitempty"`
 	SupplierPrice *int `json:"supplier_price,omitempty"`
 	SalesPrice    *int `json:"sales_price,omitempty"`
-	SupplierName  *int `json:"supplier_name,omitempty"`
-	SupplierLink  *int `json:"supplier_link,omitempty"`
+	SupplierName        *int `json:"supplier_name,omitempty"`
+	SupplierWebsiteName *int `json:"supplier_website_name,omitempty"`
+	SupplierLink        *int `json:"supplier_link,omitempty"`
 	QuoteDate     *int `json:"quote_date,omitempty"`
 	OrderDate     *int `json:"order_date,omitempty"`
 	CustomerName  *int `json:"customer_name,omitempty"`
@@ -121,8 +122,9 @@ type TradeQuoteSheetMatch struct {
 	SalesPrice       float64 `json:"sales_price,omitempty"`
 	SalesPriceRaw    string  `json:"sales_price_raw,omitempty"`
 	SalesCurrency    string  `json:"sales_currency,omitempty"`
-	SupplierName     string  `json:"supplier_name,omitempty"`
-	SupplierLink     string  `json:"supplier_link,omitempty"`
+	SupplierName        string  `json:"supplier_name,omitempty"`
+	SupplierWebsiteName string  `json:"supplier_website_name,omitempty"`
+	SupplierLink        string  `json:"supplier_link,omitempty"`
 	QuoteDate        string  `json:"quote_date,omitempty"`
 	DateInherited    bool    `json:"date_inherited,omitempty"`
 	CustomerName     string  `json:"customer_name,omitempty"`
@@ -145,6 +147,7 @@ type TradeQuoteSheetSearchResponse struct {
 	CanViewSupplierPricing bool                   `json:"can_view_supplier_pricing"`
 	CanViewCustomerPricing bool                   `json:"can_view_customer_pricing"`
 	CanViewSupplierDetails bool                   `json:"can_view_supplier_details"`
+	CanViewProfit          bool                   `json:"can_view_profit"`
 	CanManageBindings      bool                   `json:"can_manage_bindings"`
 	RequireSpecificSKU     bool                   `json:"require_specific_sku"`
 	MinQueryLength         int                    `json:"min_query_length,omitempty"`
@@ -181,6 +184,7 @@ type TradeQuoteSheetBatchMatchResponse struct {
 	BindingCount           int                                    `json:"binding_count"`
 	CanViewSupplierPricing bool                                   `json:"can_view_supplier_pricing"`
 	CanViewCustomerPricing bool                                   `json:"can_view_customer_pricing"`
+	CanViewProfit          bool                                   `json:"can_view_profit"`
 	CanManageBindings      bool                                   `json:"can_manage_bindings"`
 	Results                map[string]TradeQuoteSheetBatchSummary `json:"results"`
 }

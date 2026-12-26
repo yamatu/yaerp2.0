@@ -24,10 +24,10 @@ func TestConvertQuoteToOrderTxUsesDistinctTypedFreightParams(t *testing.T) {
 	now := time.Now()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT order_no, title, stage\s+FROM trade_orders`).
+	mock.ExpectQuery(`SELECT customer_id, order_no, title, stage\s+FROM trade_orders`).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"order_no", "title", "stage"}).
-			AddRow("FT-20261225-000042", "Quote Test", model.TradeStageQuotation))
+		WillReturnRows(sqlmock.NewRows([]string{"customer_id", "order_no", "title", "stage"}).
+			AddRow(int64(5), "FT-20261225-000042", "Quote Test", model.TradeStageQuotation))
 
 	// Regression assertion for `pq: inconsistent types deduced for parameter $4`:
 	// freight_amount (NUMERIC) uses $4::numeric while cancel_freight_refund (DOUBLE PRECISION)
@@ -62,6 +62,10 @@ func TestConvertQuoteToOrderTxUsesDistinctTypedFreightParams(t *testing.T) {
 
 	mock.ExpectExec(`UPDATE trade_orders SET\s+followup_status = 'won'`).
 		WithArgs(int64(42), now, "客户确认转单").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectExec(`UPDATE trade_customers\s+SET cooperation_stage = 'cooperating'`).
+		WithArgs(int64(5), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectCommit()
@@ -128,9 +132,9 @@ func TestSelectSupplierQuoteUsesExplicitNumericAndTextCasts(t *testing.T) {
 	mock.ExpectQuery(`SELECT q\.order_item_id,COALESCE\(s\.name,''\)`).
 		WithArgs(int64(55), int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"order_item_id", "name", "supplier_link", "unit_price", "currency",
+			"order_item_id", "name", "supplier_website_name", "supplier_link", "unit_price", "currency",
 			"quote_currency", "quoted_unit_price", "exchange_rate", "weight_kg",
-		}).AddRow(int64(300), "Factory A", "https://example.com", 450.0, "CNY", "USD", 120.0, 7.2, 1.5))
+		}).AddRow(int64(300), "Factory A", "淘宝", "https://example.com", 450.0, "CNY", "USD", 120.0, 7.2, 1.5))
 
 	mock.ExpectExec(`UPDATE trade_supplier_quotes SET is_selected=FALSE`).
 		WithArgs(int64(10), int64(300)).
@@ -138,8 +142,8 @@ func TestSelectSupplierQuoteUsesExplicitNumericAndTextCasts(t *testing.T) {
 	mock.ExpectExec(`UPDATE trade_supplier_quotes SET is_selected=TRUE`).
 		WithArgs(int64(55)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`weight_kg=CASE WHEN \$6::numeric > 0 THEN \$6::numeric ELSE weight_kg END,\s+quoted_price=CASE WHEN \$7::numeric > 0 THEN \$7::numeric ELSE quoted_price END`).
-		WithArgs(int64(300), "Factory A", "https://example.com", 450.0, "CNY", 1.5, 120.0).
+	mock.ExpectExec(`weight_kg=CASE WHEN \$7::numeric > 0 THEN \$7::numeric ELSE weight_kg END,\s+quoted_price=CASE WHEN \$8::numeric > 0 THEN \$8::numeric ELSE quoted_price END`).
+		WithArgs(int64(300), "Factory A", "淘宝", "https://example.com", 450.0, "CNY", 1.5, 120.0).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`currency=CASE WHEN quote_exchange_rate_cny <= 0 AND \$2::text <> '' THEN \$2::text ELSE currency END`).
 		WithArgs(int64(10), "USD", 7.2).
@@ -306,6 +310,80 @@ func TestListItemImagesByOrder(t *testing.T) {
 	if len(images) != 1 || images[0].OrderItemID != 201 || images[0].ContentHash != "abc123" || !strings.EqualFold(images[0].Source, "inquiry") {
 		t.Fatalf("unexpected images: %+v", images)
 	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestAdvanceOrderCustomerCooperationLifecycle(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+
+	r := NewTradeRepo(db)
+
+	// 1. inquiry -> supplier_quote (pre-deal quote stage): must NOT promote customer to cooperating
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT owner_id, customer_id, order_no, title, stage`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_id", "customer_id", "order_no", "title", "stage"}).
+			AddRow(int64(11), int64(50), "FT-10", "Quote 10", model.TradeStageInquiry))
+	mock.ExpectExec(`UPDATE trade_orders SET stage = \$2`).
+		WithArgs(int64(10), model.TradeStageSupplierQuote, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO trade_order_stage_events`).
+		WithArgs(int64(10), model.TradeStageInquiry, model.TradeStageSupplierQuote, int64(11), "送采购询价", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := r.AdvanceOrder(10, 11, true, model.TradeStageInquiry, model.TradeStageSupplierQuote, "送采购询价"); err != nil {
+		t.Fatalf("AdvanceOrder inquiry->supplier_quote failed: %v", err)
+	}
+
+	// 2. quotation -> purchase (real order): MUST promote customer 50 to 'cooperating'
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT owner_id, customer_id, order_no, title, stage`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_id", "customer_id", "order_no", "title", "stage"}).
+			AddRow(int64(11), int64(50), "FT-10", "Quote 10", model.TradeStageQuotation))
+	mock.ExpectExec(`UPDATE trade_orders SET stage = \$2`).
+		WithArgs(int64(10), model.TradeStagePurchase, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO trade_order_stage_events`).
+		WithArgs(int64(10), model.TradeStageQuotation, model.TradeStagePurchase, int64(11), "成交采购", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`UPDATE trade_customers\s+SET cooperation_stage = 'cooperating'`).
+		WithArgs(int64(50), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := r.AdvanceOrder(10, 11, true, model.TradeStageQuotation, model.TradeStagePurchase, "成交采购"); err != nil {
+		t.Fatalf("AdvanceOrder quotation->purchase failed: %v", err)
+	}
+
+	// 3. purchase -> cancelled: MUST recompute customer cooperation_stage
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT owner_id, customer_id, order_no, title, stage`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_id", "customer_id", "order_no", "title", "stage"}).
+			AddRow(int64(11), int64(50), "FT-10", "Quote 10", model.TradeStagePurchase))
+	mock.ExpectExec(`UPDATE trade_orders SET stage = \$2`).
+		WithArgs(int64(10), model.TradeStageCancelled, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO trade_order_stage_events`).
+		WithArgs(int64(10), model.TradeStagePurchase, model.TradeStageCancelled, int64(11), "取消订单", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`UPDATE trade_customers c\s+SET cooperation_stage = CASE`).
+		WithArgs(int64(50)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := r.AdvanceOrder(10, 11, true, model.TradeStagePurchase, model.TradeStageCancelled, "取消订单"); err != nil {
+		t.Fatalf("AdvanceOrder purchase->cancelled failed: %v", err)
+	}
+
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}

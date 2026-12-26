@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, History, ImageOff, Loader2, Search, X } from "lucide-react";
+import { Check, ExternalLink, History, ImageOff, Loader2, Search, X } from "lucide-react";
 import api from "@/lib/api";
+import { formatUserDisplayName } from "@/lib/formatUserName";
+import { safeExternalHttpUrl } from "@/lib/tradeQuotePricing";
 import type {
   TradeSupplier,
   TradeSupplierQuoteHistoryRecord,
@@ -264,7 +266,34 @@ export function SupplierQuoteHistoryPickerModal({
                         </div>
                       </td>
                       <td className="px-3 py-2">
-                        <div className="font-medium text-slate-800">{rec.supplier_name || "未填供应商"}</div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {rec.supplier_website_name && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                              {rec.supplier_website_name}
+                            </span>
+                          )}
+                          {(() => {
+                            const safeLink = safeExternalHttpUrl(rec.supplier_link);
+                            if (safeLink) {
+                              return (
+                                <a
+                                  href={safeLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 font-medium text-[#2F567E] hover:underline"
+                                >
+                                  <span>{rec.supplier_name || "商品链接"}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                </a>
+                              );
+                            }
+                            return (
+                              <span className="font-medium text-slate-800">
+                                {rec.supplier_name || "未填供应商"}
+                              </span>
+                            );
+                          })()}
+                        </div>
                         {rec.supplier_code && (
                           <div className="text-[10px] text-slate-400">{rec.supplier_code}</div>
                         )}
@@ -273,6 +302,14 @@ export function SupplierQuoteHistoryPickerModal({
                         <div className="font-bold tabular-nums text-[#2F567E]">
                           {formatMoney(rec.currency, rec.unit_price)}
                         </div>
+                        {(rec.quoted_unit_price || 0) > 0 && (
+                          <div className="mt-0.5 text-[10px] font-semibold tabular-nums text-sky-700">
+                            对外 {formatMoney(rec.quote_currency || "USD", rec.quoted_unit_price || 0)}
+                          </div>
+                        )}
+                        {(rec.weight_kg || 0) > 0 && (
+                          <div className="text-[10px] text-slate-500">{rec.weight_kg} kg</div>
+                        )}
                         {rec.is_selected && (
                           <span className="mt-0.5 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                             已采用
@@ -298,6 +335,11 @@ export function SupplierQuoteHistoryPickerModal({
                       <td className="px-3 py-2 text-slate-500">
                         <div className="tabular-nums">{formatDate(rec.quoted_at)}</div>
                         <div className="font-mono text-[10px] text-slate-400">{rec.order_no}</div>
+                        {rec.salesperson_name && (
+                          <div className="text-[10px] text-[#2F567E]">
+                            询价：{formatUserDisplayName(rec.salesperson_name)}
+                          </div>
+                        )}
                       </td>
                       <td className="max-w-[160px] truncate px-3 py-2 text-slate-500" title={rec.notes}>
                         {rec.notes || "-"}

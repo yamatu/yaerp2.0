@@ -167,9 +167,18 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		if entry.MOQ < 0 || entry.LeadTimeDays < 0 || entry.WeightKG < 0 {
 			return nil, fmt.Errorf("第 %d 条报价的 MOQ、交期或重量不能小于零", row)
 		}
+		websiteName := strings.TrimSpace(entry.SupplierWebsiteName)
+		if len([]rune(websiteName)) > 120 {
+			return nil, fmt.Errorf("第 %d 条报价的供应商网站名称不能超过 120 字", row)
+		}
 		cleanLink, linkErr := sanitizeSupplierLink(entry.SupplierLink)
 		if linkErr != nil {
 			return nil, fmt.Errorf("第 %d 条报价：%w", row, linkErr)
+		}
+		if entry.SalespersonID != nil && *entry.SalespersonID > 0 && s.userRepo != nil {
+			if sp, spErr := s.userRepo.GetByID(*entry.SalespersonID); spErr != nil || sp == nil || sp.Status != 1 {
+				return nil, fmt.Errorf("第 %d 条报价指定的询价业务员不存在或已停用", row)
+			}
 		}
 		validUntil, err := parseTradeDate(entry.ValidUntil)
 		if err != nil {
@@ -186,10 +195,12 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 
 		quote := pendingQuote{
 			request: model.UpsertTradeSupplierQuoteRequest{
-				OrderItemID:     entry.OrderItemID,
-				SupplierID:      entry.SupplierID,
-				SupplierLink:    cleanLink,
-				Currency:        strings.ToUpper(strings.TrimSpace(entry.Currency)),
+				OrderItemID:         entry.OrderItemID,
+				SupplierID:          entry.SupplierID,
+				SupplierWebsiteName: websiteName,
+				SupplierLink:        cleanLink,
+				SalespersonID:       entry.SalespersonID,
+				Currency:            strings.ToUpper(strings.TrimSpace(entry.Currency)),
 				UnitPrice:       entry.UnitPrice,
 				QuoteCurrency:   strings.ToUpper(strings.TrimSpace(entry.QuoteCurrency)),
 				ExchangeRate:    entry.ExchangeRate,
@@ -246,6 +257,9 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		}
 		if supplier != nil {
 			quote.request.SupplierID = supplier.ID
+			if quote.request.SupplierWebsiteName == "" {
+				quote.request.SupplierWebsiteName = supplier.WebsiteName
+			}
 			if quote.request.Currency == "" {
 				quote.request.Currency = defaultTradeSupplierQuoteCurrency(supplier)
 			}
@@ -291,15 +305,19 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 			return nil, fmt.Errorf("供应商「%s」不存在，当前岗位没有新增供应商的权限", toCreate[createOrder[0]])
 		}
 		currencies := make(map[string]string, len(createOrder))
+		websites := make(map[string]string, len(createOrder))
 		for _, quote := range pending {
 			if quote.newName != "" && currencies[quote.newName] == "" {
 				currencies[quote.newName] = quote.request.Currency
+			}
+			if quote.newName != "" && websites[quote.newName] == "" && quote.request.SupplierWebsiteName != "" {
+				websites[quote.newName] = quote.request.SupplierWebsiteName
 			}
 		}
 		for _, key := range createOrder {
 			supplier := &model.TradeSupplier{
 				OwnerID: userID, Name: toCreate[key], CompanyName: toCreate[key],
-				DefaultCurrency: firstNonEmptyTrade(currencies[key], "CNY"), Status: "active",
+				DefaultCurrency: firstNonEmptyTrade(currencies[key], "CNY"), WebsiteName: websites[key], Status: "active",
 				Notes: fmt.Sprintf("录入 %s 供应商报价时自动新增", order.OrderNo),
 			}
 			if err := s.repo.CreateSupplier(userID, supplier); err != nil {
@@ -333,19 +351,25 @@ func (s *TradeService) SaveSupplierQuotes(userID, orderID int64, request *model.
 		}
 		s.autoSelectMissingSupplierQuotes(orderID, userID)
 
-		// Append-only write-back to primary bound quote sheet (never modifies/deletes existing rows).
+		// Mirror every saved supplier quote into trade_procurement_quotes (under
+		// COALESCE(salesperson_id, order.owner_id)) and append-only sync to bound sheet.
 		appendEntries := make([]quoteSheetAppendEntry, 0, len(createdIDs))
 		for index, quoteID := range createdIDs {
-			if index >= len(pending) || !pending[index].syncToSheet {
-				continue
-			}
 			savedQuote, getErr := s.repo.GetSupplierQuote(orderID, quoteID)
 			if getErr != nil || savedQuote == nil {
 				continue
 			}
+			var linkedItem *model.TradeOrderItem
+			if index < len(pending) {
+				linkedItem = pending[index].item
+			}
+			s.syncSupplierQuoteToProcurementPool(userID, order, linkedItem, savedQuote)
+			if index >= len(pending) || !pending[index].syncToSheet {
+				continue
+			}
 			qty := 1.0
-			if pending[index].item != nil && pending[index].item.Quantity > 0 {
-				qty = pending[index].item.Quantity
+			if linkedItem != nil && linkedItem.Quantity > 0 {
+				qty = linkedItem.Quantity
 			}
 			appendEntries = append(appendEntries, quoteSheetAppendEntry{
 				Quote:        *savedQuote,

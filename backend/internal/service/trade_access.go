@@ -429,12 +429,21 @@ func (s *TradeService) AuthorizeTradeAttachment(userID, attachmentID int64) (boo
 	if err != nil {
 		return false, false, err
 	}
-	if len(inspectionOrderIDs) == 0 && len(itemImageRefs) == 0 {
+	procQuoteRefs, err := s.repo.ListProcurementQuoteAttachmentRefs(attachmentID)
+	if err != nil {
+		return false, false, err
+	}
+	if len(inspectionOrderIDs) == 0 && len(itemImageRefs) == 0 && len(procQuoteRefs) == 0 {
 		return false, false, nil
 	}
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
 		return true, false, err
+	}
+	for _, ref := range procQuoteRefs {
+		if access.profile.CanViewAllOrders || canManageProcurementQuotes(access) || ref.SalespersonID == userID {
+			return true, true, nil
+		}
 	}
 	for _, orderID := range inspectionOrderIDs {
 		order, orderErr := s.repo.GetOrder(orderID, userID, true)
@@ -624,6 +633,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 	} else if !orderAccess.CanViewSupplierPricing {
 		for index := range order.SupplierQuotes {
 			quote := &order.SupplierQuotes[index]
+			quote.SupplierWebsiteName = ""
 			quote.SupplierLink = ""
 			quote.Currency = ""
 			quote.UnitPrice = 0
@@ -636,8 +646,9 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 			quote.Notes = ""
 		}
 	} else if !orderAccess.CanViewProfit {
-		// Strictly hide selling markup %, customer quoted unit price, and CNY
-		// profit figures from procurement-only roles in ALL stages (including quote stages).
+		// Strictly hide selling markup %, quoted selling price, and CNY profit
+		// figures from procurement-only roles in ALL stages so buyers cannot
+		// back-calculate margins.
 		for index := range order.SupplierQuotes {
 			quote := &order.SupplierQuotes[index]
 			quote.MarkupPercent = 0
@@ -656,6 +667,7 @@ func (s *TradeService) redactTradeOrder(userID int64, order *model.TradeOrder, a
 		}
 		if !orderAccess.CanViewSupplier {
 			item.SupplierName = ""
+			item.SupplierWebsiteName = ""
 			item.SupplierLink = ""
 		}
 		if !orderAccess.CanViewSupplierPricing {

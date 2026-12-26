@@ -443,8 +443,9 @@ func TestQuoteSheetAntiDumpAndSalesSpecificSKUCostReference(t *testing.T) {
 		t.Fatalf("procurement should keep clickable supplier link, got %q", skuMatches[0].SupplierLink)
 	}
 
-	// 2. Salesperson with allowSalesCostRef=true searching a SPECIFIC SKU sees BOTH historical cost & marked-up selling price,
-	//    while NEVER seeing master sheet, supplier name, supplier link, customer name, or notes!
+	// 2. Salesperson searching a SPECIFIC SKU sees ONLY callable selling price & weight,
+	//    and STRICTLY NEVER sees supplier cost, exchange rate, profit, supplier name/website/link,
+	//    master sheet, customer name, or notes — even if allowSalesCostRef is set true on scope!
 	salesScope, _ := resolveQuoteSheetAccessScope(model.TradeAccessProfile{CanViewCustomerPricing: true})
 	salesScope.allowSalesCostRef = true
 	if m, _, _ := searchQuoteSheetIndexedRows(rows, "", "", 0, "newest", 50, salesScope); len(m) != 0 {
@@ -458,11 +459,11 @@ func TestQuoteSheetAntiDumpAndSalesSpecificSKUCostReference(t *testing.T) {
 		t.Fatalf("expected 1 sales specific SKU match and 0 suppliers, got len=%d sups=%v", len(sMatches), sSups)
 	}
 	got := sMatches[0]
-	if got.SupplierPrice != 4150 || got.SalesPrice != 890 || got.WeightKG != "3.2" {
-		t.Fatalf("expected sales SKU lookup to see cost ref + sales price + weight, got %+v", got)
+	if got.SalesPrice != 890 || got.WeightKG != "3.2" {
+		t.Fatalf("expected sales SKU lookup to see callable sales price + weight, got %+v", got)
 	}
-	if got.SupplierName != "" || got.SupplierLink != "" || got.CustomerName != "" || got.Notes != "" || got.WorkbookID != 0 || got.SheetID != 0 {
-		t.Fatalf("sales SKU lookup leaked restricted fields: %+v", got)
+	if got.SupplierPrice != 0 || got.SupplierName != "" || got.SupplierWebsiteName != "" || got.SupplierLink != "" || got.ExchangeRate != "" || got.Profit != "" || got.CustomerName != "" || got.Notes != "" || got.WorkbookID != 0 || got.SheetID != 0 {
+		t.Fatalf("sales SKU lookup leaked restricted cost/supplier fields: %+v", got)
 	}
 }
 

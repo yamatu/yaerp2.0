@@ -1021,8 +1021,17 @@ func (r *ERPCRMBuyingRepo) ConvertOpportunityToTradeOrderTx(
 		return 0, "", fmt.Errorf("insert trade_order_stage_events: %w", err)
 	}
 
-	if _, err := r.execer(tx).ExecContext(ctx, `UPDATE trade_customers SET status = 'active', updated_at = NOW() WHERE id = $1`, customerID); err != nil {
-		return 0, "", err
+	if isTradeRealOrderStage(stage) {
+		if _, err := r.execer(tx).ExecContext(ctx, `
+			UPDATE trade_customers
+			   SET cooperation_stage = 'cooperating',
+			       first_order_at = COALESCE(first_order_at, NOW()),
+			       status = CASE WHEN status = 'lead' THEN 'active' ELSE status END,
+			       updated_at = NOW()
+			 WHERE id = $1
+		`, customerID); err != nil {
+			return 0, "", err
+		}
 	}
 
 	if _, err := r.execer(tx).ExecContext(ctx, `

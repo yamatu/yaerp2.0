@@ -429,11 +429,17 @@ func (s *TradeService) ListSupplierQuoteHistory(userID int64, search string, sup
 	if len(records) > 0 {
 		itemIDs := make([]int64, 0, len(records))
 		seen := make(map[int64]struct{}, len(records))
-		for _, rec := range records {
-			if rec.OrderItemID > 0 {
-				if _, ok := seen[rec.OrderItemID]; !ok {
-					seen[rec.OrderItemID] = struct{}{}
-					itemIDs = append(itemIDs, rec.OrderItemID)
+		for idx := range records {
+			// Procurement-only seats must not see confirmed customer deal selling
+			// prices on historical order_purchase rows.
+			if !access.profile.CanViewProfit && records[idx].Source == "order_purchase" {
+				records[idx].QuotedUnitPrice = 0
+				records[idx].QuoteCurrency = ""
+			}
+			if records[idx].OrderItemID > 0 {
+				if _, ok := seen[records[idx].OrderItemID]; !ok {
+					seen[records[idx].OrderItemID] = struct{}{}
+					itemIDs = append(itemIDs, records[idx].OrderItemID)
 				}
 			}
 		}

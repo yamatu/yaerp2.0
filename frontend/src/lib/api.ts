@@ -1,4 +1,13 @@
-import type { ApiResponse, TokenResponse } from '@/types'
+import type {
+  ApiResponse,
+  TokenResponse,
+  TradeCallableQuote,
+  TradeCustomer,
+  TradeOrder,
+  TradeProcurementQuote,
+  TradeProcurementQuoteImage,
+  TradeSalespersonOption,
+} from '@/types'
 import { clearSensitiveBrowserStorage } from './storageCleanup'
 import { getRealtimeClientId } from './realtimeClient'
 
@@ -585,4 +594,164 @@ export function isModuleDisabledResponse(res: unknown): boolean {
 }
 
 export const api = new ApiClient()
+
+export interface TradeCustomerListParams {
+  cooperation_stage?: 'cooperating' | 'unconverted' | 'all'
+  owner_id?: number
+  search?: string
+}
+
+export interface TradeProcurementQuoteListParams {
+  salesperson_id?: number
+  supplier_id?: number
+  supplier_website_name?: string
+  search?: string
+  limit?: number
+}
+
+export interface TradeProcurementQuoteUpsertPayload {
+  salesperson_id: number
+  order_id?: number | null
+  order_item_id?: number | null
+  sku: string
+  product_name?: string
+  specification?: string
+  quantity?: number
+  unit?: string
+  supplier_id?: number | null
+  supplier_name?: string
+  supplier_website_name?: string
+  supplier_link?: string
+  cost_currency?: string
+  cost_unit_price: number
+  exchange_rate?: number
+  markup_percent?: number
+  callable_currency?: string
+  callable_unit_price: number
+  weight_kg?: number
+  moq?: number
+  lead_time_days?: number
+  valid_until?: string | null
+  internal_notes?: string
+  public_notes?: string
+  image_attachment_ids?: number[]
+}
+
+export interface TradeCallableQuoteListParams {
+  salesperson_id?: number
+  search?: string
+  limit?: number
+}
+
+function unwrapList<T>(raw: unknown): T[] {
+  if (Array.isArray(raw)) return raw as T[]
+  if (raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items)) {
+    return (raw as { items: T[] }).items
+  }
+  return []
+}
+
+export const tradeAPI = {
+  async listCustomers(params: TradeCustomerListParams = {}): Promise<ApiResponse<TradeCustomer[]>> {
+    const query = new URLSearchParams()
+    if (params.cooperation_stage) query.set('cooperation_stage', params.cooperation_stage)
+    if (params.owner_id && params.owner_id > 0) query.set('owner_id', String(params.owner_id))
+    if (params.search && params.search.trim()) query.set('search', params.search.trim())
+    const qs = query.toString()
+    return api.get<TradeCustomer[]>(`/trade/customers${qs ? `?${qs}` : ''}`)
+  },
+
+  async listSalespersons(): Promise<ApiResponse<TradeSalespersonOption[]>> {
+    const res = await api.get<TradeSalespersonOption[] | { items?: TradeSalespersonOption[] }>(
+      '/trade/salespersons',
+    )
+    return {
+      ...res,
+      data: unwrapList<TradeSalespersonOption>(res.data),
+    }
+  },
+
+  async updateOrderOwner(orderId: number, ownerId: number): Promise<ApiResponse<TradeOrder>> {
+    return api.put<TradeOrder>(`/trade/orders/${orderId}/owner`, { owner_id: ownerId })
+  },
+
+  async listProcurementQuotes(
+    params: TradeProcurementQuoteListParams = {},
+  ): Promise<ApiResponse<TradeProcurementQuote[]>> {
+    const query = new URLSearchParams()
+    if (params.salesperson_id && params.salesperson_id > 0) {
+      query.set('salesperson_id', String(params.salesperson_id))
+    }
+    if (params.supplier_id && params.supplier_id > 0) {
+      query.set('supplier_id', String(params.supplier_id))
+    }
+    if (params.supplier_website_name && params.supplier_website_name.trim()) {
+      query.set('supplier_website_name', params.supplier_website_name.trim())
+    }
+    if (params.search && params.search.trim()) query.set('search', params.search.trim())
+    if (params.limit && params.limit > 0) query.set('limit', String(params.limit))
+    const qs = query.toString()
+    const res = await api.get<TradeProcurementQuote[] | { items?: TradeProcurementQuote[] }>(
+      `/trade/procurement-quotes${qs ? `?${qs}` : ''}`,
+    )
+    return {
+      ...res,
+      data: unwrapList<TradeProcurementQuote>(res.data),
+    }
+  },
+
+  async createProcurementQuote(
+    payload: TradeProcurementQuoteUpsertPayload,
+  ): Promise<ApiResponse<TradeProcurementQuote>> {
+    return api.post<TradeProcurementQuote>('/trade/procurement-quotes', payload)
+  },
+
+  async updateProcurementQuote(
+    id: number,
+    payload: TradeProcurementQuoteUpsertPayload,
+  ): Promise<ApiResponse<TradeProcurementQuote>> {
+    return api.put<TradeProcurementQuote>(`/trade/procurement-quotes/${id}`, payload)
+  },
+
+  async deleteProcurementQuote(id: number): Promise<ApiResponse<unknown>> {
+    return api.delete<unknown>(`/trade/procurement-quotes/${id}`)
+  },
+
+  async uploadProcurementQuoteImage(
+    id: number,
+    file: File,
+  ): Promise<ApiResponse<TradeProcurementQuoteImage>> {
+    const formData = new FormData()
+    formData.append('file', file)
+    return api.form<TradeProcurementQuoteImage>(
+      `/trade/procurement-quotes/${id}/images`,
+      formData,
+      'POST',
+    )
+  },
+
+  async deleteProcurementQuoteImage(id: number, imageId: number): Promise<ApiResponse<unknown>> {
+    return api.delete<unknown>(`/trade/procurement-quotes/${id}/images/${imageId}`)
+  },
+
+  async listCallableQuotes(
+    params: TradeCallableQuoteListParams = {},
+  ): Promise<ApiResponse<TradeCallableQuote[]>> {
+    const query = new URLSearchParams()
+    if (params.salesperson_id && params.salesperson_id > 0) {
+      query.set('salesperson_id', String(params.salesperson_id))
+    }
+    if (params.search && params.search.trim()) query.set('search', params.search.trim())
+    if (params.limit && params.limit > 0) query.set('limit', String(params.limit))
+    const qs = query.toString()
+    const res = await api.get<TradeCallableQuote[] | { items?: TradeCallableQuote[] }>(
+      `/trade/callable-quotes${qs ? `?${qs}` : ''}`,
+    )
+    return {
+      ...res,
+      data: unwrapList<TradeCallableQuote>(res.data),
+    }
+  },
+}
+
 export default api

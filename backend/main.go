@@ -367,6 +367,7 @@ func main() {
 		}
 	})
 	recycleBinService.SetTradeOrderChangedHook(func(orderID int64) {
+		tradeService.SyncCustomerCooperationStageForOrder(orderID)
 		tradeService.InvalidateBossCache()
 		broadcastTradeOrderUpdate(orderID)
 	})

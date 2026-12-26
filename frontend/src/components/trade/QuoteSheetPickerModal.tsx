@@ -136,7 +136,8 @@ export function QuoteSheetPickerModal({
   const shortHint = useMemo(() => suggestShortKeyword(query), [query]);
 
   const stats = useMemo(() => {
-    const matches = data?.matches || [];
+    if (!data || data.can_view_supplier_pricing !== true) return null;
+    const matches = data.matches || [];
     const priced = matches.filter((m) => (m.supplier_price || 0) > 0);
     if (priced.length === 0) return null;
     let minItem = priced[0];
@@ -148,12 +149,24 @@ export function QuoteSheetPickerModal({
     }
     return {
       minPrice: minItem.supplier_price || 0,
-      minSupplier: minItem.supplier_name || "",
+      minSupplier: data.can_view_supplier_details === true ? minItem.supplier_name || "" : "",
       minCurrency: minItem.supplier_currency || "CNY",
       maxPrice,
       latestDate: matches.find((m) => m.quote_date)?.quote_date || "",
     };
   }, [data]);
+
+  const canViewProfit = Boolean(
+    data &&
+      (data.can_view_profit === true ||
+        (data.can_view_profit === undefined &&
+          data.can_manage_bindings === true &&
+          data.can_view_supplier_pricing === true &&
+          data.can_view_customer_pricing === true)),
+  );
+  const canViewSupplierDetails = Boolean(
+    data && data.can_view_supplier_pricing === true && data.can_view_supplier_details === true,
+  );
 
   const activeBindings = bindings.filter((b) => b.enabled);
 
@@ -250,7 +263,7 @@ export function QuoteSheetPickerModal({
                 <Clock className="h-3.5 w-3.5" />
                 最新优先
               </button>
-              {data?.can_view_supplier_pricing !== false && (
+              {data?.can_view_supplier_pricing === true && (
                 <button
                   type="button"
                   onClick={() => setSortBy("lowest")}
@@ -319,7 +332,7 @@ export function QuoteSheetPickerModal({
                 ))}
               </>
             )}
-            {data && data.suppliers.length > 1 && (
+            {canViewSupplierDetails && data && data.suppliers.length > 1 && (
               <>
                 <span className="ml-1 text-slate-400">按供应商筛选：</span>
                 <button
@@ -353,8 +366,8 @@ export function QuoteSheetPickerModal({
             )}
           </div>
 
-          {/* Summary Insight Strip */}
-          {stats && data && data.matches.length > 0 && (
+          {/* Summary Insight Strip (strictly gated on supplier pricing permission) */}
+          {stats && data && data.can_view_supplier_pricing === true && data.matches.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-teal-200/80 bg-teal-50/70 px-3 py-1.5 text-xs text-teal-900">
               <span>
                 共匹配 <strong>{data.total}</strong> 条历史记录
@@ -374,7 +387,7 @@ export function QuoteSheetPickerModal({
                   </>
                 )}
               </span>
-              {stats.minSupplier && (
+              {canViewSupplierDetails && stats.minSupplier && (
                 <span>
                   最低价供应商：<strong>{stats.minSupplier}</strong>
                 </span>
@@ -539,31 +552,47 @@ export function QuoteSheetPickerModal({
                             </div>
                           )}
 
-                          {data.can_view_supplier_details !== false &&
-                            (item.supplier_name || item.supplier_link) &&
+                          {canViewSupplierDetails &&
+                            (item.supplier_name || item.supplier_website_name || item.supplier_link) &&
                             (() => {
                               const safeLink = safeExternalHttpUrl(item.supplier_link);
                               if (safeLink) {
                                 return (
-                                  <a
-                                    href={safeLink}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-sky-50/70 px-2.5 py-1 text-xs font-semibold text-[#2F567E] hover:bg-sky-100/80 hover:underline"
-                                    title={`打开供应商/商品链接：${safeLink}`}
-                                  >
-                                    <Store className="h-3.5 w-3.5 shrink-0" />
-                                    <span className="max-w-[260px] truncate">
-                                      {item.supplier_name || "打开商品链接"}
-                                    </span>
-                                    <ExternalLink className="h-3 w-3 shrink-0" />
-                                  </a>
+                                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                                    {item.supplier_website_name && (
+                                      <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                        {item.supplier_website_name}
+                                      </span>
+                                    )}
+                                    <a
+                                      href={safeLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2F567E]/30 bg-sky-50/70 px-2.5 py-1 text-xs font-semibold text-[#2F567E] hover:bg-sky-100/80 hover:underline"
+                                      title={`打开供应商/商品链接：${safeLink}`}
+                                    >
+                                      <Store className="h-3.5 w-3.5 shrink-0" />
+                                      <span className="max-w-[260px] truncate">
+                                        {item.supplier_name || "打开商品链接"}
+                                      </span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  </div>
                                 );
                               }
                               return (
-                                <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
-                                  <Store className="h-3.5 w-3.5 text-[#2F567E]" />
-                                  {item.supplier_name}
+                                <div className="inline-flex flex-wrap items-center gap-1.5">
+                                  {item.supplier_website_name && (
+                                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                      {item.supplier_website_name}
+                                    </span>
+                                  )}
+                                  {item.supplier_name && (
+                                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-800">
+                                      <Store className="h-3.5 w-3.5 text-[#2F567E]" />
+                                      {item.supplier_name}
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })()}
@@ -585,7 +614,7 @@ export function QuoteSheetPickerModal({
                             </span>
                           )}
 
-                          {item.profit && (
+                          {canViewProfit && item.profit && (
                             <span className="rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700">
                               表内利润 {item.profit}
                             </span>

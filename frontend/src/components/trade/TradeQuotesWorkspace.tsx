@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowRightCircle,
   CalendarClock,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  UserCheck,
   X,
 } from "lucide-react";
 import {
@@ -22,8 +24,9 @@ import {
   getFollowupUrgency,
 } from "@/components/trade/TradeQuoteFollowupPanel";
 import { cleanDisplayText, getDistinctCompanyName } from "@/lib/trade/customerDisplay";
+import { formatSalespersonOptionLabel } from "@/lib/trade/procurementHelpers";
 import { formatUserDisplayName } from "@/lib/formatUserName";
-import type { TradeAccessProfile, TradeOrder } from "@/types";
+import type { TradeAccessProfile, TradeOrder, TradeSalespersonOption } from "@/types";
 
 type QuoteSubFilter = "all" | "pending_sourcing" | "quoting" | "due_followup" | "lost";
 
@@ -65,9 +68,12 @@ interface TradeQuotesWorkspaceProps {
   search: string;
   onSearchChange: (val: string) => void;
   tradeAccess: TradeAccessProfile | null;
+  salespersons?: TradeSalespersonOption[];
   currentUserID?: number;
   readOnly?: boolean;
   onCreateQuote: () => void;
+  onCreateProcurementQuote?: () => void;
+  onAssignOwner?: (order: TradeOrder, nextOwnerID: number) => Promise<void> | void;
   onOpenDetail: (order: TradeOrder) => void;
   onOpenSupplierQuote: (order: TradeOrder) => void;
   onOpenFollowup: (order: TradeOrder) => void;
@@ -80,9 +86,12 @@ export function TradeQuotesWorkspace({
   search,
   onSearchChange,
   tradeAccess,
+  salespersons = [],
   currentUserID,
   readOnly = false,
   onCreateQuote,
+  onCreateProcurementQuote,
+  onAssignOwner,
   onOpenDetail,
   onOpenSupplierQuote,
   onOpenFollowup,
@@ -91,6 +100,8 @@ export function TradeQuotesWorkspace({
   const [subFilter, setSubFilter] = useState<QuoteSubFilter>("all");
   const [expandedIDs, setExpandedIDs] = useState<Set<number>>(new Set());
   const [zoomPhoto, setZoomPhoto] = useState<string | null>(null);
+  const [workflowOpenMobile, setWorkflowOpenMobile] = useState(false);
+  const [assigningOwnerOrderID, setAssigningOwnerOrderID] = useState<number | null>(null);
 
   useEffect(() => {
     if (!zoomPhoto) return;
@@ -182,6 +193,23 @@ export function TradeQuotesWorkspace({
   }, [filtered]);
 
   const canCreate = !readOnly && Boolean(tradeAccess?.can_create_orders);
+  const canCreateProcurementQuote =
+    !readOnly &&
+    Boolean(onCreateProcurementQuote) &&
+    Boolean(
+      tradeAccess?.can_view_supplier_pricing ||
+        tradeAccess?.is_admin ||
+        tradeAccess?.is_manager,
+    );
+  const canAssignQuoteOwner =
+    !readOnly &&
+    Boolean(onAssignOwner) &&
+    salespersons.length > 0 &&
+    Boolean(
+      tradeAccess?.is_admin ||
+        tradeAccess?.is_manager ||
+        tradeAccess?.can_view_supplier_pricing,
+    );
   const canViewAnyCustomer = useMemo(
     () =>
       Boolean(
@@ -193,8 +221,60 @@ export function TradeQuotesWorkspace({
     [tradeAccess, quotes],
   );
 
+  const handleAssignOwner = async (quoteOrder: TradeOrder, nextOwnerID: number) => {
+    if (!onAssignOwner || !nextOwnerID || nextOwnerID === quoteOrder.owner_id) return;
+    setAssigningOwnerOrderID(quoteOrder.id);
+    try {
+      await onAssignOwner(quoteOrder, nextOwnerID);
+    } finally {
+      setAssigningOwnerOrderID(null);
+    }
+  };
+
   return (
     <div className="space-y-3">
+      {/* Concise 3-step workflow bar (compact 1-row on desktop, collapsible on mobile) */}
+      <div className="rounded-xl border border-[#2F567E]/20 bg-gradient-to-r from-[#2F567E]/[0.05] via-white to-amber-50/50 px-3 py-2">
+        <div className="flex items-center justify-between gap-2 md:hidden">
+          <span className="text-xs font-semibold text-[#2F567E]">
+            询价 → 采购核价 → 业务员调用报价（下单自动转合作中）
+          </span>
+          <button
+            type="button"
+            onClick={() => setWorkflowOpenMobile((v) => !v)}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600"
+          >
+            {workflowOpenMobile ? "收起" : "说明"}
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${workflowOpenMobile ? "rotate-180" : ""}`}
+            />
+          </button>
+        </div>
+        <div
+          className={`${workflowOpenMobile ? "mt-2 flex" : "hidden"} flex-col gap-1.5 text-xs md:flex md:flex-row md:flex-wrap md:items-center md:gap-2`}
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 font-medium text-slate-700 ring-1 ring-slate-200/80">
+            <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] font-bold text-white">
+              1
+            </span>
+            业务员询价（新客户存于「未成交客户」）
+          </span>
+          <ArrowRight className="hidden h-3.5 w-3.5 text-slate-400 md:inline" />
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50/90 px-2.5 py-1 font-medium text-amber-900 ring-1 ring-amber-200/80">
+            <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-600 text-[10px] font-bold text-white">
+              2
+            </span>
+            采购核价（填成本 / 网站 / 淘宝链接 / 重量 / 对外价，选归属业务员）
+          </span>
+          <ArrowRight className="hidden h-3.5 w-3.5 text-slate-400 md:inline" />
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50/90 px-2.5 py-1 font-medium text-emerald-900 ring-1 ring-emerald-200/80">
+            <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white">
+              3
+            </span>
+            业务员调用报价（不含成本）→ 下单自动转入「合作中」
+          </span>
+        </div>
+      </div>
       {/* KPI / Pipeline filter bar */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         {(
@@ -279,8 +359,18 @@ export function TradeQuotesWorkspace({
             </button>
           )}
         </label>
-        <div className="flex items-center gap-2 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>共 {filtered.length} 条报价</span>
+          {canCreateProcurementQuote && (
+            <button
+              type="button"
+              onClick={onCreateProcurementQuote}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 shadow-2xs hover:bg-amber-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增采购核价
+            </button>
+          )}
           {canCreate && (
             <button
               type="button"
@@ -330,11 +420,13 @@ export function TradeQuotesWorkspace({
                   <tr>
                     <th className="w-10 px-2.5 py-2.5" />
                     <th className="min-w-[200px] px-3 py-2.5">报价单 / 产品图</th>
-                    {canViewAnyCustomer && <th className="min-w-[130px] px-3 py-2.5">客户 / 业务员</th>}
+                    <th className="min-w-[155px] px-3 py-2.5">
+                      {canViewAnyCustomer ? "客户 / 询价业务员" : "询价业务员"}
+                    </th>
                     <th className="min-w-[200px] px-3 py-2.5">询价型号</th>
                     <th className="w-36 px-3 py-2.5">报价进度</th>
                     {canViewAnyCustomer && <th className="min-w-[200px] px-3 py-2.5">业务员跟进 / 下次提醒</th>}
-                    <th className="w-64 px-3 py-2.5 text-right">快捷操作</th>
+                    <th className="w-72 px-3 py-2.5 text-right">快捷操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -424,25 +516,57 @@ export function TradeQuotesWorkspace({
                             </div>
                           </div>
                         </td>
-                        {canViewAnyCustomer && (
-                          <td className="px-3 py-3">
-                            {rowCanViewCustomer ? (() => {
+                        <td className="px-3 py-3">
+                          {canViewAnyCustomer && (
+                            rowCanViewCustomer ? (() => {
                               const primaryName = cleanDisplayText(q.customer_name);
                               const secondaryCompany = getDistinctCompanyName(primaryName, q.customer_company);
                               return (
-                                <>
+                                <div className="mb-1">
                                   <div className="text-xs font-semibold text-slate-800">{primaryName}</div>
                                   {secondaryCompany && (
                                     <div className="max-w-[150px] truncate text-[11px] text-slate-400">{secondaryCompany}</div>
                                   )}
-                                </>
+                                </div>
                               );
                             })() : (
-                              <div className="text-xs text-slate-400">受限客户</div>
+                              <div className="mb-1 text-xs text-slate-400">受限客户</div>
+                            )
+                          )}
+                          <div className="flex items-center gap-1 text-[11px] text-slate-600">
+                            <UserCheck className="h-3 w-3 shrink-0 text-[#2F567E]" />
+                            {canAssignQuoteOwner && isActiveQuote ? (
+                              <div className="flex items-center gap-1">
+                                <select
+                                  aria-label={`修改 ${q.order_no} 询价业务员`}
+                                  value={q.owner_id || 0}
+                                  disabled={assigningOwnerOrderID === q.id}
+                                  onChange={(e) => void handleAssignOwner(q, Number(e.target.value))}
+                                  className="h-6 max-w-[125px] rounded border border-slate-200 bg-white px-1.5 text-[11px] font-semibold text-slate-800 outline-none focus:border-[#2F567E] disabled:opacity-50"
+                                >
+                                  {q.owner_id > 0 &&
+                                    !salespersons.some((sp) => sp.id === q.owner_id) && (
+                                      <option value={q.owner_id}>
+                                        {formatUserDisplayName(q.owner_name) || `用户 #${q.owner_id}`}
+                                      </option>
+                                    )}
+                                  {salespersons.map((sp) => (
+                                    <option key={sp.id} value={sp.id}>
+                                      {formatSalespersonOptionLabel(sp, currentUserID)}
+                                    </option>
+                                  ))}
+                                </select>
+                                {assigningOwnerOrderID === q.id && (
+                                  <Loader2 className="h-3 w-3 animate-spin text-[#2F567E]" />
+                                )}
+                              </div>
+                            ) : (
+                              <span className="rounded bg-[#2F567E]/8 px-1.5 py-0.5 font-semibold text-[#2F567E]">
+                                询价：{formatUserDisplayName(q.owner_name) || "未分配"}
+                              </span>
                             )}
-                            <div className="mt-0.5 text-[11px] text-slate-500">业务员：{formatUserDisplayName(q.owner_name) || "-"}</div>
-                          </td>
-                        )}
+                          </div>
+                        </td>
                         <td className="px-3 py-3">
                           <div className="flex flex-wrap gap-1">
                             {(q.items || []).slice(0, expanded ? 50 : 3).map((item) => (
@@ -553,11 +677,21 @@ export function TradeQuotesWorkspace({
                               <button
                                 type="button"
                                 onClick={() => onOpenSupplierQuote(q)}
-                                className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                                title="采购录入或修改供应商采购价（支持查历史采购价）"
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                title="采购填写供应商报价成本、网站名称、淘宝链接、重量与对外可调用报价"
                               >
                                 <DollarSign className="h-3 w-3" />
-                                录/改采购价
+                                填写采购核价（成本/网站/淘宝链接/重量）
+                              </button>
+                            )}
+                            {!canEditSupplier && isActiveQuote && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenDetail(q)}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-[#2F567E]/30 bg-[#2F567E]/8 px-2 text-xs font-semibold text-[#2F567E] hover:bg-[#2F567E]/15"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                调用核价 / 报客户
                               </button>
                             )}
                             {canManageFollowup && isActiveQuote && (
@@ -650,9 +784,39 @@ export function TradeQuotesWorkspace({
                       {rowCanViewCustomer && (
                         <div className="mt-1 text-sm font-semibold text-slate-900">
                           {cleanDisplayText(q.customer_name)}
-                          <span className="ml-1.5 text-xs font-normal text-slate-400">· {formatUserDisplayName(q.owner_name)}</span>
                         </div>
                       )}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="inline-flex items-center gap-1 rounded bg-[#2F567E]/8 px-1.5 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                          <UserCheck className="h-3 w-3" />
+                          询价业务员：
+                        </span>
+                        {canAssignQuoteOwner && isActiveQuote ? (
+                          <select
+                            aria-label={`修改 ${q.order_no} 询价业务员`}
+                            value={q.owner_id || 0}
+                            disabled={assigningOwnerOrderID === q.id}
+                            onChange={(e) => void handleAssignOwner(q, Number(e.target.value))}
+                            className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] font-semibold text-slate-800 outline-none focus:border-[#2F567E]"
+                          >
+                            {q.owner_id > 0 &&
+                              !salespersons.some((sp) => sp.id === q.owner_id) && (
+                                <option value={q.owner_id}>
+                                  {formatUserDisplayName(q.owner_name) || `用户 #${q.owner_id}`}
+                                </option>
+                              )}
+                            {salespersons.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {formatSalespersonOptionLabel(sp, currentUserID)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-xs font-medium text-slate-700">
+                            {formatUserDisplayName(q.owner_name) || "未分配"}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     {rowCanViewCustomer && urgency.level === "overdue" && (
                       <span className="shrink-0 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
@@ -717,10 +881,20 @@ export function TradeQuotesWorkspace({
                       <button
                         type="button"
                         onClick={() => onOpenSupplierQuote(q)}
-                        className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800"
+                        className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-amber-900"
                       >
                         <DollarSign className="h-3.5 w-3.5" />
-                        录/改采购价
+                        填写采购核价
+                      </button>
+                    )}
+                    {!canEditSupplier && isActiveQuote && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetail(q)}
+                        className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/8 px-2.5 text-xs font-semibold text-[#2F567E]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        调用核价 / 报客户
                       </button>
                     )}
                     {canManageFollowup && isActiveQuote && (

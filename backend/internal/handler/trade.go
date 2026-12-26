@@ -119,7 +119,27 @@ func (h *TradeHandler) SendPI(c *gin.Context) {
 }
 
 func (h *TradeHandler) ListCustomers(c *gin.Context) {
-	customers, err := h.service.ListCustomers(c.GetInt64("user_id"), c.Query("search"))
+	cooperationStage := strings.ToLower(strings.TrimSpace(c.Query("cooperation_stage")))
+	if cooperationStage == "" {
+		cooperationStage = strings.ToLower(strings.TrimSpace(c.Query("pool")))
+	}
+	if cooperationStage == "" {
+		cooperationStage = model.TradeCustomerCooperationCooperating
+	}
+	var ownerID int64
+	if raw := strings.TrimSpace(c.Query("owner_id")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			response.BadRequest(c, "无效的业务员编号")
+			return
+		}
+		ownerID = parsed
+	}
+	customers, err := h.service.ListCustomersFiltered(c.GetInt64("user_id"), model.TradeCustomerFilter{
+		Search:           c.Query("search"),
+		CooperationStage: cooperationStage,
+		OwnerID:          ownerID,
+	})
 	if err != nil {
 		response.ServerError(c, err.Error())
 		return
@@ -596,6 +616,10 @@ func (h *TradeHandler) CreateOrder(c *gin.Context) {
 		return
 	}
 	order, err := h.service.CreateOrder(c.GetInt64("user_id"), &request)
+	if errors.Is(err, service.ErrTradeCallableQuoteForbidden) {
+		response.Forbidden(c, err.Error())
+		return
+	}
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
@@ -692,6 +716,10 @@ func (h *TradeHandler) AddOrderItems(c *gin.Context) {
 	order, err := h.service.AddOrderItems(c.GetInt64("user_id"), orderID, &request)
 	if errors.Is(err, sql.ErrNoRows) {
 		response.NotFound(c, "业务单不存在或无权访问")
+		return
+	}
+	if errors.Is(err, service.ErrTradeCallableQuoteForbidden) {
+		response.Forbidden(c, err.Error())
 		return
 	}
 	if err != nil {
@@ -1366,6 +1394,10 @@ func (h *TradeHandler) UpdateOrderPricing(c *gin.Context) {
 	order, err := h.service.UpdateOrderPricing(c.GetInt64("user_id"), orderID, &request)
 	if errors.Is(err, sql.ErrNoRows) {
 		response.NotFound(c, "业务单不存在")
+		return
+	}
+	if errors.Is(err, service.ErrTradeCallableQuoteForbidden) {
+		response.Forbidden(c, err.Error())
 		return
 	}
 	if err != nil {

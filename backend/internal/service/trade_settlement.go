@@ -99,6 +99,7 @@ func (s *TradeService) UpdateOrderDeal(userID, orderID int64, request *model.Upd
 		if err := s.repo.UpdateOrderOwner(orderID, nextOwnerID); err != nil {
 			return nil, err
 		}
+		_ = s.repo.SyncProcurementQuotesSalespersonByOrder(orderID, nextOwnerID)
 		s.bossCache.invalidate()
 	}
 	s.notifyOrderUpdated(orderID)
@@ -106,7 +107,9 @@ func (s *TradeService) UpdateOrderDeal(userID, orderID int64, request *model.Upd
 }
 
 // UpdateOrderOwner reassigns an existing order's responsible salesperson.
-// Strictly restricted to admins and trade managers (CanViewAllOrders).
+// Admins and trade managers (CanViewAllOrders) may reassign any order;
+// procurement staff (purchasing/sourcing) may also assign/update the inquiring
+// salesperson on pre-deal quote stages (inquiry / supplier_quote / quotation).
 func (s *TradeService) UpdateOrderOwner(userID, orderID, ownerID int64) (*model.TradeOrder, error) {
 	if ownerID <= 0 {
 		return nil, fmt.Errorf("请选择有效的负责业务员")
@@ -115,12 +118,16 @@ func (s *TradeService) UpdateOrderOwner(userID, orderID, ownerID int64) (*model.
 	if err != nil {
 		return nil, err
 	}
-	if !access.profile.CanViewAllOrders {
-		return nil, fmt.Errorf("%w：仅管理员或业务负责人可以更改订单负责业务员", ErrTradeProcurementForbidden)
-	}
 	order, err := s.repo.GetOrder(orderID, userID, true)
 	if err != nil {
 		return nil, sql.ErrNoRows
+	}
+	canAssign := access.profile.CanViewAllOrders || (canManageProcurementQuotes(access) && isTradeQuoteStage(order.Stage))
+	if !canAssign {
+		return nil, fmt.Errorf("%w：仅管理员、业务负责人，或报价阶段的采购人员可以更改负责业务员", ErrTradeProcurementForbidden)
+	}
+	if s.userRepo == nil {
+		return nil, fmt.Errorf("用户服务不可用")
 	}
 	targetOwner, ownerErr := s.userRepo.GetByID(ownerID)
 	if ownerErr != nil || targetOwner == nil || targetOwner.Status != 1 {
@@ -130,6 +137,7 @@ func (s *TradeService) UpdateOrderOwner(userID, orderID, ownerID int64) (*model.
 		if err := s.repo.UpdateOrderOwner(orderID, targetOwner.ID); err != nil {
 			return nil, err
 		}
+		_ = s.repo.SyncProcurementQuotesSalespersonByOrder(orderID, targetOwner.ID)
 		s.bossCache.invalidate()
 		s.notifyOrderUpdated(orderID)
 	}

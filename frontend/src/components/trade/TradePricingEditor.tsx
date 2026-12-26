@@ -14,6 +14,7 @@ import {
 import { formatUserDisplayName } from "@/lib/formatUserName";
 import { CustomerCombobox } from "@/components/trade/CustomerCombobox";
 import { CurrencyCombobox } from "@/components/trade/CurrencyCombobox";
+import { CallableQuotePickerModal } from "@/components/trade/CallableQuotePickerModal";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
 import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { amountValue, parseAmountText, sanitizeTypedNumber } from "@/lib/tradeNumbers";
@@ -21,6 +22,7 @@ import { tradeActiveItems } from "@/lib/tradeItems";
 import { calculateTradeProfitPreview } from "@/lib/trade/profit";
 import { todayInputDate } from "@/lib/tradeSettlement";
 import type {
+  TradeCallableQuote,
   TradeCustomer,
   TradeCustomerCreditLedger,
   TradeDeliveryScope,
@@ -51,6 +53,9 @@ export interface PricingLine {
   freight_amount: string;
   purchase_price: string;
   supplier_name: string;
+  weight_kg?: string;
+  source_callable_quote_id?: number;
+  source_quote_code?: string;
   cancelled_quantity?: number;
   cancel_settlement?: TradeShortageSettlement;
   cancel_freight_refund?: number;
@@ -89,6 +94,7 @@ function newPricingLine(patch: Partial<PricingLine> = {}): PricingLine {
     freight_amount: "",
     purchase_price: "",
     supplier_name: "",
+    weight_kg: "",
     cancelled_quantity: 0,
     cancel_settlement: "",
     cancel_freight_refund: 0,
@@ -115,6 +121,7 @@ function effectiveFreightOf(line: PricingLine) {
 }
 
 function linePayload(line: PricingLine) {
+  const weightVal = line.weight_kg ? amountValue(line.weight_kg) : 0;
   return {
     order_item_id: line.order_item_id,
     sku: line.sku.trim(),
@@ -127,6 +134,10 @@ function linePayload(line: PricingLine) {
     supplier_name: line.supplier_name.trim(),
     purchase_currency: line.purchase_currency.trim().toUpperCase() || "CNY",
     purchase_price: amountValue(line.purchase_price),
+    ...(weightVal > 0 ? { weight_kg: weightVal } : {}),
+    ...(line.source_callable_quote_id && line.source_callable_quote_id > 0
+      ? { source_callable_quote_id: line.source_callable_quote_id }
+      : {}),
   };
 }
 
@@ -343,6 +354,7 @@ function PricingGrid({
   showCost,
   pricingMode,
   canManageQuoteSheets = false,
+  onPickCallableQuote,
   showRequiredErrors = false,
 }: {
   lines: PricingLine[];
@@ -351,6 +363,7 @@ function PricingGrid({
   showCost: boolean;
   pricingMode: TradePricingMode;
   canManageQuoteSheets?: boolean;
+  onPickCallableQuote?: () => void;
   showRequiredErrors?: boolean;
 }) {
   const gridRef = useRef<HTMLDivElement>(null);
@@ -735,6 +748,16 @@ function PricingGrid({
             : "产品报价与采购成本明细"}
         </span>
         <div className="flex flex-wrap items-center gap-2">
+          {onPickCallableQuote && (
+            <button
+              type="button"
+              onClick={onPickCallableQuote}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2F567E]/30 bg-[#2F567E]/8 px-2.5 text-[11px] font-semibold text-[#2F567E] transition hover:bg-[#2F567E]/15"
+            >
+              <Sparkles className="h-3 w-3" />
+              从采购核价调用
+            </button>
+          )}
           {isOrdoroBundled && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">
               <input
@@ -910,6 +933,20 @@ function PricingGrid({
                         {isLineTotalCell && amountValue(line.sales_price) > 0 && (
                           <div className="px-2 pb-1 text-right text-[10px] text-slate-400 tabular-nums">
                             单价 {amountValue(line.sales_price).toFixed(2)}
+                          </div>
+                        )}
+                        {column.key === "sku" && (line.source_callable_quote_id || (line.weight_kg && Number(line.weight_kg) > 0)) && (
+                          <div className="flex flex-wrap items-center gap-1 px-2 pb-1 text-[10px]">
+                            {line.source_callable_quote_id && (
+                              <span className="rounded bg-sky-50 px-1 py-0.5 font-semibold text-[#2F567E]">
+                                核价调用{line.source_quote_code ? ` · ${line.source_quote_code}` : ""}
+                              </span>
+                            )}
+                            {line.weight_kg && Number(line.weight_kg) > 0 && (
+                              <span className="rounded bg-slate-100 px-1 py-0.5 font-mono text-slate-600">
+                                {line.weight_kg} kg
+                              </span>
+                            )}
                           </div>
                         )}
                         {column.key === "quantity" && cancelledQty > 0 && (
@@ -1761,6 +1798,7 @@ export function ConfirmedOrderModal({
   showCost,
   canManageQuoteSheets = false,
   selectedCustomerID,
+  initialCallableQuote = null,
   isRecentlyCreatedCustomer,
   canDeleteCustomer,
   onDeleteCustomer,
@@ -1777,6 +1815,7 @@ export function ConfirmedOrderModal({
   showCost: boolean;
   canManageQuoteSheets?: boolean;
   selectedCustomerID?: number;
+  initialCallableQuote?: TradeCallableQuote | null;
   isRecentlyCreatedCustomer?: (customer: TradeCustomer) => boolean;
   canDeleteCustomer?: (customer: TradeCustomer) => boolean;
   onDeleteCustomer?: (customer: TradeCustomer) => void;
@@ -1790,8 +1829,12 @@ export function ConfirmedOrderModal({
   const [ownerID, setOwnerID] = useState(currentUserId || 0);
   const activeUsers = useMemo(() => users.filter((u) => u.status !== 0), [users]);
   const [title, setTitle] = useState("");
-  const [currency, setCurrency] = useState("USD");
-  const [rate, setRate] = useState(() => rememberedRate("USD"));
+  const [currency, setCurrency] = useState(
+    () => (initialCallableQuote?.callable_currency || "USD").toUpperCase(),
+  );
+  const [rate, setRate] = useState(() =>
+    rememberedRate((initialCallableQuote?.callable_currency || "USD").toUpperCase()),
+  );
   const [ordoroGross, setOrdoroGross] = useState("");
   const [fee, setFee] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
@@ -1800,10 +1843,61 @@ export function ConfirmedOrderModal({
   const [additionalCostOrderCur, setAdditionalCostOrderCur] = useState("");
   const [additionalCostNotes, setAdditionalCostNotes] = useState("");
   const [creditApplied, setCreditApplied] = useState("");
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(() => initialCallableQuote?.public_notes || "");
   const [dealDate, setDealDate] = useState(() => todayInputDate());
   const [shippingAddress, setShippingAddress] = useState("");
-  const [lines, setLines] = useState<PricingLine[]>(() => [newPricingLine(), newPricingLine(), newPricingLine()]);
+  const [callablePickerOpen, setCallablePickerOpen] = useState(false);
+  const [lines, setLines] = useState<PricingLine[]>(() => {
+    if (initialCallableQuote) {
+      return [
+        newPricingLine({
+          sku: initialCallableQuote.sku || initialCallableQuote.product_name,
+          product_name: initialCallableQuote.product_name || initialCallableQuote.sku,
+          specification: initialCallableQuote.specification || "",
+          quantity: String(initialCallableQuote.quantity > 0 ? initialCallableQuote.quantity : 1),
+          unit: initialCallableQuote.unit || "件",
+          sales_price:
+            initialCallableQuote.callable_unit_price > 0
+              ? String(initialCallableQuote.callable_unit_price)
+              : "",
+          weight_kg:
+            initialCallableQuote.weight_kg > 0 ? String(initialCallableQuote.weight_kg) : "",
+          source_callable_quote_id: initialCallableQuote.id,
+          source_quote_code: initialCallableQuote.quote_code || "",
+        }),
+        newPricingLine(),
+      ];
+    }
+    return [newPricingLine(), newPricingLine(), newPricingLine()];
+  });
+
+  const applyCallableQuoteToOrder = (quote: TradeCallableQuote) => {
+    const mappedLine = newPricingLine({
+      sku: quote.sku || quote.product_name,
+      product_name: quote.product_name || quote.sku,
+      specification: quote.specification || "",
+      quantity: String(quote.quantity > 0 ? quote.quantity : 1),
+      unit: quote.unit || "件",
+      sales_price: quote.callable_unit_price > 0 ? String(quote.callable_unit_price) : "",
+      weight_kg: quote.weight_kg > 0 ? String(quote.weight_kg) : "",
+      source_callable_quote_id: quote.id,
+      source_quote_code: quote.quote_code || "",
+    });
+    const hasUsed = lines.some(lineUsed);
+    if (!hasUsed && quote.callable_currency) {
+      const nextCur = quote.callable_currency.toUpperCase();
+      setCurrency(nextCur);
+      setRate(rememberedRate(nextCur));
+    }
+    setLines((prev) => {
+      const blankIdx = prev.findIndex((l) => !lineUsed(l));
+      if (blankIdx >= 0) {
+        return prev.map((l, i) => (i === blankIdx ? mappedLine : l));
+      }
+      return [...prev, mappedLine];
+    });
+    setCallablePickerOpen(false);
+  };
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const submitLockRef = useRef(false);
@@ -1912,6 +2006,10 @@ export function ConfirmedOrderModal({
             supplier_name: payload.supplier_name,
             purchase_currency: payload.purchase_currency,
             purchase_price: payload.purchase_price,
+            ...(payload.weight_kg ? { weight_kg: payload.weight_kg } : {}),
+            ...(payload.source_callable_quote_id
+              ? { source_callable_quote_id: payload.source_callable_quote_id }
+              : {}),
           };
         }),
       });
@@ -2086,8 +2184,18 @@ export function ConfirmedOrderModal({
         showCost={showCost}
         pricingMode={pricingMode}
         canManageQuoteSheets={canManageQuoteSheets}
+        onPickCallableQuote={() => setCallablePickerOpen(true)}
         showRequiredErrors={submitted}
       />
+
+      {callablePickerOpen && (
+        <CallableQuotePickerModal
+          title="从采购核价调用到成交订单"
+          subtitle="选择归属你的采购核价记录，自动回填型号、对外报价与重量"
+          onSelect={applyCallableQuoteToOrder}
+          onClose={() => setCallablePickerOpen(false)}
+        />
+      )}
 
       <CostAndCreditSection
         currency={currency}
@@ -2315,6 +2423,30 @@ export function OrderPricingModal({
     currency,
     order.credit_applied_amount || 0,
   );
+  const [callablePickerOpen, setCallablePickerOpen] = useState(false);
+
+  const applyCallableQuoteToOrder = (quote: TradeCallableQuote) => {
+    const mappedLine = newPricingLine({
+      sku: quote.sku || quote.product_name,
+      product_name: quote.product_name || quote.sku,
+      specification: quote.specification || "",
+      quantity: String(quote.quantity > 0 ? quote.quantity : 1),
+      unit: quote.unit || "件",
+      sales_price: quote.callable_unit_price > 0 ? String(quote.callable_unit_price) : "",
+      weight_kg: quote.weight_kg > 0 ? String(quote.weight_kg) : "",
+      source_callable_quote_id: quote.id,
+      source_quote_code: quote.quote_code || "",
+    });
+    setLines((prev) => {
+      const blankIdx = prev.findIndex((l) => !lineUsed(l));
+      if (blankIdx >= 0) {
+        return prev.map((l, i) => (i === blankIdx ? mappedLine : l));
+      }
+      return [...prev, mappedLine];
+    });
+    setCallablePickerOpen(false);
+  };
+
   const title = convert ? "转为成交订单" : "订单收支与利润核算";
   const missingRequiredCount = collectMissingCount([
     pricingMode === "ordoro_bundled" && grossNum <= 0,
@@ -2467,8 +2599,18 @@ export function OrderPricingModal({
         showCost={showCost}
         pricingMode={pricingMode}
         canManageQuoteSheets={canManageQuoteSheets}
+        onPickCallableQuote={() => setCallablePickerOpen(true)}
         showRequiredErrors={submitted}
       />
+
+      {callablePickerOpen && (
+        <CallableQuotePickerModal
+          title="从采购核价调用到成交订单"
+          subtitle="选择归属你的采购核价记录，自动回填型号、对外报价与重量"
+          onSelect={applyCallableQuoteToOrder}
+          onClose={() => setCallablePickerOpen(false)}
+        />
+      )}
 
       <CostAndCreditSection
         currency={currency}

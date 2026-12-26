@@ -76,7 +76,7 @@ func (r *TradeRepo) LockAIImport(importID string) (func(), error) {
 
 const tradeOrderItemSelect = `
 	SELECT id, order_id, line_no, sku, product_name, description, specification, quantity,
-	       unit, target_price, quoted_price, supplier_name, supplier_link, purchase_currency, purchase_price,
+	       unit, target_price, quoted_price, supplier_name, supplier_website_name, supplier_link, purchase_currency, purchase_price,
 	       weight_kg, received_quantity, accepted_quantity, packed_quantity, carton_count, hs_code,
 	       gross_weight, net_weight, status, workflow_data, freight_amount,
 	       cancelled_quantity, cancel_settlement, cancel_freight_refund, cancel_reason,
@@ -89,7 +89,7 @@ func scanTradeOrderItem(scanner tradeRowScanner) (*model.TradeOrderItem, error) 
 	if err := scanner.Scan(
 		&item.ID, &item.OrderID, &item.LineNo, &item.SKU, &item.ProductName, &item.Description,
 		&item.Specification, &item.Quantity, &item.Unit, &item.TargetPrice, &item.QuotedPrice,
-		&item.SupplierName, &item.SupplierLink, &item.PurchaseCurrency, &item.PurchasePrice,
+		&item.SupplierName, &item.SupplierWebsiteName, &item.SupplierLink, &item.PurchaseCurrency, &item.PurchasePrice,
 		&item.WeightKG, &item.ReceivedQuantity,
 		&item.AcceptedQuantity, &item.PackedQuantity, &item.CartonCount, &item.HSCode,
 		&item.GrossWeight, &item.NetWeight, &item.Status, &workflowRaw, &item.FreightAmount,
@@ -110,9 +110,13 @@ func scanTradeOrderItem(scanner tradeRowScanner) (*model.TradeOrderItem, error) 
 const tradeCustomerSelect = `
 	SELECT c.id, c.customer_code, c.owner_id, COALESCE(u.username, ''), c.name, c.company_name,
 	       c.country, c.region, c.contact_name, c.email, c.phone, c.source, c.status,
+	       c.cooperation_stage, c.first_order_at,
 	       c.customer_level, c.whatsapp_account_id, COALESCE(c.whatsapp_chat_id, ''),
 	       c.whatsapp_chat_name, c.avatar_url, c.channel_id, c.tags, c.notes,
-	       COUNT(o.id), COUNT(o.id) FILTER (WHERE o.stage NOT IN ('completed', 'cancelled')),
+	       COUNT(o.id),
+	       COUNT(o.id) FILTER (WHERE o.stage NOT IN ('completed', 'cancelled')),
+	       COUNT(o.id) FILTER (WHERE o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation', 'cancelled')),
+	       COUNT(o.id) FILTER (WHERE o.stage IN ('inquiry', 'supplier_quote', 'quotation')),
 	       c.created_at, c.updated_at
 	FROM trade_customers c
 	LEFT JOIN users u ON u.id = c.owner_id
@@ -124,16 +128,27 @@ const tradeCustomerGroupBy = `
 func scanTradeCustomer(scanner tradeRowScanner) (*model.TradeCustomer, error) {
 	var customer model.TradeCustomer
 	var whatsappAccountID, channelID sql.NullInt64
+	var firstOrderAt sql.NullTime
 	var tagsRaw []byte
 	if err := scanner.Scan(
 		&customer.ID, &customer.CustomerCode, &customer.OwnerID, &customer.OwnerName,
 		&customer.Name, &customer.CompanyName, &customer.Country, &customer.Region,
 		&customer.ContactName, &customer.Email, &customer.Phone, &customer.Source,
-		&customer.Status, &customer.CustomerLevel, &whatsappAccountID, &customer.WhatsAppChatID,
+		&customer.Status, &customer.CooperationStage, &firstOrderAt,
+		&customer.CustomerLevel, &whatsappAccountID, &customer.WhatsAppChatID,
 		&customer.WhatsAppChatName, &customer.AvatarURL, &channelID, &tagsRaw, &customer.Notes,
-		&customer.OrderCount, &customer.OpenOrderCount, &customer.CreatedAt, &customer.UpdatedAt,
+		&customer.OrderCount, &customer.OpenOrderCount, &customer.ConfirmedOrderCount, &customer.QuoteCount,
+		&customer.CreatedAt, &customer.UpdatedAt,
 	); err != nil {
 		return nil, err
+	}
+	customer.OwnerName = model.FormatTradeDisplayName(customer.OwnerName, "")
+	if customer.CooperationStage == "" {
+		customer.CooperationStage = model.TradeCustomerCooperationUnconverted
+	}
+	if firstOrderAt.Valid {
+		t := firstOrderAt.Time
+		customer.FirstOrderAt = &t
 	}
 	if whatsappAccountID.Valid {
 		customer.WhatsAppAccountID = &whatsappAccountID.Int64
@@ -162,9 +177,9 @@ func (r *TradeRepo) CreateCustomer(customer *model.TradeCustomer) error {
 	err = r.db.QueryRow(
 		`INSERT INTO trade_customers (
 			customer_code, owner_id, name, company_name, country, region, contact_name, email, phone,
-			source, status, customer_level, whatsapp_account_id, whatsapp_chat_id, whatsapp_chat_name,
+			source, status, cooperation_stage, customer_level, whatsapp_account_id, whatsapp_chat_id, whatsapp_chat_name,
 			avatar_url, tags, notes, created_at, updated_at
-		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'lead',$11,$12,NULLIF($13,''),$14,$15,$16,$17,$18,$18)
+		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'lead','unconverted',$11,$12,NULLIF($13,''),$14,$15,$16,$17,$18,$18)
 		 RETURNING id`,
 		customer.CustomerCode, customer.OwnerID, customer.Name, customer.CompanyName, customer.Country,
 		customer.Region, customer.ContactName, customer.Email, customer.Phone, customer.Source,
@@ -175,9 +190,127 @@ func (r *TradeRepo) CreateCustomer(customer *model.TradeCustomer) error {
 		return fmt.Errorf("create trade customer: %w", err)
 	}
 	customer.Status = "lead"
+	customer.CooperationStage = model.TradeCustomerCooperationUnconverted
 	customer.CreatedAt = now
 	customer.UpdatedAt = now
 	return nil
+}
+
+// isTradeRealOrderStage reports whether a trade order stage represents an
+// actual placed/confirmed order (not pre-deal inquiry/quotation or cancelled).
+func isTradeRealOrderStage(stage string) bool {
+	switch strings.TrimSpace(stage) {
+	case "", model.TradeStageInquiry, model.TradeStageSupplierQuote, model.TradeStageQuotation, model.TradeStageCancelled:
+		return false
+	default:
+		return true
+	}
+}
+
+// PromoteCustomerToCooperatingTx atomically promotes a customer into the
+// cooperating pool once they place a real order.
+func (r *TradeRepo) PromoteCustomerToCooperatingTx(tx *sql.Tx, customerID int64, firstOrderAt time.Time) error {
+	if customerID <= 0 {
+		return nil
+	}
+	if firstOrderAt.IsZero() {
+		firstOrderAt = time.Now()
+	}
+	_, err := tx.Exec(
+		`UPDATE trade_customers
+		    SET cooperation_stage = 'cooperating',
+		        first_order_at = COALESCE(first_order_at, $2::timestamptz),
+		        status = CASE WHEN status = 'lead' THEN 'active' ELSE status END,
+		        updated_at = NOW()
+		  WHERE id = $1::bigint AND deleted_at IS NULL`,
+		customerID, firstOrderAt,
+	)
+	if err != nil {
+		return fmt.Errorf("promote customer to cooperating: %w", err)
+	}
+	return nil
+}
+
+func (r *TradeRepo) PromoteCustomerToCooperating(customerID int64, firstOrderAt time.Time) error {
+	if customerID <= 0 {
+		return nil
+	}
+	if firstOrderAt.IsZero() {
+		firstOrderAt = time.Now()
+	}
+	_, err := r.db.Exec(
+		`UPDATE trade_customers
+		    SET cooperation_stage = 'cooperating',
+		        first_order_at = COALESCE(first_order_at, $2::timestamptz),
+		        status = CASE WHEN status = 'lead' THEN 'active' ELSE status END,
+		        updated_at = NOW()
+		  WHERE id = $1::bigint AND deleted_at IS NULL`,
+		customerID, firstOrderAt,
+	)
+	if err != nil {
+		return fmt.Errorf("promote customer to cooperating: %w", err)
+	}
+	return nil
+}
+
+func syncCustomerCooperationStageSQL(exec interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, customerID int64) error {
+	if customerID <= 0 {
+		return nil
+	}
+	_, err := exec.Exec(
+		`UPDATE trade_customers c
+		    SET cooperation_stage = CASE
+		            WHEN EXISTS (
+		                SELECT 1
+		                  FROM trade_orders o
+		                 WHERE o.customer_id = c.id
+		                   AND o.deleted_at IS NULL
+		                   AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation', 'cancelled')
+		            ) THEN 'cooperating'
+		            ELSE 'unconverted'
+		        END,
+		        first_order_at = (
+		            SELECT MIN(COALESCE(o.deal_date::timestamptz, o.created_at))
+		              FROM trade_orders o
+		             WHERE o.customer_id = c.id
+		               AND o.deleted_at IS NULL
+		               AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation', 'cancelled')
+		        ),
+		        status = CASE
+		            WHEN c.status = 'lead' AND EXISTS (
+		                SELECT 1
+		                  FROM trade_orders o
+		                 WHERE o.customer_id = c.id
+		                   AND o.deleted_at IS NULL
+		                   AND o.stage NOT IN ('inquiry', 'supplier_quote', 'quotation', 'cancelled')
+		            ) THEN 'active'
+		            ELSE c.status
+		        END,
+		        updated_at = NOW()
+		  WHERE c.id = $1::bigint AND c.deleted_at IS NULL`,
+		customerID,
+	)
+	return err
+}
+
+func (r *TradeRepo) SyncCustomerCooperationStage(customerID int64) error {
+	return syncCustomerCooperationStageSQL(r.db, customerID)
+}
+
+func (r *TradeRepo) SyncCustomerCooperationStageByOrder(orderID int64) error {
+	if orderID <= 0 {
+		return nil
+	}
+	var customerID int64
+	if err := r.db.QueryRow(`SELECT customer_id FROM trade_orders WHERE id = $1::bigint`, orderID).Scan(&customerID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	return syncCustomerCooperationStageSQL(r.db, customerID)
 }
 
 func (r *TradeRepo) UpdateCustomer(customer *model.TradeCustomer) error {
@@ -282,12 +415,25 @@ func (r *TradeRepo) GetCustomerIncludingDeleted(customerID, userID int64, isAdmi
 }
 
 func (r *TradeRepo) ListCustomers(userID int64, isAdmin bool, search string) ([]model.TradeCustomer, error) {
+	return r.ListCustomersFiltered(userID, isAdmin, model.TradeCustomerFilter{
+		Search:           search,
+		CooperationStage: "all",
+	})
+}
+
+func (r *TradeRepo) ListCustomersFiltered(userID int64, isAdmin bool, filter model.TradeCustomerFilter) ([]model.TradeCustomer, error) {
+	coop := strings.ToLower(strings.TrimSpace(filter.CooperationStage))
+	if coop != model.TradeCustomerCooperationCooperating && coop != model.TradeCustomerCooperationUnconverted {
+		coop = ""
+	}
 	query := tradeCustomerSelect + `
 		WHERE c.deleted_at IS NULL
-		  AND ($1 OR c.owner_id = $2)
-		  AND ($3 = '' OR CONCAT_WS(' ', c.customer_code, c.name, c.company_name, c.contact_name, c.email, c.phone, c.whatsapp_chat_name) ILIKE '%' || $3 || '%')
+		  AND ($1::boolean OR c.owner_id = $2::bigint)
+		  AND ($3::text = '' OR CONCAT_WS(' ', c.customer_code, c.name, c.company_name, c.contact_name, c.email, c.phone, c.whatsapp_chat_name) ILIKE '%' || $3::text || '%')
+		  AND ($4::text = '' OR c.cooperation_stage = $4::text)
+		  AND ($5::bigint = 0 OR c.owner_id = $5::bigint)
 	` + tradeCustomerGroupBy + ` ORDER BY c.updated_at DESC, c.id DESC LIMIT 500`
-	rows, err := r.db.Query(query, isAdmin, userID, strings.TrimSpace(search))
+	rows, err := r.db.Query(query, isAdmin, userID, strings.TrimSpace(filter.Search), coop, filter.OwnerID)
 	if err != nil {
 		return nil, fmt.Errorf("list trade customers: %w", err)
 	}
@@ -628,11 +774,14 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 		err := tx.QueryRow(
 			`INSERT INTO trade_order_items (
 				order_id, line_no, sku, product_name, description, specification, quantity, unit,
-				target_price, status, created_at, updated_at
-			 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$10)
+				target_price, quoted_price, supplier_name, supplier_website_name, supplier_link,
+				purchase_currency, purchase_price, weight_kg, status, created_at, updated_at
+			 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'pending',$17,$17)
 			 RETURNING id`,
 			item.OrderID, item.LineNo, item.SKU, item.ProductName, item.Description,
-			item.Specification, item.Quantity, item.Unit, item.TargetPrice, now,
+			item.Specification, item.Quantity, item.Unit, item.TargetPrice,
+			item.QuotedPrice, item.SupplierName, item.SupplierWebsiteName, item.SupplierLink,
+			item.PurchaseCurrency, item.PurchasePrice, item.WeightKG, now,
 		).Scan(&item.ID)
 		if err != nil {
 			return fmt.Errorf("create trade order item %d: %w", index+1, err)
@@ -654,8 +803,10 @@ func (r *TradeRepo) CreateOrder(order *model.TradeOrder, items []model.TradeOrde
 	); err != nil {
 		return fmt.Errorf("create trade stage event: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE trade_customers SET status = 'active', updated_at = $2 WHERE id = $1`, order.CustomerID, now); err != nil {
-		return fmt.Errorf("activate trade customer: %w", err)
+	// Do NOT promote the customer to 'cooperating' or 'active' on inquiry/quote
+	// creation; customers stay in 'unconverted' until a real order is placed.
+	if _, err := tx.Exec(`UPDATE trade_customers SET updated_at = $2 WHERE id = $1::bigint`, order.CustomerID, now); err != nil {
+		return fmt.Errorf("touch trade customer: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit trade order: %w", err)
@@ -696,10 +847,14 @@ func (r *TradeRepo) AddOrderItems(orderID int64, items []model.TradeOrderItem) e
 		item.LineNo = nextLineNo + index
 		if err := tx.QueryRow(
 			`INSERT INTO trade_order_items (
-				order_id,line_no,sku,product_name,description,specification,quantity,unit,target_price,status,created_at,updated_at
-			 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$10) RETURNING id`,
+				order_id,line_no,sku,product_name,description,specification,quantity,unit,target_price,
+				quoted_price,supplier_name,supplier_website_name,supplier_link,purchase_currency,purchase_price,weight_kg,
+				status,created_at,updated_at
+			 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'pending',$17,$17) RETURNING id`,
 			item.OrderID, item.LineNo, item.SKU, item.ProductName, item.Description,
-			item.Specification, item.Quantity, item.Unit, item.TargetPrice, now,
+			item.Specification, item.Quantity, item.Unit, item.TargetPrice,
+			item.QuotedPrice, item.SupplierName, item.SupplierWebsiteName, item.SupplierLink,
+			item.PurchaseCurrency, item.PurchasePrice, item.WeightKG, now,
 		).Scan(&item.ID); err != nil {
 			return fmt.Errorf("add trade order item %d: %w", index+1, err)
 		}
@@ -790,12 +945,13 @@ func (r *TradeRepo) SoftDeleteOrder(orderID, deletedBy int64) error {
 	// Orders no longer create workbooks. Older orders may still reference one,
 	// so keep it in the same recycle-bin lifecycle as recycle_bin_repo expects.
 	var legacyWorkbookID sql.NullInt64
+	var customerID int64
 	if err := tx.QueryRow(
-		`SELECT workbook_id
+		`SELECT workbook_id, customer_id
 		 FROM trade_orders
 		 WHERE id = $1 AND deleted_at IS NULL
 		 FOR UPDATE`, orderID,
-	).Scan(&legacyWorkbookID); err != nil {
+	).Scan(&legacyWorkbookID, &customerID); err != nil {
 		return err
 	}
 
@@ -823,6 +979,9 @@ func (r *TradeRepo) SoftDeleteOrder(orderID, deletedBy int64) error {
 		); err != nil {
 			return fmt.Errorf("delete legacy trade order workbook: %w", err)
 		}
+	}
+	if err := syncCustomerCooperationStageSQL(tx, customerID); err != nil {
+		return fmt.Errorf("sync customer cooperation stage after order delete: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit deleting trade order: %w", err)
@@ -918,6 +1077,7 @@ func scanTradeOrder(scanner tradeRowScanner) (*model.TradeOrder, error) {
 	); err != nil {
 		return nil, err
 	}
+	order.OwnerName = model.FormatTradeDisplayName(order.OwnerName, "")
 	if nextFollowupAt.Valid {
 		t := nextFollowupAt.Time
 		order.NextFollowupAt = &t
@@ -1235,6 +1395,7 @@ func (r *TradeRepo) GetOrderDetailHeader(orderID int64) (*model.TradeOrder, erro
 	); err != nil {
 		return nil, err
 	}
+	order.OwnerName = model.FormatTradeDisplayName(order.OwnerName, "")
 	if nextFollowupAt.Valid {
 		t := nextFollowupAt.Time
 		order.NextFollowupAt = &t
@@ -1559,12 +1720,12 @@ func (r *TradeRepo) AdvanceOrder(orderID, userID int64, isAdmin bool, expectedSt
 		return fmt.Errorf("begin advancing trade order: %w", err)
 	}
 	defer tx.Rollback()
-	var ownerID int64
+	var ownerID, customerID int64
 	var orderNo, title, currentStage string
 	if err := tx.QueryRow(
-		`SELECT owner_id, order_no, title, stage
+		`SELECT owner_id, customer_id, order_no, title, stage
 		 FROM trade_orders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, orderID,
-	).Scan(&ownerID, &orderNo, &title, &currentStage); err != nil {
+	).Scan(&ownerID, &customerID, &orderNo, &title, &currentStage); err != nil {
 		return err
 	}
 	if !isAdmin && ownerID != userID {
@@ -1588,6 +1749,15 @@ func (r *TradeRepo) AdvanceOrder(orderID, userID int64, isAdmin bool, expectedSt
 		orderID, currentStage, nextStage, userID, strings.TrimSpace(note), snapshot,
 	); err != nil {
 		return fmt.Errorf("record trade stage event: %w", err)
+	}
+	if isTradeRealOrderStage(nextStage) {
+		if err := r.PromoteCustomerToCooperatingTx(tx, customerID, now); err != nil {
+			return err
+		}
+	} else if nextStage == model.TradeStageCancelled || isTradeRealOrderStage(currentStage) {
+		if err := syncCustomerCooperationStageSQL(tx, customerID); err != nil {
+			return fmt.Errorf("sync customer cooperation stage after transition: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -1621,15 +1791,15 @@ func (r *TradeRepo) SaveOrderItem(item *model.TradeOrderItem) error {
 	_, err = r.db.Exec(
 		`INSERT INTO trade_order_items (
 			order_id,line_no,sku,product_name,description,specification,quantity,unit,target_price,
-			quoted_price,supplier_name,supplier_link,purchase_currency,purchase_price,weight_kg,received_quantity,accepted_quantity,packed_quantity,
+			quoted_price,supplier_name,supplier_website_name,supplier_link,purchase_currency,purchase_price,weight_kg,received_quantity,accepted_quantity,packed_quantity,
 			carton_count,hs_code,gross_weight,net_weight,status,workflow_data,freight_amount,
 			cancelled_quantity,cancel_settlement,cancel_freight_refund,cancel_reason,created_at,updated_at
-		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,NOW(),NOW())
+		 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,NOW(),NOW())
 		 ON CONFLICT(order_id,line_no) DO UPDATE SET
 			sku=EXCLUDED.sku,product_name=EXCLUDED.product_name,description=EXCLUDED.description,
 			specification=EXCLUDED.specification,quantity=EXCLUDED.quantity,unit=EXCLUDED.unit,
 			target_price=EXCLUDED.target_price,quoted_price=EXCLUDED.quoted_price,
-			supplier_name=EXCLUDED.supplier_name,supplier_link=EXCLUDED.supplier_link,purchase_currency=EXCLUDED.purchase_currency,purchase_price=EXCLUDED.purchase_price,weight_kg=EXCLUDED.weight_kg,
+			supplier_name=EXCLUDED.supplier_name,supplier_website_name=EXCLUDED.supplier_website_name,supplier_link=EXCLUDED.supplier_link,purchase_currency=EXCLUDED.purchase_currency,purchase_price=EXCLUDED.purchase_price,weight_kg=EXCLUDED.weight_kg,
 			received_quantity=EXCLUDED.received_quantity,accepted_quantity=EXCLUDED.accepted_quantity,
 			packed_quantity=EXCLUDED.packed_quantity,carton_count=EXCLUDED.carton_count,
 			hs_code=EXCLUDED.hs_code,gross_weight=EXCLUDED.gross_weight,net_weight=EXCLUDED.net_weight,
@@ -1637,7 +1807,7 @@ func (r *TradeRepo) SaveOrderItem(item *model.TradeOrderItem) error {
 			cancelled_quantity=EXCLUDED.cancelled_quantity,cancel_settlement=EXCLUDED.cancel_settlement,
 			cancel_freight_refund=EXCLUDED.cancel_freight_refund,cancel_reason=EXCLUDED.cancel_reason,updated_at=NOW()`,
 		item.OrderID, item.LineNo, item.SKU, item.ProductName, item.Description, item.Specification,
-		item.Quantity, item.Unit, item.TargetPrice, item.QuotedPrice, item.SupplierName, item.SupplierLink, item.PurchaseCurrency,
+		item.Quantity, item.Unit, item.TargetPrice, item.QuotedPrice, item.SupplierName, item.SupplierWebsiteName, item.SupplierLink, item.PurchaseCurrency,
 		item.PurchasePrice, item.WeightKG, item.ReceivedQuantity, item.AcceptedQuantity, item.PackedQuantity,
 		item.CartonCount, item.HSCode, item.GrossWeight, item.NetWeight, item.Status, workflowRaw, item.FreightAmount,
 		item.CancelledQuantity, item.CancelSettlement, item.CancelFreightRefund, item.CancelReason,
@@ -1834,20 +2004,20 @@ func (r *TradeRepo) CreateSupplier(userID int64, supplier *model.TradeSupplier) 
 	supplier.SupplierCode = fmt.Sprintf("SUP-%06d", sequence)
 	return r.db.QueryRow(
 		`INSERT INTO trade_suppliers(supplier_code,owner_id,name,company_name,contact_name,phone,email,whatsapp,
-		 country,default_currency,payment_method,status,notes,created_at,updated_at)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',$12,NOW(),NOW()) RETURNING id,created_at,updated_at`,
+		 country,default_currency,payment_method,website_name,status,notes,created_at,updated_at)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,NOW(),NOW()) RETURNING id,created_at,updated_at`,
 		supplier.SupplierCode, userID, supplier.Name, supplier.CompanyName, supplier.ContactName,
 		supplier.Phone, supplier.Email, supplier.WhatsApp, supplier.Country, supplier.DefaultCurrency,
-		supplier.PaymentMethod, supplier.Notes,
+		supplier.PaymentMethod, supplier.WebsiteName, supplier.Notes,
 	).Scan(&supplier.ID, &supplier.CreatedAt, &supplier.UpdatedAt)
 }
 
 func (r *TradeRepo) ListSuppliers(search string) ([]model.TradeSupplier, error) {
 	rows, err := r.db.Query(
 		`SELECT s.id,s.supplier_code,s.owner_id,COALESCE(u.username,''),s.name,s.company_name,s.contact_name,
-		 s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method,s.status,s.notes,s.created_at,s.updated_at
+		 s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method,COALESCE(s.website_name,''),s.status,s.notes,s.created_at,s.updated_at
 		 FROM trade_suppliers s LEFT JOIN users u ON u.id=s.owner_id
-		 WHERE ($1='' OR CONCAT_WS(' ',s.supplier_code,s.name,s.company_name,s.contact_name,s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method) ILIKE '%'||$1||'%')
+		 WHERE ($1='' OR CONCAT_WS(' ',s.supplier_code,s.name,s.company_name,s.contact_name,s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method,s.website_name) ILIKE '%'||$1||'%')
 		 ORDER BY s.updated_at DESC,s.id DESC LIMIT 1000`, strings.TrimSpace(search),
 	)
 	if err != nil {
@@ -1860,9 +2030,10 @@ func (r *TradeRepo) ListSuppliers(search string) ([]model.TradeSupplier, error) 
 		if err := rows.Scan(&supplier.ID, &supplier.SupplierCode, &supplier.OwnerID, &supplier.OwnerName,
 			&supplier.Name, &supplier.CompanyName, &supplier.ContactName, &supplier.Phone, &supplier.Email,
 			&supplier.WhatsApp, &supplier.Country, &supplier.DefaultCurrency, &supplier.PaymentMethod,
-			&supplier.Status, &supplier.Notes, &supplier.CreatedAt, &supplier.UpdatedAt); err != nil {
+			&supplier.WebsiteName, &supplier.Status, &supplier.Notes, &supplier.CreatedAt, &supplier.UpdatedAt); err != nil {
 			return nil, err
 		}
+		supplier.OwnerName = model.FormatTradeDisplayName(supplier.OwnerName, "")
 		result = append(result, supplier)
 	}
 	return result, rows.Err()
@@ -1894,15 +2065,16 @@ func (r *TradeRepo) GetSupplier(supplierID int64) (*model.TradeSupplier, error) 
 	var supplier model.TradeSupplier
 	err := r.db.QueryRow(
 		`SELECT s.id,s.supplier_code,s.owner_id,COALESCE(u.username,''),s.name,s.company_name,s.contact_name,
-		 s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method,s.status,s.notes,s.created_at,s.updated_at
+		 s.phone,s.email,s.whatsapp,s.country,s.default_currency,s.payment_method,COALESCE(s.website_name,''),s.status,s.notes,s.created_at,s.updated_at
 		 FROM trade_suppliers s LEFT JOIN users u ON u.id=s.owner_id WHERE s.id=$1`, supplierID,
 	).Scan(&supplier.ID, &supplier.SupplierCode, &supplier.OwnerID, &supplier.OwnerName, &supplier.Name,
 		&supplier.CompanyName, &supplier.ContactName, &supplier.Phone, &supplier.Email, &supplier.WhatsApp,
-		&supplier.Country, &supplier.DefaultCurrency, &supplier.PaymentMethod, &supplier.Status,
+		&supplier.Country, &supplier.DefaultCurrency, &supplier.PaymentMethod, &supplier.WebsiteName, &supplier.Status,
 		&supplier.Notes, &supplier.CreatedAt, &supplier.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
+	supplier.OwnerName = model.FormatTradeDisplayName(supplier.OwnerName, "")
 	return &supplier, nil
 }
 
@@ -1913,11 +2085,11 @@ func (r *TradeRepo) UpdateSupplier(supplier *model.TradeSupplier) error {
 	result, err := r.db.Exec(
 		`UPDATE trade_suppliers SET
 		 name=$2,company_name=$3,contact_name=$4,phone=$5,email=$6,whatsapp=$7,
-		 country=$8,default_currency=$9,payment_method=$10,notes=$11,updated_at=NOW()
+		 country=$8,default_currency=$9,payment_method=$10,website_name=$11,notes=$12,updated_at=NOW()
 		 WHERE id=$1`,
 		supplier.ID, supplier.Name, supplier.CompanyName, supplier.ContactName, supplier.Phone,
 		supplier.Email, supplier.WhatsApp, supplier.Country, supplier.DefaultCurrency,
-		supplier.PaymentMethod, supplier.Notes,
+		supplier.PaymentMethod, supplier.WebsiteName, supplier.Notes,
 	)
 	if err != nil {
 		return fmt.Errorf("update trade supplier: %w", err)
@@ -1958,12 +2130,14 @@ func (r *TradeRepo) DeleteSupplier(supplierID int64) error {
 func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote, error) {
 	var quote model.TradeSupplierQuote
 	var supplierID sql.NullInt64
+	var salespersonID sql.NullInt64
 	var parentQuoteID sql.NullInt64
 	var syncedBindingID sql.NullInt64
 	var validUntil sql.NullTime
 	if err := scanner.Scan(
 		&quote.ID, &quote.OrderID, &quote.OrderItemID, &quote.LineNo, &quote.SheetRowIndex,
-		&supplierID, &quote.SupplierCode, &quote.SupplierName, &quote.SupplierLink, &quote.SKU, &quote.ProductName, &quote.Quantity,
+		&supplierID, &quote.SupplierCode, &quote.SupplierName, &quote.SupplierWebsiteName, &quote.SupplierLink,
+		&salespersonID, &quote.SalespersonName, &quote.SKU, &quote.ProductName, &quote.Quantity,
 		&quote.Currency, &quote.UnitPrice,
 		&quote.QuoteCurrency, &quote.ExchangeRate, &quote.MarkupPercent, &quote.QuotedUnitPrice,
 		&quote.ProfitUnitCNY, &quote.ProfitTotalCNY, &quote.WeightKG,
@@ -1974,8 +2148,13 @@ func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote,
 	); err != nil {
 		return nil, err
 	}
+	quote.SalespersonName = model.FormatTradeDisplayName(quote.SalespersonName, "")
+	quote.CreatedByName = model.FormatTradeDisplayName(quote.CreatedByName, "")
 	if supplierID.Valid {
 		quote.SupplierID = &supplierID.Int64
+	}
+	if salespersonID.Valid {
+		quote.SalespersonID = &salespersonID.Int64
 	}
 	if parentQuoteID.Valid {
 		quote.ParentQuoteID = &parentQuoteID.Int64
@@ -1991,7 +2170,8 @@ func scanTradeSupplierQuote(scanner tradeRowScanner) (*model.TradeSupplierQuote,
 
 const tradeSupplierQuoteSelect = `
 	SELECT q.id,q.order_id,q.order_item_id,item.line_no,q.sheet_row_index,q.supplier_id,
-	       COALESCE(s.supplier_code,''),COALESCE(s.name,''),COALESCE(q.supplier_link,''),item.sku,item.product_name,item.quantity,
+	       COALESCE(s.supplier_code,''),COALESCE(s.name,''),COALESCE(NULLIF(TRIM(q.supplier_website_name),''),COALESCE(s.website_name,'')),COALESCE(q.supplier_link,''),
+	       COALESCE(q.salesperson_id, o.owner_id),COALESCE(sp.username,''),item.sku,item.product_name,item.quantity,
 	       q.currency,q.unit_price,
 	       COALESCE(NULLIF(TRIM(q.quote_currency),''),'USD'),q.exchange_rate,q.markup_percent,q.quoted_unit_price,
 	       q.profit_unit_cny,q.profit_total_cny,q.weight_kg,
@@ -1999,8 +2179,10 @@ const tradeSupplierQuoteSelect = `
 	       q.moq,q.lead_time_days,q.valid_until,q.is_selected,q.notes,q.created_by,
 	       COALESCE(u.username,''),q.created_at,q.updated_at
 	FROM trade_supplier_quotes q
+	JOIN trade_orders o ON o.id=q.order_id
 	JOIN trade_order_items item ON item.id=q.order_item_id
 	LEFT JOIN trade_suppliers s ON s.id=q.supplier_id
+	LEFT JOIN users sp ON sp.id=COALESCE(q.salesperson_id, o.owner_id)
 	LEFT JOIN users u ON u.id=q.created_by`
 
 func (r *TradeRepo) ListSupplierQuotes(orderID int64) ([]model.TradeSupplierQuote, error) {
@@ -2118,14 +2300,17 @@ func (r *TradeRepo) CreateSupplierQuote(orderID, userID int64, request *model.Up
 	var quoteID int64
 	err = tx.QueryRow(
 		`INSERT INTO trade_supplier_quotes(
-		   order_id,order_item_id,supplier_id,sheet_row_index,supplier_link,currency,unit_price,
+		   order_id,order_item_id,supplier_id,sheet_row_index,supplier_website_name,supplier_link,salesperson_id,currency,unit_price,
 		   quote_currency,exchange_rate,markup_percent,quoted_unit_price,profit_unit_cny,profit_total_cny,weight_kg,
 		   round_no,parent_quote_id,adjust_mode,
 		   moq,lead_time_days,valid_until,notes,created_by,created_at,updated_at
 		 )
-		 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW(),NOW()
-		 FROM trade_order_items item WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
-		orderID, request.OrderItemID, request.SupplierID, sheetRowIndex, strings.TrimSpace(request.SupplierLink),
+		 SELECT $1,item.id,$3,$4,$5,$6,COALESCE($7::bigint, o.owner_id),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NOW(),NOW()
+		 FROM trade_order_items item
+		 JOIN trade_orders o ON o.id = item.order_id
+		 WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
+		orderID, request.OrderItemID, request.SupplierID, sheetRowIndex,
+		strings.TrimSpace(request.SupplierWebsiteName), strings.TrimSpace(request.SupplierLink), request.SalespersonID,
 		request.Currency, request.UnitPrice,
 		quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
 		request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG,
@@ -2176,14 +2361,17 @@ func (r *TradeRepo) CreateSupplierQuotes(orderID, userID int64, requests []model
 		var quoteID int64
 		err = tx.QueryRow(
 			`INSERT INTO trade_supplier_quotes(
-			   order_id,order_item_id,supplier_id,sheet_row_index,supplier_link,currency,unit_price,
+			   order_id,order_item_id,supplier_id,sheet_row_index,supplier_website_name,supplier_link,salesperson_id,currency,unit_price,
 			   quote_currency,exchange_rate,markup_percent,quoted_unit_price,profit_unit_cny,profit_total_cny,weight_kg,
 			   round_no,parent_quote_id,adjust_mode,
 			   moq,lead_time_days,valid_until,notes,created_by,created_at,updated_at
 			 )
-			 SELECT $1,item.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,NOW(),NOW()
-			 FROM trade_order_items item WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
-			orderID, request.OrderItemID, request.SupplierID, nextRow+index, strings.TrimSpace(request.SupplierLink),
+			 SELECT $1,item.id,$3,$4,$5,$6,COALESCE($7::bigint, o.owner_id),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,NOW(),NOW()
+			 FROM trade_order_items item
+			 JOIN trade_orders o ON o.id = item.order_id
+			 WHERE item.id=$2 AND item.order_id=$1 RETURNING id`,
+			orderID, request.OrderItemID, request.SupplierID, nextRow+index,
+			strings.TrimSpace(request.SupplierWebsiteName), strings.TrimSpace(request.SupplierLink), request.SalespersonID,
 			request.Currency, request.UnitPrice,
 			quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
 			request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG,
@@ -2227,13 +2415,15 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 		adjustMode = model.TradeQuoteAdjustInitial
 	}
 	result, err := tx.Exec(
-		`UPDATE trade_supplier_quotes q SET order_item_id=item.id,supplier_id=$4,supplier_link=$5,currency=$6,unit_price=$7,
-		 quote_currency=$8,exchange_rate=$9,markup_percent=$10,quoted_unit_price=$11,
-		 profit_unit_cny=$12,profit_total_cny=$13,weight_kg=$14,adjust_mode=$15,
-		 moq=$16,lead_time_days=$17,valid_until=$18,notes=$19,updated_at=NOW()
+		`UPDATE trade_supplier_quotes q SET order_item_id=item.id,supplier_id=$4,supplier_website_name=$5,supplier_link=$6,
+		 salesperson_id=COALESCE($7::bigint, q.salesperson_id),currency=$8,unit_price=$9,
+		 quote_currency=$10,exchange_rate=$11,markup_percent=$12,quoted_unit_price=$13,
+		 profit_unit_cny=$14,profit_total_cny=$15,weight_kg=$16,adjust_mode=$17,
+		 moq=$18,lead_time_days=$19,valid_until=$20,notes=$21,updated_at=NOW()
 		 FROM trade_order_items item
 		 WHERE q.id=$1 AND q.order_id=$2 AND item.id=$3 AND item.order_id=$2`,
-		quoteID, orderID, request.OrderItemID, request.SupplierID, strings.TrimSpace(request.SupplierLink),
+		quoteID, orderID, request.OrderItemID, request.SupplierID,
+		strings.TrimSpace(request.SupplierWebsiteName), strings.TrimSpace(request.SupplierLink), request.SalespersonID,
 		request.Currency, request.UnitPrice,
 		quoteCurrency, request.ExchangeRate, request.MarkupPercent, request.QuotedUnitPrice,
 		request.ProfitUnitCNY, request.ProfitTotalCNY, request.WeightKG, adjustMode,
@@ -2251,7 +2441,7 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 			return err
 		}
 		if oldItemID != request.OrderItemID {
-			if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_link='',purchase_price=0,
+			if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_website_name='',supplier_link='',purchase_price=0,
 			 purchase_currency='',status='待供应商报价',updated_at=NOW() WHERE id=$1 AND order_id=$2`, oldItemID, orderID); err != nil {
 				return err
 			}
@@ -2260,13 +2450,13 @@ func (r *TradeRepo) UpdateSupplierQuote(orderID, quoteID int64, request *model.U
 		if err := tx.QueryRow(`SELECT COALESCE(name,'') FROM trade_suppliers WHERE id=$1`, request.SupplierID).Scan(&supplierName); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,supplier_link=$3,purchase_price=$4,
-		 purchase_currency=$5,
-		 weight_kg=CASE WHEN $6::numeric > 0 THEN $6::numeric ELSE weight_kg END,
-		 quoted_price=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE quoted_price END,
-		 updated_at=NOW() WHERE id=$1 AND order_id=$8`,
-			request.OrderItemID, supplierName, strings.TrimSpace(request.SupplierLink), request.UnitPrice, request.Currency,
-			request.WeightKG, request.QuotedUnitPrice, orderID); err != nil {
+		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name=$2,supplier_website_name=$3,supplier_link=$4,purchase_price=$5,
+		 purchase_currency=$6,
+		 weight_kg=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE weight_kg END,
+		 quoted_price=CASE WHEN $8::numeric > 0 THEN $8::numeric ELSE quoted_price END,
+		 updated_at=NOW() WHERE id=$1 AND order_id=$9`,
+			request.OrderItemID, supplierName, strings.TrimSpace(request.SupplierWebsiteName), strings.TrimSpace(request.SupplierLink),
+			request.UnitPrice, request.Currency, request.WeightKG, request.QuotedUnitPrice, orderID); err != nil {
 			return err
 		}
 		if request.QuotedUnitPrice > 0 {
@@ -2293,7 +2483,7 @@ func (r *TradeRepo) DeleteSupplierQuote(orderID, quoteID int64) error {
 		return err
 	}
 	if selected {
-		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_link='',purchase_price=0,
+		if _, err := tx.Exec(`UPDATE trade_order_items SET supplier_name='',supplier_website_name='',supplier_link='',purchase_price=0,
 		 purchase_currency='',status='待供应商报价',updated_at=NOW() WHERE id=$1 AND order_id=$2`, itemID, orderID); err != nil {
 			return err
 		}
@@ -2308,15 +2498,15 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 	}
 	defer tx.Rollback()
 	var itemID int64
-	var supplierName, supplierLink, purchaseCurrency, quoteCurrency string
+	var supplierName, supplierWebsiteName, supplierLink, purchaseCurrency, quoteCurrency string
 	var unitPrice, quotedUnitPrice, exchangeRate, weightKG float64
 	if err := tx.QueryRow(
-		`SELECT q.order_item_id,COALESCE(s.name,''),COALESCE(q.supplier_link,''),q.unit_price,q.currency,
+		`SELECT q.order_item_id,COALESCE(s.name,''),COALESCE(NULLIF(TRIM(q.supplier_website_name),''),COALESCE(s.website_name,'')),COALESCE(q.supplier_link,''),q.unit_price,q.currency,
 		        COALESCE(NULLIF(TRIM(q.quote_currency),''),'USD'),q.quoted_unit_price,q.exchange_rate,q.weight_kg
 		 FROM trade_supplier_quotes q
 		 LEFT JOIN trade_suppliers s ON s.id=q.supplier_id WHERE q.id=$1 AND q.order_id=$2 FOR UPDATE OF q`,
 		quoteID, orderID,
-	).Scan(&itemID, &supplierName, &supplierLink, &unitPrice, &purchaseCurrency, &quoteCurrency, &quotedUnitPrice, &exchangeRate, &weightKG); err != nil {
+	).Scan(&itemID, &supplierName, &supplierWebsiteName, &supplierLink, &unitPrice, &purchaseCurrency, &quoteCurrency, &quotedUnitPrice, &exchangeRate, &weightKG); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE trade_supplier_quotes SET is_selected=FALSE,updated_at=NOW() WHERE order_id=$1 AND order_item_id=$2`, orderID, itemID); err != nil {
@@ -2328,14 +2518,15 @@ func (r *TradeRepo) SelectSupplierQuote(orderID, quoteID, userID int64) error {
 	if _, err := tx.Exec(
 		`UPDATE trade_order_items
 		 SET supplier_name=$2,
-		     supplier_link=$3,
-		     purchase_price=$4,
-		     purchase_currency=$5,
-		     weight_kg=CASE WHEN $6::numeric > 0 THEN $6::numeric ELSE weight_kg END,
-		     quoted_price=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE quoted_price END,
+		     supplier_website_name=$3,
+		     supplier_link=$4,
+		     purchase_price=$5,
+		     purchase_currency=$6,
+		     weight_kg=CASE WHEN $7::numeric > 0 THEN $7::numeric ELSE weight_kg END,
+		     quoted_price=CASE WHEN $8::numeric > 0 THEN $8::numeric ELSE quoted_price END,
 		     updated_at=NOW()
 		 WHERE id=$1`,
-		itemID, supplierName, supplierLink, unitPrice, purchaseCurrency, weightKG, quotedUnitPrice,
+		itemID, supplierName, supplierWebsiteName, supplierLink, unitPrice, purchaseCurrency, weightKG, quotedUnitPrice,
 	); err != nil {
 		return err
 	}
@@ -3887,10 +4078,16 @@ func (r *TradeRepo) DashboardScopedForCycle(
 ) (*model.TradeDashboard, error) {
 	dashboard := &model.TradeDashboard{StageCounts: map[string]int64{}}
 	if err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_customers WHERE deleted_at IS NULL AND $1 AND ($2 OR owner_id = $3)`, includeCustomers, canViewAll, userID,
-	).Scan(&dashboard.CustomerCount); err != nil {
+		`SELECT
+		     COUNT(*) FILTER (WHERE cooperation_stage = 'cooperating'),
+		     COUNT(*) FILTER (WHERE cooperation_stage <> 'cooperating')
+		   FROM trade_customers
+		  WHERE deleted_at IS NULL AND $1::boolean AND ($2::boolean OR owner_id = $3::bigint)`,
+		includeCustomers, canViewAll, userID,
+	).Scan(&dashboard.CooperatingCustomerCount, &dashboard.UnconvertedCustomerCount); err != nil {
 		return nil, fmt.Errorf("count trade customers: %w", err)
 	}
+	dashboard.CustomerCount = dashboard.CooperatingCustomerCount
 	todayStr := time.Now().Format("2006-01-02")
 	rows, err := r.db.Query(
 		`SELECT

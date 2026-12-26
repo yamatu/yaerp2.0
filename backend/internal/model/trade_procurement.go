@@ -5,6 +5,7 @@ package model
 type TradeProcurementItemUpdate struct {
 	OrderItemID         int64    `json:"order_item_id" binding:"required"`
 	SupplierName        *string  `json:"supplier_name,omitempty"`
+	SupplierWebsiteName *string  `json:"supplier_website_name,omitempty"`
 	SupplierLink        *string  `json:"supplier_link,omitempty"`
 	PurchaseCurrency    *string  `json:"purchase_currency,omitempty"`
 	PurchasePrice       *float64 `json:"purchase_price,omitempty"`
@@ -33,6 +34,7 @@ type BatchTradeProcurementItemRef struct {
 	OrderID             int64    `json:"order_id" binding:"required"`
 	OrderItemID         int64    `json:"order_item_id" binding:"required"`
 	SupplierName        *string  `json:"supplier_name,omitempty"`
+	SupplierWebsiteName *string  `json:"supplier_website_name,omitempty"`
 	SupplierLink        *string  `json:"supplier_link,omitempty"`
 	PurchaseCurrency    *string  `json:"purchase_currency,omitempty"`
 	PurchasePrice       *float64 `json:"purchase_price,omitempty"`
@@ -50,6 +52,7 @@ type BatchTradeProcurementItemRef struct {
 type BatchTradeProcurementRequest struct {
 	Items               []BatchTradeProcurementItemRef `json:"items" binding:"required,min=1"`
 	SupplierName        *string                        `json:"supplier_name,omitempty"`
+	SupplierWebsiteName *string                        `json:"supplier_website_name,omitempty"`
 	SupplierLink        *string                        `json:"supplier_link,omitempty"`
 	PurchaseCurrency    *string                        `json:"purchase_currency,omitempty"`
 	PurchaseStatus      *string                        `json:"purchase_status,omitempty"`

@@ -1409,6 +1409,7 @@ export interface TradeSupplier {
   owner_id: number;
   owner_name: string;
   name: string;
+  website_name?: string;
   company_name: string;
   contact_name: string;
   phone: string;
@@ -1476,6 +1477,10 @@ export interface TradeCustomer {
     | "marketplace"
     | "other";
   status: "lead" | "active" | "inactive" | "blocked";
+  cooperation_stage?: "unconverted" | "cooperating";
+  first_order_at?: string | null;
+  confirmed_order_count?: number;
+  quote_count?: number;
   customer_level: "A" | "B" | "C";
   whatsapp_account_id?: number;
   whatsapp_chat_id: string;
@@ -1523,10 +1528,12 @@ export interface TradeOrderItem {
   target_price: number;
   quoted_price: number;
   supplier_name: string;
+  supplier_website_name?: string;
   supplier_link?: string;
   purchase_currency: string;
   purchase_price: number;
   weight_kg?: number;
+  source_callable_quote_id?: number | null;
   received_quantity: number;
   accepted_quantity: number;
   packed_quantity: number;
@@ -1639,9 +1646,16 @@ export interface TradeSupplierQuoteHistoryRecord {
   unit: string;
   supplier_id?: number;
   supplier_name: string;
+  supplier_website_name?: string;
+  supplier_link?: string;
   supplier_code?: string;
   currency: string;
   unit_price: number;
+  quote_currency?: string;
+  quoted_unit_price?: number;
+  weight_kg?: number;
+  salesperson_id?: number | null;
+  salesperson_name?: string;
   moq?: number;
   lead_time_days?: number;
   is_selected: boolean;
@@ -1682,7 +1696,10 @@ export interface TradeSupplierQuote {
   supplier_id?: number;
   supplier_code: string;
   supplier_name: string;
+  supplier_website_name?: string;
   supplier_link?: string;
+  salesperson_id?: number | null;
+  salesperson_name?: string;
   sku: string;
   product_name: string;
   quantity?: number;
@@ -2015,6 +2032,7 @@ export type TradePurchaseStatus = "待采购" | "部分采购" | "已采购" | "
 export interface TradeProcurementItemUpdate {
   order_item_id: number;
   supplier_name?: string;
+  supplier_website_name?: string;
   supplier_link?: string;
   purchase_currency?: string;
   purchase_price?: number;
@@ -2037,6 +2055,7 @@ export interface BatchTradeProcurementItemRef {
   order_id: number;
   order_item_id: number;
   supplier_name?: string;
+  supplier_website_name?: string;
   supplier_link?: string;
   purchase_currency?: string;
   purchase_price?: number;
@@ -2512,8 +2531,97 @@ export interface TradeOrder {
   followups?: TradeQuoteFollowup[];
 }
 
+export interface TradeSalespersonOption {
+  id: number;
+  username: string;
+  display_name?: string;
+  avatar?: string;
+  position_codes?: string[];
+}
+
+export interface TradeProcurementQuoteImage {
+  id: number;
+  procurement_quote_id?: number;
+  attachment_id: number;
+  url: string;
+  thumbnail_url: string;
+  filename: string;
+  sort_order?: number;
+  created_at?: string;
+}
+
+export interface TradeProcurementQuote {
+  id: number;
+  quote_code: string;
+  salesperson_id: number;
+  salesperson_name: string;
+  order_id?: number | null;
+  order_no?: string;
+  order_item_id?: number | null;
+  supplier_quote_id?: number | null;
+  sku: string;
+  product_name: string;
+  specification: string;
+  quantity: number;
+  unit: string;
+  supplier_id?: number | null;
+  supplier_name: string;
+  supplier_website_name: string;
+  supplier_link: string;
+  cost_currency: string;
+  cost_unit_price: number;
+  exchange_rate?: number;
+  markup_percent?: number;
+  profit_unit_cny?: number;
+  profit_total_cny?: number;
+  callable_currency: string;
+  callable_unit_price: number;
+  weight_kg: number;
+  moq?: number;
+  lead_time_days?: number;
+  valid_until?: string | null;
+  internal_notes?: string;
+  public_notes?: string;
+  images: TradeProcurementQuoteImage[];
+  created_by?: number;
+  created_by_name?: string;
+  updated_by?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * Zero-cost salesperson DTO returned by GET /api/trade/callable-quotes.
+ * Intentionally omits supplier, cost, website, link, markup, profit, and internal notes.
+ */
+export interface TradeCallableQuote {
+  id: number;
+  quote_code: string;
+  salesperson_id: number;
+  salesperson_name: string;
+  sku: string;
+  product_name: string;
+  specification: string;
+  quantity: number;
+  unit: string;
+  callable_currency: string;
+  callable_unit_price: number;
+  weight_kg: number;
+  moq?: number;
+  lead_time_days?: number;
+  valid_until?: string | null;
+  public_notes?: string;
+  images: TradeProcurementQuoteImage[];
+  order_id?: number | null;
+  order_no?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface TradeDashboard {
   customer_count: number;
+  cooperating_customer_count?: number;
+  unconverted_customer_count?: number;
   active_order_count: number;
   pending_quote_count: number;
   purchase_count: number;
@@ -2525,6 +2633,8 @@ export interface TradeDashboard {
   completed_this_month: number;
   stage_counts: Partial<Record<TradeStage, number>>;
 }
+
+export type TradeDashboardSummary = TradeDashboard;
 
 // ---------------------------------------------------------------------------
 // XTLS / Mihomo outbound proxy
@@ -3011,6 +3121,7 @@ export interface TradeQuoteSheetMatch {
   sales_price_raw?: string;
   sales_currency?: string;
   supplier_name?: string;
+  supplier_website_name?: string;
   supplier_link?: string;
   quote_date?: string;
   date_inherited?: boolean;
@@ -3047,6 +3158,7 @@ export interface TradeQuoteSheetSearchResponse {
   can_view_supplier_pricing: boolean;
   can_view_customer_pricing: boolean;
   can_view_supplier_details?: boolean;
+  can_view_profit?: boolean;
   can_manage_bindings: boolean;
   require_specific_sku?: boolean;
   min_query_length?: number;

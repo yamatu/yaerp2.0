@@ -85,8 +85,10 @@ interface Props {
   error?: string;
   users?: User[];
   canAssignOwner?: boolean;
+  defaultOwnerId?: number;
   currentUserId?: number;
   currentUserName?: string;
+  showUnconvertedHint?: boolean;
   sourceLabels: Record<TradeCustomer["source"], string>;
   statusLabels: Record<TradeCustomer["status"], string>;
   whatsAppAccount: WhatsAppAccount | null;
@@ -111,8 +113,10 @@ export function CustomerFormModal({
   error,
   users = [],
   canAssignOwner = false,
+  defaultOwnerId,
   currentUserId,
   currentUserName,
+  showUnconvertedHint = false,
   sourceLabels,
   statusLabels,
   whatsAppAccount,
@@ -123,7 +127,7 @@ export function CustomerFormModal({
   onSubmit,
 }: Props) {
   const [draft, setDraft] = useState<CustomerDraft>(() =>
-    draftFor(editingCustomer, currentUserId),
+    draftFor(editingCustomer, defaultOwnerId || currentUserId),
   );
   const activeUsers = useMemo(() => users.filter((u) => u.status !== 0), [users]);
   const showOwnerSelect = Boolean(
@@ -223,7 +227,7 @@ export function CustomerFormModal({
 
   return (
     <div
-      data-movable-dialog className="fixed inset-0 z-[75] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
+      data-movable-dialog className="fixed inset-0 z-[105] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving) onClose();
       }}
@@ -252,6 +256,11 @@ export function CustomerFormModal({
           {error && (
             <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
               {error}
+            </div>
+          )}
+          {!editingCustomer && showUnconvertedHint && (
+            <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+              新客户询价将先保存在「未成交客户」，不会混入已合作客户池；后续正式下单成交后会自动转入「合作中客户」。
             </div>
           )}
           {!editingCustomer && (

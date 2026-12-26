@@ -306,14 +306,15 @@ func (r *TradeRepo) ConvertQuoteToOrderTx(p ConvertQuoteToOrderParams) error {
 	}
 	defer tx.Rollback()
 
+	var customerID int64
 	var orderNo, title, currentStage string
 	if err := tx.QueryRow(
-		`SELECT order_no, title, stage
+		`SELECT customer_id, order_no, title, stage
 		   FROM trade_orders
 		  WHERE id = $1 AND deleted_at IS NULL
 		  FOR UPDATE`,
 		p.OrderID,
-	).Scan(&orderNo, &title, &currentStage); err != nil {
+	).Scan(&customerID, &orderNo, &title, &currentStage); err != nil {
 		return err
 	}
 	if p.ExpectedStage != "" && currentStage != p.ExpectedStage {
@@ -421,6 +422,14 @@ func (r *TradeRepo) ConvertQuoteToOrderTx(p ConvertQuoteToOrderParams) error {
 		return fmt.Errorf("update won followup summary: %w", err)
 	}
 
+	firstOrderAt := now
+	if p.DealDate != nil && !p.DealDate.IsZero() {
+		firstOrderAt = *p.DealDate
+	}
+	if err := r.PromoteCustomerToCooperatingTx(tx, customerID, firstOrderAt); err != nil {
+		return err
+	}
+
 	return tx.Commit()
 }
 
@@ -436,7 +445,9 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 	rows, err := r.db.Query(
 		`SELECT record_key, source, order_id, order_no, order_stage, order_item_id,
 		        sku, product_name, specification, quantity, unit,
-		        supplier_id, supplier_name, supplier_code, currency, unit_price,
+		        supplier_id, supplier_name, supplier_code, supplier_website_name, supplier_link,
+		        currency, unit_price, quote_currency, quoted_unit_price, weight_kg,
+		        salesperson_id, salesperson_name,
 		        moq, lead_time_days, is_selected, notes, quoted_at
 		   FROM (
 		       SELECT
@@ -454,8 +465,15 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           q.supplier_id,
 		           COALESCE(s.name, i.supplier_name, '') AS supplier_name,
 		           COALESCE(s.supplier_code, '') AS supplier_code,
+		           COALESCE(NULLIF(TRIM(q.supplier_website_name), ''), NULLIF(TRIM(s.website_name), ''), i.supplier_website_name, '') AS supplier_website_name,
+		           COALESCE(NULLIF(TRIM(q.supplier_link), ''), i.supplier_link, '') AS supplier_link,
 		           COALESCE(NULLIF(TRIM(q.currency), ''), 'CNY') AS currency,
 		           q.unit_price,
+		           COALESCE(NULLIF(TRIM(q.quote_currency), ''), 'USD') AS quote_currency,
+		           q.quoted_unit_price,
+		           CASE WHEN q.weight_kg > 0 THEN q.weight_kg ELSE i.weight_kg END AS weight_kg,
+		           COALESCE(q.salesperson_id, o.owner_id) AS salesperson_id,
+		           COALESCE(sp.username, '') AS salesperson_name,
 		           q.moq,
 		           q.lead_time_days,
 		           q.is_selected,
@@ -465,9 +483,10 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		       JOIN trade_orders o ON o.id = q.order_id AND o.deleted_at IS NULL
 		       JOIN trade_order_items i ON i.id = q.order_item_id
 		       LEFT JOIN trade_suppliers s ON s.id = q.supplier_id
+		       LEFT JOIN users sp ON sp.id = COALESCE(q.salesperson_id, o.owner_id)
 		       WHERE q.unit_price > 0
 		         AND ($2::bigint = 0 OR q.supplier_id = $2::bigint)
-		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), o.order_no, q.notes) ILIKE '%' || $1::text || '%' ESCAPE '\')
+		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, COALESCE(s.name, ''), COALESCE(s.supplier_code, ''), q.supplier_website_name, o.order_no, q.notes, COALESCE(sp.username, '')) ILIKE '%' || $1::text || '%' ESCAPE '\')
 
 		       UNION ALL
 
@@ -486,8 +505,15 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           sm.id AS supplier_id,
 		           COALESCE(i.supplier_name, '') AS supplier_name,
 		           COALESCE(sm.supplier_code, '') AS supplier_code,
+		           COALESCE(NULLIF(TRIM(i.supplier_website_name), ''), COALESCE(sm.website_name, '')) AS supplier_website_name,
+		           COALESCE(i.supplier_link, '') AS supplier_link,
 		           COALESCE(NULLIF(TRIM(i.purchase_currency), ''), 'CNY') AS currency,
 		           i.purchase_price AS unit_price,
+		           COALESCE(NULLIF(TRIM(o.currency), ''), 'USD') AS quote_currency,
+		           i.quoted_price AS quoted_unit_price,
+		           i.weight_kg,
+		           o.owner_id AS salesperson_id,
+		           COALESCE(owner_u.username, '') AS salesperson_name,
 		           0::numeric AS moq,
 		           0 AS lead_time_days,
 		           TRUE AS is_selected,
@@ -495,6 +521,7 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		           COALESCE(o.deal_date::timestamptz, i.updated_at, o.created_at) AS quoted_at
 		       FROM trade_order_items i
 		       JOIN trade_orders o ON o.id = i.order_id AND o.deleted_at IS NULL
+		       LEFT JOIN users owner_u ON owner_u.id = o.owner_id
 		       LEFT JOIN trade_suppliers sm ON $2::bigint > 0 AND sm.id = $2::bigint
 		       WHERE i.purchase_price > 0
 		         AND ($2::bigint = 0 OR (sm.id IS NOT NULL AND LOWER(TRIM(i.supplier_name)) = LOWER(TRIM(sm.name))))
@@ -502,7 +529,7 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 		             SELECT 1 FROM trade_supplier_quotes q
 		              WHERE q.order_item_id = i.id AND q.is_selected = TRUE AND q.unit_price = i.purchase_price
 		         )
-		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, o.order_no, i.description) ILIKE '%' || $1::text || '%' ESCAPE '\')
+		         AND ($1::text = '' OR CONCAT_WS(' ', i.sku, i.product_name, i.specification, i.supplier_name, i.supplier_website_name, o.order_no, i.description, COALESCE(owner_u.username, '')) ILIKE '%' || $1::text || '%' ESCAPE '\')
 		   ) combined
 		  ORDER BY quoted_at DESC, order_item_id DESC
 		  LIMIT $3`,
@@ -516,18 +543,25 @@ func (r *TradeRepo) ListSupplierQuoteHistory(search string, supplierID int64, li
 	records := make([]model.TradeSupplierQuoteHistoryRecord, 0)
 	for rows.Next() {
 		var rec model.TradeSupplierQuoteHistoryRecord
-		var supID sql.NullInt64
+		var supID, spID sql.NullInt64
 		if scanErr := rows.Scan(
 			&rec.RecordKey, &rec.Source, &rec.OrderID, &rec.OrderNo, &rec.OrderStage, &rec.OrderItemID,
 			&rec.SKU, &rec.ProductName, &rec.Specification, &rec.Quantity, &rec.Unit,
-			&supID, &rec.SupplierName, &rec.SupplierCode, &rec.Currency, &rec.UnitPrice,
+			&supID, &rec.SupplierName, &rec.SupplierCode, &rec.SupplierWebsiteName, &rec.SupplierLink,
+			&rec.Currency, &rec.UnitPrice, &rec.QuoteCurrency, &rec.QuotedUnitPrice, &rec.WeightKG,
+			&spID, &rec.SalespersonName,
 			&rec.MOQ, &rec.LeadTimeDays, &rec.IsSelected, &rec.Notes, &rec.QuotedAt,
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan supplier quote history: %w", scanErr)
 		}
+		rec.SalespersonName = model.FormatTradeDisplayName(rec.SalespersonName, "")
 		if supID.Valid {
 			id := supID.Int64
 			rec.SupplierID = &id
+		}
+		if spID.Valid {
+			id := spID.Int64
+			rec.SalespersonID = &id
 		}
 		rec.Images = []model.TradeItemImage{}
 		records = append(records, rec)

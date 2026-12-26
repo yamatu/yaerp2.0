@@ -1,29 +1,53 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowRightCircle,
+  Calendar,
   ChevronDown,
   ChevronRight,
+  Clock,
+  ExternalLink,
+  FileText,
+  Globe,
   History,
   ImageOff,
   Loader2,
   Lock,
+  Pencil,
+  Plus,
+  Scale,
   Search,
+  Share2,
+  Sparkles,
+  Trash2,
+  UserCheck,
   X,
 } from "lucide-react";
-import api from "@/lib/api";
+import api, { tradeAPI } from "@/lib/api";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import { ProcurementQuoteModal } from "@/components/trade/ProcurementQuoteModal";
+import { formatUserDisplayName } from "@/lib/formatUserName";
 import {
   cleanDisplayText,
   collectDuplicateCustomerNameKeys,
   formatCustomerSubtitle,
   normalizeDisplayKey,
 } from "@/lib/trade/customerDisplay";
+import {
+  SUPPLIER_WEBSITE_CHIPS,
+  formatSalespersonOptionLabel,
+} from "@/lib/trade/procurementHelpers";
+import { safeExternalHttpUrl } from "@/lib/tradeQuotePricing";
 import type {
+  TradeCallableQuote,
   TradeCustomer,
   TradeItemImage,
+  TradePricingConfig,
+  TradeProcurementQuote,
   TradeQuoteHistory,
   TradeQuoteHistoryRecord,
+  TradeSalespersonOption,
   TradeSupplier,
   TradeSupplierQuoteHistoryRecord,
   TradeSupplierQuoteHistoryResponse,
@@ -118,45 +142,75 @@ function groupRecords(records: TradeQuoteHistoryRecord[]): ProductGroup[] {
 interface QuoteHistoryViewProps {
   customers: TradeCustomer[];
   suppliers?: TradeSupplier[];
+  salespersons?: TradeSalespersonOption[];
+  currentUserId?: number;
   canViewSupplierPricing?: boolean;
+  canViewProfit?: boolean;
+  canCreateOrders?: boolean;
   isProcurementOnly?: boolean;
+  pricingConfig?: TradePricingConfig | null;
+  readOnly?: boolean;
   onOpenOrder: (orderID: number) => void;
+  onUseCallableForQuote?: (quote: TradeCallableQuote) => void;
+  onUseCallableForOrder?: (quote: TradeCallableQuote) => void;
+  refreshSignal?: number;
 }
+
+type LibraryTabKey = "procurement" | "callable" | "supplier" | "customer";
 
 export function QuoteHistoryView({
   customers,
   suppliers = [],
+  salespersons = [],
+  currentUserId,
   canViewSupplierPricing = false,
+  canViewProfit: accessCanViewProfit = false,
+  canCreateOrders = false,
   isProcurementOnly = false,
+  pricingConfig,
+  readOnly = false,
   onOpenOrder,
+  onUseCallableForQuote,
+  onUseCallableForOrder,
+  refreshSignal = 0,
 }: QuoteHistoryViewProps) {
-  const [libraryTab, setLibraryTab] = useState<"customer" | "supplier">(
-    isProcurementOnly && canViewSupplierPricing ? "supplier" : "customer",
+  const [libraryTab, setLibraryTab] = useState<LibraryTabKey>(
+    canViewSupplierPricing ? "procurement" : "callable",
   );
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [customerID, setCustomerID] = useState(0);
   const [supplierID, setSupplierID] = useState(0);
+  const [salespersonFilter, setSalespersonFilter] = useState(0);
+  const [websiteFilter, setWebsiteFilter] = useState("");
   const [acceptedOnly, setAcceptedOnly] = useState(false);
   const [data, setData] = useState<TradeQuoteHistory | null>(null);
   const [supplierRecords, setSupplierRecords] = useState<TradeSupplierQuoteHistoryRecord[]>([]);
+  const [procurementQuotes, setProcurementQuotes] = useState<TradeProcurementQuote[]>([]);
+  const [callableQuotes, setCallableQuotes] = useState<TradeCallableQuote[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const [viewer, setViewer] = useState<{ images: TradeItemImage[]; index: number; title: string } | null>(null);
+  const [procModalOpen, setProcModalOpen] = useState(false);
+  const [editingProcQuote, setEditingProcQuote] = useState<TradeProcurementQuote | null>(null);
+  const [deletingProcId, setDeletingProcId] = useState<number | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 280);
     return () => window.clearTimeout(timer);
   }, [search]);
 
   useEffect(() => {
-    if (!canViewSupplierPricing && libraryTab === "supplier") {
-      setLibraryTab("customer");
+    if (!canViewSupplierPricing && (libraryTab === "procurement" || libraryTab === "supplier")) {
+      setLibraryTab("callable");
+    } else if (canViewSupplierPricing && libraryTab === "callable") {
+      setLibraryTab("procurement");
     } else if (isProcurementOnly && canViewSupplierPricing && libraryTab === "customer") {
-      setLibraryTab("supplier");
+      setLibraryTab("procurement");
     }
   }, [canViewSupplierPricing, isProcurementOnly, libraryTab]);
 
@@ -164,6 +218,57 @@ export function QuoteHistoryView({
     let cancelled = false;
     setLoading(true);
     setError("");
+    if (libraryTab === "procurement" && canViewSupplierPricing) {
+      void tradeAPI
+        .listProcurementQuotes({
+          search: debouncedSearch,
+          salesperson_id: salespersonFilter || undefined,
+          supplier_id: supplierID || undefined,
+          supplier_website_name: websiteFilter || undefined,
+          limit: 300,
+        })
+        .then((response) => {
+          if (cancelled) return;
+          if (response.code !== 0) throw new Error(response.message || "加载采购核价库失败");
+          setProcurementQuotes(response.data || []);
+        })
+        .catch((loadError) => {
+          if (!cancelled) {
+            setError(loadError instanceof Error ? loadError.message : "加载采购核价库失败");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (libraryTab === "callable") {
+      void tradeAPI
+        .listCallableQuotes({
+          search: debouncedSearch,
+          limit: 300,
+        })
+        .then((response) => {
+          if (cancelled) return;
+          if (response.code !== 0) throw new Error(response.message || "加载我的可调用报价失败");
+          setCallableQuotes(response.data || []);
+        })
+        .catch((loadError) => {
+          if (!cancelled) {
+            setError(loadError instanceof Error ? loadError.message : "加载我的可调用报价失败");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (libraryTab === "supplier" && canViewSupplierPricing) {
       const query = new URLSearchParams();
       if (debouncedSearch) query.set("search", debouncedSearch);
@@ -186,6 +291,7 @@ export function QuoteHistoryView({
         cancelled = true;
       };
     }
+
     const query = new URLSearchParams();
     if (debouncedSearch) query.set("search", debouncedSearch);
     if (customerID) query.set("customer_id", String(customerID));
@@ -205,7 +311,58 @@ export function QuoteHistoryView({
     return () => {
       cancelled = true;
     };
-  }, [customerID, supplierID, debouncedSearch, libraryTab, canViewSupplierPricing]);
+  }, [
+    customerID,
+    supplierID,
+    salespersonFilter,
+    websiteFilter,
+    debouncedSearch,
+    libraryTab,
+    canViewSupplierPricing,
+    reloadTick,
+    refreshSignal,
+  ]);
+
+  const handleDeleteProcurementQuote = useCallback(async (q: TradeProcurementQuote) => {
+    if (!window.confirm(`确认删除采购核价「${q.sku}（${q.quote_code || `#${q.id}`}）」吗？`)) {
+      return;
+    }
+    setDeletingProcId(q.id);
+    setError("");
+    try {
+      const res = await tradeAPI.deleteProcurementQuote(q.id);
+      if (res.code !== 0) throw new Error(res.message || "删除采购核价失败");
+      setProcurementQuotes((prev) => prev.filter((item) => item.id !== q.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除采购核价失败");
+    } finally {
+      setDeletingProcId(null);
+    }
+  }, []);
+
+  const toCallableQuote = (q: TradeProcurementQuote): TradeCallableQuote => ({
+    id: q.id,
+    quote_code: q.quote_code,
+    salesperson_id: q.salesperson_id,
+    salesperson_name: q.salesperson_name,
+    sku: q.sku,
+    product_name: q.product_name,
+    specification: q.specification,
+    quantity: q.quantity,
+    unit: q.unit,
+    callable_currency: q.callable_currency,
+    callable_unit_price: q.callable_unit_price,
+    weight_kg: q.weight_kg,
+    moq: q.moq,
+    lead_time_days: q.lead_time_days,
+    valid_until: q.valid_until,
+    public_notes: q.public_notes,
+    images: q.images || [],
+    order_id: q.order_id,
+    order_no: q.order_no,
+    created_at: q.created_at,
+    updated_at: q.updated_at,
+  });
 
   const canViewCost = Boolean(data?.can_view_cost);
   const canViewProfit = Boolean(data?.can_view_profit ?? (data?.can_view_cost && data?.can_view_sell_price !== false));
@@ -338,38 +495,97 @@ export function QuoteHistoryView({
 
   return (
     <div>
-      {canViewSupplierPricing && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setLibraryTab("supplier")}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-              libraryTab === "supplier"
-                ? "bg-[#2F567E] text-white shadow-sm"
-                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-            }`}
-          >
-            <History className="h-3.5 w-3.5" />
-            历史采购报价（含全部供应商报价与历史采购价）
-          </button>
-          {!isProcurementOnly && canViewSellPrice && (
-            <button
-              type="button"
-              onClick={() => setLibraryTab("customer")}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                libraryTab === "customer"
-                  ? "bg-[#2F567E] text-white shadow-sm"
-                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-              }`}
-            >
-              对客报价记录
-            </button>
+      {/* Sub-tab Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canViewSupplierPricing ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setLibraryTab("procurement")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  libraryTab === "procurement"
+                    ? "bg-[#2F567E] text-white shadow-sm"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <Lock className="h-3.5 w-3.5" />
+                采购核价库（成本 / 网站 / 淘宝链接 / 重量）
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryTab("supplier")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  libraryTab === "supplier"
+                    ? "bg-[#2F567E] text-white shadow-sm"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                供应商历史报价
+              </button>
+              {!isProcurementOnly && (
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab("customer")}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                    libraryTab === "customer"
+                      ? "bg-[#2F567E] text-white shadow-sm"
+                      : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  对客报价记录
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setLibraryTab("callable")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  libraryTab === "callable"
+                    ? "bg-[#2F567E] text-white shadow-sm"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                我的可调用报价
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryTab("customer")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  libraryTab === "customer"
+                    ? "bg-[#2F567E] text-white shadow-sm"
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                对客报价记录
+              </button>
+            </>
           )}
         </div>
-      )}
+        {canViewSupplierPricing && !readOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProcQuote(null);
+              setProcModalOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-amber-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新增采购核价
+          </button>
+        )}
+      </div>
+
+      {/* Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3">
         <label
-          className={`flex h-9 min-w-[220px] flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition lg:max-w-md ${
+          className={`flex h-9 min-w-[200px] flex-1 items-center gap-2 rounded-lg border px-3 text-sm transition lg:max-w-md ${
             search.trim()
               ? "border-[#2F567E]/70 bg-white text-slate-800 ring-2 ring-[#2F567E]/10"
               : "border-slate-200 bg-slate-50/70 text-slate-500 focus-within:border-[#2F567E] focus-within:bg-white"
@@ -379,7 +595,15 @@ export function QuoteHistoryView({
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder={libraryTab === "supplier" ? "搜索 SKU、供应商名称、备注或单号..." : "搜索 SKU、规格、业务单号..."}
+            placeholder={
+              libraryTab === "procurement"
+                ? "搜索 SKU、品名、供应商、网站名称、备注..."
+                : libraryTab === "callable"
+                  ? "搜索 SKU、品名、规格或核价编号..."
+                  : libraryTab === "supplier"
+                    ? "搜索 SKU、供应商名称、网站名称、备注或单号..."
+                    : "搜索 SKU、规格、业务单号..."
+            }
             className="min-w-0 flex-1 bg-transparent text-slate-800 outline-none placeholder:text-slate-400"
           />
           {search && (
@@ -393,21 +617,56 @@ export function QuoteHistoryView({
             </button>
           )}
         </label>
-        {libraryTab === "supplier" && suppliers.length > 0 && (
+
+        {libraryTab === "procurement" && canViewSupplierPricing && (
+          <>
+            {salespersons.length > 0 && (
+              <SelectDropdown
+                value={String(salespersonFilter)}
+                onChange={(next) => setSalespersonFilter(Number(next))}
+                ariaLabel="按归属业务员筛选采购核价"
+                searchable
+                activeHighlight={salespersonFilter !== 0}
+                searchPlaceholder="搜索业务员..."
+                className="w-40"
+                options={[
+                  { value: "0", label: "全部业务员", badge: `${salespersons.length}` },
+                  ...salespersons.map((sp) => ({
+                    value: String(sp.id),
+                    label: formatSalespersonOptionLabel(sp, currentUserId),
+                  })),
+                ]}
+              />
+            )}
+            <SelectDropdown
+              value={websiteFilter}
+              onChange={setWebsiteFilter}
+              ariaLabel="按供应商网站筛选"
+              activeHighlight={websiteFilter !== ""}
+              className="w-36"
+              options={[
+                { value: "", label: "全部网站" },
+                ...SUPPLIER_WEBSITE_CHIPS.map((site) => ({ value: site, label: site })),
+              ]}
+            />
+          </>
+        )}
+
+        {(libraryTab === "supplier" || libraryTab === "procurement") && suppliers.length > 0 && (
           <SelectDropdown
             value={String(supplierID)}
             onChange={(next) => setSupplierID(Number(next))}
-            ariaLabel="按供应商筛选历史采购报价"
+            ariaLabel="按供应商筛选"
             searchable
             activeHighlight={supplierID !== 0}
             searchPlaceholder="搜索供应商..."
-            className="w-48"
+            className="w-44"
             options={[
               { value: "0", label: "全部供应商", badge: `${suppliers.length}` },
               ...suppliers.map((sup) => ({
                 value: String(sup.id),
                 label: sup.name,
-                description: sup.supplier_code || sup.company_name,
+                description: sup.website_name || sup.supplier_code || sup.company_name,
               })),
             ]}
           />
@@ -467,10 +726,20 @@ export function QuoteHistoryView({
           </>
         )}
         <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400">
-          {libraryTab === "supplier" && canViewSupplierPricing ? (
+          {libraryTab === "procurement" && canViewSupplierPricing ? (
+            <>
+              <Lock className="h-3.5 w-3.5 text-amber-600" />
+              <span className="text-amber-800">成本/网站/淘宝链接仅采购与老板可见；业务员仅能调用对外报价与重量</span>
+            </>
+          ) : libraryTab === "callable" ? (
+            <>
+              <Sparkles className="h-3.5 w-3.5 text-[#2F567E]" />
+              <span className="text-[#2F567E]">归属我的可调用报价（含对外报价、重量与图片，点击可一键调用）</span>
+            </>
+          ) : libraryTab === "supplier" && canViewSupplierPricing ? (
             <>
               <Lock className="h-3.5 w-3.5 text-[#2F567E]" />
-              <span className="text-[#2F567E]">采购视图：仅显示供应商与历史采购价（已隐藏客户卖价与利润）</span>
+              <span className="text-[#2F567E]">采购视图：汇总全部供应商报价与历史采购价</span>
             </>
           ) : canViewProfit ? (
             "管理员视图：含对客报价、采购成本与利润"
@@ -498,8 +767,388 @@ export function QuoteHistoryView({
       {loading ? (
         <div className="flex h-56 items-center justify-center text-sm text-slate-400">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          加载报价历史...
+          正在加载核价与报价数据...
         </div>
+      ) : libraryTab === "procurement" && canViewSupplierPricing ? (
+        procurementQuotes.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
+            <Lock className="h-9 w-9 text-amber-300" />
+            <div className="text-sm font-semibold text-slate-700">
+              {debouncedSearch || salespersonFilter || supplierID || websiteFilter
+                ? "没有匹配的采购核价记录"
+                : "采购核价库还没有记录"}
+            </div>
+            <p className="max-w-md text-xs text-slate-400">
+              采购可在此集中填写供应商报价成本、网站名称（淘宝/1688等）、淘宝链接、重量、产品图与对外报价，并归属给询价业务员一键调用。
+            </p>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProcQuote(null);
+                  setProcModalOpen(true);
+                }}
+                className="mt-1 inline-flex h-9 items-center gap-1.5 rounded-lg bg-amber-600 px-4 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                录入第一条采购核价
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3 p-3">
+            {procurementQuotes.map((q) => {
+              const cover = q.images?.[0];
+              const safeLink = safeExternalHttpUrl(q.supplier_link);
+              const viewerImages: TradeItemImage[] = (q.images || []).map((img) => ({
+                id: img.id,
+                order_item_id: q.order_item_id || 0,
+                attachment_id: img.attachment_id,
+                url: img.url,
+                thumbnail_url: img.thumbnail_url,
+                filename: img.filename,
+                source: "inquiry",
+              }));
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs transition hover:border-[#2F567E]/35"
+                >
+                  {/* Top Row: Thumbnail + SKU + Attribution + Actions */}
+                  <div className="flex flex-wrap items-start justify-between gap-2.5 border-b border-slate-100 pb-2.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      {cover ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewer({ images: viewerImages, index: 0, title: q.sku || q.product_name })
+                          }
+                          className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
+                          title="点击放大产品图"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={cover.thumbnail_url || cover.url}
+                            alt={q.sku}
+                            className="h-full w-full object-cover"
+                          />
+                          {q.images.length > 1 && (
+                            <span className="absolute bottom-0 right-0 rounded-tl bg-slate-900/75 px-1 text-[9px] font-semibold text-white">
+                              {q.images.length}图
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-100 bg-slate-50 text-slate-300">
+                          <ImageOff className="h-5 w-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="break-all font-mono text-sm font-bold text-slate-950">
+                            {q.sku || q.product_name}
+                          </span>
+                          {q.quote_code && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500">
+                              {q.quote_code}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#2F567E]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2F567E]">
+                            <UserCheck className="h-3 w-3" />
+                            归属业务员：{formatUserDisplayName(q.salesperson_name) || `#${q.salesperson_id}`}
+                          </span>
+                          {q.order_id && q.order_no && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenOrder(q.order_id!)}
+                              className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-700 hover:underline"
+                            >
+                              关联单 {q.order_no}
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+                          {q.product_name && q.product_name !== q.sku && <span>{q.product_name}</span>}
+                          {q.specification && <span>规格：{q.specification}</span>}
+                          <span>数量：{q.quantity} {q.unit}</span>
+                          <span>更新：{dateText(q.updated_at || q.created_at)}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {!isProcurementOnly && canCreateOrders && onUseCallableForQuote && (
+                        <button
+                          type="button"
+                          onClick={() => onUseCallableForQuote(toCallableQuote(q))}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-[#2F567E] hover:bg-sky-100"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          调用建报价
+                        </button>
+                      )}
+                      {!readOnly && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingProcQuote(q);
+                              setProcModalOpen(true);
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingProcId === q.id}
+                            onClick={() => void handleDeleteProcurementQuote(q)}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 text-rose-500 hover:bg-rose-50 disabled:opacity-50"
+                            title="删除采购核价"
+                          >
+                            {deletingProcId === q.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 2-Zone Display: Locked Internal vs External Callable */}
+                  <div className="mt-2.5 grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                    <div className="rounded-lg border border-amber-200/80 bg-amber-50/45 p-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-bold text-amber-900">
+                          <Lock className="h-3 w-3 text-amber-600" />
+                          采购内部成本（仅采购/老板可见）
+                        </span>
+                        <span className="font-mono text-sm font-extrabold text-amber-950">
+                          {money(q.cost_currency || "CNY", q.cost_unit_price)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {q.supplier_website_name && (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900">
+                            <Globe className="h-3 w-3" />
+                            {q.supplier_website_name}
+                          </span>
+                        )}
+                        <span className="font-medium text-slate-800">
+                          {q.supplier_name || "未填供应商名称"}
+                        </span>
+                        {safeLink && (
+                          <a
+                            href={safeLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#2F567E] hover:bg-amber-50 hover:underline"
+                          >
+                            淘宝 / 商品链接
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {accessCanViewProfit &&
+                          q.profit_unit_cny !== undefined &&
+                          q.profit_unit_cny !== null && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                                q.profit_unit_cny >= 0
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              单利 ¥{q.profit_unit_cny.toFixed(2)}
+                            </span>
+                          )}
+                      </div>
+                      {q.internal_notes && (
+                        <div className="mt-1.5 text-[11px] text-amber-900/90">
+                          内部备注：{q.internal_notes}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-sky-200/80 bg-sky-50/45 p-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-bold text-[#2F567E]">
+                          <Share2 className="h-3 w-3" />
+                          对外可调用报价（业务员可见）
+                        </span>
+                        <span className="font-mono text-sm font-extrabold text-[#2F567E]">
+                          {money(q.callable_currency || "USD", q.callable_unit_price)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                        {q.weight_kg > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 font-mono font-semibold text-slate-800 ring-1 ring-sky-200">
+                            <Scale className="h-3 w-3 text-[#2F567E]" />
+                            {q.weight_kg} kg
+                          </span>
+                        )}
+                        {(q.lead_time_days || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3 text-slate-400" />
+                            交期 {q.lead_time_days} 天
+                          </span>
+                        )}
+                        {q.valid_until && (
+                          <span className="inline-flex items-center gap-1">
+                            <Calendar className="h-3 w-3 text-slate-400" />
+                            有效至 {dateText(q.valid_until)}
+                          </span>
+                        )}
+                      </div>
+                      {q.public_notes && (
+                        <div className="mt-1.5 text-[11px] text-slate-700">
+                          对外说明：{q.public_notes}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : libraryTab === "callable" ? (
+        callableQuotes.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
+            <Sparkles className="h-9 w-9 text-slate-300" />
+            <div className="text-sm font-semibold text-slate-700">
+              {debouncedSearch ? `未找到「${debouncedSearch}」对应的可调用报价` : "暂无归属你的可调用报价"}
+            </div>
+            <p className="max-w-md text-xs text-slate-400">
+              当采购在「采购核价库」为你录入对外报价、重量和产品图并归属到你名下后，这里会自动显示，点击即可一键调用去报客户或录单。
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {callableQuotes.map((item) => {
+              const cover = item.images?.[0];
+              const viewerImages: TradeItemImage[] = (item.images || []).map((img) => ({
+                id: img.id,
+                order_item_id: 0,
+                attachment_id: img.attachment_id,
+                url: img.url,
+                thumbnail_url: img.thumbnail_url,
+                filename: img.filename,
+                source: "inquiry",
+              }));
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs transition hover:border-[#2F567E]/45 hover:shadow-md"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (viewerImages.length > 0) {
+                        setViewer({
+                          images: viewerImages,
+                          index: 0,
+                          title: item.sku || item.product_name,
+                        });
+                      }
+                    }}
+                    className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 text-left"
+                  >
+                    {cover ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={cover.thumbnail_url || cover.url}
+                        alt={item.sku}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-1 text-slate-300">
+                        <ImageOff className="h-8 w-8" />
+                        <span className="text-xs">暂无产品图</span>
+                      </div>
+                    )}
+                    {item.quote_code && (
+                      <span className="absolute left-2 top-2 rounded-md bg-white/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 shadow-2xs">
+                        {item.quote_code}
+                      </span>
+                    )}
+                    {item.images.length > 1 && (
+                      <span className="absolute bottom-2 right-2 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        共 {item.images.length} 图
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="flex flex-1 flex-col gap-1.5 p-3">
+                    <div className="break-all font-mono text-sm font-bold text-slate-950">
+                      {item.sku || item.product_name}
+                    </div>
+                    {item.specification && (
+                      <div className="line-clamp-2 text-xs text-slate-500">{item.specification}</div>
+                    )}
+                    <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2 rounded-lg bg-sky-50/80 px-2.5 py-2 ring-1 ring-sky-200/70">
+                      <span className="text-[11px] font-medium text-slate-600">对外可调用报价</span>
+                      <span className="font-mono text-base font-extrabold text-[#2F567E]">
+                        {money(item.callable_currency || "USD", item.callable_unit_price)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                      {item.weight_kg > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-800">
+                          <Scale className="h-3 w-3 text-[#2F567E]" />
+                          {item.weight_kg} kg
+                        </span>
+                      )}
+                      {(item.lead_time_days || 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                          <Clock className="h-3 w-3" />
+                          交期 {item.lead_time_days} 天
+                        </span>
+                      )}
+                      <span className="ml-auto text-[11px] text-slate-400">
+                        {dateText(item.updated_at || item.created_at)}
+                      </span>
+                    </div>
+                    {item.public_notes && (
+                      <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
+                        {item.public_notes}
+                      </div>
+                    )}
+
+                    {/* One-click invoke buttons (ZERO cost/supplier exposed) */}
+                    {canCreateOrders && !readOnly && (onUseCallableForQuote || onUseCallableForOrder) && (
+                      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-2">
+                        {onUseCallableForQuote && (
+                          <button
+                            type="button"
+                            onClick={() => onUseCallableForQuote(item)}
+                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-[#2F567E] px-2 text-[11px] font-semibold text-white transition hover:bg-[#244465]"
+                          >
+                            <FileText className="h-3 w-3 shrink-0" />
+                            用于新建报价
+                          </button>
+                        )}
+                        {onUseCallableForOrder && (
+                          <button
+                            type="button"
+                            onClick={() => onUseCallableForOrder(item)}
+                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
+                          >
+                            <ArrowRightCircle className="h-3 w-3 shrink-0" />
+                            用于录成交单
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : libraryTab === "supplier" && canViewSupplierPricing ? (
         supplierRecords.length === 0 ? (
           <div className="flex h-56 items-center justify-center text-sm text-slate-400">
@@ -507,15 +1156,15 @@ export function QuoteHistoryView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] border-collapse text-xs">
+            <table className="w-full min-w-[980px] border-collapse text-xs">
               <thead className="bg-slate-50 text-left text-slate-500 shadow-[0_1px_0_#e2e8f0]">
                 <tr>
                   <th className="w-14 px-3 py-2.5">图片</th>
                   <th className="px-3 py-2.5">型号 / SKU</th>
-                  <th className="px-3 py-2.5">供应商</th>
-                  <th className="px-3 py-2.5 text-right">历史采购单价</th>
-                  <th className="px-3 py-2.5">来源 / 交期</th>
-                  <th className="px-3 py-2.5">关联单号</th>
+                  <th className="px-3 py-2.5">供应商 / 网站 / 淘宝链接</th>
+                  <th className="px-3 py-2.5 text-right">采购成本 / 对外报价</th>
+                  <th className="px-3 py-2.5">重量 / 交期</th>
+                  <th className="px-3 py-2.5">询价业务员 / 单号</th>
                   <th className="px-3 py-2.5">日期</th>
                   <th className="px-3 py-2.5">备注</th>
                 </tr>
@@ -523,6 +1172,7 @@ export function QuoteHistoryView({
               <tbody>
                 {supplierRecords.map((rec) => {
                   const thumb = rec.images?.[0];
+                  const safeLink = safeExternalHttpUrl(rec.supplier_link);
                   return (
                     <tr key={rec.record_key} className="border-t border-slate-100 hover:bg-slate-50/70">
                       <td className="px-3 py-2">
@@ -547,13 +1197,37 @@ export function QuoteHistoryView({
                         <div className="text-[11px] text-slate-400">数量 {rec.quantity} {rec.unit}</div>
                       </td>
                       <td className="px-3 py-2">
-                        <div className="font-medium text-slate-800">{rec.supplier_name || "未填供应商"}</div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {rec.supplier_website_name && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-200">
+                              {rec.supplier_website_name}
+                            </span>
+                          )}
+                          {safeLink ? (
+                            <a
+                              href={safeLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-[#2F567E] hover:underline"
+                            >
+                              <span>{rec.supplier_name || "商品链接"}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="font-medium text-slate-800">{rec.supplier_name || "未填供应商"}</span>
+                          )}
+                        </div>
                         {rec.supplier_code && <div className="text-[10px] text-slate-400">{rec.supplier_code}</div>}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <div className="font-bold tabular-nums text-[#2F567E]">
+                        <div className="font-bold tabular-nums text-amber-900">
                           {money(rec.currency || "CNY", rec.unit_price)}
                         </div>
+                        {(rec.quoted_unit_price || 0) > 0 && (
+                          <div className="mt-0.5 text-[11px] font-semibold tabular-nums text-[#2F567E]">
+                            对外 {money(rec.quote_currency || "USD", rec.quoted_unit_price || 0)}
+                          </div>
+                        )}
                         {rec.is_selected && (
                           <span className="mt-0.5 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
                             已采用
@@ -570,11 +1244,19 @@ export function QuoteHistoryView({
                         >
                           {rec.source === "supplier_quote" ? "供应商询价" : "历史成交采购"}
                         </span>
+                        {(rec.weight_kg || 0) > 0 && (
+                          <div className="mt-0.5 font-mono text-[11px] text-slate-700">{rec.weight_kg} kg</div>
+                        )}
                         {(rec.lead_time_days || 0) > 0 && (
                           <div className="mt-0.5 text-[11px] text-slate-500">交期 {rec.lead_time_days} 天</div>
                         )}
                       </td>
                       <td className="px-3 py-2">
+                        {rec.salesperson_name && (
+                          <div className="mb-0.5 text-[11px] font-semibold text-[#2F567E]">
+                            {formatUserDisplayName(rec.salesperson_name)}
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => onOpenOrder(rec.order_id)}
@@ -879,6 +1561,26 @@ export function QuoteHistoryView({
             <div className="min-h-0 flex-1 overflow-y-auto">{renderDetails(detailGroup)}</div>
           </div>
         </div>
+      )}
+
+      {procModalOpen && canViewSupplierPricing && !readOnly && (
+        <ProcurementQuoteModal
+          quote={editingProcQuote}
+          currentUserId={currentUserId}
+          salespersons={salespersons}
+          suppliers={suppliers}
+          pricingConfig={pricingConfig}
+          canViewProfit={accessCanViewProfit}
+          onSaved={() => {
+            setProcModalOpen(false);
+            setEditingProcQuote(null);
+            setReloadTick((v) => v + 1);
+          }}
+          onClose={() => {
+            setProcModalOpen(false);
+            setEditingProcQuote(null);
+          }}
+        />
       )}
 
       {viewer && (

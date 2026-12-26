@@ -123,8 +123,8 @@ func resolveQuoteSheetAccessScope(profile model.TradeAccessProfile) (quoteSheetA
 	}
 	if profile.CanViewCustomerPricing {
 		// Salesperson: targeted SKU lookup ONLY (cannot browse/dump the master sheet,
-		// never sees supplier names/links/customer names/notes/profit).
-		// Historical supplier cost reference is enabled only when binding + global settings permit it.
+		// NEVER sees supplier cost, supplier name, website name, Taobao link,
+		// customer names, notes, exchange rate, markup, or profit).
 		return quoteSheetAccessScope{
 			canManageBindings:      false,
 			canBrowseFullSheet:     false,
@@ -600,13 +600,23 @@ func matchQuoteHeaderField(rawTitle string) (field string, score int) {
 		return "supplier_link", 85
 	}
 
-	// 3. Supplier Name (after supplier_price and supplier_link)
+	// 2.6 Supplier Website / Platform Name (check before supplier_name!)
+	switch compact {
+	case "供应商网站", "供应商网站名称", "网站名称", "采购网站", "货源网站", "采购平台", "货源平台", "平台名称", "平台", "website", "websitename", "supplierwebsite", "platform":
+		return "supplier_website_name", 100
+	}
+	if (strings.Contains(compact, "网站") || strings.Contains(compact, "平台") || strings.Contains(compact, "website") || strings.Contains(compact, "platform")) &&
+		!strings.Contains(compact, "客户") {
+		return "supplier_website_name", 85
+	}
+
+	// 3. Supplier Name (after supplier_price, supplier_link, and supplier_website_name)
 	switch compact {
 	case "供应商名字", "供应商名称", "供应商", "货源", "厂家", "供货商", "supplier", "suppliername", "vendor", "vendorname":
 		return "supplier_name", 100
 	}
 	if (strings.Contains(compact, "供应商") || strings.Contains(compact, "供货商") || strings.Contains(compact, "货源") || strings.Contains(compact, "vendor") || strings.Contains(compact, "supplier")) &&
-		!strings.Contains(compact, "价") && !strings.Contains(compact, "金额") && !strings.Contains(compact, "币") && !strings.Contains(compact, "price") && !strings.Contains(compact, "链接") && !strings.Contains(compact, "link") {
+		!strings.Contains(compact, "价") && !strings.Contains(compact, "金额") && !strings.Contains(compact, "币") && !strings.Contains(compact, "price") && !strings.Contains(compact, "链接") && !strings.Contains(compact, "link") && !strings.Contains(compact, "网站") && !strings.Contains(compact, "website") {
 		return "supplier_name", 85
 	}
 
@@ -820,8 +830,9 @@ func detectQuoteHeaderAndColumns(
 		SKU:           pick(manualMap.SKU, "sku"),
 		SupplierPrice: pick(manualMap.SupplierPrice, "supplier_price"),
 		SalesPrice:    pick(manualMap.SalesPrice, "sales_price"),
-		SupplierName:  pick(manualMap.SupplierName, "supplier_name"),
-		SupplierLink:  pick(manualMap.SupplierLink, "supplier_link"),
+		SupplierName:        pick(manualMap.SupplierName, "supplier_name"),
+		SupplierWebsiteName: pick(manualMap.SupplierWebsiteName, "supplier_website_name"),
+		SupplierLink:        pick(manualMap.SupplierLink, "supplier_link"),
 		QuoteDate:     pick(manualMap.QuoteDate, "quote_date"),
 		OrderDate:     pick(manualMap.OrderDate, "order_date"),
 		CustomerName:  pick(manualMap.CustomerName, "customer_name"),
@@ -963,6 +974,7 @@ func extractQuoteSheetRows(
 		salesPrice, salesPriceRaw, hasSalesPrice := parseQuoteSheetPrice(rawSalesPrice)
 
 		supplierName := cellAt(rowCells, colMap.SupplierName)
+		supplierWebsiteName := cellAt(rowCells, colMap.SupplierWebsiteName)
 		rowLinks := links[r]
 		supplierLink := firstNonEmptyTrade(
 			linkAt(rowLinks, colMap.SupplierLink),
@@ -1013,8 +1025,9 @@ func extractQuoteSheetRows(
 			SalesPrice:       salesPrice,
 			SalesPriceRaw:    salesPriceRaw,
 			SalesCurrency:    salesCur,
-			SupplierName:     supplierName,
-			SupplierLink:     supplierLink,
+			SupplierName:        supplierName,
+			SupplierWebsiteName: supplierWebsiteName,
+			SupplierLink:        supplierLink,
 			QuoteDate:        dateDisplay,
 			DateInherited:    dateInherited,
 			CustomerName:     customer,
@@ -1053,13 +1066,14 @@ func redactQuoteSheetMatch(m model.TradeQuoteSheetMatch, scope quoteSheetAccessS
 		m.BindingLabel = "历史报价库"
 		m.RowNumber = 0
 	}
-	if !scope.canViewSupplierPricing && !scope.allowSalesCostRef {
+	if !scope.canViewSupplierPricing || scope.salesOnly {
 		m.SupplierPrice = 0
 		m.SupplierPriceRaw = ""
 		m.SupplierCurrency = ""
 	}
-	if !scope.canViewSupplierDetails {
+	if !scope.canViewSupplierDetails || scope.salesOnly {
 		m.SupplierName = ""
+		m.SupplierWebsiteName = ""
 		m.SupplierLink = ""
 	}
 	if !scope.canViewCustomerPricing {
@@ -1070,6 +1084,7 @@ func redactQuoteSheetMatch(m model.TradeQuoteSheetMatch, scope quoteSheetAccessS
 	if !scope.canViewProfit {
 		m.Profit = ""
 		m.MarkupPercent = ""
+		m.ExchangeRate = ""
 	}
 	if !scope.canViewCustomerName {
 		m.CustomerName = ""
@@ -1235,8 +1250,8 @@ func searchQuoteSheetIndexes(
 			if bindingIDFilter > 0 && e.match.BindingID != bindingIDFilter {
 				continue
 			}
-			// For sales-only users, keep rows that have a selling price (or cost ref when permitted)
-			if scope.salesOnly && e.match.SalesPrice <= 0 && !(scope.allowSalesCostRef && e.match.SupplierPrice > 0) {
+			// For sales-only users, ONLY keep rows that have a customer selling price (never supplier cost!)
+			if scope.salesOnly && e.match.SalesPrice <= 0 {
 				continue
 			}
 			mType, sc := scoreQuoteSheetEntry(e, qLower, qNorm, tokens, scope)
@@ -1252,7 +1267,7 @@ func searchQuoteSheetIndexes(
 			if supFilterLower != "" && !strings.Contains(e.supplierLower, supFilterLower) {
 				continue
 			}
-			hasPrice := ((scope.canViewSupplierPricing || scope.allowSalesCostRef) && e.match.SupplierPrice > 0) ||
+			hasPrice := (scope.canViewSupplierPricing && !scope.salesOnly && e.match.SupplierPrice > 0) ||
 				(scope.canViewCustomerPricing && e.match.SalesPrice > 0)
 			matched = append(matched, scoredQuoteSheetItem{
 				entry:     e,
@@ -1513,13 +1528,11 @@ func (s *TradeService) ListQuoteSheetBindings(userID int64) ([]model.TradeQuoteS
 	if err != nil {
 		return nil, err
 	}
-	pricingCfg := s.getPricingConfig()
 	out := make([]model.TradeQuoteSheetBinding, 0, len(bindings))
 	for i := range bindings {
 		b := bindings[i]
 		if scope.salesOnly {
-			salesAllowed := b.AllowSalesSellPrice || (b.AllowSalesCostRef && pricingCfg.AllowSalesSKULookup)
-			if !salesAllowed {
+			if !b.AllowSalesSellPrice {
 				continue
 			}
 		}
@@ -1589,10 +1602,9 @@ func (s *TradeService) SaveQuoteSheetBinding(userID int64, bindingID int64, req 
 	if req.AllowSalesSellPrice != nil {
 		allowSales = *req.AllowSalesSellPrice
 	}
-	allowSalesCostRef := true
-	if req.AllowSalesCostRef != nil {
-		allowSalesCostRef = *req.AllowSalesCostRef
-	}
+	// Hard security rule: sales roles may NEVER receive supplier cost prices
+	// from quote sheets, so allow_sales_cost_ref is strictly disabled.
+	allowSalesCostRef := false
 	autoAppend := true
 	if req.AutoAppendEnabled != nil {
 		autoAppend = *req.AutoAppendEnabled
@@ -1661,19 +1673,13 @@ func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([
 	if err != nil {
 		return nil, 0, false, err
 	}
-	pricingCfg := s.getPricingConfig()
 	activeCount := 0
-	anySalesCostRef := false
 	indexes := make([]*cachedQuoteSheetIndex, 0, len(bindings))
 	for i := range bindings {
 		b := bindings[i]
 		if scope.salesOnly {
-			canCostRef := b.AllowSalesCostRef && pricingCfg.AllowSalesSKULookup
-			if !b.AllowSalesSellPrice && !canCostRef {
+			if !b.AllowSalesSellPrice {
 				continue
-			}
-			if canCostRef {
-				anySalesCostRef = true
 			}
 		}
 		activeCount++
@@ -1683,7 +1689,7 @@ func (s *TradeService) collectActiveQuoteIndexes(scope quoteSheetAccessScope) ([
 		}
 		indexes = append(indexes, idx)
 	}
-	return indexes, activeCount, anySalesCostRef, nil
+	return indexes, activeCount, false, nil
 }
 
 func (s *TradeService) SearchQuoteSheetMatches(
@@ -1703,20 +1709,19 @@ func (s *TradeService) SearchQuoteSheetMatches(
 		return nil, err
 	}
 
-	indexes, bindingCount, salesCostRefEnabled, err := s.collectActiveQuoteIndexes(scope)
+	indexes, bindingCount, _, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
 	}
-	if scope.salesOnly && salesCostRefEnabled {
-		scope.allowSalesCostRef = true
-	}
+	// Hard RBAC lockdown: sales roles NEVER receive supplier cost reference.
+	scope.allowSalesCostRef = false
 
 	qTrim := strings.TrimSpace(query)
 	qNorm := normalizeQuoteSKU(qTrim)
 	notice := ""
 	if scope.requireSpecificSKU && !hasSpecificQuoteSKUQuery(qTrim, qNorm) {
 		if scope.salesOnly {
-			notice = "请输入至少 3 位具体产品型号（SKU）查询该型号的历史采购参考价与历史对客报价（不支持浏览整张总表）"
+			notice = "请输入至少 3 位具体产品型号（SKU）查询该型号的历史对客报价与重量（不含采购成本，不支持浏览整张总表）"
 		} else {
 			notice = "请输入至少 3 位具体产品型号（SKU）查询该型号的历史报价（为保护总表数据，不支持空搜索浏览整张报价表）"
 		}
@@ -1729,9 +1734,10 @@ func (s *TradeService) SearchQuoteSheetMatches(
 	return &model.TradeQuoteSheetSearchResponse{
 		Query:                  qTrim,
 		Sort:                   sortBy,
-		CanViewSupplierPricing: scope.canViewSupplierPricing || scope.allowSalesCostRef,
+		CanViewSupplierPricing: scope.canViewSupplierPricing && !scope.salesOnly,
 		CanViewCustomerPricing: scope.canViewCustomerPricing,
-		CanViewSupplierDetails: scope.canViewSupplierDetails,
+		CanViewSupplierDetails: scope.canViewSupplierDetails && !scope.salesOnly,
+		CanViewProfit:          scope.canViewProfit,
 		CanManageBindings:      scope.canManageBindings,
 		RequireSpecificSKU:     scope.requireSpecificSKU,
 		MinQueryLength:         quoteSheetMinSpecificSKUChars,
@@ -1757,16 +1763,16 @@ func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, s
 	suppliers := make([]string, 0)
 
 	appendEntry := func(e *quoteSheetIndexedRow, mType string, sc int) {
-		if scope.salesOnly && e.match.SalesPrice <= 0 && !(scope.allowSalesCostRef && e.match.SupplierPrice > 0) {
+		if scope.salesOnly && e.match.SalesPrice <= 0 {
 			return
 		}
-		if scope.canViewSupplierDetails && e.match.SupplierName != "" {
+		if scope.canViewSupplierDetails && !scope.salesOnly && e.match.SupplierName != "" {
 			if _, exists := supplierSet[e.match.SupplierName]; !exists {
 				supplierSet[e.match.SupplierName] = struct{}{}
 				suppliers = append(suppliers, e.match.SupplierName)
 			}
 		}
-		hasPrice := ((scope.canViewSupplierPricing || scope.allowSalesCostRef) && e.match.SupplierPrice > 0) ||
+		hasPrice := (scope.canViewSupplierPricing && !scope.salesOnly && e.match.SupplierPrice > 0) ||
 			(scope.canViewCustomerPricing && e.match.SalesPrice > 0)
 		matched = append(matched, scoredQuoteSheetItem{
 			entry:     e,
@@ -1827,7 +1833,7 @@ func summarizeBatchSKUForIndexes(indexes []*cachedQuoteSheetIndex, sku string, s
 		if item.matchType == "exact" {
 			summary.ExactCount++
 		}
-		if (scope.canViewSupplierPricing || scope.allowSalesCostRef) && m.SupplierPrice > 0 {
+		if scope.canViewSupplierPricing && !scope.salesOnly && m.SupplierPrice > 0 {
 			if summary.MinSupplierPrice == 0 || m.SupplierPrice < summary.MinSupplierPrice {
 				summary.MinSupplierPrice = m.SupplierPrice
 			}
@@ -1874,13 +1880,11 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 		return nil, err
 	}
 
-	indexes, bindingCount, salesCostRefEnabled, err := s.collectActiveQuoteIndexes(scope)
+	indexes, bindingCount, _, err := s.collectActiveQuoteIndexes(scope)
 	if err != nil {
 		return nil, err
 	}
-	if scope.salesOnly && salesCostRefEnabled {
-		scope.allowSalesCostRef = true
-	}
+	scope.allowSalesCostRef = false
 
 	results := make(map[string]model.TradeQuoteSheetBatchSummary)
 	if req != nil && bindingCount > 0 {
@@ -1910,8 +1914,9 @@ func (s *TradeService) BatchMatchQuoteSheetSKUs(userID int64, req *model.TradeQu
 
 	return &model.TradeQuoteSheetBatchMatchResponse{
 		BindingCount:           bindingCount,
-		CanViewSupplierPricing: scope.canViewSupplierPricing || scope.allowSalesCostRef,
+		CanViewSupplierPricing: scope.canViewSupplierPricing && !scope.salesOnly,
 		CanViewCustomerPricing: scope.canViewCustomerPricing,
+		CanViewProfit:          scope.canViewProfit,
 		CanManageBindings:      scope.canManageBindings,
 		Results:                results,
 	}, nil
@@ -2078,6 +2083,9 @@ func appendQuotesToUniverWorksheet(
 
 		// Supplier cell: embeds clickable Univer hyperlink directly when SupplierLink is present!
 		setHyperlinkCell(rowMap, colMap.SupplierName, q.SupplierName, q.SupplierLink)
+		if colMap.SupplierWebsiteName != nil && q.SupplierWebsiteName != "" {
+			setTextCell(rowMap, colMap.SupplierWebsiteName, q.SupplierWebsiteName)
+		}
 		if colMap.SupplierLink != nil && q.SupplierLink != "" {
 			setHyperlinkCell(rowMap, colMap.SupplierLink, q.SupplierLink, q.SupplierLink)
 		}

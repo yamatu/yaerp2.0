@@ -10,6 +10,7 @@ import {
   formatCustomerSubtitle,
   normalizeDisplayKey,
 } from "@/lib/trade/customerDisplay";
+import { resolveCustomerCooperationStage } from "@/lib/trade/procurementHelpers";
 import {
   requiredFieldClass,
   requiredFieldDataAttrs,
@@ -43,6 +44,7 @@ export function CustomerCombobox({
   const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [poolFilter, setPoolFilter] = useState<"all" | "cooperating" | "unconverted">("all");
   const [loading, setLoading] = useState(false);
   const [remoteCustomers, setRemoteCustomers] = useState<
     TradeCustomer[] | null
@@ -87,7 +89,7 @@ export function CustomerCombobox({
       setLoading(true);
       try {
         const response = await api.get<TradeCustomer[]>(
-          `/trade/customers?search=${encodeURIComponent(keyword)}`,
+          `/trade/customers?cooperation_stage=all&search=${encodeURIComponent(keyword)}`,
         );
         if (!cancelled && response.code === 0)
           setRemoteCustomers(response.data || []);
@@ -113,10 +115,24 @@ export function CustomerCombobox({
     [sourceList],
   );
 
+  const poolCounts = useMemo(() => {
+    let cooperating = 0;
+    let unconverted = 0;
+    for (const c of sourceList) {
+      if (resolveCustomerCooperationStage(c) === "cooperating") cooperating += 1;
+      else unconverted += 1;
+    }
+    return { all: sourceList.length, cooperating, unconverted };
+  }, [sourceList]);
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase();
-    if (!keyword) return sourceList.slice(0, 100);
-    return sourceList
+    const byPool =
+      poolFilter === "all"
+        ? sourceList
+        : sourceList.filter((c) => resolveCustomerCooperationStage(c) === poolFilter);
+    if (!keyword) return byPool.slice(0, 100);
+    return byPool
       .filter((customer) =>
         [
           customer.customer_code,
@@ -131,7 +147,7 @@ export function CustomerCombobox({
         ].some((field) => field?.toLocaleLowerCase().includes(keyword)),
       )
       .slice(0, 100);
-  }, [query, sourceList]);
+  }, [poolFilter, query, sourceList]);
 
   const selectedLabel = useMemo(() => {
     if (!selected) return "";
@@ -164,6 +180,20 @@ export function CustomerCombobox({
         >
           {selectedLabel || "搜索并选择客户"}
         </span>
+        {selected && (() => {
+          const stage = resolveCustomerCooperationStage(selected);
+          return (
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                stage === "cooperating"
+                  ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80"
+                  : "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80"
+              }`}
+            >
+              {stage === "cooperating" ? "合作中" : "未成交"}
+            </span>
+          );
+        })()}
         <ChevronDown
           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
         />
@@ -173,7 +203,7 @@ export function CustomerCombobox({
       )}
 
       {open && (
-        <div className="absolute z-[140] mt-1 w-full min-w-80 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl">
+        <div className="absolute z-[140] mt-1 w-full min-w-[280px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl sm:min-w-80">
           <label className="flex h-10 items-center gap-2 border-b border-slate-200 px-3 text-slate-400">
             <Search className="h-4 w-4 shrink-0" />
             <input
@@ -194,6 +224,29 @@ export function CustomerCombobox({
               </span>
             )}
           </label>
+          <div className="flex items-center gap-1 border-b border-slate-100 bg-slate-50/80 px-2.5 py-1.5 text-[11px]">
+            {(
+              [
+                { key: "all", label: "全部", count: poolCounts.all, activeCls: "bg-slate-800 text-white" },
+                { key: "cooperating", label: "合作中", count: poolCounts.cooperating, activeCls: "bg-emerald-600 text-white" },
+                { key: "unconverted", label: "未成交", count: poolCounts.unconverted, activeCls: "bg-amber-600 text-white" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setPoolFilter(tab.key)}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold transition ${
+                  poolFilter === tab.key
+                    ? tab.activeCls
+                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="opacity-80 tabular-nums">{tab.count}</span>
+              </button>
+            ))}
+          </div>
           <div className="max-h-64 overflow-y-auto py-1">
             {filtered.length === 0 ? (
               <div className="px-3 py-8 text-center text-sm text-slate-400">
@@ -228,6 +281,20 @@ export function CustomerCombobox({
                           <span className="truncate text-sm font-medium text-slate-800">
                             {displayName}
                           </span>
+                          {(() => {
+                            const stage = resolveCustomerCooperationStage(customer);
+                            return (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  stage === "cooperating"
+                                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80"
+                                    : "bg-amber-50 text-amber-800 ring-1 ring-amber-200/80"
+                                }`}
+                              >
+                                {stage === "cooperating" ? "合作中" : "未成交"}
+                              </span>
+                            );
+                          })()}
                           {isNew && (
                             <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200/80">
                               新建

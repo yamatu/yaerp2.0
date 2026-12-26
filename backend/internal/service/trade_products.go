@@ -31,7 +31,7 @@ func (s *TradeService) validateRequestedItemImages(userID int64, inputs []model.
 
 func (s *TradeService) validateOwnImageAttachment(userID, attachmentID int64) error {
 	uploader, mimeType, err := s.repo.AttachmentUploader(attachmentID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && uploader != userID) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("图片 #%d 不存在或不是本人上传", attachmentID)
 	}
 	if err != nil {
@@ -40,12 +40,38 @@ func (s *TradeService) validateOwnImageAttachment(userID, attachmentID int64) er
 	if !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 		return fmt.Errorf("附件 #%d 不是图片", attachmentID)
 	}
-	return nil
+	if uploader == userID {
+		return nil
+	}
+	// Permit invoking images attached to a procurement quote assigned to this salesperson
+	// (or when the caller is admin/manager/procurement).
+	if refs, refErr := s.repo.ListProcurementQuoteAttachmentRefs(attachmentID); refErr == nil && len(refs) > 0 {
+		for _, ref := range refs {
+			if ref.SalespersonID == userID {
+				return nil
+			}
+		}
+		if access, accErr := s.loadTradeUserAccess(userID); accErr == nil && access != nil {
+			if access.profile.CanViewAllOrders || canManageProcurementQuotes(access) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("图片 #%d 不存在或不是本人上传", attachmentID)
 }
 
 // attachRequestedItemImages relies on items keeping the request order, which
 // buildTradeOrderItems and the repo inserts guarantee.
 func (s *TradeService) attachRequestedItemImages(userID, orderID int64, items []model.TradeOrderItem, inputs []model.CreateTradeOrderItemRequest) error {
+	return s.attachRequestedItemImagesWithExtra(userID, orderID, items, inputs, nil)
+}
+
+func (s *TradeService) attachRequestedItemImagesWithExtra(
+	userID, orderID int64,
+	items []model.TradeOrderItem,
+	inputs []model.CreateTradeOrderItemRequest,
+	extraImages map[int][]int64,
+) error {
 	order, _ := s.repo.GetOrder(orderID, userID, true)
 	var dirID *int64
 	if order != nil && s.uploadSvc != nil {
@@ -56,7 +82,29 @@ func (s *TradeService) attachRequestedItemImages(userID, orderID int64, items []
 			break
 		}
 		itemSKU := firstNonEmptyTrade(items[index].SKU, items[index].ProductName)
-		for _, attachmentID := range input.ImageAttachmentIDs {
+		combined := make([]int64, 0, len(input.ImageAttachmentIDs)+len(extraImages[index]))
+		seen := make(map[int64]struct{}, len(input.ImageAttachmentIDs)+len(extraImages[index]))
+		for _, id := range input.ImageAttachmentIDs {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			combined = append(combined, id)
+		}
+		for _, id := range extraImages[index] {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			combined = append(combined, id)
+		}
+		for _, attachmentID := range combined {
 			effectiveAttachmentID := attachmentID
 			if itemSKU != "" {
 				_, _, _, _ = s.renameAttachmentWithOrderSKUs(effectiveAttachmentID, []string{itemSKU}, false)

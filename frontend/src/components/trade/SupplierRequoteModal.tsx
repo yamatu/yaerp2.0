@@ -246,6 +246,7 @@ export function SupplierRequoteModal({
         order_item_id: parentQuote.order_item_id,
         supplier_id: parentQuote.supplier_id || 0,
         supplier_name: parentQuote.supplier_id ? "" : parentQuote.supplier_name,
+        supplier_website_name: parentQuote.supplier_website_name || "",
         supplier_link: validLink,
         currency: costCurrency,
         unit_price: parsedCost,

@@ -448,8 +448,15 @@ func (s *TradeService) RequoteSupplierQuote(
 	if entry.SupplierID <= 0 && strings.TrimSpace(entry.SupplierName) == "" && parent.SupplierID != nil {
 		entry.SupplierID = *parent.SupplierID
 	}
+	if strings.TrimSpace(entry.SupplierWebsiteName) == "" {
+		entry.SupplierWebsiteName = parent.SupplierWebsiteName
+	}
 	if strings.TrimSpace(entry.SupplierLink) == "" {
 		entry.SupplierLink = parent.SupplierLink
+	}
+	if entry.SalespersonID == nil && parent.SalespersonID != nil {
+		id := *parent.SalespersonID
+		entry.SalespersonID = &id
 	}
 	if strings.TrimSpace(entry.Currency) == "" {
 		entry.Currency = parent.Currency

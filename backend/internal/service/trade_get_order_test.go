@@ -71,7 +71,7 @@ func mockOrderDetailHeaderRow(orderID, customerID, ownerID int64, stage string, 
 func mockOrderItemsRow(orderID int64, now time.Time) *sqlmock.Rows {
 	cols := []string{
 		"id", "order_id", "line_no", "sku", "product_name", "description", "specification", "quantity",
-		"unit", "target_price", "quoted_price", "supplier_name", "supplier_link", "purchase_currency", "purchase_price",
+		"unit", "target_price", "quoted_price", "supplier_name", "supplier_website_name", "supplier_link", "purchase_currency", "purchase_price",
 		"weight_kg", "received_quantity", "accepted_quantity", "packed_quantity", "carton_count", "hs_code",
 		"gross_weight", "net_weight", "status", "workflow_data", "freight_amount",
 		"cancelled_quantity", "cancel_settlement", "cancel_freight_refund", "cancel_reason",
@@ -79,7 +79,7 @@ func mockOrderItemsRow(orderID int64, now time.Time) *sqlmock.Rows {
 	}
 	return sqlmock.NewRows(cols).AddRow(
 		int64(301), orderID, 1, "6ES7214-1AG40", "Siemens PLC", "", "", 2.0,
-		"件", 480.0, 500.0, "Shenzhen Factory", "https://sup.example.com", "CNY", 1800.0,
+		"件", 480.0, 500.0, "Shenzhen Factory", "淘宝", "https://sup.example.com", "CNY", 1800.0,
 		0.8, 2.0, 2.0, 2.0, 1, "",
 		1.8, 1.6, "已发货", []byte(`{"purchase_status":"已采购"}`), 0.0,
 		0.0, "", 0.0, "",
@@ -139,13 +139,18 @@ func TestGetOrderParallelHydrationAdminAndNoNPlusOne(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "customer_code", "owner_id", "owner_name", "name", "company_name",
 			"country", "region", "contact_name", "email", "phone", "source", "status",
+			"cooperation_stage", "first_order_at",
 			"customer_level", "whatsapp_account_id", "whatsapp_chat_id", "whatsapp_chat_name",
 			"avatar_url", "channel_id", "tags", "notes", "order_count", "open_order_count",
+			"confirmed_order_count", "quote_count",
 			"created_at", "updated_at",
 		}).AddRow(
 			customerID, "CUS-000050", int64(10), "sales_alice", "Secret Client", "Secret LLC",
 			"USA", "", "John", "john@example.com", "12345", "manual", "active",
-			"A", nil, "", "", "", nil, []byte(`[]`), "", int64(3), int64(1), now, now,
+			"cooperating", now,
+			"A", nil, "", "", "", nil, []byte(`[]`), "", int64(3), int64(1),
+			int64(3), int64(0),
+			now, now,
 		))
 	mock.ExpectQuery(`FROM trade_customer_credit_entries`).
 		WithArgs(customerID).
@@ -161,7 +166,8 @@ func TestGetOrderParallelHydrationAdminAndNoNPlusOne(t *testing.T) {
 		WithArgs(orderID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "order_id", "order_item_id", "line_no", "sheet_row_index", "supplier_id",
-			"supplier_code", "supplier_name", "supplier_link", "sku", "product_name", "quantity",
+			"supplier_code", "supplier_name", "supplier_website_name", "supplier_link",
+			"salesperson_id", "salesperson_name", "sku", "product_name", "quantity",
 			"currency", "unit_price", "quote_currency", "exchange_rate", "markup_percent", "quoted_unit_price",
 			"profit_unit_cny", "profit_total_cny", "weight_kg", "round_no", "parent_quote_id", "adjust_mode",
 			"sheet_synced_binding_id", "sheet_synced_row", "moq", "lead_time_days", "valid_until",
@@ -406,13 +412,18 @@ func TestGetOrderParallelProcurementOnlyRedaction(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "customer_code", "owner_id", "owner_name", "name", "company_name",
 			"country", "region", "contact_name", "email", "phone", "source", "status",
+			"cooperation_stage", "first_order_at",
 			"customer_level", "whatsapp_account_id", "whatsapp_chat_id", "whatsapp_chat_name",
 			"avatar_url", "channel_id", "tags", "notes", "order_count", "open_order_count",
+			"confirmed_order_count", "quote_count",
 			"created_at", "updated_at",
 		}).AddRow(
 			customerID, "CUS-000050", int64(10), "sales_alice", "Secret Client", "Secret LLC",
 			"USA", "", "John", "john@example.com", "12345", "manual", "active",
-			"A", nil, "", "", "", nil, []byte(`[]`), "", int64(3), int64(1), now, now,
+			"cooperating", now,
+			"A", nil, "", "", "", nil, []byte(`[]`), "", int64(3), int64(1),
+			int64(3), int64(0),
+			now, now,
 		))
 	mock.ExpectQuery(`FROM trade_customer_credit_entries`).
 		WithArgs(customerID).
@@ -428,7 +439,8 @@ func TestGetOrderParallelProcurementOnlyRedaction(t *testing.T) {
 		WithArgs(orderID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "order_id", "order_item_id", "line_no", "sheet_row_index", "supplier_id",
-			"supplier_code", "supplier_name", "supplier_link", "sku", "product_name", "quantity",
+			"supplier_code", "supplier_name", "supplier_website_name", "supplier_link",
+			"salesperson_id", "salesperson_name", "sku", "product_name", "quantity",
 			"currency", "unit_price", "quote_currency", "exchange_rate", "markup_percent", "quoted_unit_price",
 			"profit_unit_cny", "profit_total_cny", "weight_kg", "round_no", "parent_quote_id", "adjust_mode",
 			"sheet_synced_binding_id", "sheet_synced_row", "moq", "lead_time_days", "valid_until",

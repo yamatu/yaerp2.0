@@ -134,6 +134,13 @@ func (s *TradeService) Dashboard(userID int64) (*model.TradeDashboard, error) {
 }
 
 func (s *TradeService) ListCustomers(userID int64, search string) ([]model.TradeCustomer, error) {
+	return s.ListCustomersFiltered(userID, model.TradeCustomerFilter{
+		Search:           search,
+		CooperationStage: "all",
+	})
+}
+
+func (s *TradeService) ListCustomersFiltered(userID int64, filter model.TradeCustomerFilter) ([]model.TradeCustomer, error) {
 	access, err := s.loadTradeUserAccess(userID)
 	if err != nil {
 		return nil, err
@@ -141,12 +148,25 @@ func (s *TradeService) ListCustomers(userID int64, search string) ([]model.Trade
 	if !access.profile.CanViewCustomers {
 		return []model.TradeCustomer{}, nil
 	}
-	customers, err := s.repo.ListCustomers(userID, access.profile.CanViewAllOrders, search)
+	if !access.profile.CanViewAllOrders {
+		filter.OwnerID = userID
+	}
+	customers, err := s.repo.ListCustomersFiltered(userID, access.profile.CanViewAllOrders, filter)
 	if err != nil {
 		return nil, err
 	}
 	s.hydrateCustomerCreditBalances(customers)
 	return customers, nil
+}
+
+// SyncCustomerCooperationStageForOrder recomputes the cooperation_stage of the
+// customer owning orderID (used when an order is restored or purged from the
+// recycle bin).
+func (s *TradeService) SyncCustomerCooperationStageForOrder(orderID int64) {
+	if s.repo == nil || orderID <= 0 {
+		return
+	}
+	_ = s.repo.SyncCustomerCooperationStageByOrder(orderID)
 }
 
 // normalizeTradePartyKey collapses whitespace and lowercases a party name so
@@ -343,7 +363,7 @@ func (s *TradeService) CreateCustomer(userID int64, request *model.CreateTradeCu
 	}
 	if s.userRepo != nil {
 		if user, err := s.userRepo.GetByID(targetOwnerID); err == nil && user != nil {
-			customer.OwnerName = user.Username
+			customer.OwnerName = model.FormatTradeDisplayName(user.Username, "")
 		}
 	}
 
@@ -1164,7 +1184,7 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	if priority != "low" && priority != "normal" && priority != "high" && priority != "urgent" {
 		return nil, fmt.Errorf("无效的优先级")
 	}
-	items, err := buildTradeOrderItems(request.Items)
+	items, extraImages, err := s.prepareOrderItemsWithCallableQuotes(userID, access, request.Items)
 	if err != nil {
 		return nil, err
 	}
@@ -1234,12 +1254,18 @@ func (s *TradeService) CreateOrder(userID int64, request *model.CreateTradeOrder
 	if err := s.repo.CreateOrder(order, items, userID); err != nil {
 		return nil, err
 	}
-	if err := s.attachRequestedItemImages(userID, order.ID, items, request.Items); err != nil {
+	if err := s.attachRequestedItemImagesWithExtra(userID, order.ID, items, request.Items, extraImages); err != nil {
 		return nil, err
 	}
 	if request.Confirmed && !isAIImport {
 		withCost := access.profile.CanViewAllOrders || access.profile.CanManageSuppliers
 		return s.finishConfirmedOrder(userID, order, request, withCost)
+	}
+	for _, it := range items {
+		if it.QuotedPrice > 0 {
+			_ = s.repo.RecalculateOrderTotal(order.ID)
+			break
+		}
 	}
 	// Imported records notify nobody, like imported deal orders.
 	quiet := isAIImport || order.ImportKey != ""
@@ -1295,7 +1321,7 @@ func (s *TradeService) AddOrderItems(userID, orderID int64, request *model.AddTr
 	if !orderAccess.CanAddItems {
 		return nil, fmt.Errorf("当前阶段不能直接新增产品，请先将流程退回报价环节或联系业务负责人")
 	}
-	items, err := buildTradeOrderItems(request.Items)
+	items, extraImages, err := s.prepareOrderItemsWithCallableQuotes(userID, userAccess, request.Items)
 	if err != nil {
 		return nil, err
 	}
@@ -1305,9 +1331,10 @@ func (s *TradeService) AddOrderItems(userID, orderID int64, request *model.AddTr
 	if err := s.repo.AddOrderItems(orderID, items); err != nil {
 		return nil, err
 	}
-	if err := s.attachRequestedItemImages(userID, orderID, items, request.Items); err != nil {
+	if err := s.attachRequestedItemImagesWithExtra(userID, orderID, items, request.Items, extraImages); err != nil {
 		return nil, err
 	}
+	_ = s.repo.RecalculateOrderTotal(orderID)
 	if order.ChannelID != nil {
 		_, _ = s.channelSvc.CreateMessage(userID, *order.ChannelID, ChannelMessageInput{
 			Content:      fmt.Sprintf("业务单 %s 新增 %d 个产品。", order.OrderNo, len(items)),
@@ -1509,6 +1536,9 @@ func applyTradeStageItemUpdate(stage string, item *model.TradeOrderItem, input *
 		item.Status = inquiryStatus
 	case model.TradeStagePurchase:
 		item.SupplierName = strings.TrimSpace(input.SupplierName)
+		if input.SupplierWebsiteName != nil {
+			item.SupplierWebsiteName = strings.TrimSpace(*input.SupplierWebsiteName)
+		}
 		if input.SupplierLink != nil {
 			cleanLink, linkErr := sanitizeSupplierLink(*input.SupplierLink)
 			if linkErr != nil {
@@ -1860,11 +1890,16 @@ func (s *TradeService) CreateSupplier(userID int64, request *model.CreateTradeSu
 	if currency == "" {
 		currency = "CNY"
 	}
+	websiteName := strings.TrimSpace(request.WebsiteName)
+	if utf8.RuneCountInString(websiteName) > 120 {
+		return nil, fmt.Errorf("供应商网站名称不能超过 120 字")
+	}
 	supplier := &model.TradeSupplier{
 		OwnerID: userID, Name: strings.TrimSpace(request.Name), CompanyName: strings.TrimSpace(request.CompanyName),
 		ContactName: strings.TrimSpace(request.ContactName), Phone: strings.TrimSpace(request.Phone),
 		Email: strings.TrimSpace(request.Email), WhatsApp: strings.TrimSpace(request.WhatsApp),
 		Country: strings.TrimSpace(request.Country), DefaultCurrency: currency,
+		WebsiteName:   websiteName,
 		PaymentMethod: strings.TrimSpace(request.PaymentMethod), Notes: strings.TrimSpace(request.Notes), Status: "active",
 	}
 	if supplier.CompanyName == "" {
@@ -1874,7 +1909,7 @@ func (s *TradeService) CreateSupplier(userID int64, request *model.CreateTradeSu
 		return nil, err
 	}
 	if user, err := s.userRepo.GetByID(userID); err == nil && user != nil {
-		supplier.OwnerName = user.Username
+		supplier.OwnerName = model.FormatTradeDisplayName(user.Username, "")
 	}
 	return supplier, nil
 }
@@ -1911,8 +1946,13 @@ func (s *TradeService) UpdateSupplier(userID, supplierID int64, request *model.C
 	supplier.Phone = strings.TrimSpace(request.Phone)
 	supplier.Email = strings.TrimSpace(request.Email)
 	supplier.WhatsApp = strings.TrimSpace(request.WhatsApp)
+	websiteName := strings.TrimSpace(request.WebsiteName)
+	if utf8.RuneCountInString(websiteName) > 120 {
+		return nil, fmt.Errorf("供应商网站名称不能超过 120 字")
+	}
 	supplier.Country = strings.TrimSpace(request.Country)
 	supplier.DefaultCurrency = currency
+	supplier.WebsiteName = websiteName
 	supplier.PaymentMethod = strings.TrimSpace(request.PaymentMethod)
 	supplier.Notes = strings.TrimSpace(request.Notes)
 	if err := s.repo.UpdateSupplier(supplier); err != nil {
@@ -1965,14 +2005,30 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 	if request.MOQ < 0 || request.LeadTimeDays < 0 || request.WeightKG < 0 {
 		return nil, fmt.Errorf("MOQ、交期或重量不能小于零")
 	}
+	request.SupplierWebsiteName = strings.TrimSpace(request.SupplierWebsiteName)
+	if utf8.RuneCountInString(request.SupplierWebsiteName) > 120 {
+		return nil, fmt.Errorf("供应商网站名称不能超过 120 字")
+	}
 	cleanLink, linkErr := sanitizeSupplierLink(request.SupplierLink)
 	if linkErr != nil {
 		return nil, linkErr
 	}
 	request.SupplierLink = cleanLink
+	if request.SalespersonID != nil && *request.SalespersonID > 0 && s.userRepo != nil {
+		if sp, spErr := s.userRepo.GetByID(*request.SalespersonID); spErr != nil || sp == nil || sp.Status != 1 {
+			return nil, fmt.Errorf("指定的询价业务员不存在或已停用")
+		}
+	}
+	if request.SalespersonID == nil && order.OwnerID > 0 {
+		oid := order.OwnerID
+		request.SalespersonID = &oid
+	}
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
 		return nil, fmt.Errorf("供应商不存在")
+	}
+	if request.SupplierWebsiteName == "" {
+		request.SupplierWebsiteName = supplier.WebsiteName
 	}
 	item, err := s.repo.GetOrderItem(orderID, request.OrderItemID)
 	if err != nil {
@@ -2019,6 +2075,7 @@ func (s *TradeService) CreateSupplierQuote(userID, orderID int64, request *model
 		_ = s.repo.SelectSupplierQuote(orderID, createdQuote.ID, userID)
 	}
 	s.autoSelectMissingSupplierQuotes(orderID, userID)
+	s.syncSupplierQuoteToProcurementPool(userID, order, item, createdQuote)
 	if request.SyncToSheet == nil || *request.SyncToSheet {
 		_, _, _ = s.AppendQuotesToBoundSheet(userID, order, []quoteSheetAppendEntry{{
 			Quote:        *createdQuote,
@@ -2064,14 +2121,30 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 		if quote.MOQ < 0 || quote.LeadTimeDays < 0 || quote.WeightKG < 0 {
 			return nil, fmt.Errorf("第 %d 条报价的 MOQ、交期或重量不能小于零", index+1)
 		}
+		quote.SupplierWebsiteName = strings.TrimSpace(quote.SupplierWebsiteName)
+		if utf8.RuneCountInString(quote.SupplierWebsiteName) > 120 {
+			return nil, fmt.Errorf("第 %d 条报价的供应商网站名称不能超过 120 字", index+1)
+		}
 		cleanLink, linkErr := sanitizeSupplierLink(quote.SupplierLink)
 		if linkErr != nil {
 			return nil, fmt.Errorf("第 %d 条报价：%w", index+1, linkErr)
 		}
 		quote.SupplierLink = cleanLink
+		if quote.SalespersonID != nil && *quote.SalespersonID > 0 && s.userRepo != nil {
+			if sp, spErr := s.userRepo.GetByID(*quote.SalespersonID); spErr != nil || sp == nil || sp.Status != 1 {
+				return nil, fmt.Errorf("第 %d 条报价指定的询价业务员不存在或已停用", index+1)
+			}
+		}
+		if quote.SalespersonID == nil && order.OwnerID > 0 {
+			oid := order.OwnerID
+			quote.SalespersonID = &oid
+		}
 		supplier, err := s.repo.GetSupplier(quote.SupplierID)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条报价的供应商不存在", index+1)
+		}
+		if quote.SupplierWebsiteName == "" {
+			quote.SupplierWebsiteName = supplier.WebsiteName
 		}
 		validUntil, err := parseTradeDate(quote.ValidUntil)
 		if err != nil {
@@ -2115,21 +2188,25 @@ func (s *TradeService) BatchCreateSupplierQuotes(userID, orderID int64, request 
 	s.autoSelectMissingSupplierQuotes(orderID, userID)
 	appendEntries := make([]quoteSheetAppendEntry, 0, len(createdIDs))
 	for i, qID := range createdIDs {
+		savedQuote, getErr := s.repo.GetSupplierQuote(orderID, qID)
+		if getErr != nil || savedQuote == nil {
+			continue
+		}
+		it := itemByID[savedQuote.OrderItemID]
+		s.syncSupplierQuoteToProcurementPool(userID, order, it, savedQuote)
 		if i < len(request.Quotes) && request.Quotes[i].SyncToSheet != nil && !*request.Quotes[i].SyncToSheet {
 			continue
 		}
-		if savedQuote, getErr := s.repo.GetSupplierQuote(orderID, qID); getErr == nil && savedQuote != nil {
-			qty := 1.0
-			if it := itemByID[savedQuote.OrderItemID]; it != nil && it.Quantity > 0 {
-				qty = it.Quantity
-			}
-			appendEntries = append(appendEntries, quoteSheetAppendEntry{
-				Quote:        *savedQuote,
-				ItemQuantity: qty,
-				OrderNo:      order.OrderNo,
-				CustomerName: order.CustomerName,
-			})
+		qty := 1.0
+		if it != nil && it.Quantity > 0 {
+			qty = it.Quantity
 		}
+		appendEntries = append(appendEntries, quoteSheetAppendEntry{
+			Quote:        *savedQuote,
+			ItemQuantity: qty,
+			OrderNo:      order.OrderNo,
+			CustomerName: order.CustomerName,
+		})
 	}
 	if len(appendEntries) > 0 {
 		_, _, _ = s.AppendQuotesToBoundSheet(userID, order, appendEntries)
@@ -2155,14 +2232,30 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	if request.MOQ < 0 || request.LeadTimeDays < 0 || request.WeightKG < 0 {
 		return nil, fmt.Errorf("MOQ、交期或重量不能小于零")
 	}
+	request.SupplierWebsiteName = strings.TrimSpace(request.SupplierWebsiteName)
+	if utf8.RuneCountInString(request.SupplierWebsiteName) > 120 {
+		return nil, fmt.Errorf("供应商网站名称不能超过 120 字")
+	}
 	cleanLink, linkErr := sanitizeSupplierLink(request.SupplierLink)
 	if linkErr != nil {
 		return nil, linkErr
 	}
 	request.SupplierLink = cleanLink
+	if request.SalespersonID != nil && *request.SalespersonID > 0 && s.userRepo != nil {
+		if sp, spErr := s.userRepo.GetByID(*request.SalespersonID); spErr != nil || sp == nil || sp.Status != 1 {
+			return nil, fmt.Errorf("指定的询价业务员不存在或已停用")
+		}
+	}
+	if request.SalespersonID == nil && order.OwnerID > 0 {
+		oid := order.OwnerID
+		request.SalespersonID = &oid
+	}
 	supplier, err := s.repo.GetSupplier(request.SupplierID)
 	if err != nil {
 		return nil, fmt.Errorf("供应商不存在")
+	}
+	if request.SupplierWebsiteName == "" {
+		request.SupplierWebsiteName = supplier.WebsiteName
 	}
 	item, err := s.repo.GetOrderItem(orderID, request.OrderItemID)
 	if err != nil {
@@ -2201,6 +2294,9 @@ func (s *TradeService) UpdateSupplierQuote(userID, orderID, quoteID int64, reque
 	if err := s.repo.UpdateSupplierQuote(orderID, quoteID, request, validUntil); err != nil {
 		return nil, err
 	}
+	if updatedQuote, getErr := s.repo.GetSupplierQuote(orderID, quoteID); getErr == nil && updatedQuote != nil {
+		s.syncSupplierQuoteToProcurementPool(userID, order, item, updatedQuote)
+	}
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -2216,6 +2312,7 @@ func (s *TradeService) DeleteSupplierQuote(userID, orderID, quoteID int64) (*mod
 	if err := s.repo.DeleteSupplierQuote(orderID, quoteID); err != nil {
 		return nil, err
 	}
+	_ = s.repo.SoftDeleteProcurementQuoteBySupplierQuote(quoteID)
 	s.notifyOrderUpdated(orderID)
 	return s.GetOrder(userID, orderID)
 }
@@ -4543,10 +4640,16 @@ func buildTradeOrderItems(inputs []model.CreateTradeOrderItemRequest) ([]model.T
 		if unit == "" {
 			unit = "件"
 		}
+		weightKG := 0.0
+		if input.WeightKG != nil && *input.WeightKG > 0 {
+			weightKG = nonNegativeTradeValue(*input.WeightKG)
+		}
 		items = append(items, model.TradeOrderItem{
 			SKU: sku, ProductName: productName,
 			Description: strings.TrimSpace(input.Description), Specification: strings.TrimSpace(input.Specification),
 			Quantity: input.Quantity, Unit: unit, TargetPrice: input.TargetPrice,
+			QuotedPrice: nonNegativeTradeValue(input.SalesPrice),
+			WeightKG:    weightKG,
 		})
 	}
 	return items, nil

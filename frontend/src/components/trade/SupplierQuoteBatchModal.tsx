@@ -11,18 +11,27 @@ import {
   History,
   Link2,
   Loader2,
+  Lock,
   Plus,
   RotateCcw,
   Scale,
   Search,
   Settings2,
+  Share2,
   Trash2,
   TrendingUp,
+  UserCheck,
   Wand2,
   X,
 } from "lucide-react";
 import api from "@/lib/api";
 import { requiredFieldClass, requiredFieldDataAttrs } from "@/lib/formValidation";
+import { formatUserDisplayName } from "@/lib/formatUserName";
+import {
+  SUPPLIER_WEBSITE_CHIPS,
+  detectWebsiteNameFromUrl,
+  formatSalespersonOptionLabel,
+} from "@/lib/trade/procurementHelpers";
 import { QuoteSheetBindingsModal } from "@/components/trade/QuoteSheetBindingsModal";
 import { QuoteSheetPickerModal } from "@/components/trade/QuoteSheetPickerModal";
 import { SupplierQuoteHistoryPickerModal } from "@/components/trade/SupplierQuoteHistoryPickerModal";
@@ -48,6 +57,7 @@ import type {
   TradeQuoteSheetBatchSummary,
   TradeQuoteSheetBinding,
   TradeQuoteSheetMatch,
+  TradeSalespersonOption,
   TradeSupplier,
   TradeSupplierQuoteHistoryRecord,
 } from "@/types";
@@ -57,6 +67,8 @@ export interface SupplierQuoteDraft {
   supplier_id: number;
   /** Typed supplier that does not exist yet; the server creates it on save. */
   supplier_name: string;
+  /** Platform or website name (Taobao / 1688 / Xianyu / Gongkong / official site). */
+  supplier_website_name: string;
   /** Clickable product/supplier URL (Taobao / Xianyu / 1688 / website). */
   supplier_link: string;
   /** Supplier cost currency (default CNY). */
@@ -108,6 +120,7 @@ export function supplierQuoteDraftForItem(
     order_item_id: itemID,
     supplier_id: 0,
     supplier_name: "",
+    supplier_website_name: "",
     supplier_link: "",
     currency: "CNY",
     unit_price: "",
@@ -148,6 +161,9 @@ const TABS: Array<{ key: Tab; label: string }> = [
 interface SupplierQuoteBatchModalProps {
   order: TradeOrder;
   suppliers: TradeSupplier[];
+  salespersons?: TradeSalespersonOption[];
+  currentUserId?: number;
+  canViewProfit?: boolean;
   drafts: SupplierQuoteDraft[];
   onChange: (drafts: SupplierQuoteDraft[]) => void;
   editing: boolean;
@@ -161,12 +177,19 @@ interface SupplierQuoteBatchModalProps {
   onAddItems: () => void;
   onCreateSupplier: () => void;
   onClose: () => void;
-  onSave: (availability: TradeItemAvailabilityChange[], syncToSheet: boolean) => void;
+  onSave: (
+    availability: TradeItemAvailabilityChange[],
+    syncToSheet: boolean,
+    salespersonId?: number,
+  ) => void;
 }
 
 export function SupplierQuoteBatchModal({
   order,
   suppliers,
+  salespersons = [],
+  currentUserId,
+  canViewProfit = false,
   drafts,
   onChange,
   editing,
@@ -182,6 +205,12 @@ export function SupplierQuoteBatchModal({
   onClose,
   onSave,
 }: SupplierQuoteBatchModalProps) {
+  const [selectedSalespersonId, setSelectedSalespersonId] = useState<number>(
+    () => order.owner_id || 0,
+  );
+  useEffect(() => {
+    setSelectedSalespersonId(order.owner_id || 0);
+  }, [order.id, order.owner_id]);
   const items = useMemo(() => order.items || [], [order.items]);
   const itemByID = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const initialAvailability = useMemo(() => {
@@ -356,6 +385,11 @@ export function SupplierQuoteBatchModal({
     const nextDraft = recalcDraftWithPatch(current, {
       supplier_id: matchedSup ? matchedSup.id : 0,
       supplier_name: matchedSup ? "" : match.supplier_name || current.supplier_name,
+      supplier_website_name:
+        match.supplier_website_name ||
+        matchedSup?.website_name ||
+        detectWebsiteNameFromUrl(match.supplier_link || "") ||
+        current.supplier_website_name,
       supplier_link: match.supplier_link || current.supplier_link,
       currency: nextCurrency,
       unit_price: nextPrice,
@@ -386,8 +420,15 @@ export function SupplierQuoteBatchModal({
     const nextDraft = recalcDraftWithPatch(current, {
       supplier_id: matchedSup ? matchedSup.id : 0,
       supplier_name: matchedSup ? "" : rec.supplier_name || current.supplier_name,
+      supplier_website_name:
+        rec.supplier_website_name ||
+        matchedSup?.website_name ||
+        detectWebsiteNameFromUrl(rec.supplier_link || "") ||
+        current.supplier_website_name,
+      supplier_link: rec.supplier_link || current.supplier_link,
       currency: (rec.currency || (matchedSup ? defaultCurrency(matchedSup) : current.currency) || "CNY").toUpperCase(),
       unit_price: rec.unit_price > 0 ? String(rec.unit_price) : current.unit_price,
+      weight_kg: rec.weight_kg && rec.weight_kg > 0 ? String(rec.weight_kg) : current.weight_kg,
       moq: rec.moq && rec.moq > 0 ? String(rec.moq) : current.moq,
       lead_time_days: rec.lead_time_days && rec.lead_time_days > 0 ? String(rec.lead_time_days) : current.lead_time_days,
       notes: current.notes.trim() || noteParts.join(" · "),
@@ -584,19 +625,55 @@ export function SupplierQuoteBatchModal({
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
-      <div className="flex max-h-[95vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[95vh] sm:rounded-xl sm:pb-0">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-          <div>
-            <h2 className="font-semibold">{editing ? "修改供应商报价" : "录入采购报价（含加价利润换算）"}</h2>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-semibold text-slate-950">
+                {editing ? "修改采购核价" : "采购核价与录价（成本 / 网站 / 淘宝链接 / 重量）"}
+              </h2>
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
+                {order.order_no}
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              {order.order_no} · 供应商底价（默认 CNY）÷ 本月汇率 × (1 + 加价利润%) = 对客报价（默认 USD）；交期请填写确切天数，重量为选填。
+              左侧填内部成本、网站名称与淘宝链接（仅采购/老板可见）；右侧填对外可调用报价、重量与交期（归属业务员可一键调用，绝不透出成本）。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {/* Salesperson Attribution Selector */}
+            <div className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2F567E]/25 bg-[#2F567E]/[0.06] px-2 text-xs">
+              <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#2F567E]" />
+              <span className="font-semibold text-[#2F567E]">询价业务员：</span>
+              {salespersons.length > 0 ? (
+                <select
+                  aria-label="询价业务员"
+                  value={selectedSalespersonId}
+                  onChange={(e) => setSelectedSalespersonId(Number(e.target.value))}
+                  className="h-6 max-w-[130px] rounded bg-white px-1.5 text-xs font-semibold text-slate-800 outline-none ring-1 ring-[#2F567E]/20"
+                >
+                  {selectedSalespersonId > 0 &&
+                    !salespersons.some((sp) => sp.id === selectedSalespersonId) && (
+                      <option value={selectedSalespersonId}>
+                        {formatUserDisplayName(order.owner_name) || `用户 #${selectedSalespersonId}`}
+                      </option>
+                    )}
+                  {salespersons.map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {formatSalespersonOptionLabel(sp, currentUserId)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="font-semibold text-slate-800">
+                  {formatUserDisplayName(order.owner_name) || "未分配"}
+                </span>
+              )}
+            </div>
             <div className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 text-xs font-semibold text-sky-900">
               <Calculator className="h-3.5 w-3.5 text-sky-700" />
               <span>
-                本月全局汇率 ({thisMonth})：1 USD = <strong>{globalUsdRate}</strong> CNY
+                汇率 ({thisMonth})：1 USD = <strong>{globalUsdRate}</strong> CNY
               </span>
               {onOpenPricingSettings && canManageQuoteSheets && (
                 <button
@@ -886,394 +963,534 @@ export function SupplierQuoteBatchModal({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-auto">
-          <table className="w-full min-w-[1280px] border-collapse text-sm">
-            <thead className="sticky top-0 z-10 bg-white text-left text-xs text-slate-500 shadow-[0_1px_0_#e2e8f0]">
-              <tr>
-                <th className="w-9 px-2 py-2 text-center">#</th>
-                <th className="min-w-[175px] px-2 py-2">SKU / 询价数量</th>
-                <th className="min-w-[215px] px-2 py-2">供应商 & 商品链接</th>
-                <th className="w-36 px-2 py-2">供应商底价</th>
-                <th className="w-36 px-2 py-2">对外币种 & 汇率</th>
-                <th className="min-w-[235px] px-2 py-2">加价% → 对客报价 / 实时利润</th>
-                <th className="w-36 px-2 py-2">确切交期 / 重量</th>
-                <th className="min-w-[145px] px-2 py-2">备注 / 有效期</th>
-                <th className="w-20 px-2 py-2" />
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRows.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="h-24 text-center text-sm text-slate-400">
-                    {tab === "pending" ? "所有产品都已录入报价或标记无法报价" : "当前分类没有产品"}
-                  </td>
-                </tr>
-              )}
-              {visibleRows.map(({ draft, index, first }) => {
-                const item = itemByID.get(draft.order_item_id);
-                const unavailable = isUnavailable(draft.order_item_id);
-                const filled = isFilledSupplierQuote(draft);
-                const saved = savedQuoteCount.get(draft.order_item_id) || 0;
-                return (
-                  <tr
-                    key={index}
-                    data-quote-row={draft.order_item_id}
-                    className={`border-t border-slate-100 align-middle ${unavailable ? "bg-slate-50" : filled ? "bg-emerald-50/40" : ""}`}
-                  >
-                    <td className="px-2 py-1.5 text-center text-xs font-semibold text-slate-400">{first ? item?.line_no || index + 1 : ""}</td>
-                    <td className="px-2 py-1.5">
-                      {editing ? (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center gap-2">
-                            {item && item.images && item.images.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setZoomPhotoUrl(item.images![0].url || item.images![0].thumbnail_url)}
-                                className="relative h-8 w-8 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
-                                title="查看客户产品参考图"
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={item.images[0].thumbnail_url || item.images[0].url}
-                                  alt={item.sku || item.product_name}
-                                  className="h-full w-full object-cover"
-                                />
-                              </button>
-                            )}
-                            <select
-                              value={draft.order_item_id}
-                              onChange={(event) => update(index, { order_item_id: Number(event.target.value) })}
-                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2"
-                            >
-                              {items.map((candidate) => (
-                                <option key={candidate.id} value={candidate.id}>
-                                  {candidate.line_no}. {candidate.sku || candidate.product_name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          {item && (
-                            <div className="flex flex-wrap items-center gap-1 text-xs">
-                              <button
-                                type="button"
-                                onClick={() => setHistoryPickerDraftIndex(index)}
-                                className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
-                              >
-                                <History className="h-2.5 w-2.5" />
-                                历史采购价
-                              </button>
-                              {enabledBindings.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPickerDraftIndex(index)}
-                                  className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-200"
-                                >
-                                  <Search className="h-2.5 w-2.5" />
-                                  查报价表
-                                </button>
-                              )}
-                            </div>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-slate-50/60 p-3 sm:p-4">
+          {visibleRows.length === 0 ? (
+            <div className="flex h-28 items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white text-sm text-slate-400">
+              {tab === "pending" ? "所有产品都已录入报价或标记无法报价" : "当前分类没有产品"}
+            </div>
+          ) : (
+            visibleRows.map(({ draft, index, first }) => {
+              const item = itemByID.get(draft.order_item_id);
+              const unavailable = isUnavailable(draft.order_item_id);
+              const filled = isFilledSupplierQuote(draft);
+              const saved = savedQuoteCount.get(draft.order_item_id) || 0;
+              const validRowLink = safeExternalHttpUrl(draft.supplier_link);
+              const rowQty = item?.quantity && item.quantity > 0 ? item.quantity : 1;
+              const needsQuoteOnRow = saved === 0 || !isBlankDraft(draft);
+              const supplierMissing = needsQuoteOnRow && !hasDraftSupplier(draft);
+              const priceMissing = needsQuoteOnRow && !(Number(draft.unit_price) > 0);
+              const quoteRateMissing =
+                !isBlankDraft(draft) &&
+                (draft.quote_currency || "USD") !== "CNY" &&
+                !(Number(draft.exchange_rate) > 0);
+              const rowCalc =
+                Number(draft.unit_price) > 0
+                  ? calculateSupplierQuotePricing({
+                      costCurrency: draft.currency || "CNY",
+                      costUnitPrice: Number(draft.unit_price) || 0,
+                      quoteCurrency: draft.quote_currency || "USD",
+                      exchangeRate: Number(draft.exchange_rate) || 0,
+                      markupPercent: Number(draft.markup_percent) || 0,
+                      quotedUnitPrice: Number(draft.quoted_unit_price) || 0,
+                      quantity: rowQty,
+                      config: pricingConfig,
+                    })
+                  : null;
+              const skuText = (item?.sku || item?.product_name || "").trim();
+              const sheetSum = skuText ? batchSummaries[skuText] : undefined;
+
+              return (
+                <div
+                  key={index}
+                  data-quote-row={draft.order_item_id}
+                  className={`rounded-xl border bg-white p-3 shadow-2xs transition sm:p-4 ${
+                    unavailable
+                      ? "border-slate-200 bg-slate-50/90"
+                      : filled
+                        ? "border-emerald-300/90 ring-1 ring-emerald-100"
+                        : "border-slate-200"
+                  }`}
+                >
+                  {/* Card Top Bar: Product Info + History Lookup + Actions */}
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <span className="mt-0.5 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 px-1.5 font-mono text-xs font-bold text-slate-600">
+                        #{first ? item?.line_no || index + 1 : "↳"}
+                      </span>
+                      {first && item && item.images && item.images.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomPhotoUrl(item.images![0].url || item.images![0].thumbnail_url)
+                          }
+                          className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
+                          title="点击放大客户产品参考图"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={item.images[0].thumbnail_url || item.images[0].url}
+                            alt={item.sku || item.product_name}
+                            className="h-full w-full object-cover"
+                          />
+                          {item.images.length > 1 && (
+                            <span className="absolute bottom-0 right-0 rounded-tl bg-slate-900/75 px-1 text-[9px] font-semibold text-white">
+                              +{item.images.length - 1}
+                            </span>
                           )}
-                        </div>
-                      ) : (
-                        <div className={first ? "flex items-start gap-2" : "pl-3 text-slate-400"}>
-                          {first && item && item.images && item.images.length > 0 && (
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        {editing ? (
+                          <select
+                            value={draft.order_item_id}
+                            onChange={(event) =>
+                              update(index, { order_item_id: Number(event.target.value) })
+                            }
+                            className="h-8 w-full max-w-md rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold"
+                          >
+                            {items.map((candidate) => (
+                              <option key={candidate.id} value={candidate.id}>
+                                {candidate.line_no}. {candidate.sku || candidate.product_name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`break-all font-mono text-sm font-bold ${
+                                unavailable ? "text-slate-400 line-through" : "text-slate-950"
+                              }`}
+                            >
+                              {first ? item?.sku || item?.product_name || "-" : `${item?.sku || item?.product_name || "-"}（另一家比价）`}
+                            </span>
+                            {item && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+                                {item.quantity} {item.unit}
+                              </span>
+                            )}
+                            {saved > 0 && (
+                              <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700">
+                                已有 {saved} 家报价
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {item?.specification && (
+                          <div className="mt-0.5 text-xs text-slate-500">{item.specification}</div>
+                        )}
+                        {!unavailable && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => setZoomPhotoUrl(item.images![0].url || item.images![0].thumbnail_url)}
-                              className="relative mt-0.5 h-10 w-10 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
-                              title="查看客户产品参考图"
+                              onClick={() => setHistoryPickerDraftIndex(index)}
+                              className="inline-flex h-6 items-center gap-1 rounded-md bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
                             >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={item.images[0].thumbnail_url || item.images[0].url}
-                                alt={item.sku || item.product_name}
-                                className="h-full w-full object-cover"
-                              />
-                              {item.images.length > 1 && (
-                                <span className="absolute bottom-0 right-0 rounded-tl bg-slate-900/75 px-1 text-[9px] font-semibold text-white">
-                                  +{item.images.length - 1}
-                                </span>
-                              )}
+                              <History className="h-3 w-3" />
+                              查历史采购价
                             </button>
-                          )}
-                          <div className="min-w-0 flex-1">
-                          <div className={`font-medium ${unavailable ? "text-slate-400 line-through" : "text-slate-800"}`}>
-                            {first ? item?.sku || item?.product_name || "-" : "↳ 同 SKU 另一家"}
-                          </div>
-                          {first && item && (
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-slate-400">
-                              <span>
-                                {item.quantity} {item.unit}
-                                {item.specification ? ` · ${item.specification}` : ""}
-                              </span>
-                              {saved > 0 && (
-                                <span className="rounded bg-sky-50 px-1 text-[10px] font-semibold text-sky-700" title="该产品已保存的供应商报价">
-                                  已有 {saved} 家
-                                </span>
-                              )}
-                              {!unavailable && (
-                                <button
-                                  type="button"
-                                  onClick={() => setHistoryPickerDraftIndex(index)}
-                                  className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
-                                  title="查询历史采购报价与过往订单采购价"
-                                >
-                                  <History className="h-2.5 w-2.5" />
-                                  历史采购价
-                                </button>
-                              )}
-                              {enabledBindings.length > 0 && !unavailable && (() => {
-                                const skuText = (item.sku || item.product_name || "").trim();
-                                const sum = skuText ? batchSummaries[skuText] : undefined;
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPickerDraftIndex(index)}
-                                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                                      sum && sum.match_count > 0
-                                        ? "bg-teal-50 text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100"
-                                        : "bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700"
-                                    }`}
-                                    title="从关联历史报价表选择供应商与价格"
-                                  >
-                                    {sum && sum.match_count > 0 ? (
-                                      <>
-                                        <FileSpreadsheet className="h-2.5 w-2.5" />
-                                        报价表 {sum.match_count}条
-                                        {sum.min_supplier_price ? ` · ¥${sum.min_supplier_price}` : ""}
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Search className="h-2.5 w-2.5" />
-                                        查报价表
-                                      </>
-                                    )}
-                                  </button>
-                                );
-                              })()}
-                            </div>
-                          )}
-                          </div>
-                        </div>
-                      )}
-                    </td>
-                    {unavailable ? (
-                      <td colSpan={6} className="px-2 py-2">
-                        <div className="flex items-center gap-2">
-                          <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 text-xs font-semibold text-amber-800">
-                            <Ban className="h-3 w-3" />
-                            无法报价
-                          </span>
-                          <input
-                            value={availability[draft.order_item_id]?.reason || ""}
-                            onChange={(event) => setItemAvailability(draft.order_item_id, true, event.target.value)}
-                            placeholder="原因（选填）：缺货、停产、找不到货源…"
-                            maxLength={200}
-                            className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-sm outline-none focus:border-sky-400"
-                          />
-                        </div>
-                      </td>
-                    ) : (() => {
-                      const validRowLink = safeExternalHttpUrl(draft.supplier_link);
-                      const rowQty = item?.quantity && item.quantity > 0 ? item.quantity : 1;
-                      const needsQuoteOnRow = saved === 0 || !isBlankDraft(draft);
-                      const supplierMissing = needsQuoteOnRow && !hasDraftSupplier(draft);
-                      const priceMissing = needsQuoteOnRow && !(Number(draft.unit_price) > 0);
-                      const quoteRateMissing =
-                        !isBlankDraft(draft) &&
-                        (draft.quote_currency || "USD") !== "CNY" &&
-                        !(Number(draft.exchange_rate) > 0);
-                      const rowCalc =
-                        Number(draft.unit_price) > 0
-                          ? calculateSupplierQuotePricing({
-                              costCurrency: draft.currency || "CNY",
-                              costUnitPrice: Number(draft.unit_price) || 0,
-                              quoteCurrency: draft.quote_currency || "USD",
-                              exchangeRate: Number(draft.exchange_rate) || 0,
-                              markupPercent: Number(draft.markup_percent) || 0,
-                              quotedUnitPrice: Number(draft.quoted_unit_price) || 0,
-                              quantity: rowQty,
-                              config: pricingConfig,
-                            })
-                          : null;
-                      return (
-                      <>
-                        {/* Supplier Name + Clickable Product/Supplier Link */}
-                        <td className="px-2 py-2 align-top">
-                          <SupplierInlineSelect
-                            suppliers={suppliers}
-                            value={draft.supplier_id}
-                            pendingName={draft.supplier_name}
-                            missing={supplierMissing}
-                            onChange={(supplierID, supplier) =>
-                              updateWithPricing(index, {
-                                supplier_id: supplierID,
-                                supplier_name: "",
-                                currency: supplier ? defaultCurrency(supplier) : draft.currency,
-                              })
-                            }
-                            onUseName={(name) => {
-                              const match = suppliers.find(
-                                (supplier) => supplier.name.trim().toLowerCase() === name.toLowerCase() || supplier.company_name?.trim().toLowerCase() === name.toLowerCase(),
-                              );
-                              updateWithPricing(
-                                index,
-                                match
-                                  ? { supplier_id: match.id, supplier_name: "", currency: defaultCurrency(match) }
-                                  : { supplier_id: 0, supplier_name: name },
-                              );
-                            }}
-                          />
-                          <div className="mt-1 flex items-center gap-1">
-                            <div className="relative min-w-0 flex-1">
-                              <Link2 className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
-                              <input
-                                type="url"
-                                value={draft.supplier_link}
-                                onChange={(event) => update(index, { supplier_link: event.target.value })}
-                                placeholder="商品/供应商链接 https://..."
-                                className="h-7 w-full rounded-md border border-slate-200 bg-white pl-6 pr-2 text-[11px] text-slate-700 outline-none focus:border-[#2F567E]"
-                              />
-                            </div>
-                            {validRowLink && (
-                              <a
-                                href={validRowLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-[#2F567E] hover:bg-sky-100"
-                                title={`打开链接：${validRowLink}`}
+                            {enabledBindings.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPickerDraftIndex(index)}
+                                className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition ${
+                                  sheetSum && sheetSum.match_count > 0
+                                    ? "bg-teal-50 text-teal-700 ring-1 ring-teal-200 hover:bg-teal-100"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                }`}
                               >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
+                                {sheetSum && sheetSum.match_count > 0 ? (
+                                  <>
+                                    <FileSpreadsheet className="h-3 w-3" />
+                                    关联报价表 {sheetSum.match_count}条
+                                    {sheetSum.min_supplier_price ? ` · ¥${sheetSum.min_supplier_price}` : ""}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Search className="h-3 w-3" />
+                                    查关联报价表
+                                  </>
+                                )}
+                              </button>
                             )}
                           </div>
-                        </td>
+                        )}
+                      </div>
+                    </div>
 
-                        {/* Supplier Cost Currency & Unit Price */}
-                        <td className="px-2 py-2 align-top">
-                          <div className="flex gap-1">
-                            <select
-                              value={draft.currency || "CNY"}
-                              onChange={(event) => updateWithPricing(index, { currency: event.target.value })}
-                              className="h-8 w-16 shrink-0 rounded-md border border-slate-200 bg-white px-1 text-xs font-semibold outline-none focus:border-sky-400"
+                    {!editing && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {unavailable ? (
+                          <button
+                            type="button"
+                            onClick={() => setItemAvailability(draft.order_item_id, false)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            恢复可报价
+                          </button>
+                        ) : (
+                          <>
+                            {first && (
+                              <button
+                                type="button"
+                                onClick={() => setItemAvailability(draft.order_item_id, true)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+                                title="标记为无法报价（缺货/停产/无货源）"
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">无法报价</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChange([
+                                  ...drafts.slice(0, index + 1),
+                                  {
+                                    ...draft,
+                                    supplier_id: 0,
+                                    supplier_name: "",
+                                    supplier_website_name: "",
+                                    supplier_link: "",
+                                    unit_price: "",
+                                    quoted_unit_price: "",
+                                    moq: "",
+                                    notes: "",
+                                  },
+                                  ...drafts.slice(index + 1),
+                                ])
+                              }
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                              title="同一 SKU 再录一家供应商比价"
                             >
-                              <option value="CNY">CNY</option>
-                              <option value="USD">USD</option>
-                              <option value="EUR">EUR</option>
-                              <option value="HKD">HKD</option>
-                            </select>
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={draft.unit_price}
-                              onChange={(event) => updateWithPricing(index, { unit_price: event.target.value })}
-                              {...requiredFieldDataAttrs(false, priceMissing)}
-                              className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs font-bold tabular-nums outline-none transition ${requiredFieldClass({
-                                missing: priceMissing,
-                                normalClass: "border-slate-200 bg-white focus:border-sky-400",
-                              })}`}
-                              placeholder="必填底价"
+                              <Copy className="h-3.5 w-3.5" />
+                              <span className="hidden sm:inline">再录一家</span>
+                            </button>
+                            {(draftCountByItem.get(draft.order_item_id) || 0) > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onChange(drafts.filter((_, draftIndex) => draftIndex !== index))
+                                }
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 text-rose-500 hover:bg-rose-50"
+                                title="移除这一行"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Body: Unavailable Reason OR 2-Zone Responsive Grid */}
+                  {unavailable ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 text-xs font-semibold text-amber-800">
+                        <Ban className="h-3 w-3" />
+                        无法报价
+                      </span>
+                      <input
+                        value={availability[draft.order_item_id]?.reason || ""}
+                        onChange={(event) =>
+                          setItemAvailability(draft.order_item_id, true, event.target.value)
+                        }
+                        placeholder="原因（选填）：缺货、停产、找不到货源…"
+                        maxLength={200}
+                        className="h-9 min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-sky-400"
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                      {/* Zone A: Internal Procurement Pricing */}
+                      <div className="space-y-2.5 rounded-xl border border-amber-200/90 bg-amber-50/40 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-950">
+                            <Lock className="h-3.5 w-3.5 text-amber-600" />
+                            采购内部核价区（仅采购/老板可见）
+                          </span>
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            业务员不可见
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-amber-950">
+                              供应商名称 <span className="text-rose-500">*</span>
+                            </span>
+                            <SupplierInlineSelect
+                              suppliers={suppliers}
+                              value={draft.supplier_id}
+                              pendingName={draft.supplier_name}
+                              missing={supplierMissing}
+                              onChange={(supplierID, supplier) =>
+                                updateWithPricing(index, {
+                                  supplier_id: supplierID,
+                                  supplier_name: "",
+                                  supplier_website_name:
+                                    draft.supplier_website_name || supplier?.website_name || "",
+                                  currency: supplier ? defaultCurrency(supplier) : draft.currency,
+                                })
+                              }
+                              onUseName={(name) => {
+                                const match = suppliers.find(
+                                  (supplier) =>
+                                    supplier.name.trim().toLowerCase() === name.toLowerCase() ||
+                                    supplier.company_name?.trim().toLowerCase() === name.toLowerCase(),
+                                );
+                                updateWithPricing(
+                                  index,
+                                  match
+                                    ? {
+                                        supplier_id: match.id,
+                                        supplier_name: "",
+                                        supplier_website_name:
+                                          draft.supplier_website_name || match.website_name || "",
+                                        currency: defaultCurrency(match),
+                                      }
+                                    : { supplier_id: 0, supplier_name: name },
+                                );
+                              }}
                             />
                           </div>
-                          <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
-                            <span>MOQ</span>
+
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-amber-950">
+                              供应商报价成本 <span className="text-rose-500">*</span>
+                            </span>
+                            <div className="flex gap-1">
+                              <select
+                                value={draft.currency || "CNY"}
+                                onChange={(event) =>
+                                  updateWithPricing(index, { currency: event.target.value })
+                                }
+                                className="h-8 w-16 shrink-0 rounded-md border border-amber-200 bg-white px-1 text-xs font-semibold outline-none focus:border-amber-500"
+                              >
+                                <option value="CNY">CNY</option>
+                                <option value="USD">USD</option>
+                                <option value="EUR">EUR</option>
+                                <option value="HKD">HKD</option>
+                              </select>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={draft.unit_price}
+                                onChange={(event) =>
+                                  updateWithPricing(index, { unit_price: event.target.value })
+                                }
+                                {...requiredFieldDataAttrs(false, priceMissing)}
+                                className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs font-bold tabular-nums outline-none transition ${requiredFieldClass({
+                                  missing: priceMissing,
+                                  normalClass: "border-amber-200 bg-white focus:border-amber-500",
+                                })}`}
+                                placeholder="必填底价"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <span className="mb-1 block text-[11px] font-semibold text-amber-950">
+                            供应商网站名称
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {SUPPLIER_WEBSITE_CHIPS.map((site) => {
+                              const active = draft.supplier_website_name.trim() === site;
+                              return (
+                                <button
+                                  key={site}
+                                  type="button"
+                                  onClick={() =>
+                                    update(index, {
+                                      supplier_website_name: active ? "" : site,
+                                    })
+                                  }
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                    active
+                                      ? "border-amber-600 bg-amber-600 text-white"
+                                      : "border-amber-200 bg-white text-amber-900 hover:bg-amber-100"
+                                  }`}
+                                >
+                                  {site}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <input
+                            value={draft.supplier_website_name}
+                            onChange={(event) =>
+                              update(index, { supplier_website_name: event.target.value })
+                            }
+                            placeholder="淘宝 / 1688 / 闲鱼 / 品牌官网或自定义网站名称"
+                            className="mt-1.5 h-8 w-full rounded-md border border-amber-200 bg-white px-2.5 text-xs outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_92px]">
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-amber-950">
+                              淘宝 / 商品链接
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <div className="relative min-w-0 flex-1">
+                                <Link2 className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-amber-600" />
+                                <input
+                                  type="url"
+                                  value={draft.supplier_link}
+                                  onChange={(event) => {
+                                    const url = event.target.value;
+                                    const detected = !draft.supplier_website_name.trim()
+                                      ? detectWebsiteNameFromUrl(url)
+                                      : "";
+                                    update(index, {
+                                      supplier_link: url,
+                                      ...(detected ? { supplier_website_name: detected } : {}),
+                                    });
+                                  }}
+                                  placeholder="粘贴淘宝 / 1688 / 商品链接 https://..."
+                                  className="h-8 w-full rounded-md border border-amber-200 bg-white pl-6 pr-2 text-xs text-slate-700 outline-none focus:border-amber-500"
+                                />
+                              </div>
+                              {validRowLink && (
+                                <a
+                                  href={validRowLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-amber-300 bg-white text-amber-800 hover:bg-amber-100"
+                                  title={`打开链接：${validRowLink}`}
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="mb-1 block text-[11px] font-medium text-amber-950">
+                              MOQ（选填）
+                            </span>
                             <input
                               type="number"
                               min="0"
                               step="any"
                               value={draft.moq}
                               onChange={(event) => update(index, { moq: event.target.value })}
-                              placeholder="选填"
-                              className="h-6 w-16 rounded border border-slate-200 bg-white px-1.5 text-right font-mono text-[11px] text-slate-600 outline-none focus:border-sky-400"
+                              placeholder="起订量"
+                              className="h-8 w-full rounded-md border border-amber-200 bg-white px-2 text-right font-mono text-xs outline-none focus:border-amber-500"
                             />
                           </div>
-                        </td>
+                        </div>
+                      </div>
 
-                        {/* Quote Currency (default USD) + Exchange Rate */}
-                        <td className="px-2 py-2 align-top">
-                          <div className="flex gap-1">
-                            <select
-                              value={draft.quote_currency || "USD"}
-                              onChange={(event) => {
-                                const nextCur = event.target.value;
-                                const nextRate =
-                                  nextCur === "CNY"
-                                    ? "1"
-                                    : String(resolveMonthlyExchangeRate(pricingConfig, nextCur, thisMonth));
-                                updateWithPricing(index, {
-                                  quote_currency: nextCur,
-                                  exchange_rate: nextRate,
-                                });
-                              }}
-                              className="h-8 w-16 shrink-0 rounded-md border border-slate-200 bg-white px-1 text-xs font-bold text-[#2F567E] outline-none focus:border-[#2F567E]"
-                            >
-                              <option value="USD">USD</option>
-                              <option value="CNY">CNY</option>
-                              <option value="EUR">EUR</option>
-                              <option value="GBP">GBP</option>
-                            </select>
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              disabled={(draft.quote_currency || "USD") === "CNY"}
-                              value={(draft.quote_currency || "USD") === "CNY" ? "1" : draft.exchange_rate}
-                              onChange={(event) => updateWithPricing(index, { exchange_rate: event.target.value })}
-                              {...requiredFieldDataAttrs(false, quoteRateMissing)}
-                              className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs tabular-nums outline-none transition disabled:bg-slate-100 ${requiredFieldClass({
-                                missing: quoteRateMissing,
-                                disabled: (draft.quote_currency || "USD") === "CNY",
-                                normalClass: "border-slate-200 bg-white focus:border-[#2F567E]",
-                              })}`}
-                              placeholder="汇率"
-                              title="1 报价币种 = ? CNY"
-                            />
-                          </div>
-                          {rowCalc && rowCalc.quoteCurrency !== "CNY" && (
-                            <div className="mt-1 text-[10px] tabular-nums text-slate-400">
-                              折合底价 {rowCalc.quoteCurrency} {rowCalc.baseCostInQuote.toLocaleString("zh-CN")}
-                            </div>
-                          )}
-                        </td>
+                      {/* Zone B: External Callable Quote for Salesperson */}
+                      <div className="space-y-2.5 rounded-xl border border-sky-200/90 bg-sky-50/40 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                            <Share2 className="h-3.5 w-3.5 text-[#2F567E]" />
+                            给业务员的可调用报价区（不含成本）
+                          </span>
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            业务员可调用
+                          </span>
+                        </div>
 
-                        {/* Markup % <-> Quoted Unit Price + Real-time Profit */}
-                        <td className="px-2 py-2 align-top">
-                          <div className="flex items-center gap-1">
-                            <div className="relative w-20 shrink-0">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              对外币种 & 汇率
+                            </span>
+                            <div className="flex gap-1">
+                              <select
+                                value={draft.quote_currency || "USD"}
+                                onChange={(event) => {
+                                  const nextCur = event.target.value;
+                                  const nextRate =
+                                    nextCur === "CNY"
+                                      ? "1"
+                                      : String(
+                                          resolveMonthlyExchangeRate(pricingConfig, nextCur, thisMonth),
+                                        );
+                                  updateWithPricing(index, {
+                                    quote_currency: nextCur,
+                                    exchange_rate: nextRate,
+                                  });
+                                }}
+                                className="h-8 w-16 shrink-0 rounded-md border border-sky-200 bg-white px-1 text-xs font-bold text-[#2F567E] outline-none"
+                              >
+                                <option value="USD">USD</option>
+                                <option value="CNY">CNY</option>
+                                <option value="EUR">EUR</option>
+                                <option value="GBP">GBP</option>
+                              </select>
                               <input
                                 type="number"
+                                min="0"
                                 step="any"
-                                value={draft.markup_percent}
-                                onChange={(event) =>
-                                  updateWithPricing(index, { markup_percent: event.target.value }, false)
+                                disabled={(draft.quote_currency || "USD") === "CNY"}
+                                value={
+                                  (draft.quote_currency || "USD") === "CNY" ? "1" : draft.exchange_rate
                                 }
-                                className="h-8 w-full rounded-md border border-emerald-300 bg-white pl-2 pr-5 text-right font-mono text-xs font-bold text-emerald-700 outline-none focus:border-emerald-500"
-                                placeholder="15"
-                                title="加价利润百分比（如 15 代表 ×1.15）"
+                                onChange={(event) =>
+                                  updateWithPricing(index, { exchange_rate: event.target.value })
+                                }
+                                {...requiredFieldDataAttrs(false, quoteRateMissing)}
+                                className={`h-8 min-w-0 flex-1 rounded-md border px-2 text-right font-mono text-xs tabular-nums outline-none disabled:bg-slate-100 ${requiredFieldClass({
+                                  missing: quoteRateMissing,
+                                  disabled: (draft.quote_currency || "USD") === "CNY",
+                                  normalClass: "border-sky-200 bg-white focus:border-[#2F567E]",
+                                })}`}
+                                placeholder="汇率"
                               />
-                              <span className="pointer-events-none absolute inset-y-0 right-1.5 flex items-center text-[10px] font-bold text-emerald-600">
-                                %
-                              </span>
                             </div>
-                            <span className="text-[11px] text-slate-400">→</span>
-                            <div className="relative min-w-0 flex-1">
+                          </div>
+
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              加价% → 对外可调用报价
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <div className="relative w-16 shrink-0">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={draft.markup_percent}
+                                  onChange={(event) =>
+                                    updateWithPricing(
+                                      index,
+                                      { markup_percent: event.target.value },
+                                      false,
+                                    )
+                                  }
+                                  className="h-8 w-full rounded-md border border-emerald-300 bg-white pl-1.5 pr-4 text-right font-mono text-xs font-bold text-emerald-700 outline-none"
+                                  placeholder="15"
+                                />
+                                <span className="pointer-events-none absolute inset-y-0 right-1 flex items-center text-[10px] font-bold text-emerald-600">
+                                  %
+                                </span>
+                              </div>
                               <input
                                 type="number"
                                 min="0"
                                 step="any"
                                 value={draft.quoted_unit_price}
                                 onChange={(event) =>
-                                  updateWithPricing(index, { quoted_unit_price: event.target.value }, true)
+                                  updateWithPricing(
+                                    index,
+                                    { quoted_unit_price: event.target.value },
+                                    true,
+                                  )
                                 }
-                                className="h-8 w-full rounded-md border border-[#2F567E]/35 bg-white px-2 text-right font-mono text-xs font-extrabold text-[#2F567E] outline-none focus:border-[#2F567E]"
-                                placeholder={`对客价 ${draft.quote_currency || "USD"}`}
-                                title="修改对客报价会自动反算加价利润%"
+                                className="h-8 min-w-0 flex-1 rounded-md border border-[#2F567E]/35 bg-white px-2 text-right font-mono text-xs font-extrabold text-[#2F567E] outline-none focus:border-[#2F567E]"
+                                placeholder={`对外价 ${draft.quote_currency || "USD"}`}
                               />
                             </div>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1">
                             {QUICK_MARKUP_PERCENTS.map((pct) => (
                               <button
                                 key={pct}
@@ -1281,22 +1498,22 @@ export function SupplierQuoteBatchModal({
                                 onClick={() =>
                                   updateWithPricing(index, { markup_percent: String(pct) }, false)
                                 }
-                                className={`rounded px-1 py-0.2 text-[10px] font-semibold ${
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                                   Number(draft.markup_percent) === pct
                                     ? "bg-emerald-600 text-white"
-                                    : "bg-slate-100 text-slate-500 hover:bg-emerald-50 hover:text-emerald-700"
+                                    : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-emerald-50 hover:text-emerald-700"
                                 }`}
                               >
                                 +{pct}%
                               </button>
                             ))}
                           </div>
-                          {rowCalc && rowCalc.quotedUnitPrice > 0 && (
+                          {canViewProfit && rowCalc && rowCalc.quotedUnitPrice > 0 && (
                             <div
-                              className={`mt-1 inline-flex flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                              className={`inline-flex flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums ${
                                 rowCalc.profitUnitCNY >= 0
-                                  ? "bg-emerald-50 text-emerald-800"
-                                  : "bg-rose-50 text-rose-700"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-rose-100 text-rose-700"
                               }`}
                             >
                               <span>单利 ¥{rowCalc.profitUnitCNY.toLocaleString("zh-CN")}</span>
@@ -1306,142 +1523,86 @@ export function SupplierQuoteBatchModal({
                               <span className="opacity-75">· 毛利 {rowCalc.grossMarginPercent}%</span>
                             </div>
                           )}
-                        </td>
+                        </div>
 
-                        {/* Exact Numeric Lead Time (days) + Optional Weight (kg) */}
-                        <td className="px-2 py-2 align-top">
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min="1"
-                              step="1"
-                              value={draft.lead_time_days}
-                              onChange={(event) =>
-                                update(index, { lead_time_days: event.target.value.replace(/[^\d]/g, "") })
-                              }
-                              placeholder="天数"
-                              className="h-8 w-16 rounded-md border border-slate-200 bg-white px-2 text-right font-mono text-xs font-bold outline-none focus:border-sky-400"
-                              title="请填写确切交期天数"
-                            />
-                            <span className="text-xs text-slate-500">天</span>
-                            <div className="flex gap-0.5">
-                              {[3, 7, 14].map((d) => (
-                                <button
-                                  key={d}
-                                  type="button"
-                                  onClick={() => update(index, { lead_time_days: String(d) })}
-                                  className={`rounded px-1 py-0.5 text-[10px] font-semibold ${
-                                    Number(draft.lead_time_days) === d
-                                      ? "bg-slate-800 text-white"
-                                      : "bg-slate-100 text-slate-500 hover:bg-slate-200"
-                                  }`}
-                                >
-                                  {d}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="mt-1 flex items-center gap-1">
-                            <Scale className="h-3 w-3 shrink-0 text-slate-400" />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="mb-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700">
+                              <Scale className="h-3 w-3 text-[#2F567E]" />
+                              产品重量 (kg)
+                            </span>
                             <input
                               type="number"
                               min="0"
                               step="any"
                               value={draft.weight_kg}
-                              onChange={(event) => update(index, { weight_kg: event.target.value })}
-                              placeholder="重量 kg（选填）"
-                              className="h-7 w-full rounded-md border border-slate-200 bg-white px-2 text-right font-mono text-[11px] outline-none focus:border-sky-400"
+                              onChange={(event) =>
+                                update(index, { weight_kg: event.target.value })
+                              }
+                              placeholder="例如 2.5"
+                              className="h-8 w-full rounded-md border border-sky-200 bg-white px-2 text-right font-mono text-xs outline-none focus:border-[#2F567E]"
                             />
                           </div>
-                        </td>
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              确切交期 (天)
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={draft.lead_time_days}
+                                onChange={(event) =>
+                                  update(index, {
+                                    lead_time_days: event.target.value.replace(/[^\d]/g, ""),
+                                  })
+                                }
+                                placeholder="天数"
+                                className="h-8 w-16 rounded-md border border-sky-200 bg-white px-2 text-right font-mono text-xs font-bold outline-none focus:border-[#2F567E]"
+                              />
+                              <div className="flex gap-0.5">
+                                {[3, 7, 14].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() => update(index, { lead_time_days: String(d) })}
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      Number(draft.lead_time_days) === d
+                                        ? "bg-slate-800 text-white"
+                                        : "bg-white text-slate-500 ring-1 ring-slate-200 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {d}天
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
 
-                        {/* Notes + Valid Until */}
-                        <td className="px-2 py-2 align-top">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_132px]">
                           <input
                             value={draft.notes}
                             onChange={(event) => update(index, { notes: event.target.value })}
-                            placeholder="成色/含税/现货说明"
-                            className="h-8 w-full rounded-md border border-slate-200 bg-white px-2 text-xs outline-none focus:border-sky-400"
+                            placeholder="给业务员说明：成色 / 现货 / 含税 / 包装"
+                            className="h-8 w-full rounded-md border border-sky-200 bg-white px-2.5 text-xs outline-none focus:border-[#2F567E]"
                           />
                           <input
                             type="date"
                             value={draft.valid_until}
                             onChange={(event) => update(index, { valid_until: event.target.value })}
-                            className="mt-1 h-7 w-full rounded-md border border-slate-200 bg-white px-1.5 text-[11px] text-slate-500"
+                            className="h-8 w-full rounded-md border border-sky-200 bg-white px-2 text-[11px] text-slate-600"
                             title="报价有效期至"
                           />
-                        </td>
-                      </>
-                      );
-                    })()}
-                    <td className="px-2 py-1.5">
-                      {!editing && (
-                        <div className="flex justify-end gap-0.5">
-                          {unavailable ? (
-                            <button
-                              type="button"
-                              onClick={() => setItemAvailability(draft.order_item_id, false)}
-                              className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold text-sky-700 hover:bg-sky-50"
-                              title="恢复为可报价"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              恢复
-                            </button>
-                          ) : (
-                            <>
-                              {first && (
-                                <button
-                                  type="button"
-                                  onClick={() => setItemAvailability(draft.order_item_id, true)}
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-amber-600 hover:bg-amber-50"
-                                  title="该产品无法报价（缺货、停产、找不到货源）"
-                                  aria-label="标记无法报价"
-                                >
-                                  <Ban className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onChange([
-                                    ...drafts.slice(0, index + 1),
-                                    {
-                                      ...draft,
-                                      supplier_id: 0,
-                                      supplier_name: "",
-                                      supplier_link: "",
-                                      unit_price: "",
-                                      quoted_unit_price: "",
-                                      moq: "",
-                                      notes: "",
-                                    },
-                                    ...drafts.slice(index + 1),
-                                  ])
-                                }
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100"
-                                title="同一 SKU 再录一家供应商"
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onChange(drafts.filter((_, draftIndex) => draftIndex !== index))}
-                                disabled={(draftCountByItem.get(draft.order_item_id) || 0) <= 1}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-rose-500 hover:bg-rose-50 disabled:opacity-30"
-                                title="移除这一行"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          )}
                         </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-3">
@@ -1456,11 +1617,13 @@ export function SupplierQuoteBatchModal({
                 <TrendingUp className="h-3.5 w-3.5 text-emerald-700" />
                 <span>采购成本 ¥{aggregateSummary.totalCostCNY.toLocaleString("zh-CN")}</span>
                 {aggregateSummary.quoteTotals.length > 0 && (
-                  <span>· 对客合计 {aggregateSummary.quoteTotals.join(" + ")}</span>
+                  <span>· 对外合计 {aggregateSummary.quoteTotals.join(" + ")}</span>
                 )}
-                <span className={aggregateSummary.totalProfitCNY >= 0 ? "font-bold text-emerald-700" : "font-bold text-rose-600"}>
-                  · 预计总利润 {aggregateSummary.totalProfitCNY >= 0 ? "+" : ""}¥{aggregateSummary.totalProfitCNY.toLocaleString("zh-CN")}
-                </span>
+                {canViewProfit && (
+                  <span className={aggregateSummary.totalProfitCNY >= 0 ? "font-bold text-emerald-700" : "font-bold text-rose-600"}>
+                    · 预计总利润 {aggregateSummary.totalProfitCNY >= 0 ? "+" : ""}¥{aggregateSummary.totalProfitCNY.toLocaleString("zh-CN")}
+                  </span>
+                )}
               </span>
             )}
             {!editing && enabledBindings.length > 0 && (
@@ -1481,12 +1644,12 @@ export function SupplierQuoteBatchModal({
             </button>
             <button
               type="button"
-              onClick={() => onSave(availabilityChanges, syncToSheet)}
+              onClick={() => onSave(availabilityChanges, syncToSheet, selectedSalespersonId || undefined)}
               disabled={!canSave}
               className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white disabled:opacity-40"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              {filledCount > 0 ? `保存 ${filledCount} 条报价` : "保存"}
+              {filledCount > 0 ? `保存 ${filledCount} 条核价` : "保存"}
             </button>
           </div>
         </div>

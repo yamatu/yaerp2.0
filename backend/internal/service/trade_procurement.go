@@ -143,6 +143,13 @@ func applyTradeProcurementItemPatch(
 		}
 		item.SupplierName = name
 	}
+	if patch.SupplierWebsiteName != nil {
+		site := strings.TrimSpace(*patch.SupplierWebsiteName)
+		if len([]rune(site)) > 120 {
+			return false, fmt.Errorf("供应商网站名称不能超过 120 字")
+		}
+		item.SupplierWebsiteName = site
+	}
 	if patch.SupplierLink != nil {
 		cleanLink, err := sanitizeSupplierLink(*patch.SupplierLink)
 		if err != nil {
@@ -798,6 +805,7 @@ func (s *TradeService) BatchUpdateProcurement(
 		upd := model.TradeProcurementItemUpdate{
 			OrderItemID:         ref.OrderItemID,
 			SupplierName:        pickStr(ref.SupplierName, request.SupplierName),
+			SupplierWebsiteName: pickStr(ref.SupplierWebsiteName, request.SupplierWebsiteName),
 			SupplierLink:        pickStr(ref.SupplierLink, request.SupplierLink),
 			PurchaseCurrency:    pickStr(ref.PurchaseCurrency, request.PurchaseCurrency),
 			PurchasePrice:       ref.PurchasePrice,
