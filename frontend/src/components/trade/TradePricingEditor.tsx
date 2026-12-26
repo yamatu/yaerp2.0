@@ -1704,24 +1704,24 @@ function DialogFrame({
         ref={dialogRef}
         role="dialog"
         aria-label={title}
-        className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl"
+        className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[94vh] sm:rounded-xl"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-3 sm:px-5 sm:py-3.5">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-            <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
+            <h2 className="truncate text-sm font-semibold text-slate-900 sm:text-base">{title}</h2>
+            <p className="mt-0.5 truncate text-xs text-slate-500">{subtitle}</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             title="关闭（Esc）"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">{children}</div>
-        <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3">{footer}</div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">{children}</div>
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-3.5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">{footer}</div>
       </div>
     </div>
   );

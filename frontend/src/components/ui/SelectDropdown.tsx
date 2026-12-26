@@ -243,11 +243,12 @@ export function SelectDropdown({
   }, [activeIndex, filtered, isMobileSheet, onChange, open, updatePosition]);
 
   const heightCls = size === "sm" ? "h-8 text-xs" : "h-9 text-sm";
+  const displayCls = /\bhidden\b/.test(className) ? "" : "inline-flex";
 
   const triggerClasses =
     variant === "embedded"
-      ? `inline-flex items-center justify-between gap-1.5 bg-transparent px-2 font-medium text-slate-700 outline-none transition hover:text-slate-900 disabled:opacity-50 ${heightCls} ${className}`
-      : `inline-flex items-center justify-between gap-2 rounded-lg border px-2.5 font-medium outline-none transition disabled:cursor-not-allowed disabled:opacity-50 ${heightCls} ${
+      ? `${displayCls} items-center justify-between gap-1.5 bg-transparent px-2 font-medium text-slate-700 outline-none transition hover:text-slate-900 disabled:opacity-50 ${heightCls} ${className}`
+      : `${displayCls} items-center justify-between gap-2 rounded-lg border px-2.5 font-medium outline-none transition disabled:cursor-not-allowed disabled:opacity-50 ${heightCls} ${
           !disabled && invalid
             ? `${REQUIRED_ERROR_RING_CLASS} text-slate-900`
             : !disabled && missing && !open

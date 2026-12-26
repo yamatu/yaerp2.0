@@ -228,7 +228,7 @@ export function CustomerFormModal({
         if (event.target === event.currentTarget && !saving) onClose();
       }}
     >
-      <div className="flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[94vh] sm:rounded-lg">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
             <h2 className="font-semibold">
@@ -452,7 +452,7 @@ export function CustomerFormModal({
             </label>
           </div>
         </div>
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-200 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3">
           <button
             type="button"
             onClick={onClose}

@@ -41,6 +41,7 @@ import {
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
 import { getStoredUser, isReadOnlyImpersonation } from '@/lib/auth'
+import { pickPhotosOrFallback } from '@/lib/nativePhotoBridge'
 import { wsClient } from '@/lib/ws'
 import { setActiveConversationContext } from '@/lib/webNotifications'
 import {
@@ -1509,7 +1510,19 @@ export default function FloatingChannelWindow({
                         )}
                         <button
                           type="button"
-                          onClick={() => imageInputRef.current?.click()}
+                          onClick={() =>
+                            void pickPhotosOrFallback(
+                              {
+                                title: '发送图片到协作频道',
+                                subtitle: '拍照或从相册多选图片',
+                                category: 'chat',
+                                multiple: true,
+                                maxCount: 9,
+                              },
+                              (files) => addFiles(files),
+                              () => imageInputRef.current?.click(),
+                            )
+                          }
                           className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                           title="发送图片（也支持 Ctrl+V 直接粘贴截图）"
                         >

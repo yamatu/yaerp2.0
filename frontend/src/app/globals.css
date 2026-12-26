@@ -474,6 +474,20 @@ html.yaerp-flutter-apk {
   --mobile-tabbar-offset: 0px !important;
 }
 
+/* Exposed only inside Flutter APK mobile WebView where the native 42dp bar replaces the web header */
+.yaerp-apk-only-flex {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  html.yaerp-flutter-apk header[data-yaerp-trade-header] {
+    display: none !important;
+  }
+  html.yaerp-flutter-apk .yaerp-apk-only-flex {
+    display: flex;
+  }
+}
+
 /* Momentum scrolling lists that must not trigger the browser's own pull-to-refresh. */
 .app-scroll {
   overscroll-behavior-y: contain;

@@ -86,7 +86,7 @@ export function TradeActiveFiltersBar({
       role="region"
       aria-label="当前已开启筛选条件"
       data-testid="trade-active-filters-bar"
-      className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:px-3.5 ${containerCls}`}
+      className={`flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 text-xs sm:gap-2 sm:px-3.5 sm:py-2 ${containerCls}`}
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
         <span

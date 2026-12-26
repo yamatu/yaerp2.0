@@ -56,18 +56,18 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-export async function saveOrDownloadPDFBlob(
+export async function saveOrDownloadBlob(
   blob: Blob,
   filename: string,
+  mimeType = blob.type || "application/octet-stream",
   action: "save" | "open" | "print" = "save",
 ): Promise<boolean> {
-  const safeName = filename.endsWith(".pdf") ? filename : `${filename}.pdf`;
   if (isFlutterWebView()) {
     try {
       const base64 = await blobToBase64(blob);
       await window.flutter_inappwebview!.callHandler!("yaerpSaveFile", {
-        filename: safeName,
-        mimeType: "application/pdf",
+        filename,
+        mimeType,
         base64,
         action,
       });
@@ -79,12 +79,21 @@ export async function saveOrDownloadPDFBlob(
   const url = window.URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = safeName;
+  anchor.download = filename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
   window.setTimeout(() => window.URL.revokeObjectURL(url), 15_000);
   return true;
+}
+
+export async function saveOrDownloadPDFBlob(
+  blob: Blob,
+  filename: string,
+  action: "save" | "open" | "print" = "save",
+): Promise<boolean> {
+  const safeName = filename.endsWith(".pdf") ? filename : `${filename}.pdf`;
+  return saveOrDownloadBlob(blob, safeName, "application/pdf", action);
 }
 
 export async function printOrOpenPDFBlob(

@@ -298,7 +298,7 @@ export function FreightPasteSyncModal({
 
   return (
     <div className="fixed inset-0 z-[95] flex items-end justify-center bg-slate-900/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-5">
-      <div className="flex max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[92vh] sm:rounded-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[92vh] sm:rounded-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-2.5 border-b border-slate-100 px-4 py-3 sm:gap-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
@@ -852,7 +852,7 @@ export function FreightPasteSyncModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-5 sm:pb-3">
           <div className="text-xs text-slate-600">
             {preview ? (
               <span>

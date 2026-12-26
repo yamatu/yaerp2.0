@@ -14,6 +14,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import api from "@/lib/api";
+import { pickPhotosOrFallback } from "@/lib/nativePhotoBridge";
 import { preparePhoto } from "@/lib/photoPrepare";
 import type { TradeInspectionPhoto, TradeOrder } from "@/types";
 
@@ -165,7 +166,7 @@ export function PackingPhotoPickerModal({
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-emerald-50/60 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -385,6 +386,24 @@ export function OrderPhotoSections({
     }
   };
 
+  const triggerDirectPhotoPick = (category: "product" | "packing") => {
+    if (uploadingCategory) return;
+    void pickPhotosOrFallback(
+      {
+        title: category === "packing" ? "上传装箱完成图" : "上传产品实拍图",
+        subtitle:
+          category === "packing"
+            ? `${order.order_no} · 拍摄或选择打包好的箱子与标签照片`
+            : `${order.order_no} · 拍摄或选择产品外观、铭牌或细节图`,
+        category,
+        multiple: true,
+        maxCount: 9,
+      },
+      (files) => handleDirectUpload(files, category),
+      () => (category === "packing" ? packingInputRef : productInputRef).current?.click(),
+    );
+  };
+
   const thumbSizeClass = compact ? "h-16 w-16" : "h-20 w-20";
 
   return (
@@ -441,8 +460,8 @@ export function OrderPhotoSections({
                 <button
                   type="button"
                   disabled={Boolean(uploadingCategory)}
-                  onClick={() => productInputRef.current?.click()}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:border-[#2F567E]/40 hover:text-[#2F567E] disabled:opacity-50"
+                  onClick={() => triggerDirectPhotoPick("product")}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-600 transition hover:border-[#2F567E]/40 hover:text-[#2F567E] disabled:opacity-50 sm:h-7 sm:px-2"
                 >
                   {uploadingCategory === "product" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -454,8 +473,8 @@ export function OrderPhotoSections({
                 <button
                   type="button"
                   disabled={Boolean(uploadingCategory)}
-                  onClick={() => packingInputRef.current?.click()}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
+                  onClick={() => triggerDirectPhotoPick("packing")}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 sm:h-7 sm:px-2"
                 >
                   {uploadingCategory === "packing" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -504,8 +523,8 @@ export function OrderPhotoSections({
                   <button
                     type="button"
                     disabled={Boolean(uploadingCategory)}
-                    onClick={() => packingInputRef.current?.click()}
-                    className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[10px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700 disabled:opacity-50"
+                    onClick={() => triggerDirectPhotoPick("packing")}
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-600 px-2 text-[10px] font-semibold text-white shadow-2xs transition hover:bg-emerald-700 disabled:opacity-50 sm:h-6"
                     title="直接上传打包完成的箱子与标签照片"
                   >
                     {uploadingCategory === "packing" ? (
@@ -597,8 +616,8 @@ export function OrderPhotoSections({
                 <button
                   type="button"
                   disabled={Boolean(uploadingCategory)}
-                  onClick={() => productInputRef.current?.click()}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-600 transition hover:border-[#2F567E]/40 hover:bg-white hover:text-[#2F567E] disabled:opacity-50"
+                  onClick={() => triggerDirectPhotoPick("product")}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[10px] font-semibold text-slate-600 transition hover:border-[#2F567E]/40 hover:bg-white hover:text-[#2F567E] disabled:opacity-50 sm:h-6"
                   title="上传产品外观、铭牌或细节实拍图"
                 >
                   {uploadingCategory === "product" ? (

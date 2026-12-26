@@ -27,6 +27,7 @@ import { usePlatform } from '@/components/platform/PlatformProvider'
 import MyPermissionsCard from '@/components/settings/MyPermissionsCard'
 import api from '@/lib/api'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { pickPhotosOrFallback } from '@/lib/nativePhotoBridge'
 import {
   focusFirstInvalidAfterRender,
   isBlank,
@@ -374,7 +375,21 @@ export default function SettingsPage() {
                         <div className="mt-2.5 flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => avatarInputRef.current?.click()}
+                            onClick={() =>
+                              void pickPhotosOrFallback(
+                                {
+                                  title: profile.avatar ? '更换个人头像' : '上传自定义头像',
+                                  subtitle: '支持拍照或从相册选择正方形头像照片',
+                                  category: 'avatar',
+                                  multiple: false,
+                                  maxCount: 1,
+                                },
+                                (files) => {
+                                  if (files[0]) void handleAvatarUpload(files[0])
+                                },
+                                () => avatarInputRef.current?.click(),
+                              )
+                            }
                             disabled={uploadingAvatar}
                             className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/15 px-2.5 text-xs font-medium text-white transition hover:bg-white/25 disabled:opacity-50"
                           >

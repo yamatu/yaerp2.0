@@ -492,7 +492,7 @@ export function OrdoroImportModal({
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-4">
-      <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[95vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-xl bg-white shadow-2xl sm:rounded-xl">
+      <div role="dialog" aria-label="从 Ordoro 导入订单" className="flex max-h-[92dvh] w-full max-w-[1440px] flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[95vh] sm:rounded-xl">
         <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 flex-1 items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -539,7 +539,7 @@ export function OrdoroImportModal({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5">
           {keyFormOpen && currentUserId && (
             <div className="rounded-lg border border-slate-200 p-3">
               <OrdoroKeyForm
@@ -1055,7 +1055,7 @@ export function OrdoroImportModal({
               </>
             )}
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2 pb-[env(safe-area-inset-bottom)] sm:pb-0">
             {preview && result && (
               <button
                 type="button"

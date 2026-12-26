@@ -23,6 +23,7 @@ import {
 
 import api from "@/lib/api";
 import { subscribeDataChanged } from "@/lib/dataEvents";
+import { saveOrDownloadBlob } from "@/lib/trade/pdfBridge";
 import { wsClient } from "@/lib/ws";
 import { currentSettlementMonth } from "@/lib/tradeSettlement";
 import { MonthExchangeRateModal } from "@/components/trade/OrderSheetImportModal";
@@ -254,14 +255,14 @@ export function TradeBossPanel({
         res.headers.get("Content-Disposition"),
         `经营利润报表_${report.label}.${format}`,
       );
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await saveOrDownloadBlob(
+        blob,
+        filename,
+        format === "xlsx"
+          ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          : "text/csv;charset=utf-8",
+        "save",
+      );
       setNotice(`已导出 ${filename}（包含本期全部订单明细）`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "导出失败");

@@ -7,6 +7,7 @@ import {
   requiredFieldClass,
   requiredFieldDataAttrs,
 } from "@/lib/formValidation";
+import { pickPhotosOrFallback } from "@/lib/nativePhotoBridge";
 import { preparePhoto } from "@/lib/photoPrepare";
 
 export interface OrderItemImageDraft {
@@ -286,6 +287,23 @@ export function OrderItemsEditor({
     mergeParsed(parsePastedOrderItems(text), items[index].sku.trim() ? undefined : index);
   };
 
+  const triggerRowImagePick = (index: number) => {
+    setActiveRowIndex(index);
+    uploadTargetRef.current = index;
+    const skuText = itemsRef.current[index]?.sku?.trim();
+    void pickPhotosOrFallback(
+      {
+        title: skuText ? `上传产品图 · ${skuText}` : `上传第 ${index + 1} 行产品图`,
+        subtitle: "拍照或从相册选择产品参考图 / 实拍图",
+        category: "product",
+        multiple: true,
+        maxCount: 6,
+      },
+      (files) => uploadImageFiles(index, files),
+      () => fileInputRef.current?.click(),
+    );
+  };
+
   const filledCount = items.filter(isFilledOrderItem).length;
 
   return (
@@ -362,9 +380,163 @@ export function OrderItemsEditor({
         onChange={(event) => void uploadImages(event.target.files)}
       />
 
+      {/* Mobile stacked item cards — zero horizontal table scrolling */}
+      <div className={`mt-2 space-y-2.5 overflow-y-auto md:hidden ${maxHeightClass}`}>
+        {items.map((item, index) => {
+          const rowTouched = Boolean(
+            item.specification.trim() || item.description.trim() || item.images.length > 0,
+          );
+          const skuMissing = !item.sku.trim() && ((index === 0 && filledCount === 0) || rowTouched);
+          const skuError = showRequiredErrors && skuMissing;
+          const qtyMissing = Boolean(item.sku.trim()) && !(Number(item.quantity) > 0);
+          const qtyError = showRequiredErrors && qtyMissing;
+          return (
+            <div
+              key={index}
+              onFocus={() => setActiveRowIndex(index)}
+              onPaste={(event) => handleRowPaste(index, event)}
+              className={`space-y-2 rounded-xl border p-3 ${
+                activeRowIndex === index
+                  ? "border-[#2F567E]/40 bg-sky-50/25"
+                  : "border-slate-200 bg-white"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                    #{index + 1}
+                  </span>
+                  <span>产品型号与图片</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeRow(index)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-rose-500 hover:bg-rose-50"
+                  title="删除产品"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {item.images.map((image) => (
+                  <span
+                    key={image.id}
+                    className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={image.preview}
+                      alt="客户参考图"
+                      onClick={() => setLightboxUrl(image.preview)}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        update(index, {
+                          images: item.images.filter((candidate) => candidate.id !== image.id),
+                        });
+                      }}
+                      className="absolute right-0 top-0 flex h-4 w-4 items-center justify-center rounded-bl bg-slate-900/75 text-white"
+                      title="移除图片"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => triggerRowImagePick(index)}
+                  disabled={uploadingIndex !== null}
+                  className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-600 active:bg-slate-100 disabled:opacity-40"
+                >
+                  {uploadingIndex === index ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2F567E]" />
+                  ) : (
+                    <ImagePlus className="h-3.5 w-3.5 text-[#2F567E]" />
+                  )}
+                  <span>{item.images.length > 0 ? "加图" : "传产品图"}</span>
+                </button>
+              </div>
+              <div>
+                <div className="mb-1 text-[11px] font-medium text-slate-500">
+                  SKU / 型号 <span className="text-rose-500">*</span>
+                </div>
+                <input
+                  data-sku-input
+                  value={item.sku}
+                  onChange={(event) => update(index, { sku: event.target.value })}
+                  onPaste={(event) => handleSkuPaste(index, event)}
+                  {...requiredFieldDataAttrs(skuError, skuMissing)}
+                  className={`h-9 w-full rounded-lg border px-2.5 text-sm font-medium outline-none transition ${requiredFieldClass({
+                    missing: skuMissing,
+                    error: skuError,
+                    normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                  })}`}
+                  placeholder="必填：产品 SKU / 型号"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">数量</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={item.quantity}
+                    onChange={(event) => update(index, { quantity: event.target.value })}
+                    {...requiredFieldDataAttrs(qtyError, qtyMissing)}
+                    className={`h-9 w-full rounded-lg border px-2 text-right text-sm tabular-nums outline-none transition ${requiredFieldClass({
+                      missing: qtyMissing,
+                      error: qtyError,
+                      normalClass: "border-slate-200 bg-white focus:border-sky-400",
+                    })}`}
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">单位</div>
+                  <input
+                    value={item.unit}
+                    onChange={(event) => update(index, { unit: event.target.value })}
+                    className="h-9 w-full rounded-lg border border-slate-200 px-2 text-sm outline-none focus:border-sky-400"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">目标价</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={item.target_price}
+                    onChange={(event) => update(index, { target_price: event.target.value })}
+                    className="h-9 w-full rounded-lg border border-slate-200 px-2 text-right text-sm tabular-nums outline-none focus:border-sky-400"
+                    placeholder="可选"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={item.specification}
+                  onChange={(event) => update(index, { specification: event.target.value })}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-sky-400"
+                  placeholder="规格 / 材质 / 颜色"
+                />
+                <input
+                  value={item.description}
+                  onChange={(event) => update(index, { description: event.target.value })}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-sky-400"
+                  placeholder="备注 / 包装要求"
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       <div
         ref={scrollRef}
-        className={`mt-2 overflow-auto rounded-lg border border-slate-200 ${maxHeightClass}`}
+        className={`mt-2 hidden overflow-auto rounded-lg border border-slate-200 md:block ${maxHeightClass}`}
       >
         <table className="w-full min-w-[860px] border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-slate-50 text-left text-xs text-slate-500 shadow-[0_1px_0_#e2e8f0]">
@@ -427,11 +599,7 @@ export function OrderItemsEditor({
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setActiveRowIndex(index);
-                        uploadTargetRef.current = index;
-                        fileInputRef.current?.click();
-                      }}
+                      onClick={() => triggerRowImagePick(index)}
                       disabled={uploadingIndex !== null}
                       className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-dashed border-slate-300 bg-white text-slate-400 hover:border-sky-400 hover:text-sky-600 disabled:opacity-40"
                       title="上传客户发来的产品图片（也支持在该行直接 Ctrl+V 粘贴截图）"

@@ -3,6 +3,12 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Camera, ImagePlus, Images, Loader2, RotateCcw, RotateCw, Trash2, UploadCloud, X } from "lucide-react";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
+import {
+  isFlutterApkBridgeAvailable,
+  pickNativePhotos,
+  pickPhotosOrFallback,
+  type NativePhotoCategory,
+} from "@/lib/nativePhotoBridge";
 import { preparePhoto } from "@/lib/photoPrepare";
 
 interface PendingPhoto {
@@ -20,6 +26,7 @@ export interface PhotoCaptureItemOption {
 interface PhotoCaptureSheetProps {
   title: string;
   description?: string;
+  category?: NativePhotoCategory;
   items: PhotoCaptureItemOption[];
   initialItemID?: number | null;
   allowWholeOrder?: boolean;
@@ -34,6 +41,7 @@ interface PhotoCaptureSheetProps {
 export function PhotoCaptureSheet({
   title,
   description,
+  category = "inspection",
   items,
   initialItemID = null,
   allowWholeOrder = true,
@@ -47,14 +55,71 @@ export function PhotoCaptureSheet({
   const [note, setNote] = useState("");
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [totalNativeUploading, setTotalNativeUploading] = useState(0);
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [nativeFlowState, setNativeFlowState] = useState<"idle" | "picking" | "uploading" | "error">(() =>
+    isFlutterApkBridgeAvailable() ? "picking" : "idle",
+  );
+  const nativeLaunchedRef = useRef(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
   const photosRef = useRef<PendingPhoto[]>([]);
   photosRef.current = photos;
 
   useEffect(() => () => photosRef.current.forEach((photo) => URL.revokeObjectURL(photo.preview)), []);
+
+  // In Flutter APK, immediately delegate to the unified native UnifiedPhotoPickerSheet
+  // instead of displaying a redundant web photo picker dialog.
+  useEffect(() => {
+    if (!isFlutterApkBridgeAvailable() || nativeLaunchedRef.current) return;
+    nativeLaunchedRef.current = true;
+    let active = true;
+    const targetItem = initialItemID ?? (allowWholeOrder ? null : items[0]?.id ?? null);
+    void (async () => {
+      const picked = await pickNativePhotos({
+        title,
+        subtitle: description,
+        category,
+        multiple: true,
+        maxCount: 9,
+      });
+      if (!active) return;
+      if (picked === null) {
+        // Bridge unavailable / rejected: fall back seamlessly to web sheet
+        setNativeFlowState("idle");
+        return;
+      }
+      if (picked.length === 0) {
+        onClose();
+        return;
+      }
+      if (!allowWholeOrder && !targetItem) {
+        setError("请选择对应的产品 SKU");
+        setNativeFlowState("error");
+        return;
+      }
+      setNativeFlowState("uploading");
+      setUploading(true);
+      setTotalNativeUploading(picked.length);
+      setProgress(0);
+      setError("");
+      try {
+        await onUpload(picked, targetItem, "", setProgress);
+        if (active) onClose();
+      } catch (uploadError) {
+        if (!active) return;
+        setError(uploadError instanceof Error ? uploadError.message : "上传失败");
+        setNativeFlowState("error");
+      } finally {
+        if (active) setUploading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const addFileList = (files: File[]) => {
     const images = files.filter((file) => file.type.toLowerCase().startsWith("image/"));
@@ -138,6 +203,40 @@ export function PhotoCaptureSheet({
     }
   };
 
+  if (nativeFlowState === "picking") {
+    return null;
+  }
+
+  if (nativeFlowState === "uploading" || nativeFlowState === "error") {
+    return (
+      <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]">
+        <div className="w-full max-w-xs rounded-2xl bg-white p-5 text-center shadow-2xl">
+          {nativeFlowState === "uploading" ? (
+            <>
+              <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#2F567E]" />
+              <div className="mt-3 text-sm font-semibold text-slate-900">
+                正在上传照片 ({progress}/{Math.max(1, totalNativeUploading)})
+              </div>
+              <p className="mt-1 text-xs text-slate-500">请稍候，上传完成后自动同步</p>
+            </>
+          ) : (
+            <>
+              <div className="text-sm font-semibold text-rose-700">上传失败</div>
+              <p className="mt-1.5 text-xs text-slate-600">{error || "请重试"}</p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-4 inline-flex h-9 w-full items-center justify-center rounded-xl bg-[#2F567E] text-xs font-semibold text-white"
+              >
+                知道了
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-movable-dialog className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4"
@@ -145,7 +244,7 @@ export function PhotoCaptureSheet({
         if (event.target === event.currentTarget && !uploading) onClose();
       }}
     >
-      <div className="flex max-h-[94dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-lg">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-lg">
         <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
           <div className="min-w-0">
@@ -227,7 +326,13 @@ export function PhotoCaptureSheet({
               <div className={`mt-3 grid w-full gap-2 ${onPickFromGallery ? "grid-cols-3" : "grid-cols-2"}`}>
                 <button
                   type="button"
-                  onClick={() => albumRef.current?.click()}
+                  onClick={() =>
+                    void pickPhotosOrFallback(
+                      { title, subtitle: description, category, multiple: true, maxCount: 9 },
+                      addFileList,
+                      () => albumRef.current?.click(),
+                    )
+                  }
                   disabled={uploading}
                   className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#254668] active:scale-[0.98] disabled:opacity-40 sm:text-sm"
                 >
@@ -236,7 +341,13 @@ export function PhotoCaptureSheet({
                 </button>
                 <button
                   type="button"
-                  onClick={() => cameraRef.current?.click()}
+                  onClick={() =>
+                    void pickPhotosOrFallback(
+                      { title, subtitle: description, category, multiple: true, maxCount: 9 },
+                      addFileList,
+                      () => cameraRef.current?.click(),
+                    )
+                  }
                   disabled={uploading}
                   className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-800 transition hover:bg-teal-100/80 active:scale-[0.98] disabled:opacity-40 sm:text-sm"
                 >

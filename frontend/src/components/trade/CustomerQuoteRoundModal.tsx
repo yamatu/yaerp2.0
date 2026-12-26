@@ -414,7 +414,7 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
 
   return (
     <div data-movable-dialog className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4" data-customer-quote-modal>
-      <div ref={dialogRef} className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+      <div ref={dialogRef} className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[94vh] sm:rounded-lg">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <div>
             <h2 className="font-semibold">
@@ -785,7 +785,7 @@ export function CustomerQuoteRoundModal({ order, source, editing, canUsePurchase
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-4 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3">
           <span className="mr-auto text-xs text-slate-400">
             {editingSent ? "本轮已发给客户，修改后仍保持「已报价」。" : "草稿不需要填全，随时保存；填完后再标记为已向客户报价。"}
           </span>

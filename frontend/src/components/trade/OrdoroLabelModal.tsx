@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import api from "@/lib/api";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
-import { printOrOpenPDFBlob, saveOrDownloadPDFBlob } from "@/lib/trade/pdfBridge";
+import { isFlutterWebView, printOrOpenPDFBlob, saveOrDownloadPDFBlob } from "@/lib/trade/pdfBridge";
 
 import type { TradeOrder, TradeOrdoroOrderInfo, TradeOrdoroSearchHit } from "@/types";
 
@@ -229,6 +229,8 @@ export function OrdoroLabelModal({
     }));
   }, [info, order.items]);
 
+  const inFlutterApp = isFlutterWebView();
+
   const printLabelPdf = () => {
     const filename = `label-${ordoroNoInput.trim() || order.order_no}-${pdfType}.pdf`;
     void printOrOpenPDFBlob(pdfBlobRef.current, pdfUrl, iframeRef, filename);
@@ -245,7 +247,7 @@ export function OrdoroLabelModal({
       <div
         role="dialog"
         aria-label="Ordoro 装箱单"
-        className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl sm:border sm:border-slate-200"
+        className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[94vh] sm:rounded-2xl sm:border sm:border-slate-200 sm:pb-0"
       >
         <div className="flex items-start justify-between gap-2 border-b border-slate-200/80 px-4 py-3 sm:items-center sm:gap-3 sm:px-5 sm:py-3.5">
           <div className="min-w-0 flex-1">
@@ -591,7 +593,7 @@ export function OrdoroLabelModal({
                   <Download className="h-3.5 w-3.5" />
                   下载 PDF
                 </button>
-                {pdfUrl && (
+                {pdfUrl && !inFlutterApp && (
                   <button
                     type="button"
                     onClick={() => window.open(pdfUrl, "_blank", "noopener")}
@@ -608,7 +610,7 @@ export function OrdoroLabelModal({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#2F567E] px-3.5 text-xs font-semibold text-white hover:bg-[#254566] disabled:opacity-40"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  打印装箱单
+                  {inFlutterApp ? "打开 / 打印 PDF" : "打印装箱单"}
                 </button>
               </div>
             </div>

@@ -677,7 +677,7 @@ export function TradePurchaseOrderPanel({
                 }`}
               >
                 {/* Row Header: Image + SKU + Qty + Status + Shortage Action */}
-                <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:gap-2.5">
                   <div className="flex min-w-0 flex-1 items-start gap-2.5">
                     <button
                       type="button"
@@ -703,17 +703,17 @@ export function TradePurchaseOrderPanel({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500">
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500">
                           #{item.line_no}
                         </span>
                         <span
-                          className={`font-mono text-sm font-bold ${
+                          className={`break-all font-mono text-sm font-bold ${
                             isExcluded || isNotBought ? "text-slate-400 line-through" : "text-slate-900"
                           }`}
                         >
                           {sku}
                         </span>
-                        <span className="rounded-md bg-[#2F567E]/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-[#2F567E]">
+                        <span className="shrink-0 whitespace-nowrap rounded-md bg-[#2F567E]/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-[#2F567E]">
                           {(item.cancelled_quantity || 0) > 0
                             ? `需采 ${meta.effQty} / 原 ${item.quantity} ${item.unit || "件"}`
                             : `${meta.effQty} ${item.unit || "件"}`}
@@ -728,15 +728,26 @@ export function TradePurchaseOrderPanel({
                           </span>
                         )}
                         {(item.cancelled_quantity || 0) > 0 && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          <span className="shrink-0 whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                             缺货取消 {item.cancelled_quantity}
                           </span>
                         )}
                         {isSaving && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#2F567E]">
+                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[#2F567E]">
                             <Loader2 className="h-3 w-3 animate-spin" />
                             保存中...
                           </span>
+                        )}
+                        {onUploadItemImage && order.access?.can_manage_item_images && !readOnly && (
+                          <button
+                            type="button"
+                            onClick={() => onUploadItemImage(item)}
+                            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[10px] font-medium text-slate-600 transition hover:border-[#2F567E]/40 hover:bg-white hover:text-[#2F567E]"
+                            title={`为 ${sku} 上传产品图片`}
+                          >
+                            <ImagePlus className="h-3 w-3 shrink-0" />
+                            <span>{cover ? "补图" : "传图"}</span>
+                          </button>
                         )}
                       </div>
                       {(item.specification || (item.product_name && item.product_name !== item.sku)) && (
@@ -1133,7 +1144,7 @@ export function TradePurchaseOrderPanel({
                                 if (v === meta.supplierCarrier) return;
                                 void patchItems([{ order_item_id: item.id, supplier_carrier: v }]);
                               }}
-                              className="h-8 w-20 shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs outline-none focus:border-[#2F567E] disabled:bg-slate-50"
+                              className="h-8 w-24 shrink-0 rounded-md border border-slate-200 bg-white px-2 text-xs outline-none focus:border-[#2F567E] disabled:bg-slate-50"
                             />
                             <datalist id={`carriers-${item.id}`}>
                               {DOMESTIC_SUPPLIER_CARRIERS.map((c) => (

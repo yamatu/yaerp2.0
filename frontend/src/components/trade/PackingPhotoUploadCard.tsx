@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { SelectDropdown } from "@/components/ui/SelectDropdown";
 import { formatUserDisplayName } from "@/lib/formatUserName";
+import { pickPhotosOrFallback } from "@/lib/nativePhotoBridge";
 import { preparePhoto } from "@/lib/photoPrepare";
 import {
   PackingPhotoPickerModal,
@@ -242,6 +243,42 @@ export function PackingPhotoUploadCard({
 
   const busy = uploading || Boolean(localProgress);
 
+  const triggerPhotoPick = (fallback: "camera" | "album" | "sheet") => {
+    if (busy || !canUpload) return;
+    const nativeCategory =
+      uploadCategory === "packing"
+        ? "packing"
+        : mode === "inspection"
+          ? "inspection"
+          : "product";
+    const nativeTitle =
+      uploadCategory === "packing"
+        ? "上传装箱完成图（箱子+标签）"
+        : mode === "inspection"
+          ? "上传到货 / 质检实拍图"
+          : "上传产品实拍图";
+    const nativeSubtitle = [orderNo, note.trim() || subtitle].filter(Boolean).join(" · ");
+    void pickPhotosOrFallback(
+      {
+        title: nativeTitle,
+        subtitle: nativeSubtitle,
+        category: nativeCategory,
+        multiple: true,
+        maxCount: 9,
+      },
+      (files) => handleFiles(files),
+      () => {
+        if (fallback === "camera") directCameraInputRef.current?.click();
+        else if (fallback === "album") fileInputRef.current?.click();
+        else
+          onOpenCameraSheet(
+            selectedItemID ? Number(selectedItemID) : null,
+            uploadCategory,
+          );
+      },
+    );
+  };
+
   return (
     <section
       id="trade-drawer-photos"
@@ -443,15 +480,17 @@ export function PackingPhotoUploadCard({
                   <div className="mt-3.5 grid w-full grid-cols-2 gap-2 sm:hidden">
                     <button
                       type="button"
-                      onClick={() => directCameraInputRef.current?.click()}
-                      className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[#2F567E] px-3 text-xs font-semibold text-white shadow-sm active:scale-[0.98]"
+                      onClick={() => triggerPhotoPick("camera")}
+                      className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white shadow-sm active:scale-[0.98] ${
+                        uploadCategory === "packing" ? "bg-emerald-600" : "bg-[#2F567E]"
+                      }`}
                     >
                       <Camera className="h-4 w-4" />
-                      直接拍照
+                      {uploadCategory === "packing" ? "拍装箱图" : "直接拍照"}
                     </button>
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => triggerPhotoPick("album")}
                       className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#2F567E]/30 bg-[#2F567E]/[0.06] px-3 text-xs font-semibold text-[#2F567E] active:scale-[0.98]"
                     >
                       <ImagePlus className="h-4 w-4" />
@@ -459,12 +498,7 @@ export function PackingPhotoUploadCard({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenCameraSheet(
-                          selectedItemID ? Number(selectedItemID) : null,
-                          uploadCategory,
-                        )
-                      }
+                      onClick={() => triggerPhotoPick("sheet")}
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/70 px-3 text-xs font-medium text-teal-800 active:scale-[0.98]"
                     >
                       <Camera className="h-3.5 w-3.5" />
@@ -490,7 +524,7 @@ export function PackingPhotoUploadCard({
                   <div className="mt-4 hidden flex-wrap items-center justify-center gap-2 sm:flex">
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => triggerPhotoPick("album")}
                       className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-white shadow-sm transition active:scale-[0.98] ${
                         uploadCategory === "packing"
                           ? "bg-emerald-600 hover:bg-emerald-700"
@@ -504,12 +538,7 @@ export function PackingPhotoUploadCard({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenCameraSheet(
-                          selectedItemID ? Number(selectedItemID) : null,
-                          uploadCategory,
-                        )
-                      }
+                      onClick={() => triggerPhotoPick("sheet")}
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-3.5 text-xs font-semibold text-teal-800 transition hover:bg-teal-100/80 active:scale-[0.98]"
                     >
                       <Camera className="h-4 w-4" />

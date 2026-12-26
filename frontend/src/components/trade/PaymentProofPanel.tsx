@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { FilePreviewModal, type FilePreviewItem } from "@/components/ui/FilePreviewModal";
 import { formatUserDisplayName } from "@/lib/formatUserName";
+import { isFlutterApkBridgeAvailable, pickPhotosOrFallback } from "@/lib/nativePhotoBridge";
 import type { TradePaymentProof } from "@/types";
 
 interface PaymentProofPanelProps {
@@ -91,10 +92,25 @@ export function PaymentProofPanel({
     submitFiles(Array.from(event.dataTransfer.files || []));
   };
 
+  const triggerPaymentUpload = () => {
+    if (!canUpload || uploading) return;
+    void pickPhotosOrFallback(
+      {
+        title: "上传付款凭证",
+        subtitle: "拍照或从相册选择水单 / 转账截图",
+        category: "payment",
+        multiple: true,
+        maxCount: 9,
+      },
+      (files) => submitFiles(files),
+      () => inputRef.current?.click(),
+    );
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if ((event.key === "Enter" || event.key === " ") && canUpload && !uploading) {
       event.preventDefault();
-      inputRef.current?.click();
+      triggerPaymentUpload();
     }
   };
 
@@ -169,10 +185,11 @@ export function PaymentProofPanel({
       )}
 
       {canUpload && (
+        <div className="space-y-2">
         <div
           role="button"
           tabIndex={0}
-          onClick={() => !uploading && inputRef.current?.click()}
+          onClick={() => triggerPaymentUpload()}
           onKeyDown={handleKeyDown}
           onDragEnter={(event) => {
             event.preventDefault();
@@ -228,6 +245,20 @@ export function PaymentProofPanel({
               if (files.length > 0) submitFiles(files);
             }}
           />
+        </div>
+        {isFlutterApkBridgeAvailable() && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => inputRef.current?.click()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 active:bg-slate-50 disabled:opacity-50"
+            >
+              <FileText className="h-3.5 w-3.5 text-rose-500" />
+              选择本地 PDF 凭证文件
+            </button>
+          </div>
+        )}
         </div>
       )}
       {error && <div className="text-xs text-amber-700">{error}</div>}

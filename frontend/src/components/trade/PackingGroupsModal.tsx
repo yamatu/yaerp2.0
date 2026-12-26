@@ -182,7 +182,7 @@ export function PackingGroupsModal({
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg"
+        className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[96vh] sm:rounded-lg"
       >
         <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
           <div>
@@ -420,7 +420,7 @@ export function PackingGroupsModal({
           </button>
         </div>
 
-        <footer className="flex items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-white px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">
           <div className="hidden items-center gap-2 text-xs text-slate-400 sm:flex">
             <PackagePlus className="h-4 w-4" />
             保存后会同步更新每个产品的装箱数量和标签份数

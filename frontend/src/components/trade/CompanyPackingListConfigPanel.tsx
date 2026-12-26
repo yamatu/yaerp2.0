@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import api from "@/lib/api";
+import { pickPhotosOrFallback } from "@/lib/nativePhotoBridge";
 import type {
   TradeCompanyPackingListConfig,
   TradeCompanyPackingListLayout,
@@ -518,7 +519,21 @@ export function CompanyPackingListConfigPanel({
                   <button
                     type="button"
                     disabled={uploadingLogo}
-                    onClick={() => logoInputRef.current?.click()}
+                    onClick={() =>
+                      void pickPhotosOrFallback(
+                        {
+                          title: "上传公司 Logo",
+                          subtitle: "用于公司装箱单抬头的品牌标识",
+                          category: "gallery",
+                          multiple: false,
+                          maxCount: 1,
+                        },
+                        (files) => {
+                          if (files[0]) void handleUploadLogo(files[0]);
+                        },
+                        () => logoInputRef.current?.click(),
+                      )
+                    }
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     {uploadingLogo ? (

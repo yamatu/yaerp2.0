@@ -80,13 +80,13 @@ export function TradePeriodSelector({
       className="flex w-full items-center gap-1.5 sm:w-auto"
     >
       <div
-        className={`flex h-9 min-w-0 flex-1 items-center rounded-xl transition sm:flex-none ${shellCls}`}
+        className={`flex h-8 min-w-0 flex-1 items-center rounded-xl transition sm:h-9 sm:flex-none ${shellCls}`}
         title={`当前账期：${period.summaryText}（可点击切换月份或使用左右箭头切换）`}
       >
         <button
           type="button"
           onClick={() => onSelectMonth(shiftSettlementMonth(stepBase, -1))}
-          className={`inline-flex h-full w-8 shrink-0 items-center justify-center rounded-l-[10px] border-r transition ${stepperCls}`}
+          className={`inline-flex h-full w-7 shrink-0 items-center justify-center rounded-l-[10px] border-r transition sm:w-8 ${stepperCls}`}
           aria-label="上个月"
           title="切换到上个月"
         >
@@ -100,7 +100,7 @@ export function TradePeriodSelector({
             next === "all" ? onSelectAllMonths() : onSelectMonth(next)
           }
           ariaLabel={`账期月份（当前：${period.summaryText}）`}
-          icon={<CalendarDays className={`h-4 w-4 ${iconCls}`} />}
+          icon={<CalendarDays className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${iconCls}`} />}
           prefixBadge={
             <span
               className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none tracking-wide ${badgeCls}`}
@@ -108,7 +108,7 @@ export function TradePeriodSelector({
               {period.badgeLabel}
             </span>
           }
-          triggerTextClassName={triggerTextCls}
+          triggerTextClassName={`text-xs sm:text-sm ${triggerTextCls}`}
           className="min-w-0 flex-1 sm:max-w-[230px] sm:flex-none"
           searchPlaceholder="搜索账期月份..."
           options={[
@@ -133,7 +133,7 @@ export function TradePeriodSelector({
         <button
           type="button"
           onClick={() => onSelectMonth(shiftSettlementMonth(stepBase, 1))}
-          className={`inline-flex h-full w-8 shrink-0 items-center justify-center rounded-r-[10px] border-l transition ${stepperCls}`}
+          className={`inline-flex h-full w-7 shrink-0 items-center justify-center rounded-r-[10px] border-l transition sm:w-8 ${stepperCls}`}
           aria-label="下个月"
           title="切换到下个月"
         >
@@ -145,7 +145,7 @@ export function TradePeriodSelector({
         <button
           type="button"
           onClick={onReturnCurrentMonth}
-          className={`inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 text-xs font-bold shadow-xs transition active:scale-[0.98] ${returnBtnCls}`}
+          className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-[11px] font-bold shadow-xs transition active:scale-[0.98] sm:h-9 sm:px-3 sm:text-xs ${returnBtnCls}`}
           title={`一键切回本月（${formatSettlementMonth(currentMonth)}）`}
         >
           <RotateCcw className="h-3.5 w-3.5 shrink-0" />

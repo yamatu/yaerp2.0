@@ -81,6 +81,7 @@ import { isBooleanPreference, isNullablePositiveIntegerPreference, useUserPrefer
 import api from '@/lib/api'
 import { getStoredUser, isAdmin } from '@/lib/auth'
 import { formatUserDisplayName } from '@/lib/formatUserName'
+import { pickPhotosOrFallback } from '@/lib/nativePhotoBridge'
 import {
   focusFirstInvalidAfterRender,
   isBlank,
@@ -4193,7 +4194,7 @@ export default function ChannelsPage() {
                               align="left"
                             />
                           </div>
-                          <button type="button" onClick={() => imageInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-[#07C160] disabled:opacity-40" title={selectedAskAssistantId ? '添加图片给 AI' : '发送图片（支持 Ctrl+V 粘贴截图）'}>
+                          <button type="button" onClick={() => void pickPhotosOrFallback({ title: selectedAskAssistantId ? '选择图片发给 AI' : '发送图片到频道', subtitle: '支持拍照或从相册多选图片', category: 'chat', multiple: !selectedAskAssistantId, maxCount: selectedAskAssistantId ? 1 : 9 }, (files) => selectPendingFiles(files), () => imageInputRef.current?.click())} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-[#07C160] disabled:opacity-40" title={selectedAskAssistantId ? '添加图片给 AI' : '发送图片（支持 Ctrl+V 粘贴截图）'}>
                             <ImagePlus className="h-[18px] w-[18px]" />
                           </button>
                           <button type="button" onClick={() => fileInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_files && !selectedAskAssistant?.supports_vision)} className="inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-slate-600 transition hover:bg-slate-100 hover:text-blue-600 disabled:opacity-40" title={selectedAskAssistantId ? '添加文件给 AI' : '发送文件'}>
@@ -4260,7 +4261,7 @@ export default function ChannelsPage() {
                           <Plus className="h-6 w-6" />
                         </button>
                         <textarea ref={messageInputRef} value={messageText} onChange={(event) => handleComposerTextChange(event.target.value)} onKeyDown={handleComposerKeyDown} onPaste={handleComposerPaste} onContextMenu={openComposerContextMenu} enterKeyHint={compactLayout ? 'enter' : 'send'} rows={1} placeholder={editingMessage ? '修改消息内容...' : selectedAskAssistantId ? `向 ${selectedAskAssistantName} 提问...` : replyingToMessage ? `回复 ${formatUserDisplayName(replyingToMessage.sender_name) || '成员'}...` : '输入消息...（输入 @ 可提及成员/AI，支持 Ctrl+V 粘贴截图）'} className="block max-h-32 min-h-10 w-full min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-base leading-6 text-slate-900 outline-none placeholder:text-slate-400 md:max-h-32 md:min-h-[52px] md:px-1 md:py-1 md:text-[14px] md:leading-relaxed" />
-                        <button type="button" onClick={() => cameraInputRef.current?.click()} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
+                        <button type="button" onClick={() => void pickPhotosOrFallback({ title: selectedAskAssistantId ? '拍照或选图发给 AI' : '拍照或选图发送', subtitle: '支持拍照或从相册多选', category: 'chat', multiple: !selectedAskAssistantId, maxCount: selectedAskAssistantId ? 1 : 9 }, (files) => selectPendingFiles(files), () => cameraInputRef.current?.click())} disabled={sending || Boolean(editingMessage) || Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 transition active:bg-slate-200 disabled:opacity-40 md:hidden" title="拍照发送" aria-label="拍照发送">
                           <Camera className="h-5 w-5" />
                         </button>
                         <button type="button" onClick={() => void sendMessage()} disabled={sending || (!messageText.trim() && pendingFiles.length === 0 && pendingGalleryImages.length === 0 && !pendingTable)} className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition disabled:bg-slate-200 disabled:text-slate-400 md:hidden ${selectedAskAssistantId ? 'bg-indigo-600' : 'bg-[#2481CC]'}`} title={editingMessage ? '保存修改' : '发送'} aria-label={editingMessage ? '保存修改' : '发送'}>
@@ -5224,8 +5225,8 @@ export default function ChannelsPage() {
               <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-200" />
               <div className="grid grid-cols-4 gap-2 text-xs text-slate-600">
                 {[
-                  { key: 'camera', label: '拍照', icon: Camera, tone: 'bg-rose-50 text-rose-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision), run: () => cameraInputRef.current?.click() },
-                  { key: 'album', label: '相册', icon: ImagePlus, tone: 'bg-emerald-50 text-emerald-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision), run: () => imageInputRef.current?.click() },
+                  { key: 'camera', label: '拍照', icon: Camera, tone: 'bg-rose-50 text-rose-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision), run: () => void pickPhotosOrFallback({ title: '拍照发送', category: 'chat', multiple: !selectedAskAssistantId, maxCount: selectedAskAssistantId ? 1 : 9 }, (files) => selectPendingFiles(files), () => cameraInputRef.current?.click()) },
+                  { key: 'album', label: '相册', icon: ImagePlus, tone: 'bg-emerald-50 text-emerald-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision), run: () => void pickPhotosOrFallback({ title: '从相册选择图片', category: 'chat', multiple: !selectedAskAssistantId, maxCount: selectedAskAssistantId ? 1 : 9 }, (files) => selectPendingFiles(files), () => imageInputRef.current?.click()) },
                   { key: 'file', label: '文件', icon: Paperclip, tone: 'bg-sky-50 text-sky-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_files && !selectedAskAssistant?.supports_vision), run: () => fileInputRef.current?.click() },
                   { key: 'gallery', label: '图库', icon: Images, tone: 'bg-violet-50 text-violet-600', disabled: Boolean(selectedAskAssistantId && !selectedAskAssistant?.supports_vision), run: () => { setGalleryPickerMode('message'); setIsGalleryPickerOpen(true) } },
                   { key: 'table', label: '表格', icon: Table2, tone: 'bg-amber-50 text-amber-600', disabled: workbooks.length === 0, run: () => setIsTablePickerOpen(true) },
